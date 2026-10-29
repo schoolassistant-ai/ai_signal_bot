@@ -1,0 +1,7 @@
+__pycache__/
+state/
+*.pyc
+.env
+.venv/
+.claude/
+*.log

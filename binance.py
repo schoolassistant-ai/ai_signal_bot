@@ -1,0 +1,131 @@
+"""Public Binance market data (no API key needed)."""
+import time
+import logging
+import requests
+import pandas as pd
+import config
+
+log = logging.getLogger('binance')
+S = requests.Session()
+STABLES = {'USDC', 'FDUSD', 'TUSD', 'USDP', 'DAI', 'BUSD', 'EUR', 'EURI', 'AEUR', 'USDE', 'USD1', 'XUSD', 'BFUSD', 'PAXG',
+           'WBTC', 'WBETH', 'BNSOL', 'TRY', 'BRL', 'GBP', 'PYUSD', 'RLUSD', 'USDS', 'U'}
+
+
+def _get(path, params=None, bases=None, tries=4):
+    bases = bases or config.SPOT_BASES
+    last = None
+    for attempt in range(tries):
+        for base in bases:
+            try:
+                r = S.get(base + path, params=params, timeout=15)
+                if r.status_code in (418, 429):
+                    time.sleep(5 * (attempt + 1)); continue
+                if r.status_code == 451:
+                    raise RuntimeError('Binance blocks this server location (HTTP 451). Move the Railway service to a Europe/Asia region.')
+                r.raise_for_status()
+                return r.json()
+            except RuntimeError:
+                raise
+            except Exception as e:  # network hiccup: try next base / retry
+                last = e
+        time.sleep(1 + attempt)
+    raise RuntimeError(f'Binance request failed {path}: {last}')
+
+
+def spot_info():
+    info = _get('/api/v3/exchangeInfo', {'permissions': 'SPOT'})
+    out = {}
+    for s in info['symbols']:
+        if s['status'] != 'TRADING' or s['quoteAsset'] != 'USDT':
+            continue
+        tick = next((float(f['tickSize']) for f in s['filters'] if f['filterType'] == 'PRICE_FILTER'), None)
+        out[s['symbol']] = {'base': s['baseAsset'], 'tick': tick}
+    return out
+
+
+def futures_bases():
+    """Base assets that have a USDT perpetual (handles 1000PEPE style names). None if Futures API unreachable."""
+    try:
+        info = _get('/fapi/v1/exchangeInfo', bases=[config.FUTURES_BASE], tries=2)
+    except Exception as e:
+        log.warning('futures exchangeInfo unavailable (%s) - using spot list only', e)
+        return None
+    out = {}
+    for s in info['symbols']:
+        if s.get('contractType') == 'PERPETUAL' and s.get('quoteAsset') == 'USDT' and s.get('status') == 'TRADING':
+            b = s['baseAsset']
+            for p in ('1000000', '1000'):
+                if b.startswith(p):
+                    b = b[len(p):]
+            out[b] = s['symbol']
+    return out
+
+
+def universe():
+    """Liquid USDT spot pairs (optionally only those with a USDT perpetual)."""
+    info = spot_info()
+    tick = _get('/api/v3/ticker/24hr')
+    fut = futures_bases() if config.FUTURES_ONLY else None
+    rows = []
+    for t in tick:
+        s = t['symbol']
+        if s not in info:
+            continue
+        base = info[s]['base']
+        if base in STABLES or s.endswith(('UPUSDT', 'DOWNUSDT', 'BULLUSDT', 'BEARUSDT')) or base in config.EXCLUDE or s in config.EXCLUDE:
+            continue
+        if float(t['quoteVolume']) < config.MIN_VOLUME_USD:
+            continue
+        if fut is not None and base not in fut:
+            continue
+        rows.append({'symbol': s, 'base': base, 'tick': info[s]['tick'], 'qv': float(t['quoteVolume']),
+                     'futures': (fut or {}).get(base)})
+    if not any(r['symbol'] == 'BTCUSDT' for r in rows):
+        rows.append({'symbol': 'BTCUSDT', 'base': 'BTC', 'tick': info.get('BTCUSDT', {}).get('tick', 0.01), 'qv': 0, 'futures': 'BTCUSDT'})
+    return sorted(rows, key=lambda r: -r['qv'])
+
+
+def klines(symbol, bars=2500, end_ms=None):
+    """Closed 1H candles, oldest first."""
+    out = []
+    end = end_ms
+    while len(out) < bars:
+        params = {'symbol': symbol, 'interval': '1h', 'limit': 1000}
+        if end is not None:
+            params['endTime'] = end
+        k = _get('/api/v3/klines', params)
+        if not k:
+            break
+        out = k + out
+        end = k[0][0] - 1
+        if len(k) < 1000:
+            break
+    now_ms = int(time.time() * 1000)
+    out = [r for r in out if r[6] < now_ms]          # drop the candle that is still open
+    out = out[-bars:]
+    df = pd.DataFrame(out, columns=['open_time', 'open', 'high', 'low', 'close', 'volume', 'close_time', 'quote_volume',
+                                    'n', 'tb', 'tq', 'ig'])
+    df = df[['open_time', 'open', 'high', 'low', 'close', 'volume', 'quote_volume']].astype(float)
+    df['time'] = pd.to_datetime(df.open_time.astype('int64'), unit='ms')
+    return df.drop_duplicates('time').reset_index(drop=True)
+
+
+def klines_range(symbol, start_ms):
+    """All 1H candles from start_ms until now (for retraining)."""
+    out = []
+    st = start_ms
+    while True:
+        k = _get('/api/v3/klines', {'symbol': symbol, 'interval': '1h', 'startTime': st, 'limit': 1000})
+        if not k:
+            break
+        out += k
+        st = k[-1][0] + 3600_000
+        if len(k) < 1000:
+            break
+    now_ms = int(time.time() * 1000)
+    out = [r for r in out if r[6] < now_ms]
+    df = pd.DataFrame(out, columns=['open_time', 'open', 'high', 'low', 'close', 'volume', 'close_time', 'quote_volume',
+                                    'n', 'tb', 'tq', 'ig'])
+    df = df[['open_time', 'open', 'high', 'low', 'close', 'volume', 'quote_volume']].astype(float)
+    df['time'] = pd.to_datetime(df.open_time.astype('int64'), unit='ms')
+    return df.drop_duplicates('time').reset_index(drop=True)
