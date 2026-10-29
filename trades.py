@@ -1,4 +1,13 @@
-"""Signal bookkeeping: open signals, TP/SL/time tracking, results. Stored as JSON in DATA_DIR."""
+"""Signal bookkeeping: open signals, TP/SL/time tracking, results. Stored as JSON in DATA_DIR.
+
+Two layers are tracked per signal:
+  A) bot layer (virtual): price-based TP/SL/48h tracking, unchanged from the original logic.
+     Every sent signal is tracked this way regardless of what the user does.
+  B) user layer (real): user_status ('pending'/'taken'/'skipped'/'expired'/'closed') plus
+     user_exit_price/user_exit_reason/user_R/timestamps, reflecting what the user actually traded.
+Old signals saved before this layer existed have no 'user_status' key; status() treats that as
+'taken' (the only behavior that existed back then), so old open trades keep working unchanged.
+"""
 import json
 import math
 import os
@@ -40,15 +49,47 @@ def local(ts):
     return ts.replace(tzinfo=timezone.utc).astimezone(TZ).strftime('%a %d-%m %H:%M')
 
 
+def status(sig):
+    """Effective user-layer status. Missing key (pre-existing signals) behaves as 'taken'."""
+    return sig.get('user_status', 'taken')
+
+
+# ---- inline keyboards ----
+
+def entry_keyboard(sid):
+    return {'inline_keyboard': [[{'text': '✅ دخلت', 'callback_data': f'take:{sid}'},
+                                  {'text': '❌ مدخلتش', 'callback_data': f'skip:{sid}'}]]}
+
+
+def close_keyboard(sid):
+    return {'inline_keyboard': [[{'text': '🚪 قفلت الصفقة', 'callback_data': f'close:{sid}'}]]}
+
+
+def tp1_keyboard(sid):
+    return {'inline_keyboard': [[{'text': '🚪 خرجت هنا (TP1)', 'callback_data': f'exit_tp1:{sid}'},
+                                  {'text': '👍 مكمل', 'callback_data': f'hold:{sid}'}]]}
+
+
+def tp2_keyboard(sid):
+    return {'inline_keyboard': [[{'text': '🚪 قفلت الكل هنا (TP2)', 'callback_data': f'exit_tp2:{sid}'}]]}
+
+
 def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures):
     """t_open: open time (UTC, naive) of the signal candle. Entry = its close (= next candle open)."""
     risk = 2.0 * atr
     s = 1 if side == 'LONG' else -1
+    entry_time = t_open + timedelta(hours=1)
+    deadline = entry_time + timedelta(hours=config.ENTRY_WINDOW_HOURS)
     return {'id': f'{sym}-{t_open:%Y%m%d%H}', 'symbol': sym, 'base': base, 'tick': tick, 'futures': futures,
-            'side': side, 'signal_time': t_open.isoformat(), 'entry_time': (t_open + timedelta(hours=1)).isoformat(),
+            'side': side, 'signal_time': t_open.isoformat(), 'entry_time': entry_time.isoformat(),
             'entry': close, 'atr': atr, 'sl': close - s * risk,
             'tp': [close + s * k * risk for k in (1, 2, 3)], 'edge': edge,
-            'hits': 0, 'remaining': 1.0, 'realized_R': 0.0, 'bars': 0, 'last_checked': t_open.isoformat()}
+            'hits': 0, 'remaining': 1.0, 'realized_R': 0.0, 'bars': 0, 'last_checked': t_open.isoformat(),
+            # user layer
+            'user_status': 'pending', 'entry_deadline': deadline.isoformat(),
+            'user_exit_price': None, 'user_exit_reason': None, 'user_R': None,
+            'user_taken_at': None, 'user_closed_at': None,
+            'message_id': None, 'message_text': None, 'msgs': {}}
 
 
 def sizing(sig):
@@ -99,7 +140,10 @@ def signal_message(sig):
 
 
 def update(sig, df):
-    """df: closed 1H candles (time = open time, UTC naive). Returns list of event messages."""
+    """df: closed 1H candles (time = open time, UTC naive). Returns a list of bot-layer events:
+    {'kind': 'sl'|'tp1'|'tp2'|'tp3'|'time', 'price': float, 'text': str}. Same price logic/text as
+    before; only the return shape changed so callers can gate Telegram sends on user_status and
+    attach buttons to tp1/tp2 messages."""
     ev = []
     s = 1 if sig['side'] == 'LONG' else -1
     d = decimals(sig['tick'], sig['entry'])
@@ -116,7 +160,8 @@ def update(sig, df):
             sig['realized_R'] += sig['remaining'] * r
             sig['remaining'] = 0
             sig['exit'] = 'SL'
-            ev.append(f"❌ <b>{sym}</b> ضرب الـ Stop Loss عند {fmt(px, d)}\nنتيجة الصفقة: <b>{sig['realized_R']:+.2f}R</b>")
+            ev.append({'kind': 'sl', 'price': px,
+                       'text': f"❌ <b>{sym}</b> ضرب الـ Stop Loss عند {fmt(px, d)}\nنتيجة الصفقة: <b>{sig['realized_R']:+.2f}R</b>"})
             break
         while sig['hits'] < 3:
             tp = sig['tp'][sig['hits']]
@@ -124,16 +169,19 @@ def update(sig, df):
                 sig['hits'] += 1
                 k = sig['hits']
                 if k == 1:
-                    ev.append(f"✅ <b>{sym}</b> وصل TP1 ({fmt(tp, d)}) +1R\nخليك ماسك الصفقة كاملة، والـ SL زي ما هو.")
+                    ev.append({'kind': 'tp1', 'price': tp,
+                               'text': f"✅ <b>{sym}</b> وصل TP1 ({fmt(tp, d)}) +1R\nخليك ماسك الصفقة كاملة، والـ SL زي ما هو."})
                 elif k == 2:
                     sig['realized_R'] += 0.5 * 2
                     sig['remaining'] = 0.5
-                    ev.append(f"✅✅ <b>{sym}</b> وصل TP2 ({fmt(tp, d)}) +2R\n<b>اقفل 50% دلوقتي</b>، وسيب الباقي لـ TP3.")
+                    ev.append({'kind': 'tp2', 'price': tp,
+                               'text': f"✅✅ <b>{sym}</b> وصل TP2 ({fmt(tp, d)}) +2R\n<b>اقفل 50% دلوقتي</b>، وسيب الباقي لـ TP3."})
                 else:
                     sig['realized_R'] += 0.5 * 3
                     sig['remaining'] = 0
                     sig['exit'] = 'TP3'
-                    ev.append(f"🏆 <b>{sym}</b> وصل TP3 ({fmt(tp, d)}) +3R\nالصفقة اتقفلت. النتيجة: <b>{sig['realized_R']:+.2f}R</b>")
+                    ev.append({'kind': 'tp3', 'price': tp,
+                               'text': f"🏆 <b>{sym}</b> وصل TP3 ({fmt(tp, d)}) +3R\nالصفقة اتقفلت. النتيجة: <b>{sig['realized_R']:+.2f}R</b>"})
             else:
                 break
         if sig['remaining'] <= 0:
@@ -144,21 +192,92 @@ def update(sig, df):
             sig['realized_R'] += sig['remaining'] * r
             sig['remaining'] = 0
             sig['exit'] = 'TIME'
-            ev.append(f"⌛ <b>{sym}</b> عدّت 48 ساعة. <b>اقفل اللي فاضل دلوقتي</b> (حوالي {fmt(px, d)})\nالنتيجة: <b>{sig['realized_R']:+.2f}R</b>")
+            ev.append({'kind': 'time', 'price': px,
+                       'text': f"⌛ <b>{sym}</b> عدّت 48 ساعة. <b>اقفل اللي فاضل دلوقتي</b> (حوالي {fmt(px, d)})\nالنتيجة: <b>{sig['realized_R']:+.2f}R</b>"})
             break
     return ev
 
 
+# ---- user layer (layer B) ----
+
+def user_close_r(sig, exit_price):
+    """R for a manual close at exit_price, crediting the 50% already banked at TP2 (+2R) if the
+    bot layer had already reached TP2 before the user pressed close."""
+    s = 1 if sig['side'] == 'LONG' else -1
+    risk = abs(sig['entry'] - sig['sl'])
+    r_now = s * (exit_price - sig['entry']) / risk
+    if sig['hits'] >= 2:
+        return 0.5 * 2 + 0.5 * r_now
+    return r_now
+
+
+def manual_close(sig, exit_price, reason):
+    """reason: 'manual' (uses user_close_r), 'tp1' (fixed +1R), 'tp2' (fixed +2R)."""
+    if reason == 'tp1':
+        r = 1.0
+    elif reason == 'tp2':
+        r = 2.0
+    else:
+        r = user_close_r(sig, exit_price)
+    sig['user_status'] = 'closed'
+    sig['user_exit_price'] = exit_price
+    sig['user_exit_reason'] = reason
+    sig['user_R'] = r
+    sig['user_closed_at'] = datetime.utcnow().isoformat()
+    return r
+
+
+def auto_close_from_bot(sig, price, reason):
+    """Mirrors the bot layer's own terminal exit (SL/TP3/48h) into the user layer, for a signal
+    the user took but never manually exited. reason: 'bot_sl'/'bot_tp3'/'bot_time'."""
+    sig['user_status'] = 'closed'
+    sig['user_exit_price'] = price
+    sig['user_exit_reason'] = reason
+    sig['user_R'] = sig['realized_R']
+    sig['user_closed_at'] = datetime.utcnow().isoformat()
+
+
+def find_taken(st, token):
+    """Find an open signal with user_status == 'taken' matching a symbol/base/futures token
+    (case-insensitive, USDT suffix optional), for the /close command."""
+    token = token.strip().upper()
+    for sig in st['open']:
+        if status(sig) != 'taken':
+            continue
+        cands = {c for c in (sig['symbol'], sig['base'], sig.get('futures') or '') if c}
+        cands |= {c[:-4] for c in cands if c.endswith('USDT')}
+        if token in cands:
+            return sig
+    return None
+
+
 def stats_text(st, days=None):
+    """Layer A: every closed signal (taken, skipped or expired alike)."""
     closed = st['closed']
     if days:
         cut = datetime.utcnow() - timedelta(days=days)
         closed = [c for c in closed if datetime.fromisoformat(c['last_checked']) >= cut]
     if not closed:
-        return 'لسه مفيش صفقات اتقفلت.'
+        return '📊 <b>كل إشارات البوت</b>\nلسه مفيش صفقات اتقفلت.'
     R = [c['realized_R'] for c in closed]
     wins = sum(r > 0 for r in R)
     usd = sum(R) * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
-    return (f"📊 <b>النتايج{' آخر ' + str(days) + ' يوم' if days else ''}</b>\n"
+    return (f"📊 <b>كل إشارات البوت{' آخر ' + str(days) + ' يوم' if days else ''}</b>\n"
+            f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
+            f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك)")
+
+
+def user_stats_text(st, days=None):
+    """Layer B: only trades the user actually marked taken and that later closed."""
+    closed = [c for c in st['closed'] if status(c) == 'closed' and c.get('user_R') is not None]
+    if days:
+        cut = datetime.utcnow() - timedelta(days=days)
+        closed = [c for c in closed if datetime.fromisoformat(c.get('user_closed_at') or c['last_checked']) >= cut]
+    if not closed:
+        return '👤 <b>صفقاتي</b>\nلسه مفيش صفقات دخلتها وقفلت.'
+    R = [c['user_R'] for c in closed]
+    wins = sum(r > 0 for r in R)
+    usd = sum(R) * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
+    return (f"👤 <b>صفقاتي{' آخر ' + str(days) + ' يوم' if days else ''}</b>\n"
             f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك)")

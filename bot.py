@@ -28,6 +28,8 @@ STATE = trades.load()
 UNIVERSE = {'rows': [], 'ts': 0}
 RETRAIN = {'running': False}
 
+BOT_EXIT_REASON = {'sl': 'bot_sl', 'tp3': 'bot_tp3', 'time': 'bot_time'}
+
 
 def refresh_universe(force=False):
     if force or time.time() - UNIVERSE['ts'] > 6 * 3600 or not UNIVERSE['rows']:
@@ -53,7 +55,26 @@ def fetch_all(symbols):
     return out
 
 
+def expire_pending():
+    """Pending signals the user never answered within ENTRY_WINDOW_HOURS: mark expired, remove
+    their buttons. They stay in STATE['open'], still tracked silently by the bot layer."""
+    now = datetime.utcnow()
+    with trades.LOCK:
+        changed = False
+        for sig in STATE['open']:
+            if trades.status(sig) == 'pending' and now >= datetime.fromisoformat(sig['entry_deadline']):
+                sig['user_status'] = 'expired'
+                base = sig.get('message_text') or ''
+                text = base + '\n\n⌛ الإشارة دي خلصت (عدّى وقت الدخول)'
+                telegram.edit_message(sig.get('message_id'), text, reply_markup=None)
+                sig['message_text'] = text
+                changed = True
+        if changed:
+            trades.save(STATE)
+
+
 def run_cycle():
+    expire_pending()
     rows = refresh_universe()
     info = {r['symbol']: r for r in rows}
     open_syms = {o['symbol'] for o in STATE['open']}
@@ -65,14 +86,20 @@ def run_cycle():
     btc = F.btc_frame(data['BTCUSDT'])
     last_closed = data['BTCUSDT'].time.iloc[-1]
 
-    # 1) follow up open signals
+    # 1) follow up open signals (bot layer always; Telegram messages only for taken signals)
     with trades.LOCK:
         still = []
         for sig in STATE['open']:
             df = data.get(sig['symbol'])
             if df is not None:
-                for msg in trades.update(sig, df):
-                    telegram.send(msg)
+                for ev in trades.update(sig, df):
+                    if trades.status(sig) == 'taken':
+                        kb = {'tp1': trades.tp1_keyboard(sig['id']), 'tp2': trades.tp2_keyboard(sig['id'])}.get(ev['kind'])
+                        mid = telegram.send(ev['text'], reply_markup=kb)
+                        if mid and ev['kind'] in ('tp1', 'tp2'):
+                            sig.setdefault('msgs', {})[ev['kind']] = {'id': mid, 'text': ev['text']}
+                        if ev['kind'] in BOT_EXIT_REASON:
+                            trades.auto_close_from_bot(sig, ev['price'], BOT_EXIT_REASON[ev['kind']])
             if sig['remaining'] > 0:
                 still.append(sig)
             else:
@@ -104,16 +131,23 @@ def run_cycle():
     X['side'] = np.where(X.eL >= X.eS, 'LONG', 'SHORT')
     cand = X[(X.edge > 0) & (~X.symbol.isin({o['symbol'] for o in STATE['open']}))].sort_values('edge', ascending=False)
 
-    # 3) new signals (respect MAX_OPEN)
-    slots = max(0, config.MAX_OPEN - len(STATE['open']))
-    sent = 0
+    # 3) new signals: MAX_OPEN counts only taken-and-open signals, MAX_PENDING caps unanswered ones
     with trades.LOCK:
+        taken_open = sum(1 for o in STATE['open'] if trades.status(o) == 'taken')
+        pending_open = sum(1 for o in STATE['open'] if trades.status(o) == 'pending')
+        slots = max(0, min(config.MAX_OPEN - taken_open, config.MAX_PENDING - pending_open))
+        sent = 0
         for r in cand.head(slots).itertuples():
             i = info[r.symbol]
             sig = trades.new_signal(r.symbol, i['base'], i['tick'], r.side, last_closed.to_pydatetime(),
                                     float(r.close), float(r.atr), float(r.edge), i.get('futures'))
-            if telegram.send(trades.signal_message(sig)):
-                STATE['open'].append(sig); sent += 1
+            text = trades.signal_message(sig)
+            mid = telegram.send(text, reply_markup=trades.entry_keyboard(sig['id']))
+            if mid:
+                sig['message_id'] = mid
+                sig['message_text'] = text
+                STATE['open'].append(sig)
+                sent += 1
         trades.save(STATE)
     skipped = len(cand) - sent
     log.info('cycle %s: scanned %d, candidates %d, sent %d, skipped(limit) %d, open %d, %.0fs',
@@ -141,28 +175,187 @@ def maybe_retrain():
     threading.Thread(target=job, daemon=True).start()
 
 
+def _close_and_report(sig, price, reason):
+    """Shared by the '🚪 قفلت الصفقة' button and /close: closes the user layer, edits the
+    original signal message, saves state. Caller must hold trades.LOCK. Returns the R result."""
+    r = trades.manual_close(sig, price, reason)
+    d = trades.decimals(sig['tick'], sig['entry'])
+    base = sig.get('message_text') or ''
+    text = base + f"\n\n🚪 قفلت يدوي عند {trades.fmt(price, d)} | النتيجة {r:+.2f}R"
+    telegram.edit_message(sig.get('message_id'), text, reply_markup=None)
+    sig['message_text'] = text
+    return r
+
+
+def handle_callback(cq):
+    chat_id = str((cq.get('message') or {}).get('chat', {}).get('id') or '')
+    if chat_id != str(config.TELEGRAM_CHAT_ID):
+        return  # not us - ignore entirely
+    cq_id = cq['id']
+    msg = cq.get('message') or {}
+    mid = msg.get('message_id')
+    data = cq.get('data') or ''
+    action, _, sid = data.partition(':')
+
+    if action in ('ttake', 'tskip'):  # /testsignal buttons: toast + edit only, no state
+        label = '✅ دخلت (تجربة)' if action == 'ttake' else '❌ مدخلتش (تجربة)'
+        telegram.answer_callback(cq_id, 'تم ✅' if action == 'ttake' else 'تم ❌')
+        telegram.edit_message(mid, (msg.get('text') or '') + '\n\n' + label, reply_markup=None)
+        return
+
+    with trades.LOCK:
+        sig = next((s for s in STATE['open'] if s['id'] == sid), None)
+        if sig is None:
+            telegram.answer_callback(cq_id, 'الإشارة دي خلصت')
+            return
+
+        if action == 'take':
+            if trades.status(sig) != 'pending':
+                telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
+            sig['user_status'] = 'taken'
+            sig['user_taken_at'] = datetime.utcnow().isoformat()
+            base = sig.get('message_text') or ''
+            text = base + '\n\n✅ سجلت إنك دخلت'
+            telegram.edit_message(sig.get('message_id'), text, reply_markup=trades.close_keyboard(sid))
+            sig['message_text'] = text
+            telegram.answer_callback(cq_id, 'تم ✅')
+
+        elif action == 'skip':
+            if trades.status(sig) != 'pending':
+                telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
+            sig['user_status'] = 'skipped'
+            base = sig.get('message_text') or ''
+            text = base + '\n\n❌ سجلت إنك مدخلتش'
+            telegram.edit_message(sig.get('message_id'), text, reply_markup=None)
+            sig['message_text'] = text
+            telegram.answer_callback(cq_id, 'تم ❌')
+
+        elif action == 'close':
+            if trades.status(sig) != 'taken':
+                telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
+            try:
+                price = binance.price(sig.get('futures') or sig['symbol'])
+            except Exception as e:
+                log.warning('price fetch failed for %s: %s', sid, e)
+                telegram.answer_callback(cq_id, 'فشل جلب السعر، جرب تاني'); return
+            _close_and_report(sig, price, 'manual')
+            telegram.answer_callback(cq_id, 'تم 🚪')
+
+        elif action == 'exit_tp1':
+            if trades.status(sig) != 'taken':
+                telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
+            price = sig['tp'][0]
+            r = trades.manual_close(sig, price, 'tp1')
+            m = sig.setdefault('msgs', {}).get('tp1')
+            if m:
+                text = m['text'] + f"\n\n🚪 خرجت عند TP1 | النتيجة {r:+.2f}R"
+                telegram.edit_message(m['id'], text, reply_markup=None)
+                m['text'] = text
+            telegram.answer_callback(cq_id, 'تم 🚪')
+
+        elif action == 'hold':
+            m = sig.setdefault('msgs', {}).get('tp1')
+            if m:
+                telegram.edit_message(m['id'], m['text'], reply_markup=None)
+            telegram.answer_callback(cq_id, 'تم')
+
+        elif action == 'exit_tp2':
+            if trades.status(sig) != 'taken':
+                telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
+            price = sig['tp'][1]
+            r = trades.manual_close(sig, price, 'tp2')
+            m = sig.setdefault('msgs', {}).get('tp2')
+            if m:
+                text = m['text'] + f"\n\n🚪 خرجت عند TP2 | النتيجة {r:+.2f}R"
+                telegram.edit_message(m['id'], text, reply_markup=None)
+                m['text'] = text
+            telegram.answer_callback(cq_id, 'تم 🚪')
+
+        else:
+            telegram.answer_callback(cq_id, 'غير معروف')
+            return
+
+        trades.save(STATE)
+
+
+def handle_message(m):
+    txt = (m.get('text') or '').strip()
+    low = txt.lower()
+    if low.startswith('/status'):
+        taken = [o for o in STATE['open'] if trades.status(o) == 'taken']
+        pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
+        if not taken and not pending:
+            telegram.send('مفيش صفقات مفتوحة دلوقتي.')
+            return
+        now = datetime.utcnow()
+        lines = []
+        if taken:
+            lines.append('✅ <b>صفقات داخلها</b>')
+            for o in taken:
+                hrs = (now - datetime.fromisoformat(o['entry_time'])).total_seconds() / 3600
+                lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {o['entry']:.6g} | SL {o['sl']:.6g} | "
+                             f"أهداف اتحققت {o['hits']}/3 | {hrs:.1f} ساعة")
+        if pending:
+            if lines:
+                lines.append('')
+            lines.append('⏳ <b>إشارات لسه منتظرة قرارك</b>')
+            for o in pending:
+                mins = max(0, (datetime.fromisoformat(o['entry_deadline']) - now).total_seconds() / 60)
+                lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | باقي {mins:.0f} دقيقة للدخول")
+        telegram.send('\n'.join(lines))
+    elif low.startswith('/stats'):
+        telegram.send(trades.stats_text(STATE) + '\n\n' + trades.stats_text(STATE, 30) +
+                      '\n\n' + trades.user_stats_text(STATE) + '\n\n' + trades.user_stats_text(STATE, 30))
+    elif low.startswith('/close'):
+        parts = txt.split()
+        if len(parts) < 2:
+            telegram.send('استخدم: /close SYMBOL [price]')
+            return
+        price_arg = None
+        if len(parts) > 2:
+            try:
+                price_arg = float(parts[2])
+            except ValueError:
+                telegram.send('السعر لازم يكون رقم. استخدم: /close SYMBOL [price]')
+                return
+        with trades.LOCK:
+            sig = trades.find_taken(STATE, parts[1])
+            if sig is None:
+                telegram.send(f'مفيش صفقة داخلها بالاسم {parts[1]}')
+                return
+            try:
+                price = price_arg if price_arg is not None else binance.price(sig.get('futures') or sig['symbol'])
+            except Exception as e:
+                log.warning('price fetch failed for /close %s: %s', parts[1], e)
+                telegram.send(f'فشل جلب السعر الحالي، جرب تاني أو حدد السعر: /close {parts[1]} <price>')
+                return
+            r = _close_and_report(sig, price, 'manual')
+            trades.save(STATE)
+            d = trades.decimals(sig['tick'], sig['entry'])
+            telegram.send(f"✅ قفلت {sig.get('futures') or sig['symbol']} عند {trades.fmt(price, d)} | النتيجة {r:+.2f}R")
+    elif low.startswith('/testsignal'):
+        text = '🧪 <b>رسالة تجربة</b>\nده مجرد اختبار للأزرار، مفيش صفقة حقيقية ومفيش حاجة بتتسجل.'
+        telegram.send(text, reply_markup={'inline_keyboard': [[
+            {'text': '✅ دخلت', 'callback_data': 'ttake:x'}, {'text': '❌ مدخلتش', 'callback_data': 'tskip:x'}]]})
+    elif low.startswith('/help') or low.startswith('/start'):
+        telegram.send('/status الصفقات المفتوحة (داخلها ومنتظرة قرارك)\n/stats النتايج\n'
+                      '/close SYMBOL [price] تقفل صفقة داخلها يدوي\nالبوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
+
+
 def commands():
     offset = 0
     while True:
         for u in telegram.get_updates(offset):
             offset = u['update_id'] + 1
-            m = u.get('message') or {}
-            if str(m.get('chat', {}).get('id')) != str(config.TELEGRAM_CHAT_ID):
-                continue
-            txt = (m.get('text') or '').strip().lower()
-            if txt.startswith('/status'):
-                if not STATE['open']:
-                    telegram.send('مفيش صفقات مفتوحة دلوقتي.')
+            try:
+                if 'callback_query' in u:
+                    handle_callback(u['callback_query'])
                 else:
-                    lines = ['📂 <b>الصفقات المفتوحة</b>']
-                    for o in STATE['open']:
-                        lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {o['entry']:.6g} | SL {o['sl']:.6g} | "
-                                     f"أهداف اتحققت {o['hits']}/3 | {o['bars']}/48 ساعة")
-                    telegram.send('\n'.join(lines))
-            elif txt.startswith('/stats'):
-                telegram.send(trades.stats_text(STATE) + '\n\n' + trades.stats_text(STATE, 30))
-            elif txt.startswith('/help') or txt.startswith('/start'):
-                telegram.send('/status الصفقات المفتوحة\n/stats النتايج\nالبوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
+                    m = u.get('message') or {}
+                    if str(m.get('chat', {}).get('id')) == str(config.TELEGRAM_CHAT_ID):
+                        handle_message(m)
+            except Exception as e:
+                log.exception('update handling failed: %s', e)
 
 
 def main():
@@ -171,7 +364,7 @@ def main():
     telegram.send(f"🤖 <b>بوت الإشارات اشتغل</b>\n"
                   f"العملات اللي بيفحصها: {len(rows)} (حجم تداول ≥ {config.MIN_VOLUME_USD / 1e6:g}M$"
                   f"{'، ولها فيوتشرز' if config.FUTURES_ONLY else ''})\n"
-                  f"رصيد {config.ACCOUNT_BALANCE:,.0f}$ | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x | أقصى صفقات مفتوحة {config.MAX_OPEN}\n"
+                  f"رصيد {config.ACCOUNT_BALANCE:,.0f}$ | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x | أقصى صفقات داخلها {config.MAX_OPEN}\n"
                   f"الموديل متدرب لحد {MODEL.meta['trained_at'][:10]}\n/help للأوامر")
     threading.Thread(target=commands, daemon=True).start()
     if os.getenv('RUN_NOW', '').lower() in ('1', 'true'):

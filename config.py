@@ -27,7 +27,9 @@ LEVERAGE = _f('LEVERAGE', 5.0)
 MAINT_MARGIN = _f('MAINT_MARGIN', 0.5)                # % maintenance margin used for the liquidation estimate
 
 # Signals
-MAX_OPEN = _i('MAX_OPEN', 5)                          # max open signals at the same time
+MAX_OPEN = _i('MAX_OPEN', 5)                          # max TAKEN signals open at the same time
+MAX_PENDING = _i('MAX_PENDING', 5)                    # max signals waiting on a take/skip decision
+ENTRY_WINDOW_HOURS = _f('ENTRY_WINDOW_HOURS', 2)      # a pending signal expires after this many hours
 MIN_VOLUME_USD = _f('MIN_VOLUME_USD', 5_000_000)      # 24h quote volume filter
 FUTURES_ONLY = _b('FUTURES_ONLY', True)               # only coins that have a USDT perpetual on Binance Futures
 MIN_BARS = _i('MIN_BARS', 1000)                       # minimum 1H history needed to compute the features

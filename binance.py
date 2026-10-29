@@ -85,6 +85,11 @@ def universe():
     return sorted(rows, key=lambda r: -r['qv'])
 
 
+def price(symbol):
+    """Current spot price, for manual-close buttons/commands."""
+    return float(_get('/api/v3/ticker/price', {'symbol': symbol})['price'])
+
+
 def klines(symbol, bars=2500, end_ms=None):
     """Closed 1H candles, oldest first."""
     out = []
