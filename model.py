@@ -16,14 +16,18 @@ class Model:
         return config.BUNDLED_MODEL_DIR
 
     def load(self):
+        """Loads everything into locals first and only assigns to self at the end, so a failure
+        partway through (e.g. a corrupt retrained model_S.txt) leaves the previously loaded,
+        working model fully intact instead of a mixed old/new state."""
         d = self._dir()
-        self.dir = d
-        self.meta = json.load(open(os.path.join(d, 'meta.json')))
-        self.features = self.meta['features']
-        self.mL = lgb.Booster(model_file=os.path.join(d, 'model_L.txt'))
-        self.mS = lgb.Booster(model_file=os.path.join(d, 'model_S.txt'))
-        self.thrL = self.meta['thr_L']
-        self.thrS = self.meta['thr_S']
+        meta = json.load(open(os.path.join(d, 'meta.json')))
+        features = meta['features']
+        mL = lgb.Booster(model_file=os.path.join(d, 'model_L.txt'))
+        mS = lgb.Booster(model_file=os.path.join(d, 'model_S.txt'))
+        thrL = meta['thr_L']
+        thrS = meta['thr_S']
+        self.dir, self.meta, self.features = d, meta, features
+        self.mL, self.mS, self.thrL, self.thrS = mL, mS, thrL, thrS
 
     @property
     def age_days(self):

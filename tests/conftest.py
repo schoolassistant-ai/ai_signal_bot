@@ -1,0 +1,63 @@
+"""Shared test setup. Sets env vars BEFORE importing any project module, since config.py
+reads os.environ at import time. Every test gets an isolated temp DATA_DIR (no real state.json
+is ever touched) and DRY_RUN=true (no real Telegram calls are ever made)."""
+import os
+import shutil
+import sys
+import tempfile
+
+import pytest
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_ROOT)
+
+_TEST_DATA_DIR = tempfile.mkdtemp(prefix='signal_bot_test_')
+os.environ.setdefault('DRY_RUN', 'true')
+os.environ.setdefault('DATA_DIR', _TEST_DATA_DIR)
+os.environ.setdefault('TELEGRAM_CHAT_ID', '555')
+os.environ.setdefault('TELEGRAM_BOT_TOKEN', '')
+os.environ.setdefault('MAX_OPEN', '5')
+os.environ.setdefault('MAX_PENDING', '5')
+os.environ.setdefault('ENTRY_WINDOW_HOURS', '2')
+
+
+def pytest_sessionfinish(session, exitstatus):
+    shutil.rmtree(_TEST_DATA_DIR, ignore_errors=True)
+
+
+@pytest.fixture
+def fresh_state():
+    """A clean {'open': [], 'closed': []} dict, independent of the module-level bot.STATE."""
+    return {'open': [], 'closed': []}
+
+
+@pytest.fixture(scope='session')
+def real_klines():
+    """Real closed 1H candles for BTC + a few liquid alts, fetched once per test session.
+    Used by the no-lookahead and feature/meta tests. Needs network access to Binance."""
+    import binance
+    import config
+    symbols = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT']
+    out = {}
+    for s in symbols:
+        out[s] = binance.klines(s, config.MIN_BARS + 400)
+    return out
+
+
+@pytest.fixture(scope='session')
+def real_btc_frame(real_klines):
+    import features as F
+    return F.btc_frame(real_klines['BTCUSDT'])
+
+
+@pytest.fixture(autouse=True)
+def isolate_bot_state():
+    """bot.STATE is a module-level singleton loaded once at import time. Tests that import bot
+    and use its handlers should not leak signals between tests, so reset it before each test."""
+    try:
+        import bot
+        bot.STATE['open'] = []
+        bot.STATE['closed'] = []
+    except Exception:
+        pass
+    yield

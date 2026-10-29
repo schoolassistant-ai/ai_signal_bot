@@ -227,6 +227,19 @@ def manual_close(sig, exit_price, reason):
     return r
 
 
+def close_no_data(sig, price):
+    """Bot layer: force-close a signal whose market data has been unavailable for too many
+    consecutive cycles (delisted/unreachable coin), crediting the remaining R at `price` (the
+    last known close). Same R math as the other terminal exits in update(); only the trigger
+    (missing data instead of SL/TP/48h) is different."""
+    s = 1 if sig['side'] == 'LONG' else -1
+    r = s * (price - sig['entry']) / abs(sig['entry'] - sig['sl'])
+    sig['realized_R'] += sig['remaining'] * r
+    sig['remaining'] = 0
+    sig['exit'] = 'NODATA'
+    return sig['realized_R']
+
+
 def auto_close_from_bot(sig, price, reason):
     """Mirrors the bot layer's own terminal exit (SL/TP3/48h) into the user layer, for a signal
     the user took but never manually exited. reason: 'bot_sl'/'bot_tp3'/'bot_time'."""

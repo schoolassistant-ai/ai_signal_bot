@@ -14,6 +14,7 @@ STABLES = {'USDC', 'FDUSD', 'TUSD', 'USDP', 'DAI', 'BUSD', 'EUR', 'EURI', 'AEUR'
 def _get(path, params=None, bases=None, tries=4):
     bases = bases or config.SPOT_BASES
     last = None
+    saw_451 = False
     for attempt in range(tries):
         for base in bases:
             try:
@@ -21,14 +22,18 @@ def _get(path, params=None, bases=None, tries=4):
                 if r.status_code in (418, 429):
                     time.sleep(5 * (attempt + 1)); continue
                 if r.status_code == 451:
-                    raise RuntimeError('Binance blocks this server location (HTTP 451). Move the Railway service to a Europe/Asia region.')
+                    # this base is blocked - remember it but still try the other configured
+                    # bases before giving up, instead of aborting the whole request immediately.
+                    saw_451 = True
+                    last = RuntimeError(f'{base}: HTTP 451 (blocked)')
+                    continue
                 r.raise_for_status()
                 return r.json()
-            except RuntimeError:
-                raise
             except Exception as e:  # network hiccup: try next base / retry
                 last = e
         time.sleep(1 + attempt)
+    if saw_451:
+        raise RuntimeError('Binance blocks this server location (HTTP 451). Move the Railway service to a Europe/Asia region.')
     raise RuntimeError(f'Binance request failed {path}: {last}')
 
 

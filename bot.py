@@ -29,6 +29,7 @@ UNIVERSE = {'rows': [], 'ts': 0}
 RETRAIN = {'running': False}
 
 BOT_EXIT_REASON = {'sl': 'bot_sl', 'tp3': 'bot_tp3', 'time': 'bot_time'}
+NO_DATA_CYCLES = 6  # consecutive missed cycles before a symbol's open signal is force-closed
 
 
 def refresh_universe(force=False):
@@ -92,6 +93,8 @@ def run_cycle():
         for sig in STATE['open']:
             df = data.get(sig['symbol'])
             if df is not None:
+                sig['no_data_count'] = 0
+                sig['last_known_close'] = float(df.close.iloc[-1])
                 for ev in trades.update(sig, df):
                     if trades.status(sig) == 'taken':
                         kb = {'tp1': trades.tp1_keyboard(sig['id']), 'tp2': trades.tp2_keyboard(sig['id'])}.get(ev['kind'])
@@ -100,6 +103,25 @@ def run_cycle():
                             sig.setdefault('msgs', {})[ev['kind']] = {'id': mid, 'text': ev['text']}
                         if ev['kind'] in BOT_EXIT_REASON:
                             trades.auto_close_from_bot(sig, ev['price'], BOT_EXIT_REASON[ev['kind']])
+            else:
+                # no klines for this symbol this cycle (delisted / unreachable): count consecutive
+                # misses, and after NO_DATA_CYCLES in a row, force-close the bot layer at the last
+                # known close instead of leaving a zombie signal open forever.
+                sig['no_data_count'] = sig.get('no_data_count', 0) + 1
+                if sig['no_data_count'] >= NO_DATA_CYCLES and sig['remaining'] > 0:
+                    price = sig.get('last_known_close', sig['entry'])
+                    r = trades.close_no_data(sig, price)
+                    log.warning('%s: no data for %d consecutive cycles, force-closing bot layer at %.6g (R=%+.2f)',
+                                sig['symbol'], sig['no_data_count'], price, r)
+                    if trades.status(sig) == 'taken':
+                        trades.auto_close_from_bot(sig, price, 'nodata')
+                        d = trades.decimals(sig['tick'], sig['entry'])
+                        base = sig.get('message_text') or ''
+                        text = base + (f"\n\n⚠️ مفيش بيانات لـ {sig.get('futures') or sig['symbol']} من "
+                                       f"{sig['no_data_count']} ساعات (ممكن العملة شيلت). قفلنا الصفقة تلقائي عند "
+                                       f"{trades.fmt(price, d)} | النتيجة {r:+.2f}R")
+                        telegram.edit_message(sig.get('message_id'), text, reply_markup=None)
+                        sig['message_text'] = text
             if sig['remaining'] > 0:
                 still.append(sig)
             else:
@@ -160,16 +182,26 @@ def maybe_retrain():
 
     def job():
         RETRAIN['running'] = True
-        telegram.send('🔄 بدأت إعادة تدريب الموديل على آخر 3 سنين (كل 3 شهور). الإشارات مكملة بالموديل الحالي لحد ما يخلص.')
         try:
+            telegram.send('🔄 بدأت إعادة تدريب الموديل على آخر 3 سنين (كل 3 شهور). الإشارات مكملة بالموديل الحالي لحد ما يخلص.')
             r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'train.py')],
                                capture_output=True, text=True, timeout=4 * 3600)
             if r.returncode == 0:
-                MODEL.load()
-                telegram.send(f"✅ الموديل الجديد جاهز (اتدرب لحد {MODEL.meta['trained_at'][:10]}).")
+                try:
+                    MODEL.load()
+                    telegram.send(f"✅ الموديل الجديد جاهز (اتدرب لحد {MODEL.meta['trained_at'][:10]}).")
+                except Exception as e:
+                    log.exception('loading retrained model failed: %s', e)
+                    telegram.send(f'⚠️ الموديل الجديد فشل تحميله، البوت مكمل بالموديل القديم: {str(e)[:300]}')
             else:
                 log.error(r.stderr[-2000:])
                 telegram.send('⚠️ إعادة التدريب فشلت، البوت مكمل بالموديل القديم. شوف الـ logs على Railway.')
+        except Exception as e:
+            log.exception('retrain job failed: %s', e)
+            try:
+                telegram.send(f'⚠️ خطأ غير متوقع في إعادة التدريب، البوت مكمل بالموديل القديم: {str(e)[:300]}')
+            except Exception:
+                pass
         finally:
             RETRAIN['running'] = False
     threading.Thread(target=job, daemon=True).start()
@@ -298,8 +330,9 @@ def handle_message(m):
     txt = (m.get('text') or '').strip()
     low = txt.lower()
     if low.startswith('/status'):
-        taken = [o for o in STATE['open'] if trades.status(o) == 'taken']
-        pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
+        with trades.LOCK:
+            taken = [o for o in STATE['open'] if trades.status(o) == 'taken']
+            pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
         if not taken and not pending:
             telegram.send('مفيش صفقات مفتوحة دلوقتي.')
             return
@@ -320,8 +353,10 @@ def handle_message(m):
                 lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | باقي {mins:.0f} دقيقة للدخول")
         telegram.send('\n'.join(lines))
     elif low.startswith('/stats'):
-        telegram.send(trades.stats_text(STATE) + '\n\n' + trades.stats_text(STATE, 30) +
-                      '\n\n' + trades.user_stats_text(STATE) + '\n\n' + trades.user_stats_text(STATE, 30))
+        with trades.LOCK:
+            text = (trades.stats_text(STATE) + '\n\n' + trades.stats_text(STATE, 30) +
+                    '\n\n' + trades.user_stats_text(STATE) + '\n\n' + trades.user_stats_text(STATE, 30))
+        telegram.send(text)
     elif low.startswith('/close'):
         parts = txt.split()
         if len(parts) < 2:
@@ -382,15 +417,30 @@ def commands():
 
 def main():
     log.info('model dir %s, trained %s, features %d', MODEL.dir, MODEL.meta['trained_at'], len(MODEL.features))
-    rows = refresh_universe(force=True)
-    telegram.send(f"🤖 <b>بوت الإشارات اشتغل</b>\n"
-                  f"العملات اللي بيفحصها: {len(rows)} (حجم تداول ≥ {config.MIN_VOLUME_USD / 1e6:g}M$"
-                  f"{'، ولها فيوتشرز' if config.FUTURES_ONLY else ''})\n"
-                  f"رصيد {config.ACCOUNT_BALANCE:,.0f}$ | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x | أقصى صفقات داخلها {config.MAX_OPEN}\n"
-                  f"الموديل متدرب لحد {MODEL.meta['trained_at'][:10]}\n/help للأوامر")
+    # start the Telegram command thread first so /help etc. work even if the steps below fail
     threading.Thread(target=commands, daemon=True).start()
+
+    rows = []
+    try:
+        rows = refresh_universe(force=True)
+    except Exception as e:
+        log.exception('startup universe fetch failed: %s', e)
+
+    try:
+        telegram.send(f"🤖 <b>بوت الإشارات اشتغل</b>\n"
+                      f"العملات اللي بيفحصها: {len(rows)} (حجم تداول ≥ {config.MIN_VOLUME_USD / 1e6:g}M$"
+                      f"{'، ولها فيوتشرز' if config.FUTURES_ONLY else ''})\n"
+                      f"رصيد {config.ACCOUNT_BALANCE:,.0f}$ | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x | أقصى صفقات داخلها {config.MAX_OPEN}\n"
+                      f"الموديل متدرب لحد {MODEL.meta['trained_at'][:10]}\n/help للأوامر")
+    except Exception as e:
+        log.exception('startup telegram message failed: %s', e)
+
     if os.getenv('RUN_NOW', '').lower() in ('1', 'true'):
-        run_cycle()
+        try:
+            run_cycle()
+        except Exception as e:
+            log.exception('initial cycle failed: %s', e)
+
     while True:
         now = datetime.utcnow()
         nxt = (now + timedelta(hours=1)).replace(minute=0, second=45, microsecond=0)
@@ -399,8 +449,14 @@ def main():
             run_cycle()
         except Exception as e:
             log.exception('cycle failed: %s', e)
-            telegram.send(f'⚠️ خطأ في الدورة: {str(e)[:300]}')
-        maybe_retrain()
+            try:
+                telegram.send(f'⚠️ خطأ في الدورة: {str(e)[:300]}')
+            except Exception:
+                pass
+        try:
+            maybe_retrain()
+        except Exception as e:
+            log.exception('maybe_retrain failed to start: %s', e)
 
 
 if __name__ == '__main__':
