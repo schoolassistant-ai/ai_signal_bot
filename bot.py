@@ -20,7 +20,7 @@ import telegram
 import trades
 from model import Model
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s', stream=sys.stdout)
 log = logging.getLogger('bot')
 
 MODEL = Model()
