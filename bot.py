@@ -197,10 +197,26 @@ def handle_callback(cq):
     data = cq.get('data') or ''
     action, _, sid = data.partition(':')
 
-    if action in ('ttake', 'tskip'):  # /testsignal buttons: toast + edit only, no state
-        label = '✅ دخلت (تجربة)' if action == 'ttake' else '❌ مدخلتش (تجربة)'
-        telegram.answer_callback(cq_id, 'تم ✅' if action == 'ttake' else 'تم ❌')
-        telegram.edit_message(mid, (msg.get('text') or '') + '\n\n' + label, reply_markup=None)
+    TEST_ACTIONS = {'t_take', 't_skip', 't_close', 't_exit_tp1', 't_hold'}
+    if action in TEST_ACTIONS:  # /testsignal, /testtp1: toast + edit only, never touch STATE
+        base = msg.get('text') or ''
+        if action == 't_take':
+            telegram.answer_callback(cq_id, 'تم ✅')
+            telegram.edit_message(mid, base + '\n\n✅ دخلت (تجربة)',
+                                  reply_markup={'inline_keyboard': [[
+                                      {'text': '🚪 قفلت الصفقة (تجربة)', 'callback_data': 't_close:x'}]]})
+        elif action == 't_skip':
+            telegram.answer_callback(cq_id, 'تم ❌')
+            telegram.edit_message(mid, base + '\n\n❌ مدخلتش (تجربة)', reply_markup=None)
+        elif action == 't_close':
+            telegram.answer_callback(cq_id, 'تم 🚪')
+            telegram.edit_message(mid, base + '\n\n🚪 قفلت يدوي (تجربة)', reply_markup=None)
+        elif action == 't_exit_tp1':
+            telegram.answer_callback(cq_id, 'تم 🚪')
+            telegram.edit_message(mid, base + '\n\n🚪 خرجت عند TP1 (تجربة)', reply_markup=None)
+        elif action == 't_hold':
+            telegram.answer_callback(cq_id, 'تم')
+            telegram.edit_message(mid, base, reply_markup=None)
         return
 
     with trades.LOCK:
@@ -333,10 +349,16 @@ def handle_message(m):
             trades.save(STATE)
             d = trades.decimals(sig['tick'], sig['entry'])
             telegram.send(f"✅ قفلت {sig.get('futures') or sig['symbol']} عند {trades.fmt(price, d)} | النتيجة {r:+.2f}R")
+    elif low.startswith('/testtp1'):
+        text = ('🧪 <b>تجربة TP1</b>\nده مجرد اختبار، مفيش صفقة حقيقية ومفيش حاجة بتتسجل.\n\n'
+                '✅ <b>TESTUSDT</b> وصل TP1 (102.00) +1R\nخليك ماسك الصفقة كاملة، والـ SL زي ما هو.')
+        telegram.send(text, reply_markup={'inline_keyboard': [[
+            {'text': '🚪 خرجت هنا (TP1)', 'callback_data': 't_exit_tp1:x'},
+            {'text': '👍 مكمل', 'callback_data': 't_hold:x'}]]})
     elif low.startswith('/testsignal'):
         text = '🧪 <b>رسالة تجربة</b>\nده مجرد اختبار للأزرار، مفيش صفقة حقيقية ومفيش حاجة بتتسجل.'
         telegram.send(text, reply_markup={'inline_keyboard': [[
-            {'text': '✅ دخلت', 'callback_data': 'ttake:x'}, {'text': '❌ مدخلتش', 'callback_data': 'tskip:x'}]]})
+            {'text': '✅ دخلت', 'callback_data': 't_take:x'}, {'text': '❌ مدخلتش', 'callback_data': 't_skip:x'}]]})
     elif low.startswith('/help') or low.startswith('/start'):
         telegram.send('/status الصفقات المفتوحة (داخلها ومنتظرة قرارك)\n/stats النتايج\n'
                       '/close SYMBOL [price] تقفل صفقة داخلها يدوي\nالبوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
