@@ -255,6 +255,45 @@ def test_skipped_and_expired_do_not_count_toward_either_slot():
     assert pending_open == 0
 
 
+def test_run_cycle_never_sends_past_max_open_taken_slots(monkeypatch):
+    """Integration-level, not a copy of the formula: the tests just above re-derive bot.py's own
+    slots formula inline and check it against itself, which would pass even if bot.py's REAL
+    formula were broken (confirmed via mutation testing - see VERIFY_REPORT.md Section I: changing
+    `config.MAX_OPEN - taken_open` to `config.MAX_OPEN + taken_open` in bot.py made every one of
+    those tests, and the rest of the suite, still pass). This one drives the real bot.run_cycle()
+    with far more real candidates than slots, and checks the actual resulting taken-open count."""
+    from test_production_bugs import _ohlc_series, _patch_universe_and_model
+    monkeypatch.setattr(config, 'MAX_OPEN', 3)
+    monkeypatch.setattr(config, 'MAX_PENDING', 10)
+    symbols = [f'MOUSDT{i}' for i in range(8)]
+    _patch_universe_and_model(monkeypatch, symbols)
+    t0 = datetime(2026, 10, 29, 0, 0)
+    data = {'BTCUSDT': _ohlc_series(config.MIN_BARS + 5, t0)}
+    for s in symbols:
+        data[s] = _ohlc_series(config.MIN_BARS + 5, t0, close=100.0)
+    monkeypatch.setattr(bot, 'fetch_all', lambda syms: data)
+    monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+
+    bot.run_cycle()
+    for sig in bot.STATE['open']:
+        sig['user_status'] = 'taken'  # simulate the user taking every signal sent this cycle
+
+    # a second cycle, one hour later: more candidates, but MAX_OPEN=3 taken slots are now full
+    t1 = t0 + timedelta(hours=1)
+    data2 = {'BTCUSDT': _ohlc_series(config.MIN_BARS + 6, t1)}
+    for s in symbols:
+        data2[s] = _ohlc_series(config.MIN_BARS + 6, t1, close=100.0)
+    monkeypatch.setattr(bot, 'fetch_all', lambda syms: data2)
+    monkeypatch.setattr(bot, '_now', lambda: t1 + timedelta(hours=1, minutes=1))
+    bot.run_cycle()
+    for sig in bot.STATE['open']:
+        sig['user_status'] = 'taken'  # the user takes these too - exactly what a real user can do
+
+    taken_open = sum(1 for o in bot.STATE['open'] if trades.status(o) == 'taken')
+    assert taken_open <= config.MAX_OPEN, \
+        f'MAX_OPEN={config.MAX_OPEN} but run_cycle produced {taken_open} taken-open signals'
+
+
 # ---- legacy signals (no new fields) stay backward compatible ----
 
 def test_legacy_signal_defaults_to_taken_and_round_trips():
