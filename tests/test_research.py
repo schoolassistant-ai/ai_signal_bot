@@ -1,0 +1,170 @@
+"""PART 3: research-only data collection (predictions.csv, futures_hourly.csv,
+liquidations_hourly.csv). Must never raise into the main loop, must write the right headers, and
+the liquidation aggregator must sum long/short count+USD correctly. Pure module - no numba, no
+network (futures/binance calls are monkeypatched)."""
+import csv
+import json
+import os
+
+import pandas as pd
+import pytest
+
+import research
+
+
+@pytest.fixture(autouse=True)
+def _tmp_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(research, 'DIR', str(tmp_path))
+    monkeypatch.setattr(research, 'PREDICTIONS_CSV', str(tmp_path / 'predictions.csv'))
+    monkeypatch.setattr(research, 'FUTURES_CSV', str(tmp_path / 'futures_hourly.csv'))
+    monkeypatch.setattr(research, 'LIQUIDATIONS_CSV', str(tmp_path / 'liquidations_hourly.csv'))
+    research._liq_agg.clear()
+    yield
+    research._liq_agg.clear()
+
+
+def _read_csv(path):
+    with open(path, newline='') as f:
+        return list(csv.reader(f))
+
+
+def _predictions_frame(rows):
+    """rows: list of dicts with symbol/pL/pS/edge/side/atrp/ret24."""
+    return pd.DataFrame(rows)
+
+
+# ---------------- predictions.csv ----------------
+
+def test_log_predictions_writes_header_once_and_all_rows():
+    X = _predictions_frame([
+        {'symbol': 'AUSDT', 'pL': 0.3, 'pS': -0.1, 'edge': 0.1, 'side': 'LONG', 'atrp': 0.02, 'ret24': 1.5},
+        {'symbol': 'BUSDT', 'pL': 0.1, 'pS': -0.2, 'edge': 0.05, 'side': 'LONG', 'atrp': 0.01, 'ret24': -0.5},
+    ])
+    import datetime
+    t = datetime.datetime(2026, 1, 1)
+    research.log_predictions(X, 0.15, 0.2, {'AUSDT'}, t)
+    research.log_predictions(X.iloc[[0]], 0.15, 0.2, set(), t)
+
+    rows = _read_csv(research.PREDICTIONS_CSV)
+    assert rows[0] == research.PREDICTIONS_HEADER
+    assert len(rows) == 1 + 2 + 1  # header + first call's 2 rows + second call's 1 row
+    assert rows[1][-3] == 'yes'   # AUSDT was sent in the first call
+    assert rows[2][-3] == 'no'    # BUSDT was not
+
+
+def test_log_predictions_never_raises_on_malformed_input():
+    bad_X = _predictions_frame([{'symbol': 'AUSDT'}])  # missing pL/pS/edge/side/atrp/ret24
+    import datetime
+    research.log_predictions(bad_X, 0.15, 0.2, set(), datetime.datetime(2026, 1, 1))  # must not raise
+    assert not os.path.exists(research.PREDICTIONS_CSV)
+
+
+# ---------------- futures_hourly.csv ----------------
+
+def test_log_futures_hourly_writes_rows_for_coins_with_futures(monkeypatch):
+    import binance
+    import datetime
+    monkeypatch.setattr(binance, 'funding_rates', lambda: {'AUSDT': 0.0001})
+    monkeypatch.setattr(binance, 'open_interest', lambda s: (1000.0, 50000.0))
+    monkeypatch.setattr(binance, 'long_short_ratio', lambda s: 1.5)
+    info = {'AUSDT': {'futures': 'AUSDT'}, 'BUSDT': {'futures': None}}  # BUSDT has no futures
+
+    research.log_futures_hourly(['AUSDT', 'BUSDT'], info, datetime.datetime(2026, 1, 1))
+
+    rows = _read_csv(research.FUTURES_CSV)
+    assert rows[0] == research.FUTURES_HEADER
+    assert len(rows) == 2  # header + AUSDT only
+    assert rows[1][1] == 'AUSDT'
+
+
+def test_log_futures_hourly_never_raises_when_futures_api_is_down(monkeypatch):
+    import binance
+    import datetime
+
+    def boom(*a, **k):
+        raise RuntimeError('futures API down')
+    monkeypatch.setattr(binance, 'funding_rates', boom)
+    monkeypatch.setattr(binance, 'open_interest', boom)
+    monkeypatch.setattr(binance, 'long_short_ratio', boom)
+    info = {'AUSDT': {'futures': 'AUSDT'}}
+
+    research.log_futures_hourly(['AUSDT'], info, datetime.datetime(2026, 1, 1))  # must not raise
+
+    rows = _read_csv(research.FUTURES_CSV)
+    assert rows[0] == research.FUTURES_HEADER
+    assert rows[1][1] == 'AUSDT'
+    assert rows[1][2] == ''  # open_interest failed -> blank, not a crash
+    assert rows[1][4] == ''  # funding_rates failed -> blank
+
+
+def test_log_futures_hourly_skips_coins_with_no_futures_symbol():
+    import datetime
+    info = {'BUSDT': {'futures': None}}
+    research.log_futures_hourly(['BUSDT'], info, datetime.datetime(2026, 1, 1))
+    assert not os.path.exists(research.FUTURES_CSV)
+
+
+# ---------------- liquidations websocket aggregation ----------------
+
+def _liq_msg(symbol, side, qty, price):
+    return json.dumps({'e': 'forceOrder', 'o': {'s': symbol, 'S': side, 'q': str(qty), 'ap': str(price)}})
+
+
+def test_liquidation_aggregator_sums_long_and_short_correctly():
+    research.handle_liquidation_message(_liq_msg('AUSDT', 'SELL', 10, 2.0))   # long liq: $20
+    research.handle_liquidation_message(_liq_msg('AUSDT', 'SELL', 5, 2.0))    # long liq: $10
+    research.handle_liquidation_message(_liq_msg('AUSDT', 'BUY', 1, 100.0))   # short liq: $100
+    research.handle_liquidation_message(_liq_msg('BUSDT', 'BUY', 2, 50.0))    # short liq: $100 (other symbol)
+
+    agg = research._liq_agg
+    assert agg['AUSDT']['long_count'] == 2
+    assert abs(agg['AUSDT']['long_usd'] - 30.0) < 1e-9
+    assert agg['AUSDT']['short_count'] == 1
+    assert abs(agg['AUSDT']['short_usd'] - 100.0) < 1e-9
+    assert agg['BUSDT']['short_count'] == 1
+    assert abs(agg['BUSDT']['short_usd'] - 100.0) < 1e-9
+
+
+def test_liquidation_handler_never_raises_on_malformed_message():
+    research.handle_liquidation_message('not json at all')
+    research.handle_liquidation_message(json.dumps({'o': {'s': 'AUSDT'}}))  # missing side
+    research.handle_liquidation_message(json.dumps({}))
+
+
+def test_flush_liquidations_writes_and_resets_aggregator():
+    import datetime
+    research.handle_liquidation_message(_liq_msg('AUSDT', 'SELL', 10, 2.0))
+    research.flush_liquidations_hourly(datetime.datetime(2026, 1, 1))
+
+    rows = _read_csv(research.LIQUIDATIONS_CSV)
+    assert rows[0] == research.LIQUIDATIONS_HEADER
+    assert rows[1][1] == 'AUSDT'
+    assert rows[1][2] == '1'   # long_count
+    assert research._liq_agg == {}  # reset after flush
+
+    research.flush_liquidations_hourly(datetime.datetime(2026, 1, 1, 1))  # nothing new since reset
+    rows_after = _read_csv(research.LIQUIDATIONS_CSV)
+    assert len(rows_after) == len(rows)  # no extra rows appended
+
+
+def test_flush_liquidations_never_raises_on_write_failure(monkeypatch):
+    import datetime
+    research.handle_liquidation_message(_liq_msg('AUSDT', 'SELL', 10, 2.0))
+    monkeypatch.setattr(research, '_append_csv', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
+    research.flush_liquidations_hourly(datetime.datetime(2026, 1, 1))  # must not raise
+
+
+# ---------------- /research status text ----------------
+
+def test_status_text_reports_no_data_before_anything_logged():
+    text = research.status_text()
+    assert 'لسه مفيش' in text
+
+
+def test_status_text_reports_row_counts_after_logging():
+    import datetime
+    X = _predictions_frame([{'symbol': 'AUSDT', 'pL': 0.3, 'pS': -0.1, 'edge': 0.1, 'side': 'LONG',
+                            'atrp': 0.02, 'ret24': 1.5}])
+    research.log_predictions(X, 0.15, 0.2, set(), datetime.datetime(2026, 1, 1))
+    text = research.status_text()
+    assert 'predictions: 1' in text or '1 صف' in text

@@ -51,6 +51,20 @@ def real_btc_frame(real_klines):
 
 
 @pytest.fixture(autouse=True)
+def _stub_futures_prices(request, monkeypatch):
+    """bot.run_cycle() fetches futures prices every cycle (for the scale/mismatch check). Real
+    network access must stay opt-in (via a 'live' test explicitly mocking/calling it), so every
+    other test gets an empty price map by default - meaning price_scale defaults to 1 and nothing
+    is excluded, exactly matching pre-this-feature behavior."""
+    if 'live' in request.keywords or 'replay' in request.keywords:
+        yield
+        return
+    import binance
+    monkeypatch.setattr(binance, 'futures_prices', lambda: {})
+    yield
+
+
+@pytest.fixture(autouse=True)
 def isolate_bot_state():
     """bot.STATE is a module-level singleton loaded once at import time. Tests that import bot
     and use its handlers should not leak signals between tests, so reset it before each test."""

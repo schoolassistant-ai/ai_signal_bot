@@ -16,6 +16,7 @@ import pandas as pd
 import binance
 import config
 import features as F
+import research
 import telegram
 import trades
 from model import Model
@@ -58,6 +59,43 @@ def fetch_all(symbols):
             if df is not None and len(df):
                 out[s] = df
     return out
+
+
+def _price_scale_and_mismatches(info, data):
+    """Each cycle: compare each coin's futures last price against its spot close x the nearest
+    power-of-ten scale (1/1000/1000000, for 1000PEPEUSDT-style contracts). Returns
+    (scale_map, excluded) - scale_map for coins that match within 1% (used to display futures-
+    contract-unit prices/qty), excluded for coins whose futures price diverges from spot by more
+    than 1% (a different underlying asset, e.g. RAY/AI) - these are dropped from this cycle's
+    candidates entirely. Never changes entry/SL/TP/edge math, only which coins can get a signal
+    and how prices are displayed."""
+    try:
+        fut_prices = binance.futures_prices()
+    except Exception as e:
+        log.warning('futures prices unavailable this cycle (%s) - skipping scale/mismatch check', e)
+        return {}, set()
+    scale_map, excluded = {}, set()
+    for s, i in info.items():
+        fsym = i.get('futures')
+        df = data.get(s)
+        if not fsym or df is None or not len(df):
+            continue
+        spot_close = float(df.close.iloc[-1])
+        fp = fut_prices.get(fsym)
+        if fp is None or spot_close <= 0:
+            continue
+        scale = binance.nearest_pow10(fp / spot_close)
+        expected = spot_close * scale
+        if expected <= 0:
+            continue
+        diff = abs(fp - expected) / expected
+        if diff > 0.01:
+            excluded.add(s)
+            log.warning('%s: futures price %.6g vs spot %.6g x scale %d (%.1f%% mismatch) - '
+                        'excluding from signals this cycle', s, fp, spot_close, scale, diff * 100)
+        else:
+            scale_map[s] = scale
+    return scale_map, excluded
 
 
 def _edit_or_retry_later(sig, text, reply_markup):
@@ -175,23 +213,40 @@ def run_cycle():
         STATE['closed'] = STATE['closed'][-1000:]
         trades.save(STATE)
 
-    # 2) features + predictions for the last closed candle
-    feats = []
+    # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
+    # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
+    price_scale, excluded_mismatch = _price_scale_and_mismatches(info, data)
+
+    # 2) features + predictions for the last closed candle. base_features excludes the
+    # cross-sectional xs_* columns, which don't exist until every coin's base features are
+    # computed - they're merged in afterwards, across the whole scanned universe, before predict.
+    base_features = [f for f in MODEL.features if f not in F.XS_FEATURES]
+    per_coin = {}
     for s, df in data.items():
-        if s not in info or len(df) < config.MIN_BARS or df.time.iloc[-1] != last_closed:
+        if s not in info or len(df) < config.MIN_BARS or df.time.iloc[-1] != last_closed or s in excluded_mismatch:
             continue
         try:
-            X = F.coin_features(df, btc, with_labels=False).iloc[[-1]]
+            Xi = F.coin_features(df, btc, with_labels=False).iloc[[-1]]
         except Exception as e:
             log.warning('features %s: %s', s, e); continue
-        if X[MODEL.features].isna().any(axis=1).iloc[0]:
+        if Xi[base_features].isna().any(axis=1).iloc[0]:
             continue
-        X = X.assign(symbol=s, close=df.close.iloc[-1])
-        feats.append(X)
-    if not feats:
+        per_coin[s] = Xi.assign(symbol=s, close=df.close.iloc[-1])
+    if not per_coin:
         log.warning('no features this cycle'); return
+    xs = F.cross_sectional({s: Xi[['time'] + F.XS_BASE_COLS] for s, Xi in per_coin.items()})
+    feats = []
+    for s, Xi in per_coin.items():
+        xcols = xs[s].drop(columns='time').reset_index(drop=True)
+        feats.append(pd.concat([Xi.reset_index(drop=True), xcols], axis=1))
     X = pd.concat(feats, ignore_index=True)
+    if X[MODEL.features].isna().any(axis=1).any():
+        X = X[~X[MODEL.features].isna().any(axis=1)].reset_index(drop=True)
+    if X.empty:
+        log.warning('no features this cycle (all NaN after cross-sectional)'); return
     pL, pS = MODEL.predict(X)
+    X['pL'] = pL
+    X['pS'] = pS
     X['eL'] = pL - MODEL.thrL
     X['eS'] = pS - MODEL.thrS
     X['edge'] = X[['eL', 'eS']].max(axis=1)
@@ -208,6 +263,7 @@ def run_cycle():
     if stale and len(cand):
         log.warning('candle %s closed %.0f min ago - too stale to send %d new signal(s), tracking only',
                     last_closed, (_now() - candle_close).total_seconds() / 60, len(cand))
+    sent_syms = set()
     with trades.LOCK:
         sent = 0
         if not stale:
@@ -223,7 +279,8 @@ def run_cycle():
                 i = info[r.symbol]
                 sig = trades.new_signal(r.symbol, i['base'], i['tick'], r.side, last_closed.to_pydatetime(),
                                         float(r.close), float(r.atr), float(r.edge), i.get('futures'),
-                                        i.get('min_notional'), i.get('step_size'))
+                                        i.get('min_notional'), i.get('step_size'),
+                                        price_scale.get(r.symbol, 1), MODEL.model_version)
                 text = trades.signal_message(sig)
                 try:
                     mid = telegram.send(text, reply_markup=trades.entry_keyboard(sig['id']))
@@ -236,7 +293,16 @@ def run_cycle():
                     STATE['open'].append(sig)
                     trades.save(STATE)  # persist immediately - don't risk losing an already-sent signal
                     sent += 1
+                    sent_syms.add(r.symbol)
     skipped = len(cand) - sent
+
+    # research-only logging (PART 3): never allowed to affect the signal loop above, even if
+    # every call inside it already guards itself too.
+    try:
+        research.log_cycle(X, MODEL.thrL, MODEL.thrS, sent_syms, info, last_closed.to_pydatetime())
+    except Exception as e:
+        log.warning('research logging failed: %s', e)
+
     log.info('cycle %s: scanned %d, candidates %d, sent %d, skipped(limit) %d, open %d, %.0fs',
              last_closed, len(X), len(cand), sent, max(0, skipped), len(STATE['open']), time.time() - t0)
 
@@ -446,14 +512,23 @@ def handle_message(m):
                 lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | باقي {mins:.0f} دقيقة للدخول")
         telegram.send('\n'.join(lines))
     elif low.startswith('/stats'):
-        def section(fn):
-            full, d30 = fn(STATE), fn(STATE, 30)
+        def section(fn, **kw):
+            full, d30 = fn(STATE, **kw), fn(STATE, 30, **kw)
             # skip the 30-day block when it's identical to all-time (nothing older than 30 days)
             # or when both are the empty state - no point showing the same numbers twice.
             same = full.split('\n', 1)[-1] == d30.split('\n', 1)[-1]
             return full if same else full + '\n\n' + d30
+        cur = MODEL.model_version
         with trades.LOCK:
-            text = section(trades.stats_text) + '\n\n' + section(trades.user_stats_text)
+            has_old = any(c.get('model_version') != cur for c in STATE['closed'])
+            parts = [f'🆕 <b>نتايج الموديل الحالي ({cur})</b>',
+                    section(trades.stats_text, include_version=cur),
+                    section(trades.user_stats_text, include_version=cur)]
+            if has_old:
+                parts += ['🗄 <b>نتايج موديلات قديمة</b>',
+                         section(trades.stats_text, exclude_version=cur),
+                         section(trades.user_stats_text, exclude_version=cur)]
+            text = '\n\n'.join(parts)
         telegram.send(text)
     elif low.startswith('/close'):
         parts = txt.split()
@@ -494,7 +569,19 @@ def handle_message(m):
             {'text': '✅ دخلت', 'callback_data': 't_take:x'}, {'text': '❌ مدخلتش', 'callback_data': 't_skip:x'}]]})
     elif low.startswith('/help') or low.startswith('/start'):
         telegram.send('/status الصفقات المفتوحة (داخلها ومنتظرة قرارك)\n/stats النتايج\n'
-                      '/close SYMBOL [price] تقفل صفقة داخلها يدوي\nالبوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
+                      '/close SYMBOL [price] تقفل صفقة داخلها يدوي\n'
+                      '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'
+                      'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
+    elif low.startswith('/export_research'):
+        paths = [p for p in (research.PREDICTIONS_CSV, research.FUTURES_CSV, research.LIQUIDATIONS_CSV)
+                if os.path.exists(p)]
+        if not paths:
+            telegram.send('لسه مفيش ملفات بحث.')
+            return
+        for p in paths:
+            telegram.send_document(p)
+    elif low.startswith('/research'):
+        telegram.send(research.status_text())
     elif low.startswith('/dump'):
         # diagnostic only: raw per-signal data for verifying bot-layer bookkeeping against real
         # Binance candles. Safe/read-only - same chat-id gate as every other command.
@@ -539,6 +626,7 @@ def main():
              len(STATE['open']), len(STATE['closed']))
     # start the Telegram command thread first so /help etc. work even if the steps below fail
     threading.Thread(target=commands, daemon=True).start()
+    research.start_liquidation_stream()
 
     rows = []
     try:
@@ -551,7 +639,7 @@ def main():
                       f"العملات اللي بيفحصها: {len(rows)} (حجم تداول ≥ {config.MIN_VOLUME_USD / 1e6:g}M$"
                       f"{'، ولها فيوتشرز' if config.FUTURES_ONLY else ''})\n"
                       f"رصيد {config.ACCOUNT_BALANCE:,.0f}$ | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x | أقصى صفقات داخلها {config.MAX_OPEN}\n"
-                      f"الموديل متدرب لحد {MODEL.meta['trained_at'][:10]}\n/help للأوامر")
+                      f"الموديل: {MODEL.model_version} (متدرب لحد {MODEL.meta['trained_at'][:10]})\n/help للأوامر")
     except Exception as e:
         log.exception('startup telegram message failed: %s', e)
 

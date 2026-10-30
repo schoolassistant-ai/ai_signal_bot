@@ -33,9 +33,16 @@ def main():
         except Exception as e:
             print('skip', s, e, flush=True)
     btc = F.btc_frame(raw['BTCUSDT'])
+    per_coin = {s: F.coin_features(df, btc, with_labels=True) for s, df in raw.items()}
+    # cross-sectional ("coin vs market") features: computed once across every training coin's
+    # full history, per hour - the live bot computes the identical function for just the last
+    # closed hour across the coins it scans (see features.cross_sectional's docstring for why
+    # the two are guaranteed to match: the rank at an hour only depends on that hour).
+    xs = F.cross_sectional({s: X[['time'] + F.XS_BASE_COLS] for s, X in per_coin.items()})
     parts = []
-    for s, df in raw.items():
-        X = F.coin_features(df, btc, with_labels=True)
+    for s, X in per_coin.items():
+        xcols = xs[s].drop(columns='time').reset_index(drop=True)
+        X = pd.concat([X.reset_index(drop=True), xcols], axis=1)
         X = X.dropna(subset=['RL', 'RS', 'ret168'])
         num = X.select_dtypes('float64').columns
         X[num] = X[num].astype(np.float32)
@@ -43,11 +50,14 @@ def main():
     D = pd.concat(parts, ignore_index=True)
     meta_old = json.load(open(os.path.join(config.BUNDLED_MODEL_DIR, 'meta.json')))
     FEATS = meta_old['features']
+    if not all(f in FEATS for f in F.XS_FEATURES):
+        FEATS = FEATS + [f for f in F.XS_FEATURES if f not in FEATS]
     end = D.time.max()
     tr = D[(D.time >= end - pd.Timedelta(days=YEARS * 365)) & (D.time < end - pd.Timedelta('48h'))].iloc[::3]
     out = os.path.join(config.DATA_DIR, 'models_new')
     os.makedirs(out, exist_ok=True)
-    meta = dict(meta_old, trained_at=str(end), train_rows=len(tr), coins=len(raw))
+    meta = dict(meta_old, trained_at=str(end), train_rows=len(tr), coins=len(raw), features=FEATS,
+               feature_set='xs1')
     for side in 'LS':
         m = lgb.train(PARAMS, lgb.Dataset(tr[FEATS], tr['R' + side].clip(-2, 2.2)), 150)
         m.save_model(os.path.join(out, f'model_{side}.txt'))

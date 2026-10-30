@@ -1,5 +1,6 @@
 import itertools
 import logging
+import os
 import sys
 import time
 import requests
@@ -60,6 +61,26 @@ def edit_message(message_id, text, reply_markup=None):
         log.warning('telegram edit %s %s', r.status_code, r.text[:200])
     except Exception as e:
         log.warning('telegram edit error %s', e)
+    return False
+
+
+def send_document(path, caption=None):
+    """Sends a local file as a Telegram document (/export_research). Returns True on success."""
+    if config.DRY_RUN or not config.TELEGRAM_BOT_TOKEN:
+        print(f'[doc] {path}', flush=True)
+        return True
+    try:
+        with open(path, 'rb') as f:
+            data = {'chat_id': config.TELEGRAM_CHAT_ID}
+            if caption:
+                data['caption'] = caption
+            r = requests.post(API.format(config.TELEGRAM_BOT_TOKEN, 'sendDocument'), data=data,
+                              files={'document': (os.path.basename(path), f)}, timeout=30)
+            if r.status_code == 200:
+                return True
+            log.warning('telegram send_document %s %s', r.status_code, r.text[:200])
+    except Exception as e:
+        log.warning('telegram send_document error %s', e)
     return False
 
 

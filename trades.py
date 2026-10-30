@@ -74,11 +74,14 @@ def tp2_keyboard(sid):
     return {'inline_keyboard': [[{'text': '🚪 قفلت الكل هنا (TP2)', 'callback_data': f'exit_tp2:{sid}'}]]}
 
 
-def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_notional=None, step_size=None):
+def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_notional=None, step_size=None,
+               price_scale=1, model_version=None):
     """t_open: open time (UTC, naive) of the signal candle. Entry = its close (= next candle open).
     min_notional/step_size: the futures symbol's exchange limits (if known), used only to size the
-    displayed quantity realistically and warn if a 50%-at-TP2 partial close would be too small -
-    never used to change entry/SL/TP/edge."""
+    displayed quantity realistically and warn if a 50%-at-TP2 partial close would be too small.
+    price_scale: futures_price/spot_price rounded to 1/1000/1000000 (e.g. 1000PEPEUSDT) - used only
+    to multiply/divide the DISPLAYED entry/SL/TP/liq/quantity. entry/sl/tp stay in spot terms and
+    TP/SL hits are tracked against spot candles exactly as before - never used to change edge."""
     risk = 2.0 * atr
     s = 1 if side == 'LONG' else -1
     entry_time = t_open + timedelta(hours=1)
@@ -88,7 +91,8 @@ def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_not
             'entry': close, 'atr': atr, 'sl': close - s * risk,
             'tp': [close + s * k * risk for k in (1, 2, 3)], 'edge': edge,
             'hits': 0, 'remaining': 1.0, 'realized_R': 0.0, 'bars': 0, 'last_checked': t_open.isoformat(),
-            'min_notional': min_notional, 'step_size': step_size,
+            'min_notional': min_notional, 'step_size': step_size, 'price_scale': price_scale or 1,
+            'model_version': model_version,
             # user layer
             'user_status': 'pending', 'entry_deadline': deadline.isoformat(),
             'user_exit_price': None, 'user_exit_reason': None, 'user_R': None,
@@ -97,54 +101,66 @@ def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_not
 
 
 def sizing(sig):
+    """qty is returned in FUTURES-CONTRACT units (spot-asset qty / price_scale), rounded to
+    step_size in that same unit - matching how the exchange actually takes the order. notional/
+    margin/risk_usd stay in USD (scale-invariant: contract_qty * futures_price == spot_qty * spot_price)."""
     e, sl = sig['entry'], sig['sl']
     dist = abs(e - sl)
     risk_usd = config.ACCOUNT_BALANCE * config.RISK_PCT / 100
-    qty = risk_usd / dist
+    scale = sig.get('price_scale') or 1
+    qty_spot = risk_usd / dist
+    qty = qty_spot / scale
     step = sig.get('step_size')
     if step and step > 0:
         rounded = math.floor(qty / step) * step
         if rounded > 0:
             qty = rounded
-    notional = qty * e
+    qty_spot = qty * scale
+    notional = qty_spot * e
     margin = notional / config.LEVERAGE
     mm = config.MAINT_MARGIN / 100
     liq = e * (1 - 1 / config.LEVERAGE + mm) if sig['side'] == 'LONG' else e * (1 + 1 / config.LEVERAGE - mm)
     safe = (liq < sl) if sig['side'] == 'LONG' else (liq > sl)
     max_lev = int(1 / (dist / e + mm + 0.005))
     min_notional = sig.get('min_notional')
-    tp2_too_small = bool(min_notional) and (qty / 2 * e) < min_notional
+    tp2_too_small = bool(min_notional) and (qty_spot / 2 * e) < min_notional
     return dict(risk_usd=risk_usd, qty=qty, notional=notional, margin=margin, liq=liq, safe=safe, max_lev=max(1, max_lev),
                 sl_pct=dist / e * 100, tp2_too_small=tp2_too_small)
 
 
 def signal_message(sig):
-    d = decimals(sig['tick'], sig['entry'])
+    scale = sig.get('price_scale') or 1
+    tick = sig['tick'] * scale if sig['tick'] else sig['tick']
     s = 1 if sig['side'] == 'LONG' else -1
     e = sig['entry']
+    d = decimals(tick, e * scale)
+    disp = lambda p: fmt(p * scale, d)
+    # pct is a ratio of two prices scaled identically - the scale factor cancels, so it's
+    # computed from the (unscaled) spot values exactly as before.
     pct = lambda p: f'{(p / e - 1) * 100 * s:+.2f}%'
     z = sizing(sig)
     t_entry = datetime.fromisoformat(sig['entry_time'])
     expire = t_entry + timedelta(hours=MAX_HOLD)
     head = '🟢 <b>LONG</b>' if s == 1 else '🔴 <b>SHORT</b>'
     fut = sig.get('futures') or sig['symbol']
+    unit = sig['base'] if scale == 1 else f'{int(scale)}{sig["base"]}'
     qty_d = 0 if z['qty'] >= 100 else (2 if z['qty'] >= 1 else 4)
     lines = [
         f"{head}  <b>{fut}</b>",
         f"🕐 شمعة الإشارة قفلت: {local(t_entry)}",
         '',
-        f"💵 <b>الدخول:</b> {fmt(e, d)}  (سعر السوق دلوقتي)",
-        f"🛑 <b>Stop Loss:</b> {fmt(sig['sl'], d)}  ({pct(sig['sl'])})",
-        f"🎯 <b>TP1:</b> {fmt(sig['tp'][0], d)}  ({pct(sig['tp'][0])})  ← وصلها {config.HIT_TP1}% تاريخياً، متقفلش",
-        f"🎯 <b>TP2:</b> {fmt(sig['tp'][1], d)}  ({pct(sig['tp'][1])})  ← اقفل 50%  ({config.HIT_TP2}%)",
-        f"🎯 <b>TP3:</b> {fmt(sig['tp'][2], d)}  ({pct(sig['tp'][2])})  ← اقفل الباقي  ({config.HIT_TP3}%)",
+        f"💵 <b>الدخول:</b> {disp(e)}  (سعر السوق دلوقتي)",
+        f"🛑 <b>Stop Loss:</b> {disp(sig['sl'])}  ({pct(sig['sl'])})",
+        f"🎯 <b>TP1:</b> {disp(sig['tp'][0])}  ({pct(sig['tp'][0])})  ← وصلها {config.HIT_TP1}% تاريخياً، متقفلش",
+        f"🎯 <b>TP2:</b> {disp(sig['tp'][1])}  ({pct(sig['tp'][1])})  ← اقفل 50%  ({config.HIT_TP2}%)",
+        f"🎯 <b>TP3:</b> {disp(sig['tp'][2])}  ({pct(sig['tp'][2])})  ← اقفل الباقي  ({config.HIT_TP3}%)",
         f"⌛ لو موصلتش لحد {local(expire)} اقفل اللي فاضل (48 ساعة)",
         '',
         f"⚙️ <b>الحجم</b> (رصيد {config.ACCOUNT_BALANCE:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",
-        f"• الكمية: {z['qty']:,.{qty_d}f} {sig['base']}  =  {z['notional']:,.2f}$",
+        f"• الكمية: {z['qty']:,.{qty_d}f} {unit}  =  {z['notional']:,.2f}$",
         f"• الهامش: <b>{z['margin']:,.2f}$</b>",
         f"• الخسارة لو ضرب الـ SL: {z['risk_usd']:,.2f}$",
-        f"• التصفية التقريبية: {fmt(z['liq'], d)} " + ('✅ أبعد من الـ SL' if z['safe'] else
+        f"• التصفية التقريبية: {disp(z['liq'])} " + ('✅ أبعد من الـ SL' if z['safe'] else
                                                      f"⚠️ <b>أقرب من الـ SL! خلي الرافعة {z['max_lev']}x أو أقل</b>"),
     ]
     if z['tp2_too_small']:
@@ -277,9 +293,21 @@ def find_taken(st, token):
     return None
 
 
-def stats_text(st, days=None):
+def _filter_by_version(closed, include_version=None, exclude_version=None):
+    """include_version: only signals stamped with that exact model_version (current model).
+    exclude_version: every OTHER signal, including legacy ones with no model_version at all
+    (sent before this feature existed) - so /stats can separate current-model results from
+    everything older without losing that history."""
+    if include_version is not None:
+        return [c for c in closed if c.get('model_version') == include_version]
+    if exclude_version is not None:
+        return [c for c in closed if c.get('model_version') != exclude_version]
+    return closed
+
+
+def stats_text(st, days=None, include_version=None, exclude_version=None):
     """Layer A: every closed signal (taken, skipped or expired alike)."""
-    closed = st['closed']
+    closed = _filter_by_version(st['closed'], include_version, exclude_version)
     if days:
         cut = datetime.utcnow() - timedelta(days=days)
         closed = [c for c in closed if datetime.fromisoformat(c['last_checked']) >= cut]
@@ -294,9 +322,10 @@ def stats_text(st, days=None):
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك)")
 
 
-def user_stats_text(st, days=None):
+def user_stats_text(st, days=None, include_version=None, exclude_version=None):
     """Layer B: only trades the user actually marked taken and that later closed."""
     closed = [c for c in st['closed'] if status(c) == 'closed' and c.get('user_R') is not None]
+    closed = _filter_by_version(closed, include_version, exclude_version)
     if days:
         cut = datetime.utcnow() - timedelta(days=days)
         closed = [c for c in closed if datetime.fromisoformat(c.get('user_closed_at') or c['last_checked']) >= cut]

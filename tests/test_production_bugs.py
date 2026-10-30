@@ -34,6 +34,7 @@ def _patch_universe_and_model(monkeypatch, symbols):
         n = len(df)
         data = {f: np.full(n, 0.5) for f in bot.MODEL.features}
         data['atr'] = np.full(n, 1.0)
+        data['time'] = df.time.to_numpy()
         return pd.DataFrame(data)
     monkeypatch.setattr(bot.F, 'coin_features', fake_coin_features)
     monkeypatch.setattr(bot.MODEL, 'predict',
@@ -338,7 +339,10 @@ def test_stats_headers_are_labeled_all_time_vs_30_days():
 
 def test_stats_command_shows_one_block_when_30_day_is_identical_to_all_time(monkeypatch):
     bot.STATE['open'] = []
-    bot.STATE['closed'] = [{'realized_R': 1.0, 'last_checked': datetime.utcnow().isoformat(), 'user_status': 'taken'}]
+    # model_version matches the current model, so this stays in the current-version section only
+    # (no second "old models" section) - isolating the day-window collapsing this test covers.
+    bot.STATE['closed'] = [{'realized_R': 1.0, 'last_checked': datetime.utcnow().isoformat(),
+                           'user_status': 'taken', 'model_version': bot.MODEL.model_version}]
     sent = []
     monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
 
@@ -352,8 +356,10 @@ def test_stats_command_shows_both_blocks_when_they_differ(monkeypatch):
     bot.STATE['open'] = []
     old = (datetime.utcnow() - timedelta(days=60)).isoformat()
     recent = datetime.utcnow().isoformat()
-    bot.STATE['closed'] = [{'realized_R': 1.0, 'last_checked': old, 'user_status': 'taken'},
-                          {'realized_R': 2.0, 'last_checked': recent, 'user_status': 'taken'}]
+    bot.STATE['closed'] = [{'realized_R': 1.0, 'last_checked': old, 'user_status': 'taken',
+                           'model_version': bot.MODEL.model_version},
+                          {'realized_R': 2.0, 'last_checked': recent, 'user_status': 'taken',
+                           'model_version': bot.MODEL.model_version}]
     sent = []
     monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
 

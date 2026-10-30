@@ -1,9 +1,12 @@
 """Public Binance market data (no API key needed)."""
+import math
 import time
 import logging
 import requests
 import pandas as pd
 import config
+
+SCALE_CANDIDATES = (1, 1000, 1000000)
 
 log = logging.getLogger('binance')
 S = requests.Session()
@@ -100,6 +103,47 @@ def universe():
 def price(symbol):
     """Current spot price, for manual-close buttons/commands."""
     return float(_get('/api/v3/ticker/price', {'symbol': symbol})['price'])
+
+
+def nearest_pow10(ratio):
+    """Rounds a futures/spot price ratio to the nearest of 1, 1000 or 1000000 (log-distance),
+    for contracts like 1000PEPEUSDT/1000000MOGUSDT that quote a multiple of the base asset."""
+    if ratio is None or ratio <= 0:
+        return 1
+    return min(SCALE_CANDIDATES, key=lambda c: abs(math.log10(ratio) - math.log10(c)))
+
+
+def futures_prices():
+    """Last traded price for every USDT-M futures symbol, in one bulk call. {symbol: price}."""
+    info = _get('/fapi/v1/ticker/price', bases=[config.FUTURES_BASE], tries=2)
+    return {d['symbol']: float(d['price']) for d in info}
+
+
+# ---- research-only market data (never used for signals/sizing) ----
+
+def funding_rates():
+    """Current funding rate for every USDT-M futures symbol, in one bulk call. {symbol: rate}."""
+    info = _get('/fapi/v1/premiumIndex', bases=[config.FUTURES_BASE], tries=1)
+    return {d['symbol']: float(d['lastFundingRate']) for d in info}
+
+
+def open_interest(fut_symbol):
+    """Latest hourly open interest for one futures symbol: (sumOpenInterest, sumOpenInterestValue)."""
+    d = _get('/futures/data/openInterestHist', {'symbol': fut_symbol, 'period': '1h', 'limit': 1},
+            bases=[config.FUTURES_BASE], tries=1)
+    if not d:
+        return None
+    row = d[-1]
+    return float(row['sumOpenInterest']), float(row['sumOpenInterestValue'])
+
+
+def long_short_ratio(fut_symbol):
+    """Latest hourly global long/short account ratio for one futures symbol."""
+    d = _get('/futures/data/globalLongShortAccountRatio', {'symbol': fut_symbol, 'period': '1h', 'limit': 1},
+            bases=[config.FUTURES_BASE], tries=1)
+    if not d:
+        return None
+    return float(d[-1]['longShortRatio'])
 
 
 def klines(symbol, bars=2500, end_ms=None):

@@ -412,6 +412,39 @@ def coin_features(g, btc, with_labels=True, SL_ATR=2.0, TP_ATR=4.0, MAXB=48, COS
 
 
 
+XS_BASE_COLS = ['ret24', 'ret168', 'rsi14', 'd_ema200', 'vr1', 'ret6']
+XS_FEATURES = [f'xs_rank_{c}' for c in XS_BASE_COLS] + ['xs_breadth_ema200', 'xs_mkt_ret24']
+
+
+def cross_sectional(frames):
+    """Cross-sectional ("coin vs market") features, computed at each hour ACROSS ALL COINS that
+    have a valid value at that hour - same function used by train.py (many hours x many coins) and
+    bot.py (one hour x the coins scanned this cycle), so the two are mechanically identical: the
+    percentile rank at a given hour only ever depends on that hour's cross-section, never on
+    history, so passing a single-row frame per coin reproduces exactly the row a full-history call
+    would have produced for that same hour.
+    frames: {symbol: DataFrame with a 'time' column + XS_BASE_COLS, one row per hour}.
+    Returns {symbol: DataFrame(time, xs_rank_<col>..., xs_breadth_ema200, xs_mkt_ret24)}, each
+    aligned 1:1 (same length/order) with that symbol's input frame."""
+    wide = {c: pd.concat({sym: df.set_index('time')[c] for sym, df in frames.items()}, axis=1)
+            for c in XS_BASE_COLS}
+    ranks = {c: wide[c].rank(axis=1, pct=True) for c in XS_BASE_COLS}
+    valid = wide['d_ema200'].notna()
+    n_valid = valid.sum(axis=1).replace(0, NAN)
+    breadth = (wide['d_ema200'] > 0).where(valid).sum(axis=1) / n_valid
+    mkt_ret24 = wide['ret24'].median(axis=1)
+    out = {}
+    for sym, df in frames.items():
+        idx = df['time']
+        d = pd.DataFrame({'time': idx.to_numpy()})
+        for c in XS_BASE_COLS:
+            d[f'xs_rank_{c}'] = ranks[c].reindex(idx)[sym].to_numpy()
+        d['xs_breadth_ema200'] = breadth.reindex(idx).to_numpy()
+        d['xs_mkt_ret24'] = mkt_ret24.reindex(idx).to_numpy()
+        out[sym] = d
+    return out
+
+
 def btc_frame(b):
     """b: BTCUSDT 1H dataframe with columns time, close."""
     b = b.sort_values('time').reset_index(drop=True)
