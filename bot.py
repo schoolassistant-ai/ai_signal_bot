@@ -486,8 +486,8 @@ def run_cycle():
     except Exception as e:
         log.warning('research logging failed: %s', e)
 
-    log.info('cycle %s: scanned %d, candidates %d, sent %d, skipped(limit) %d, open %d, %.0fs',
-             last_closed, len(X), len(cand), sent, max(0, skipped), len(STATE['open']), time.time() - t0)
+    log.info('cycle %s: scanned %d, reference %d, candidates %d, sent %d, skipped(limit) %d, open %d, %.0fs',
+             last_closed, len(X), len(ref_frames), len(cand), sent, max(0, skipped), len(STATE['open']), time.time() - t0)
 
 
 def maybe_retrain():
