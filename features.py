@@ -434,18 +434,22 @@ def cross_sectional(frames):
     wide = {c: pd.concat({sym: df.set_index('time')[c] for sym, df in valid.items()}, axis=1)
             for c in XS_BASE_COLS}
     ranks = {c: wide[c].rank(axis=1, pct=True) for c in XS_BASE_COLS}
-    valid = wide['d_ema200'].notna()
-    n_valid = valid.sum(axis=1).replace(0, NAN)
-    breadth = (wide['d_ema200'] > 0).where(valid).sum(axis=1) / n_valid
+    is_valid = wide['d_ema200'].notna()
+    n_valid = is_valid.sum(axis=1).replace(0, NAN)
+    # cast the bool comparison to float BEFORE masking with .where(): masking a bool frame with
+    # NaN upcasts it to 'object' dtype (bool has no NaN representation), which LightGBM's pandas
+    # dtype check rejects even though every value is numeric - masking a float frame stays float64.
+    above = (wide['d_ema200'] > 0).astype(float)
+    breadth = above.where(is_valid).sum(axis=1) / n_valid
     mkt_ret24 = wide['ret24'].median(axis=1)
     out = {}
     for sym, df in frames.items():
         idx = df['time']
         d = pd.DataFrame({'time': idx.to_numpy()})
         for c in XS_BASE_COLS:
-            d[f'xs_rank_{c}'] = ranks[c].reindex(idx)[sym].to_numpy()
-        d['xs_breadth_ema200'] = breadth.reindex(idx).to_numpy()
-        d['xs_mkt_ret24'] = mkt_ret24.reindex(idx).to_numpy()
+            d[f'xs_rank_{c}'] = ranks[c].reindex(idx)[sym].to_numpy().astype(float)
+        d['xs_breadth_ema200'] = breadth.reindex(idx).to_numpy().astype(float)
+        d['xs_mkt_ret24'] = mkt_ret24.reindex(idx).to_numpy().astype(float)
         out[sym] = d
     return out
 

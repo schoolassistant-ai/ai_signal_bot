@@ -148,6 +148,20 @@ def test_cross_sectional_handles_warm_up_rows_with_nan_time():
                 assert pd.isna(row['xs_rank_ret24']) and pd.isna(row['xs_mkt_ret24'])
 
 
+def test_cross_sectional_output_columns_are_float_dtype_not_object():
+    """Regression: masking a boolean frame with .where() before casting to float upcasts to
+    'object' dtype even though every value is numeric - LightGBM's pandas dtype check rejects
+    'object' columns outright. All xs_* outputs must be float64."""
+    rng = np.random.default_rng(4)
+    hours = [datetime(2026, 1, 1) + timedelta(hours=i) for i in range(10)]
+    frames = {s: _frame(hours, **{c: rng.standard_normal(10) for c in F.XS_BASE_COLS})
+              for s in ('A', 'B', 'C')}
+    out = F.cross_sectional(frames)
+    for sym, df in out.items():
+        for col in F.XS_FEATURES:
+            assert df[col].dtype == np.float64, f'{sym}.{col} has dtype {df[col].dtype}, expected float64'
+
+
 def test_cross_sectional_output_is_aligned_1to1_with_input_order():
     rng = np.random.default_rng(1)
     hours = [datetime(2026, 1, 1) + timedelta(hours=i) for i in range(10)]
