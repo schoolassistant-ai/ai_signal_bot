@@ -152,39 +152,72 @@ def test_liquidation_ws_loop_reconnects_after_repeated_failures(monkeypatch):
     assert attempts['n'] == 3, 'must have retried through the first 2 dropped-connection failures'
 
 
-# ---------------- state.json corruption: NO backup/recovery exists today (a real finding) ----------------
+# ---------------- state.json corruption: G-1 fix - falls back to state.json.bak ----------------
 
-def test_corrupted_state_json_crashes_load_with_no_recovery(tmp_path, monkeypatch):
-    """FINDING (Section G): trades.load() has no corruption/backup recovery at all. Since
-    bot.py does `STATE = trades.load()` at MODULE IMPORT TIME, a corrupted or truncated
-    /data/state.json (e.g. a disk hiccup, a crash mid-write on a filesystem where os.replace
-    isn't atomic, or external interference) crashes the entire bot at startup with no fallback -
-    not just a degraded cycle. Reproduced directly against trades.load(), not a synthetic mock."""
+def test_corrupted_state_json_falls_back_to_backup(tmp_path, monkeypatch):
+    """G-1 fix: a corrupted/truncated state.json must no longer crash the bot at startup - it
+    falls back to state.json.bak (rotated by save(), see below) and warns via trades.LOAD_WARNING
+    (bot.py sends this to Telegram once it's up, since load() itself runs at module-import time,
+    too early for Telegram)."""
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     monkeypatch.setattr(trades, 'PATH', os.path.join(str(tmp_path), 'state.json'))
+    monkeypatch.setattr(trades, 'LOAD_WARNING', None)
+    good = {'open': [{'id': 'A'}], 'closed': []}
+    with open(trades.PATH + '.bak', 'w') as f:
+        json.dump(good, f)
     with open(trades.PATH, 'w') as f:
         f.write('{"open": [')  # truncated / corrupted JSON
 
-    with pytest.raises(json.JSONDecodeError):
-        trades.load()
+    st = trades.load()
+    assert st == good
+    assert trades.LOAD_WARNING and 'bak' in trades.LOAD_WARNING
 
 
-def test_empty_state_json_crashes_load_with_no_recovery(tmp_path, monkeypatch):
+def test_empty_state_json_falls_back_to_backup(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     monkeypatch.setattr(trades, 'PATH', os.path.join(str(tmp_path), 'state.json'))
+    monkeypatch.setattr(trades, 'LOAD_WARNING', None)
+    good = {'open': [], 'closed': [{'id': 'B'}]}
+    with open(trades.PATH + '.bak', 'w') as f:
+        json.dump(good, f)
     open(trades.PATH, 'w').close()  # empty file
 
-    with pytest.raises(json.JSONDecodeError):
-        trades.load()
+    st = trades.load()
+    assert st == good
+    assert trades.LOAD_WARNING
 
 
-# ---------------- disk write failing ----------------
+def test_corrupted_state_json_with_no_usable_backup_starts_empty_instead_of_crashing(tmp_path, monkeypatch):
+    """With no good backup to fall back to, load() must still never crash the bot - it starts
+    with an empty (but valid) state and sets LOAD_WARNING loudly, instead of raising."""
+    monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(trades, 'PATH', os.path.join(str(tmp_path), 'state.json'))
+    monkeypatch.setattr(trades, 'LOAD_WARNING', None)
+    with open(trades.PATH, 'w') as f:
+        f.write('not json at all')
 
-def test_save_failure_propagates_uncaught_to_the_caller(tmp_path, monkeypatch):
-    """FINDING (Section G, same root cause as above): trades.save() has no try/except either, and
-    none of its ~10 call sites in bot.py wrap it in one. A transient disk-full/permission error on
-    save() would propagate all the way up and crash whichever cycle/command triggered it (and, for
-    the run_cycle() call sites, the whole hourly cycle - not just that one signal)."""
+    st = trades.load()
+    assert st == {'open': [], 'closed': []}
+    assert trades.LOAD_WARNING and 'EMPTY' in trades.LOAD_WARNING
+
+
+def test_save_rotates_the_previous_state_json_to_bak_before_replacing_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(trades, 'PATH', os.path.join(str(tmp_path), 'state.json'))
+
+    trades.save({'open': [], 'closed': [], 'v': 1})
+    trades.save({'open': [], 'closed': [], 'v': 2})
+
+    assert json.load(open(trades.PATH)) == {'open': [], 'closed': [], 'v': 2}
+    assert json.load(open(trades.PATH + '.bak')) == {'open': [], 'closed': [], 'v': 1}
+
+
+# ---------------- disk write failing: G-2 fix - bot.py never lets save() crash a cycle ----------------
+
+def test_save_failure_still_propagates_from_trades_save_itself(tmp_path, monkeypatch):
+    """trades.save() itself is unchanged by the G-2 fix - it still raises on a real disk error.
+    The fix is that every call site in bot.py now wraps it (bot.py's _safe_save(), covered in
+    test_production_bugs.py / test_robustness.py), not that save() silently swallows failures."""
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     bad_path = os.path.join(str(tmp_path), 'nonexistent_subdir', 'state.json')
     monkeypatch.setattr(trades, 'PATH', bad_path)

@@ -9,6 +9,7 @@ Old signals saved before this layer existed have no 'user_status' key; status() 
 'taken' (the only behavior that existed back then), so old open trades keep working unchanged.
 """
 import json
+import logging
 import math
 import os
 import threading
@@ -16,28 +17,78 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import config
 
+log = logging.getLogger('trades')
+
 LOCK = threading.Lock()
 PATH = os.path.join(config.DATA_DIR, 'state.json')
 TZ = ZoneInfo(config.TIMEZONE)
 MAX_HOLD = 48
 
+# Set by load() when it had to recover from state.json.bak (corrupted/empty state.json) or
+# started fresh with no usable file at all - bot.py checks this once at startup (after Telegram
+# is up) and sends a warning, since load() itself runs at module-import time, too early to send
+# Telegram messages.
+LOAD_WARNING = None
+
+
+def utcnow():
+    """Naive UTC 'now' - the one place this is computed, so every module uses the identical
+    clock (datetime.utcnow() is deprecated but its naive-UTC behavior is relied on everywhere
+    timestamps are stored/compared; this reproduces it exactly without the deprecation warning)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _read_json_file(path):
+    """Raises on a missing/empty/corrupted file; never silently returns a default."""
+    with open(path) as f:
+        data = f.read()
+    if not data.strip():
+        raise ValueError(f'{path} is empty')
+    return json.loads(data)
+
 
 def load():
+    global LOAD_WARNING
     os.makedirs(config.DATA_DIR, exist_ok=True)
-    if os.path.exists(PATH):
-        return json.load(open(PATH))
-    return {'open': [], 'closed': []}
+    if not os.path.exists(PATH):
+        return {'open': [], 'closed': []}
+    try:
+        return _read_json_file(PATH)
+    except (ValueError, json.JSONDecodeError) as e:
+        log.warning('state.json unreadable (%s) - trying state.json.bak', e)
+        bak = PATH + '.bak'
+        if os.path.exists(bak):
+            try:
+                st = _read_json_file(bak)
+                LOAD_WARNING = (f'state.json was corrupted/empty ({e}) - recovered from '
+                                f'state.json.bak. Check for any signals sent in the last few '
+                                f'minutes before the corruption that the backup may be missing.')
+                log.warning(LOAD_WARNING)
+                return st
+            except (ValueError, json.JSONDecodeError) as e2:
+                log.warning('state.json.bak also unreadable (%s)', e2)
+        LOAD_WARNING = (f'state.json was corrupted/empty ({e}) and no usable state.json.bak '
+                        f'exists - starting with EMPTY state. Any open signals are lost.')
+        log.error(LOAD_WARNING)
+        return {'open': [], 'closed': []}
 
 
 def save(st):
     tmp = PATH + '.tmp'
     json.dump(st, open(tmp, 'w'), indent=1, default=str)
+    if os.path.exists(PATH):
+        try:
+            os.replace(PATH, PATH + '.bak')
+        except OSError as e:
+            log.warning('rotating state.json.bak failed: %s', e)
     os.replace(tmp, PATH)
 
 
 def decimals(tick, price):
     if tick and tick > 0:
         return max(0, int(round(-math.log10(tick))))
+    if not price:
+        return 2
     return max(2, 6 - int(math.floor(math.log10(abs(price)))))
 
 
@@ -284,7 +335,7 @@ def manual_close(sig, exit_price, reason):
     sig['user_exit_price'] = exit_price
     sig['user_exit_reason'] = reason
     sig['user_R'] = r
-    sig['user_closed_at'] = datetime.utcnow().isoformat()
+    sig['user_closed_at'] = utcnow().isoformat()
     return r
 
 
@@ -303,12 +354,22 @@ def close_no_data(sig, price):
 
 def auto_close_from_bot(sig, price, reason):
     """Mirrors the bot layer's own terminal exit (SL/TP3/48h) into the user layer, for a signal
-    the user took but never manually exited. reason: 'bot_sl'/'bot_tp3'/'bot_time'."""
+    the user took but never manually exited. reason: 'bot_sl'/'bot_tp3'/'bot_time'. price may be
+    None (e.g. the live-price fetch for the "already happened" note itself failed) - falls back
+    to the last known close, then the entry, so user_exit_price is never left as None."""
     sig['user_status'] = 'closed'
-    sig['user_exit_price'] = price
+    sig['user_exit_price'] = price if price is not None else sig.get('last_known_close', sig['entry'])
     sig['user_exit_reason'] = reason
     sig['user_R'] = sig['realized_R']
-    sig['user_closed_at'] = datetime.utcnow().isoformat()
+    sig['user_closed_at'] = utcnow().isoformat()
+
+
+def expire_unanswered(sig):
+    """A sent signal nobody answered take/skip before layer A's own terminal exit (SL/TP3/48h/
+    no-data) fired first: there's no manual decision left to make, so resolve it to 'expired'
+    (not 'closed' - the user never took a position) instead of leaving user_status stuck at
+    'pending' forever (Finding A-2)."""
+    sig['user_status'] = 'expired'
 
 
 def find_taken(st, token):
@@ -341,7 +402,7 @@ def stats_text(st, days=None, include_version=None, exclude_version=None):
     """Layer A: every closed signal (taken, skipped or expired alike)."""
     closed = _filter_by_version(st['closed'], include_version, exclude_version)
     if days:
-        cut = datetime.utcnow() - timedelta(days=days)
+        cut = utcnow() - timedelta(days=days)
         closed = [c for c in closed if datetime.fromisoformat(c['last_checked']) >= cut]
     label = f'(آخر {days} يوم)' if days else '(من الأول)'
     if not closed:
@@ -359,7 +420,7 @@ def user_stats_text(st, days=None, include_version=None, exclude_version=None):
     closed = [c for c in st['closed'] if status(c) == 'closed' and c.get('user_R') is not None]
     closed = _filter_by_version(closed, include_version, exclude_version)
     if days:
-        cut = datetime.utcnow() - timedelta(days=days)
+        cut = utcnow() - timedelta(days=days)
         closed = [c for c in closed if datetime.fromisoformat(c.get('user_closed_at') or c['last_checked']) >= cut]
     label = f'(آخر {days} يوم)' if days else '(من الأول)'
     if not closed:
@@ -409,7 +470,7 @@ def daily_report_text(st, day, model_version):
 
     lines.append('')
     if open_taken:
-        now = datetime.utcnow()
+        now = utcnow()
         lines.append(f"📂 <b>صفقات داخلها دلوقتي</b> ({len(open_taken)})")
         for o in open_taken:
             hrs = (now - datetime.fromisoformat(o['entry_time'])).total_seconds() / 3600

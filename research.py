@@ -7,11 +7,15 @@ under DATA_DIR/research/:
                         a background websocket (!forceOrder@arr) that auto-reconnects and can
                         never affect the signal loop even if it's down the whole time."""
 import csv
+import json
 import logging
 import os
+import signal
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import binance
 import config
@@ -22,16 +26,21 @@ DIR = os.path.join(config.DATA_DIR, 'research')
 PREDICTIONS_CSV = os.path.join(DIR, 'predictions.csv')
 FUTURES_CSV = os.path.join(DIR, 'futures_hourly.csv')
 LIQUIDATIONS_CSV = os.path.join(DIR, 'liquidations_hourly.csv')
+CYCLES_CSV = os.path.join(DIR, 'cycles.csv')
+LIQ_PARTIAL_PATH = os.path.join(DIR, 'liq_partial.json')
 
-PREDICTIONS_HEADER = ['time', 'symbol', 'pL', 'pS', 'thrL', 'thrS', 'edge', 'side', 'sent', 'atrp', 'ret24']
+PREDICTIONS_HEADER = ['time', 'cycle_id', 'symbol', 'pL', 'pS', 'thrL', 'thrS', 'edge', 'side', 'sent', 'atrp', 'ret24']
 FUTURES_HEADER = ['time', 'futures_symbol', 'open_interest', 'open_interest_value', 'funding_rate', 'long_short_ratio']
 LIQUIDATIONS_HEADER = ['time', 'symbol', 'long_count', 'long_usd', 'short_count', 'short_usd']
+CYCLES_HEADER = ['time', 'cycle_id', 'n_ref_coins', 'ref_coins']
 
 WS_URL = 'wss://fstream.binance.com/ws/!forceOrder@arr'
 RECONNECT_DELAY_SECONDS = 5
+LIQ_PERSIST_INTERVAL_SECONDS = 60  # A-3: rate-limit how often the in-progress aggregator hits disk
 
 _liq_lock = threading.Lock()
 _liq_agg = {}  # {symbol: {'long_count': int, 'long_usd': float, 'short_count': int, 'short_usd': float}}
+_liq_last_persist = {'t': 0.0}
 
 
 def _ensure_dir():
@@ -50,16 +59,30 @@ def _append_csv(path, header, rows):
         w.writerows(rows)
 
 
-def log_predictions(X, thrL, thrS, sent_symbols, last_closed):
+def log_predictions(X, thrL, thrS, sent_symbols, last_closed, cycle_id=''):
     """X: this cycle's per-coin features+predictions frame (needs symbol/pL/pS/edge/side/atrp/
-    ret24). Never raises - a malformed/missing column just skips logging for this cycle."""
+    ret24). Never raises - a malformed/missing column just skips logging for this cycle.
+    cycle_id: a short string identifying this hourly cycle (e.g. '2026103014'), so rows from
+    different cycles - including two overlapping ones around a mid-hour restart - can be told
+    apart unambiguously instead of only by their (possibly duplicated) timestamp."""
     try:
-        rows = [[last_closed.isoformat(), r.symbol, float(r.pL), float(r.pS), float(thrL), float(thrS),
+        rows = [[last_closed.isoformat(), cycle_id, r.symbol, float(r.pL), float(r.pS), float(thrL), float(thrS),
                 float(r.edge), r.side, 'yes' if r.symbol in sent_symbols else 'no',
                 float(r.atrp), float(r.ret24)] for r in X.itertuples()]
         _append_csv(PREDICTIONS_CSV, PREDICTIONS_HEADER, rows)
     except Exception as e:
         log.warning('predictions logging failed: %s', e)
+
+
+def log_cycle_meta(cycle_id, last_closed, ref_symbols):
+    """One row per cycle: the exact set of coins used as the cross-sectional reference
+    population that cycle (config.TRAIN_SYMBOLS members actually available that hour) - lets a
+    later audit reconstruct precisely what each cycle's xs_* features were ranked against."""
+    try:
+        rows = [[last_closed.isoformat(), cycle_id, len(ref_symbols), ';'.join(sorted(ref_symbols))]]
+        _append_csv(CYCLES_CSV, CYCLES_HEADER, rows)
+    except Exception as e:
+        log.warning('cycle meta logging failed: %s', e)
 
 
 def log_futures_hourly(symbols, info, last_closed):
@@ -107,7 +130,6 @@ def handle_liquidation_message(msg):
     """msg: the raw !forceOrder@arr JSON text. A 'SELL' forced order closes a LONG; a 'BUY'
     forced order closes a SHORT. Never raises - a malformed message is just skipped."""
     try:
-        import json
         d = json.loads(msg)
         o = d.get('o') or {}
         sym = o.get('s')
@@ -127,6 +149,53 @@ def handle_liquidation_message(msg):
                 agg['short_usd'] += usd
     except Exception as e:
         log.warning('liquidation message handling failed: %s', e)
+        return
+    _persist_liq_agg()  # A-3: rate-limited internally, cheap to call on every message
+
+
+def _current_hour_iso():
+    return datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0, tzinfo=None).isoformat()
+
+
+def _persist_liq_agg(force=False):
+    """A-3: snapshots the in-progress (not-yet-flushed) liquidation aggregate to disk, at most
+    once every LIQ_PERSIST_INTERVAL_SECONDS unless force=True (a flush, or a clean shutdown) -
+    so a redeploy mid-hour doesn't silently lose whatever was aggregated so far that hour."""
+    now = time.time()
+    if not force and now - _liq_last_persist['t'] < LIQ_PERSIST_INTERVAL_SECONDS:
+        return
+    _liq_last_persist['t'] = now
+    try:
+        _ensure_dir()
+        with _liq_lock:
+            snapshot = {'hour': _current_hour_iso(), 'agg': dict(_liq_agg)}
+        tmp = LIQ_PARTIAL_PATH + '.tmp'
+        json.dump(snapshot, open(tmp, 'w'))
+        os.replace(tmp, LIQ_PARTIAL_PATH)
+    except Exception as e:
+        log.warning('persisting liquidation aggregate failed: %s', e)
+
+
+def load_liq_partial():
+    """A-3: reloads the in-progress liquidation aggregate at startup, but ONLY if it belongs to
+    the CURRENT hour (a restart mid-hour) - an aggregate from an earlier hour has either already
+    been flushed or never will be, and must not be merged into whatever hour it is now."""
+    try:
+        if not os.path.exists(LIQ_PARTIAL_PATH):
+            return
+        d = json.load(open(LIQ_PARTIAL_PATH))
+        if d.get('hour') != _current_hour_iso():
+            return
+        with _liq_lock:
+            for sym, v in (d.get('agg') or {}).items():
+                _liq_agg[sym] = v
+    except Exception as e:
+        log.warning('loading liquidation partial aggregate failed: %s', e)
+
+
+def _handle_sigterm(signum, frame):
+    _persist_liq_agg(force=True)
+    sys.exit(0)
 
 
 def flush_liquidations_hourly(last_closed):
@@ -139,6 +208,10 @@ def flush_liquidations_hourly(last_closed):
         rows = [[last_closed.isoformat(), sym, v['long_count'], v['long_usd'], v['short_count'], v['short_usd']]
                 for sym, v in snapshot.items()]
         _append_csv(LIQUIDATIONS_CSV, LIQUIDATIONS_HEADER, rows)
+        try:
+            os.remove(LIQ_PARTIAL_PATH)  # the hour just flushed is complete - nothing left to recover
+        except OSError:
+            pass
     except Exception as e:
         log.warning('liquidations logging failed: %s', e)
 
@@ -163,18 +236,23 @@ def start_liquidation_stream():
     it (e.g. the library import fails) must never take down the bot - it just means no
     liquidation data gets collected."""
     try:
+        signal.signal(signal.SIGTERM, _handle_sigterm)  # A-3: flush on a clean shutdown too
+    except Exception as e:
+        log.warning('could not install SIGTERM handler for liquidation persistence: %s', e)
+    try:
         threading.Thread(target=_ws_loop, daemon=True).start()
     except Exception as e:
         log.warning('could not start liquidation websocket thread: %s', e)
 
 
-def log_cycle(X, thrL, thrS, sent_symbols, info, last_closed):
+def log_cycle(X, thrL, thrS, sent_symbols, info, last_closed, cycle_id='', ref_symbols=()):
     """Everything this module does for one hourly cycle, in one call - see run_cycle()'s own
     try/except around this for the belt-and-suspenders guarantee that research logging can never
     break the signal loop, on top of each function above already catching its own exceptions."""
-    log_predictions(X, thrL, thrS, sent_symbols, last_closed)
+    log_predictions(X, thrL, thrS, sent_symbols, last_closed, cycle_id)
     log_futures_hourly(list(X.symbol), info, last_closed)
     flush_liquidations_hourly(last_closed)
+    log_cycle_meta(cycle_id, last_closed, ref_symbols)
 
 
 def status_text():

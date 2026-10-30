@@ -31,10 +31,43 @@ RETRAIN = {'running': False}
 
 BOT_EXIT_REASON = {'sl': 'bot_sl', 'tp3': 'bot_tp3', 'time': 'bot_time'}
 NO_DATA_CYCLES = 6  # consecutive missed cycles before a symbol's open signal is force-closed
+PRICE_CHECK_WARNING_COOLDOWN = timedelta(hours=6)  # J-2: don't spam Telegram every failed cycle
 
 
 def _now():
-    return datetime.utcnow()
+    return trades.utcnow()
+
+
+def _safe_save():
+    """Wraps trades.save(STATE): a disk/permission failure must never crash a cycle or a
+    command (Finding G-2) - it's logged and alerted once, and the caller carries on with
+    whatever's already in memory (lost only if the process itself then dies before the next
+    successful save)."""
+    try:
+        trades.save(STATE)
+        return True
+    except Exception as e:
+        log.exception('state.json save failed: %s', e)
+        try:
+            telegram.send(f'⚠️ فشل حفظ state.json: {str(e)[:300]}')
+        except Exception:
+            pass
+        return False
+
+
+def _position_price(sig):
+    """Current price for a signal's position, preferring the real futures-contract price (so a
+    1000x/1,000,000x-style contract, e.g. 1000PEPEUSDT, is priced on its own ticker, not a spot
+    symbol that doesn't exist) - falls back to spot x price_scale if the futures lookup fails or
+    there's no futures symbol at all (Finding J-1)."""
+    fsym = sig.get('futures')
+    if fsym:
+        try:
+            return binance.futures_price(fsym)
+        except Exception as e:
+            log.warning('futures price fetch failed for %s (%s) - falling back to spot x scale', fsym, e)
+    scale = sig.get('price_scale') or 1
+    return binance.price(sig['symbol']) * scale
 
 
 def refresh_universe(force=False):
@@ -67,19 +100,25 @@ def _price_scale_and_mismatches(info, data):
     fresh this cycle, not the last closed 1h candle's close (which can be up to ~an hour stale
     and drifts from a live futures price by ordinary market movement alone, easily 1-4%, swamping
     the real signal: a different underlying asset, e.g. RAY/AI, off by tens of percent). Returns
-    (scale_map, fut_price_map, excluded) - scale_map/fut_price_map for coins that match within 5%
-    (the raw live futures price is later used to anchor the displayed entry/SL/TP to the real
-    futures price, basis included - see trades.new_signal's entry_fut), excluded for coins whose
-    futures price still diverges from spot x scale by more than 5% (a different underlying asset,
-    not ordinary futures/spot basis) - these are dropped from this cycle's candidates entirely.
+    (scale_map, fut_price_map, excluded, price_check_failed) - scale_map/fut_price_map for coins
+    that match within 5% (the raw live futures price is later used to anchor the displayed
+    entry/SL/TP to the real futures price, basis included - see trades.new_signal's entry_fut),
+    excluded for coins whose futures price still diverges from spot x scale by more than 5% (a
+    different underlying asset, not ordinary futures/spot basis) - these are dropped from this
+    cycle's candidates entirely. price_check_failed is True only when the BULK futures/spot fetch
+    itself failed (not a single coin's mismatch) - every coin's scale is then UNVERIFIED this
+    cycle, so the caller must send NO new signal at all (Finding J-2): defaulting every coin's
+    scale to 1 on a bulk failure silently showed nonsensical prices for any coin that actually
+    needs a 1000x/1,000,000x scale.
     Never changes entry/SL/TP/edge math (still computed off the closed candle), only which coins
     can get a signal and how prices are displayed."""
     try:
         fut_prices = binance.futures_prices()
         spot_prices = binance.spot_prices()
     except Exception as e:
-        log.warning('futures/spot prices unavailable this cycle (%s) - skipping scale/mismatch check', e)
-        return {}, {}, set()
+        log.warning('futures/spot prices unavailable this cycle (%s) - cannot verify contract '
+                    'scales, no new signals this cycle', e)
+        return {}, {}, set(), True
     scale_map, fut_price_map, excluded = {}, {}, set()
     for s, i in info.items():
         fsym = i.get('futures')
@@ -101,7 +140,21 @@ def _price_scale_and_mismatches(info, data):
         else:
             scale_map[s] = scale
             fut_price_map[s] = fp
-    return scale_map, fut_price_map, excluded
+    return scale_map, fut_price_map, excluded, False
+
+
+def _maybe_warn_price_check_failed():
+    """Finding J-2: at most once per PRICE_CHECK_WARNING_COOLDOWN, so a prolonged futures-API
+    outage doesn't spam Telegram every hour."""
+    with trades.LOCK:
+        last = STATE.get('last_price_check_warning')
+        now = _now()
+        if last and now - datetime.fromisoformat(last) < PRICE_CHECK_WARNING_COOLDOWN:
+            return
+        STATE['last_price_check_warning'] = now.isoformat()
+        _safe_save()
+    telegram.send('⚠️ فشل جلب أسعار الفيوترز/سبوت لفحص المقياس - مفيش إشارات جديدة الدورة دي '
+                  '(التتبع مستمر للصفقات المفتوحة).')
 
 
 def _edit_or_retry_later(sig, text, reply_markup):
@@ -127,7 +180,7 @@ def _retry_pending_edits():
             if pending and _edit_or_retry_later(sig, pending['text'], pending.get('reply_markup')):
                 changed = True
         if changed:
-            trades.save(STATE)
+            _safe_save()
 
 
 BOT_CLOSE_OUTCOME_TEXT = {'sl': '❌ ضرب الـ Stop Loss', 'tp3': '🏆 وصل TP3', 'tp2': '✅✅ وصل TP2',
@@ -177,7 +230,7 @@ def maybe_check_performance_guard():
             return
         STATE['paused'] = True
         STATE['pause_reason'] = 'guard'
-        trades.save(STATE)
+        _safe_save()
     telegram.send(f"🚨 <b>تحذير أداء</b>\nآخر {n} صفقة بالموديل الحالي ({MODEL.model_version}) متوسطهم "
                   f"{avg_r:+.3f}R (أقل من حد {config.PERF_GUARD_THRESHOLD:+.2f}R).\n"
                   f"وقفنا الإشارات الجديدة تلقائي. استخدم /resume للرجوع.")
@@ -196,14 +249,14 @@ def maybe_send_daily_report():
             return
         text = trades.daily_report_text(STATE, today, MODEL.model_version)
         STATE['last_daily_report_date'] = today.isoformat()
-        trades.save(STATE)
+        _safe_save()
     telegram.send(text)
 
 
 def expire_pending():
     """Pending signals the user never answered within ENTRY_WINDOW_HOURS: mark expired, remove
     their buttons. They stay in STATE['open'], still tracked silently by the bot layer."""
-    now = datetime.utcnow()
+    now = trades.utcnow()
     with trades.LOCK:
         changed = False
         for sig in STATE['open']:
@@ -214,7 +267,7 @@ def expire_pending():
                 _edit_or_retry_later(sig, text, None)
                 changed = True
         if changed:
-            trades.save(STATE)
+            _safe_save()
 
 
 def run_cycle():
@@ -223,13 +276,19 @@ def run_cycle():
     rows = refresh_universe()
     info = {r['symbol']: r for r in rows}
     open_syms = {o['symbol'] for o in STATE['open']}
-    symbols = list(dict.fromkeys(['BTCUSDT'] + [r['symbol'] for r in rows] + list(open_syms)))
+    # TRAIN_SYMBOLS: fetched every cycle too (reference only, never a signal candidate) so the
+    # live xs_* cross-sectional features can be ranked against the SAME population train.py uses,
+    # instead of whatever happens to be in the scanned universe this cycle (a measured train/serve
+    # skew - see features.cross_sectional_vs_reference).
+    train_syms = [s.strip().upper() + 'USDT' for s in config.TRAIN_SYMBOLS if s.strip()]
+    symbols = list(dict.fromkeys(['BTCUSDT'] + [r['symbol'] for r in rows] + list(open_syms) + train_syms))
     t0 = time.time()
     data = fetch_all(symbols)
     if 'BTCUSDT' not in data:
         log.error('no BTC data - skipping cycle'); return
     btc = F.btc_frame(data['BTCUSDT'])
     last_closed = data['BTCUSDT'].time.iloc[-1]
+    cycle_id = last_closed.strftime('%Y%m%d%H')
 
     # 1) follow up open signals (bot layer always; Telegram messages only for taken signals)
     with trades.LOCK:
@@ -245,6 +304,17 @@ def run_cycle():
                         mid = telegram.send(ev['text'], reply_markup=kb)
                         if mid and ev['kind'] in ('tp1', 'tp2'):
                             sig.setdefault('msgs', {})[ev['kind']] = {'id': mid, 'text': ev['text']}
+                        if ev['kind'] == 'tp2':
+                            # Finding J-3: clear the now-superseded TP1 message's buttons the
+                            # moment TP2 fires, so a stale "exited at TP1" press can't be made in
+                            # the first place (the hits>=2 check in handle_callback below is the
+                            # real guard - this is just so the button doesn't dangle visibly).
+                            m1 = sig.get('msgs', {}).get('tp1')
+                            if m1:
+                                try:
+                                    telegram.edit_message(m1['id'], m1['text'], reply_markup=None)
+                                except Exception as e:
+                                    log.warning('clearing stale TP1 buttons for %s failed: %s', sig.get('symbol'), e)
                         if ev['kind'] in BOT_EXIT_REASON:
                             _report_bot_auto_close(sig, ev, BOT_EXIT_REASON[ev['kind']])
                 _check_48h_reminder(sig)
@@ -266,19 +336,33 @@ def run_cycle():
                                        f"{sig['no_data_count']} ساعات (ممكن العملة شيلت). قفلنا الصفقة تلقائي عند "
                                        f"{trades.fmt(price, d)} | النتيجة {r:+.2f}R")
                         _edit_or_retry_later(sig, text, None)
+            if sig['remaining'] <= 0 and trades.status(sig) == 'pending':
+                # Finding A-2: layer A closed this signal (SL/TP3/48h/no-data) before the user
+                # ever answered take/skip - there's no decision left to make, so resolve it to
+                # 'expired' instead of leaving user_status stuck at 'pending' forever.
+                trades.expire_unanswered(sig)
+                d = trades.decimals(sig['tick'], sig['entry'])
+                base = sig.get('message_text') or ''
+                outcome = BOT_CLOSE_OUTCOME_TEXT.get((sig.get('exit') or '').lower(), 'الصفقة اتقفلت')
+                price = sig.get('last_known_close', sig['entry'])
+                text = base + (f"\n\n{outcome} عند {trades.fmt(price, d)} | النتيجة {sig['realized_R']:+.2f}R "
+                               f"(خلصت قبل ما ترد)")
+                _edit_or_retry_later(sig, text, None)
             if sig['remaining'] > 0:
                 still.append(sig)
             else:
                 STATE['closed'].append(sig)
         STATE['open'] = still
         STATE['closed'] = STATE['closed'][-1000:]
-        trades.save(STATE)
+        _safe_save()
 
     maybe_check_performance_guard()
 
     # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
     # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
-    price_scale, fut_price, excluded_mismatch = _price_scale_and_mismatches(info, data)
+    price_scale, fut_price, excluded_mismatch, price_check_failed = _price_scale_and_mismatches(info, data)
+    if price_check_failed:
+        _maybe_warn_price_check_failed()
 
     # 2) features + predictions for the last closed candle. base_features excludes the
     # cross-sectional xs_* columns, which don't exist until every coin's base features are
@@ -297,7 +381,33 @@ def run_cycle():
         per_coin[s] = Xi.assign(symbol=s, close=df.close.iloc[-1])
     if not per_coin:
         log.warning('no features this cycle'); return
-    xs = F.cross_sectional({s: Xi[['time'] + F.XS_BASE_COLS] for s, Xi in per_coin.items()})
+
+    # reference population (config.TRAIN_SYMBOLS) for the xs_* cross-sectional features: reuses a
+    # coin's already-computed features when it's also in the scanned universe this cycle;
+    # computed separately (reference only, never itself a signal candidate) otherwise. Falls back
+    # to the old scanned-universe-only ranking if no reference data is available at all this
+    # cycle (e.g. every training coin happens to be unreachable), rather than skipping the cycle.
+    ref_frames = {}
+    for ts in train_syms:
+        if ts in per_coin:
+            ref_frames[ts] = per_coin[ts][['time'] + F.XS_BASE_COLS]
+            continue
+        tdf = data.get(ts)
+        if tdf is None or len(tdf) < config.MIN_BARS or tdf.time.iloc[-1] != last_closed:
+            continue
+        try:
+            Xi = F.coin_features(tdf, btc, with_labels=False).iloc[[-1]]
+        except Exception as e:
+            log.warning('reference features %s: %s', ts, e); continue
+        ref_frames[ts] = Xi[['time'] + F.XS_BASE_COLS]
+
+    query_frames = {s: Xi[['time'] + F.XS_BASE_COLS] for s, Xi in per_coin.items()}
+    if ref_frames:
+        xs = F.cross_sectional_vs_reference(ref_frames, query_frames)
+    else:
+        log.warning('no TRAIN_SYMBOLS reference population available this cycle - falling back '
+                    'to scanned-universe cross-sectional ranking')
+        xs = F.cross_sectional(query_frames)
     feats = []
     for s, Xi in per_coin.items():
         xcols = xs[s].drop(columns='time').reset_index(drop=True)
@@ -314,7 +424,11 @@ def run_cycle():
     X['eS'] = pS - MODEL.thrS
     X['edge'] = X[['eL', 'eS']].max(axis=1)
     X['side'] = np.where(X.eL >= X.eS, 'LONG', 'SHORT')
-    cand = X[(X.edge > 0) & (~X.symbol.isin({o['symbol'] for o in STATE['open']}))].sort_values('edge', ascending=False)
+    # Finding J-4: a coin with exactly zero (or non-finite) ATR must never become a candidate -
+    # trades.sizing()'s qty = risk_usd / dist_disp would divide by zero for it, and atr==0.0 isn't
+    # NaN so the per-coin NaN-feature guard above doesn't already catch it.
+    cand = X[(X.edge > 0) & np.isfinite(X.atr) & (X.atr > 0) &
+             (~X.symbol.isin({o['symbol'] for o in STATE['open']}))].sort_values('edge', ascending=False)
 
     # 3) new signals: MAX_OPEN counts only taken-and-open signals, MAX_PENDING caps unanswered ones.
     # Never send for a symbol that already has ANY open layer-A signal (pending/taken/skipped/
@@ -329,7 +443,7 @@ def run_cycle():
     sent_syms = set()
     with trades.LOCK:
         sent = 0
-        if not stale and not STATE.get('paused'):
+        if not stale and not price_check_failed and not STATE.get('paused'):
             taken_open = sum(1 for o in STATE['open'] if trades.status(o) == 'taken')
             pending_open = sum(1 for o in STATE['open'] if trades.status(o) == 'pending')
             slots = max(0, min(config.MAX_OPEN - taken_open, config.MAX_PENDING - pending_open))
@@ -340,12 +454,16 @@ def run_cycle():
                 if r.symbol in open_syms_now:
                     continue  # already has an open layer-A signal (e.g. sent earlier this cycle)
                 i = info[r.symbol]
-                sig = trades.new_signal(r.symbol, i['base'], i['tick'], r.side, last_closed.to_pydatetime(),
-                                        float(r.close), float(r.atr), float(r.edge), i.get('futures'),
-                                        i.get('min_notional'), i.get('step_size'),
-                                        price_scale.get(r.symbol, 1), MODEL.model_version,
-                                        entry_fut=fut_price.get(r.symbol))
-                text = trades.signal_message(sig)
+                try:
+                    sig = trades.new_signal(r.symbol, i['base'], i['tick'], r.side, last_closed.to_pydatetime(),
+                                            float(r.close), float(r.atr), float(r.edge), i.get('futures'),
+                                            i.get('min_notional'), i.get('step_size'),
+                                            price_scale.get(r.symbol, 1), MODEL.model_version,
+                                            entry_fut=fut_price.get(r.symbol))
+                    text = trades.signal_message(sig)
+                except Exception as e:
+                    log.warning('building signal for %s failed: %s', r.symbol, e)
+                    continue
                 try:
                     mid = telegram.send(text, reply_markup=trades.entry_keyboard(sig['id']))
                 except Exception as e:
@@ -355,7 +473,7 @@ def run_cycle():
                     sig['message_id'] = mid
                     sig['message_text'] = text
                     STATE['open'].append(sig)
-                    trades.save(STATE)  # persist immediately - don't risk losing an already-sent signal
+                    _safe_save()  # persist immediately - don't risk losing an already-sent signal
                     sent += 1
                     sent_syms.add(r.symbol)
     skipped = len(cand) - sent
@@ -363,7 +481,8 @@ def run_cycle():
     # research-only logging (PART 3): never allowed to affect the signal loop above, even if
     # every call inside it already guards itself too.
     try:
-        research.log_cycle(X, MODEL.thrL, MODEL.thrS, sent_syms, info, last_closed.to_pydatetime())
+        research.log_cycle(X, MODEL.thrL, MODEL.thrS, sent_syms, info, last_closed.to_pydatetime(),
+                           cycle_id, list(ref_frames.keys()))
     except Exception as e:
         log.warning('research logging failed: %s', e)
 
@@ -469,7 +588,7 @@ def handle_callback(cq):
             if trades.status(sig) != 'pending':
                 telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
             try:
-                price_now = binance.price(sig.get('futures') or sig['symbol'])
+                price_now = _position_price(sig)
             except Exception as e:
                 log.warning('price fetch failed for %s: %s', sid, e)
                 price_now = None
@@ -484,10 +603,10 @@ def handle_callback(cq):
                 text = base + f"\n\n{note}"
                 _edit_or_retry_later(sig, text, None)
                 telegram.answer_callback(cq_id, 'الصفقة خلصت')
-                trades.save(STATE)
+                _safe_save()
                 return
             sig['user_status'] = 'taken'
-            sig['user_taken_at'] = datetime.utcnow().isoformat()
+            sig['user_taken_at'] = trades.utcnow().isoformat()
             text = base + '\n\n✅ سجلت إنك دخلت' + (f'\n{note}' if note else '')
             _edit_or_retry_later(sig, text, trades.close_keyboard(sid))
             telegram.answer_callback(cq_id, 'تم ✅')
@@ -505,7 +624,7 @@ def handle_callback(cq):
             if trades.status(sig) != 'taken':
                 telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
             try:
-                price = binance.price(sig.get('futures') or sig['symbol'])
+                price = _position_price(sig)
             except Exception as e:
                 log.warning('price fetch failed for %s: %s', sid, e)
                 telegram.answer_callback(cq_id, 'فشل جلب السعر، جرب تاني'); return
@@ -515,6 +634,11 @@ def handle_callback(cq):
         elif action == 'exit_tp1':
             if trades.status(sig) != 'taken':
                 telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
+            if sig['hits'] >= 2:
+                # Finding J-3: a stale TP1 button, left live after TP2 already fired, must not be
+                # allowed to overwrite TP2's real banked result with a hardcoded +1R.
+                telegram.answer_callback(cq_id, 'الصفقة وصلت TP2 بالفعل - الزرار ده قديم')
+                return
             price = sig['tp'][0]
             r = trades.manual_close(sig, price, 'tp1')
             m = sig.setdefault('msgs', {}).get('tp1')
@@ -525,6 +649,9 @@ def handle_callback(cq):
             telegram.answer_callback(cq_id, 'تم 🚪')
 
         elif action == 'hold':
+            if sig['hits'] >= 2:
+                telegram.answer_callback(cq_id, 'الصفقة وصلت TP2 بالفعل - الزرار ده قديم')
+                return
             m = sig.setdefault('msgs', {}).get('tp1')
             if m:
                 telegram.edit_message(m['id'], m['text'], reply_markup=None)
@@ -546,7 +673,7 @@ def handle_callback(cq):
             telegram.answer_callback(cq_id, 'غير معروف')
             return
 
-        trades.save(STATE)
+        _safe_save()
 
 
 def _pause_status_text():
@@ -571,7 +698,7 @@ def handle_message(m):
             lines.append('مفيش صفقات مفتوحة دلوقتي.')
             telegram.send('\n'.join(lines))
             return
-        now = datetime.utcnow()
+        now = trades.utcnow()
         if lines:
             lines.append('')
         if taken:
@@ -625,13 +752,13 @@ def handle_message(m):
                 telegram.send(f'مفيش صفقة داخلها بالاسم {parts[1]}')
                 return
             try:
-                price = price_arg if price_arg is not None else binance.price(sig.get('futures') or sig['symbol'])
+                price = price_arg if price_arg is not None else _position_price(sig)
             except Exception as e:
                 log.warning('price fetch failed for /close %s: %s', parts[1], e)
                 telegram.send(f'فشل جلب السعر الحالي، جرب تاني أو حدد السعر: /close {parts[1]} <price>')
                 return
             r = _close_and_report(sig, price, 'manual')
-            trades.save(STATE)
+            _safe_save()
             d = trades.decimals(sig['tick'], sig['entry'])
             telegram.send(f"✅ قفلت {sig.get('futures') or sig['symbol']} عند {trades.fmt(price, d)} | النتيجة {r:+.2f}R")
     elif low.startswith('/testtp1'):
@@ -648,13 +775,13 @@ def handle_message(m):
         with trades.LOCK:
             STATE['paused'] = True
             STATE['pause_reason'] = 'manual'
-            trades.save(STATE)
+            _safe_save()
         telegram.send('⏸ وقفت الإشارات الجديدة. التتبع والتقارير مستمرة. /resume للرجوع.')
     elif low.startswith('/resume'):
         with trades.LOCK:
             STATE['paused'] = False
             STATE.pop('pause_reason', None)
-            trades.save(STATE)
+            _safe_save()
         telegram.send('▶️ الإشارات الجديدة رجعت تعمل.')
     elif low.startswith('/model'):
         meta = MODEL.meta
@@ -734,12 +861,23 @@ def main():
     # start the Telegram command thread first so /help etc. work even if the steps below fail
     threading.Thread(target=commands, daemon=True).start()
     research.start_liquidation_stream()
+    try:
+        research.load_liq_partial()
+    except Exception as e:
+        log.exception('loading liquidation partial aggregate failed: %s', e)
 
     rows = []
     try:
         rows = refresh_universe(force=True)
     except Exception as e:
         log.exception('startup universe fetch failed: %s', e)
+
+    if trades.LOAD_WARNING:
+        # trades.load() ran at module-import time, too early for Telegram - warn now that it's up.
+        try:
+            telegram.send(f'⚠️ {trades.LOAD_WARNING}')
+        except Exception as e:
+            log.exception('sending state.json recovery warning failed: %s', e)
 
     try:
         paused_note = _pause_status_text()
@@ -759,7 +897,7 @@ def main():
             log.exception('initial cycle failed: %s', e)
 
     while True:
-        now = datetime.utcnow()
+        now = trades.utcnow()
         nxt = (now + timedelta(hours=1)).replace(minute=0, second=45, microsecond=0)
         time.sleep(max(5, (nxt - now).total_seconds()))
         try:

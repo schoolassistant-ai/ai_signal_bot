@@ -105,6 +105,13 @@ def price(symbol):
     return float(_get('/api/v3/ticker/price', {'symbol': symbol})['price'])
 
 
+def futures_price(symbol):
+    """Current price for one USDT-M futures symbol - unlike price() above, this is what a
+    position actually marked on futures (e.g. a 1000x-style contract like 1000PEPEUSDT, which
+    doesn't exist as a spot symbol at all) is really priced at (Finding J-1)."""
+    return float(_get('/fapi/v1/ticker/price', {'symbol': symbol}, bases=[config.FUTURES_BASE], tries=2)['price'])
+
+
 def spot_prices():
     """Current price for every spot symbol, in one bulk call. {symbol: price}. Used for the
     futures/spot mismatch check, which needs a live spot snapshot - NOT the last closed 1h

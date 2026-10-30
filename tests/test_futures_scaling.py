@@ -303,9 +303,11 @@ def test_mismatch_check_uses_live_spot_price_not_stale_candle_close(monkeypatch)
     assert bot.STATE['open'][0]['price_scale'] == 1
 
 
-def test_futures_prices_unavailable_does_not_block_signals(monkeypatch):
-    """If the futures price endpoint is down this cycle, signals must still go out (scale
-    defaults to 1, nothing gets excluded) - this check must never become a hard dependency."""
+def test_futures_prices_unavailable_blocks_all_new_signals_this_cycle(monkeypatch):
+    """Finding J-2 fix: if the bulk futures/spot price check itself fails, NO coin's contract
+    scale can be verified this cycle, so NO new signal is sent at all (tracking of already-open
+    signals is unaffected) - rather than the old behavior of defaulting every coin's scale to 1,
+    which silently mis-displayed prices for any coin that actually needs a non-1x scale."""
     _patch_universe_and_model(monkeypatch, ['GOODUSDT'])
     t0 = datetime(2026, 10, 29, 0, 0)
     data = {'BTCUSDT': _ohlc_series(config.MIN_BARS + 5, t0),
@@ -319,8 +321,7 @@ def test_futures_prices_unavailable_does_not_block_signals(monkeypatch):
 
     bot.run_cycle()
 
-    assert len(bot.STATE['open']) == 1
-    assert bot.STATE['open'][0]['price_scale'] == 1
+    assert len(bot.STATE['open']) == 0
 
 
 # ---------------- PART 2: cross-sectional features + model_version ----------------

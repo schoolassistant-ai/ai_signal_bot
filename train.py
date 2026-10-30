@@ -57,7 +57,7 @@ def main():
     out = os.path.join(config.DATA_DIR, 'models_new')
     os.makedirs(out, exist_ok=True)
     meta = dict(meta_old, trained_at=str(end), train_rows=len(tr), coins=len(raw), features=FEATS,
-               feature_set='xs1')
+               feature_set='xs1-ref')
     for side in 'LS':
         m = lgb.train(PARAMS, lgb.Dataset(tr[FEATS], tr['R' + side].clip(-2, 2.2)), 150)
         m.save_model(os.path.join(out, f'model_{side}.txt'))

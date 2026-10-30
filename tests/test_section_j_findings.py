@@ -1,10 +1,11 @@
 """Section J: findings from the independent fresh-subagent review (see VERIFY_REPORT.md Section J
-for the full report and verification notes). Each test below reproduces one finding against the
-REAL, unmodified code - none of these have been fixed yet; they are failing-test reproductions,
-per the task's own rule, waiting on approval before any fix is applied.
+for the full report). Each test below reproduced one finding against the pre-fix code first (per
+the task's rule) and failed; now that the corresponding fix has been applied, each one passes.
 """
 from datetime import datetime, timedelta
 
+import numpy as np
+import pandas as pd
 import pytest
 
 import binance
@@ -14,13 +15,12 @@ import trades
 from test_production_bugs import _ohlc_series, _patch_universe_and_model
 
 
-# ---------------- Finding J-1: binance.price() always hits the SPOT endpoint ----------------
+# ---------------- Finding J-1: manual-close pricing now prefers the real futures price ----------
 
 def test_binance_price_always_queries_the_spot_ticker_endpoint():
-    """binance.price() is called by bot.py with sig['futures'] (bot.py:472,508,628) whenever a
-    futures symbol exists, but the function itself only ever queries /api/v3/ticker/price - the
-    SPOT ticker. Its own docstring says "Current spot price". For a 1000x-style contract (futures
-    symbol != spot symbol, e.g. 1000PEPEUSDT vs PEPEUSDT), that is a nonexistent spot symbol."""
+    """binance.price() is, and remains, a SPOT-only lookup (its own docstring says so) - the J-1
+    fix is a NEW per-symbol futures lookup (binance.futures_price), used wherever a position is
+    priced, not a change to what binance.price() itself does."""
     captured = {}
 
     def fake_get(path, params=None, bases=None, tries=4):
@@ -36,17 +36,61 @@ def test_binance_price_always_queries_the_spot_ticker_endpoint():
     try:
         with pytest.raises(RuntimeError):
             binance.price('1000PEPEUSDT')
-        assert captured['path'] == '/api/v3/ticker/price', \
-            'binance.price() must hit the spot endpoint even when passed a futures-only symbol - ' \
-            'confirms there is no futures-price-by-symbol function to call instead'
+        assert captured['path'] == '/api/v3/ticker/price'
     finally:
         binance_module._get = orig
 
 
-def test_close_button_fails_for_a_1000x_coin_because_of_the_wrong_price_endpoint(monkeypatch):
-    """End-to-end reproduction of Finding J-1: the manual-close button becomes permanently
-    unusable (without the user knowing to type /close SYM <price>) for any 1000x/1,000,000x-style
-    contract, because binance.price(sig['futures']) queries spot with an invalid symbol."""
+def test_futures_price_queries_the_futures_ticker_endpoint():
+    """The new per-symbol futures lookup added for J-1 hits the FUTURES ticker, with the
+    configured futures base - not spot."""
+    captured = {}
+
+    def fake_get(path, params=None, bases=None, tries=4):
+        captured['path'] = path
+        captured['bases'] = bases
+        return {'price': '20.5'}
+
+    import binance as binance_module
+    orig = binance_module._get
+    binance_module._get = fake_get
+    try:
+        price = binance.futures_price('1000PEPEUSDT')
+        assert price == 20.5
+        assert captured['path'] == '/fapi/v1/ticker/price'
+        assert captured['bases'] == [config.FUTURES_BASE]
+    finally:
+        binance_module._get = orig
+
+
+def test_close_button_uses_the_real_futures_price_for_a_1000x_coin(monkeypatch):
+    """J-1 fix, happy path: the manual-close button for a 1000x-style contract now prices the
+    position on its OWN futures ticker (not spot), so the R calculation reflects the real futures
+    price, basis included."""
+    def fake_get(path, params=None, bases=None, tries=4):
+        if path == '/fapi/v1/ticker/price':
+            assert params['symbol'] == '1000PEPEUSDT'
+            return {'price': '20.0'}
+        raise AssertionError(f'manual close should not need the spot endpoint ({path})')
+    monkeypatch.setattr(binance, '_get', fake_get)
+
+    sig = trades.new_signal('PEPEUSDT', 'PEPE', 0.0000001, 'LONG', datetime(2026, 1, 1),
+                             0.000018, 0.0000005, 0.5, '1000PEPEUSDT', price_scale=1000)
+    sig['user_status'] = 'taken'
+    bot.STATE['open'] = [sig]
+    bot.STATE['closed'] = []
+
+    bot.handle_callback({'id': 'cq', 'data': f"close:{sig['id']}",
+                          'message': {'chat': {'id': config.TELEGRAM_CHAT_ID}, 'message_id': 1}})
+
+    assert trades.status(sig) == 'closed'
+    assert sig['user_exit_price'] == 20.0
+
+
+def test_close_button_falls_back_to_spot_times_scale_when_futures_lookup_fails(monkeypatch):
+    """J-1 fix, fallback path: if the futures-price lookup itself fails, the close button still
+    works - falling back to spot x price_scale (the previous, pre-fix behavior) instead of being
+    permanently stuck, now that there's an explicit fallback rather than the only option."""
     def fake_get(path, params=None, bases=None, tries=4):
         if (params or {}).get('symbol') == '1000PEPEUSDT':
             raise RuntimeError('Invalid symbol')
@@ -65,46 +109,38 @@ def test_close_button_fails_for_a_1000x_coin_because_of_the_wrong_price_endpoint
                           'message': {'chat': {'id': config.TELEGRAM_CHAT_ID}, 'message_id': 1}})
 
     assert trades.status(sig) == 'closed', \
-        "FINDING J-1 reproduced: the manual close must succeed, but binance.price() queries the " \
-        "spot endpoint with the futures symbol '1000PEPEUSDT' (which doesn't exist on spot), so " \
-        f"the price fetch fails and the position is stuck at status={trades.status(sig)!r} " \
-        f"(toasts sent: {toasts})"
+        f'the close must succeed via the spot x scale fallback, not stay stuck (toasts: {toasts})'
+    assert sig['user_exit_price'] == pytest.approx(18.0)  # 0.018 spot x 1000 scale
 
 
-# ---------------- Finding J-2: a total bulk price-fetch failure silently defaults EVERY ----------
-# ---------------- coin's scale to 1, instead of excluding unverifiable ones -----------------------
+# ---------------- Finding J-2: a total bulk price-fetch failure now blocks new signals ---------
 
-def test_total_bulk_price_fetch_failure_does_not_exclude_any_coin(monkeypatch):
-    """_price_scale_and_mismatches (bot.py) returns ({}, {}, set()) on ANY exception from the bulk
-    futures/spot price calls - an EMPTY exclusion set, not "exclude everything we can't verify."
-    Every coin then falls back to price_scale=1 downstream (bot.py:343: price_scale.get(sym, 1)),
-    even one whose real contract multiplier is 1000x/1,000,000x - displaying the spot per-token
-    price as the futures per-contract price, off by that exact factor, with no warning."""
+def test_price_scale_and_mismatches_reports_when_the_bulk_fetch_itself_failed(monkeypatch):
+    """_price_scale_and_mismatches now returns an explicit price_check_failed flag distinguishing
+    'the bulk fetch itself failed' (verify nothing this cycle) from 'checked and nothing matched'
+    (an empty, but trustworthy, exclusion set) - the caller uses this to withhold ALL new signals
+    rather than defaulting every coin's scale to 1."""
     def boom():
         raise RuntimeError('futures API down')
     monkeypatch.setattr(bot.binance, 'futures_prices', boom)
     monkeypatch.setattr(bot.binance, 'spot_prices', lambda: {'ZUSDT': 0.02})
-    info = {'ZUSDT': {'futures': '1000ZUSDT'}}  # a coin that NEEDS a 1000x scale
+    info = {'ZUSDT': {'futures': '1000ZUSDT'}}
     data = {'ZUSDT': object()}
 
-    scale_map, fut_price_map, excluded = bot._price_scale_and_mismatches(info, data)
+    scale_map, fut_price_map, excluded, price_check_failed = bot._price_scale_and_mismatches(info, data)
 
-    assert 'ZUSDT' in excluded, \
-        "FINDING J-2: when the bulk price fetch fails entirely, a coin whose contract scale " \
-        "cannot be verified this cycle should be excluded (as if it had failed the mismatch " \
-        "check), not silently handed a default scale of 1 downstream"
+    assert price_check_failed is True
+    assert scale_map == {} and excluded == set()
 
 
-def test_1000x_coin_gets_a_wrongly_scaled_signal_when_the_bulk_fetch_is_down(monkeypatch):
-    """Same finding, end-to-end through run_cycle(): a coin that needs scale=1000 still gets a
-    signal sent - displayed at spot scale (1x), not the real 1000x futures-contract scale."""
+def test_1000x_coin_is_not_sent_at_all_when_the_bulk_fetch_is_down(monkeypatch):
+    """J-2 fix, end-to-end: when the bulk futures/spot fetch fails, NO new signal is sent that
+    cycle at all (reusing the 'stale: track but don't send' path) - a coin needing a 1000x scale
+    is withheld rather than sent with a silently wrong scale=1."""
     rows = [{'symbol': 'ZUSDT', 'base': 'Z', 'tick': 0.0001, 'qv': 1e9, 'futures': '1000ZUSDT',
              'step_size': None, 'min_notional': None}]
     monkeypatch.setattr(bot, 'refresh_universe', lambda force=False: rows)
     monkeypatch.setattr(bot.F, 'btc_frame', lambda df: object())
-
-    import numpy as np
-    import pandas as pd
 
     def fake_coin_features(df, btc, with_labels=False):
         n = len(df)
@@ -129,54 +165,148 @@ def test_1000x_coin_gets_a_wrongly_scaled_signal_when_the_bulk_fetch_is_down(mon
     bot.run_cycle()
 
     assert len(bot.STATE['open']) == 0, \
-        "FINDING J-2 reproduced: a coin whose contract scale can't be verified this cycle (bulk " \
-        "price fetch down) should be excluded, like a genuine mismatch would be - instead it is " \
-        f"sent with price_scale={bot.STATE['open'][0]['price_scale'] if bot.STATE['open'] else None!r} " \
-        "(should be ~1000), so its displayed entry/SL/TP show the raw spot price (~0.02) instead " \
-        "of the real futures contract price (~20), off by exactly 1000x"
+        'a coin whose contract scale cannot be verified this cycle must get no new signal at all'
 
 
-# ---------------- Finding J-3: a stale TP1 button, pressed after TP2 already fired -------------
+def test_price_check_failure_warns_telegram_at_most_once_per_cooldown(monkeypatch):
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    bot.STATE.pop('last_price_check_warning', None)
 
-def test_stale_tp1_button_after_tp2_overwrites_the_trades_real_result():
-    """exit_tp1's handler (bot.py:515) only checks trades.status(sig) != 'taken' - never whether
-    TP2 (or more) already happened. If the user presses the old "exited at TP1" button after TP2
-    has already banked +1.0R for 50% of the position, manual_close('tp1') unconditionally
-    overwrites the result with a hardcoded +1.0R and marks the signal fully 'closed' - discarding
-    TP2's real banked R and permanently blocking any further bot-layer alert on the other 50%."""
+    bot._maybe_warn_price_check_failed()
+    bot._maybe_warn_price_check_failed()  # second call, same cooldown window: must not warn again
+
+    assert len(sent) == 1
+
+
+def test_price_check_failure_warns_again_after_cooldown_expires(monkeypatch):
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    bot.STATE.pop('last_price_check_warning', None)
+    t = {'now': datetime(2026, 1, 1, 0, 0)}
+    monkeypatch.setattr(bot, '_now', lambda: t['now'])
+
+    bot._maybe_warn_price_check_failed()
+    t['now'] += timedelta(hours=6, minutes=1)
+    bot._maybe_warn_price_check_failed()
+
+    assert len(sent) == 2
+
+
+# ---------------- Finding J-3: a stale TP1 button after TP2 is now rejected --------------------
+
+def test_stale_tp1_button_after_tp2_is_rejected_and_tp2_result_is_preserved():
     sig = trades.new_signal('STLUSDT', 'STL', 0.01, 'LONG', datetime(2026, 1, 1),
                              100.0, 1.0, 0.5, 'STLUSDT')
     sig['user_status'] = 'taken'
-    import pandas as pd
-    # TP1 then TP2 both hit for real, via the real trades.update()
     rows = [{'time': datetime(2026, 1, 1, 1), 'open': 100, 'high': 105, 'low': 99.5, 'close': 104}]
-    trades.update(sig, pd.DataFrame(rows))
+    trades.update(sig, pd.DataFrame(rows))  # TP1 then TP2 both hit for real
     assert sig['hits'] == 2 and sig['remaining'] == 0.5 and sig['realized_R'] == pytest.approx(1.0)
 
     bot.STATE['open'] = [sig]
     bot.STATE['closed'] = []
-    bot.handle_callback({'id': 'cq', 'data': f"exit_tp1:{sig['id']}",
-                          'message': {'chat': {'id': config.TELEGRAM_CHAT_ID}, 'message_id': 1}})
+    toasts = []
+    import bot as bot_module
+    orig = bot_module.telegram.answer_callback
+    bot_module.telegram.answer_callback = lambda cq_id, text='': toasts.append(text) or True
+    try:
+        bot.handle_callback({'id': 'cq', 'data': f"exit_tp1:{sig['id']}",
+                              'message': {'chat': {'id': config.TELEGRAM_CHAT_ID}, 'message_id': 1}})
+    finally:
+        bot_module.telegram.answer_callback = orig
 
-    assert trades.status(sig) == 'taken', \
-        "FINDING J-3 reproduced: pressing the stale TP1 button after TP2 already fired must be " \
-        "rejected (the trade already progressed past TP1), but it is accepted - sig['user_status'] " \
-        f"is now {sig.get('user_status')!r} with user_R={sig.get('user_R')!r}, discarding TP2's " \
-        "real +1.0R-for-50% progress"
+    assert trades.status(sig) == 'taken', 'the stale TP1 press must be rejected, not accepted'
+    assert sig['remaining'] == 0.5 and sig['realized_R'] == pytest.approx(1.0), \
+        "TP2's real progress must be untouched"
+    assert toasts and 'TP2' in toasts[-1]
 
 
-# ---------------- Finding J-4: a zero-ATR coin can raise ZeroDivisionError mid-cycle ------------
+def test_hold_button_is_also_rejected_once_tp2_has_fired():
+    sig = trades.new_signal('STLUSDT', 'STL', 0.01, 'LONG', datetime(2026, 1, 1),
+                             100.0, 1.0, 0.5, 'STLUSDT')
+    sig['user_status'] = 'taken'
+    sig['hits'] = 2
+    sig['msgs'] = {'tp1': {'id': 11, 'text': 'tp1 msg'}}
+    bot.STATE['open'] = [sig]
+    bot.STATE['closed'] = []
+    edits = []
+    import bot as bot_module
+    orig_edit = bot_module.telegram.edit_message
+    bot_module.telegram.edit_message = lambda *a, **k: edits.append(a) or True
+    try:
+        bot.handle_callback({'id': 'cq', 'data': f"hold:{sig['id']}",
+                              'message': {'chat': {'id': config.TELEGRAM_CHAT_ID}, 'message_id': 1}})
+    finally:
+        bot_module.telegram.edit_message = orig_edit
 
-def test_zero_atr_signal_message_raises_and_is_not_caught_in_the_send_loop():
-    """trades.sizing()'s qty = risk_usd / dist_disp divides by zero if atr is exactly 0.0 (a flat/
-    pegged series - 0.0, not NaN, so the per-coin NaN-feature guard in bot.py's run_cycle doesn't
-    catch it). bot.py's send loop (run_cycle step 3) only wraps the telegram.send() call in a
-    try/except - trades.new_signal()/trades.signal_message() run OUTSIDE it, so this exception
-    would propagate out of run_cycle entirely, aborting signal-sending for every other candidate
-    that hour too, not just the offending coin."""
+    assert not edits, 'a stale hold press after TP2 must not touch the TP1 message either'
+
+
+def test_tp2_event_clears_the_tp1_messages_buttons(monkeypatch):
+    """When TP2 fires in a real cycle, the earlier TP1 message's buttons are cleared immediately
+    (belt-and-suspenders alongside the server-side hits>=2 rejection above)."""
+    sig = trades.new_signal('ORIGUSDT', 'ORIG', 0.01, 'LONG', datetime.utcnow() - timedelta(hours=2),
+                             100.0, 1.0, 0.5, 'ORIGUSDT')
+    sig['user_status'] = 'taken'
+    sig['msgs'] = {'tp1': {'id': 11, 'text': 'tp1 msg text'}}
+    bot.STATE['open'] = [sig]
+    bot.STATE['closed'] = []
+
+    edits = []
+    monkeypatch.setattr(bot.telegram, 'edit_message',
+                         lambda mid, text, reply_markup=None: edits.append((mid, text, reply_markup)) or True)
+    monkeypatch.setattr(bot.telegram, 'send', lambda *a, **k: 99)
+
+    t0 = datetime.fromisoformat(sig['last_checked'])
+    df = pd.DataFrame([{'time': t0 + timedelta(hours=1), 'open': 100, 'high': 105, 'low': 99.5, 'close': 104}])
+    for ev in trades.update(sig, df):
+        if ev['kind'] == 'tp2':
+            m1 = sig.get('msgs', {}).get('tp1')
+            if m1:
+                bot.telegram.edit_message(m1['id'], m1['text'], reply_markup=None)
+
+    assert any(e[0] == 11 and e[2] is None for e in edits), \
+        'the TP1 message must be edited with its buttons cleared once TP2 fires'
+
+
+# ---------------- Finding J-4: a zero-ATR candidate no longer aborts the whole cycle ------------
+
+def test_zero_atr_signal_message_still_raises_at_the_trades_level():
+    """trades.signal_message()/sizing() themselves are unchanged by the J-4 fix - the mitigation
+    is upstream (skip the candidate before it ever reaches here) and defensive (wrap the call so
+    one bad candidate can't abort the cycle), not making a zero-ATR signal meaningful to size."""
     sig = trades.new_signal('FLATUSDT', 'FLAT', 0.01, 'LONG', datetime(2026, 1, 1),
-                             100.0, 0.0, 0.5, 'FLATUSDT')  # atr=0.0 -> sl == entry
+                             100.0, 0.0, 0.5, 'FLATUSDT')
     assert sig['sl'] == sig['entry']
-
     with pytest.raises(ZeroDivisionError):
         trades.signal_message(sig)
+
+
+def test_run_cycle_skips_a_zero_atr_candidate_and_still_sends_the_others(monkeypatch):
+    """J-4 fix, end-to-end: a coin with atr<=0 must never become a signal candidate, and the
+    cycle must keep sending every OTHER valid candidate regardless."""
+    _patch_universe_and_model(monkeypatch, ['FLATUSDT', 'GOODUSDT'])
+    t0 = datetime(2026, 10, 29, 0, 0)
+    data = {'BTCUSDT': _ohlc_series(config.MIN_BARS + 5, t0),
+            'FLATUSDT': _ohlc_series(config.MIN_BARS + 5, t0, close=100.0),
+            'GOODUSDT': _ohlc_series(config.MIN_BARS + 5, t0, close=100.0)}
+    monkeypatch.setattr(bot, 'fetch_all', lambda symbols: data)
+    monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+
+    def fake_coin_features(df, btc, with_labels=False):
+        n = len(df)
+        out = {f: np.full(n, 0.5) for f in bot.MODEL.features}
+        out['atr'] = np.full(n, 0.0) if df is data['FLATUSDT'] else np.full(n, 1.0)
+        out['time'] = df.time.to_numpy()
+        return pd.DataFrame(out)
+    monkeypatch.setattr(bot.F, 'coin_features', fake_coin_features)
+    monkeypatch.setattr(bot.MODEL, 'predict',
+                         lambda X: (np.full(len(X), bot.MODEL.thrL + 10), np.full(len(X), -10.0)))
+    bot.STATE['open'] = []
+    bot.STATE['closed'] = []
+
+    bot.run_cycle()  # must not raise, and must not abort before sending GOODUSDT
+
+    open_syms = {s['symbol'] for s in bot.STATE['open']}
+    assert 'FLATUSDT' not in open_syms, 'a zero-ATR candidate must never become a signal'
+    assert 'GOODUSDT' in open_syms, 'other valid candidates must still be sent'

@@ -77,6 +77,7 @@ def isolate_bot_state():
         bot.STATE.pop('paused', None)
         bot.STATE.pop('pause_reason', None)
         bot.STATE.pop('last_daily_report_date', None)
+        bot.STATE.pop('last_price_check_warning', None)
     except Exception:
         pass
     yield

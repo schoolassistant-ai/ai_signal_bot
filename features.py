@@ -454,6 +454,68 @@ def cross_sectional(frames):
     return out
 
 
+def cross_sectional_vs_reference(ref_frames, query_frames):
+    """Like cross_sectional(), but ranks every coin in `query_frames` against a FIXED reference
+    population (`ref_frames`, in practice config.TRAIN_SYMBOLS) instead of against whatever
+    happens to be in `query_frames` itself. This is what keeps live scoring's xs_* features
+    mechanically identical to train.py's (which ranks every training coin against the same
+    64-coin training population, hour by hour) even though the live scanned universe differs in
+    membership and size from the training set and changes over time (Section D's measured
+    train/serve skew between the two populations).
+    ref_frames: {symbol: DataFrame(time, XS_BASE_COLS)} - the reference population, one row per
+    hour (train.py passes full history; live passes just the last closed hour).
+    query_frames: {symbol: DataFrame(time, XS_BASE_COLS)} - every coin needing xs_* features;
+    may overlap with ref_frames (a reference-population coin IS part of ref_frames too).
+    For a symbol present in ref_frames, its xs_rank_* is computed EXACTLY as cross_sectional()
+    would (the coin's own pandas .rank(pct=True) within the reference population - no
+    re-insertion, since it's already one of the ranked values). For a symbol absent from
+    ref_frames, its xs_rank_* is the percentile its value WOULD get if inserted into the
+    reference population at that hour, using the same average-tie-rank convention pandas'
+    .rank(method='average', pct=True) uses for a real member: for n valid reference values with
+    `lt` strictly less and `eq` exactly equal to x, pct = (lt + 0.5*eq + 1) / (n + 1).
+    xs_breadth_ema200/xs_mkt_ret24 are computed from the reference population only, the same
+    value for every query coin at that hour (train coin or not).
+    Returns {symbol: DataFrame(time, xs_rank_<col>..., xs_breadth_ema200, xs_mkt_ret24)}, aligned
+    1:1 with each symbol's query_frames input."""
+    valid_ref = {sym: df.dropna(subset=['time']) for sym, df in ref_frames.items()}
+    wide = {c: pd.concat({sym: df.set_index('time')[c] for sym, df in valid_ref.items()}, axis=1)
+            for c in XS_BASE_COLS}
+    ranks = {c: wide[c].rank(axis=1, pct=True) for c in XS_BASE_COLS}
+    is_valid = wide['d_ema200'].notna()
+    n_valid = is_valid.sum(axis=1).replace(0, NAN)
+    above = (wide['d_ema200'] > 0).astype(float)
+    breadth = above.where(is_valid).sum(axis=1) / n_valid
+    mkt_ret24 = wide['ret24'].median(axis=1)
+
+    out = {}
+    for sym, df in query_frames.items():
+        idx = df['time']
+        d = pd.DataFrame({'time': idx.to_numpy()})
+        if sym in valid_ref:
+            for c in XS_BASE_COLS:
+                d[f'xs_rank_{c}'] = ranks[c].reindex(idx)[sym].to_numpy().astype(float)
+        else:
+            for c in XS_BASE_COLS:
+                col_wide = wide[c]
+                vals = df[c].to_numpy(dtype=float)
+                pct = np.full(len(idx), NAN)
+                for i, (t, x) in enumerate(zip(idx, vals)):
+                    if np.isnan(x) or t not in col_wide.index:
+                        continue
+                    row = col_wide.loc[t].dropna()
+                    n = len(row)
+                    if n == 0:
+                        continue
+                    lt = int((row < x).sum())
+                    eq = int((row == x).sum())
+                    pct[i] = (lt + 0.5 * eq + 1) / (n + 1)
+                d[f'xs_rank_{c}'] = pct
+        d['xs_breadth_ema200'] = breadth.reindex(idx).to_numpy().astype(float)
+        d['xs_mkt_ret24'] = mkt_ret24.reindex(idx).to_numpy().astype(float)
+        out[sym] = d
+    return out
+
+
 def btc_frame(b):
     """b: BTCUSDT 1H dataframe with columns time, close."""
     b = b.sort_values('time').reset_index(drop=True)
