@@ -130,6 +130,7 @@ def test_mismatched_futures_coin_excluded_from_signals_this_cycle(monkeypatch):
             'BADUSDT': _ohlc_series(config.MIN_BARS + 5, t0, close=100.0)}
     monkeypatch.setattr(bot, 'fetch_all', lambda symbols: data)
     monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+    monkeypatch.setattr(bot.binance, 'spot_prices', lambda: {'GOODUSDT': 100.0, 'BADUSDT': 100.0})
     monkeypatch.setattr(bot.binance, 'futures_prices',
                         lambda: {'GOODUSDT': 100.0, 'BADUSDT': 150.0})  # BAD: 50% off spot
 
@@ -146,6 +147,7 @@ def test_scaled_futures_coin_gets_correct_price_scale_on_its_signal(monkeypatch)
             '1000XUSDT': _ohlc_series(config.MIN_BARS + 5, t0, close=0.1)}
     monkeypatch.setattr(bot, 'fetch_all', lambda symbols: data)
     monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+    monkeypatch.setattr(bot.binance, 'spot_prices', lambda: {'1000XUSDT': 0.1})
     monkeypatch.setattr(bot.binance, 'futures_prices', lambda: {'1000XUSDT': 100.0})  # 0.1 * 1000
 
     bot.run_cycle()
@@ -161,11 +163,33 @@ def test_normal_coin_gets_price_scale_1_when_futures_matches_spot(monkeypatch):
             'GOODUSDT': _ohlc_series(config.MIN_BARS + 5, t0, close=100.0)}
     monkeypatch.setattr(bot, 'fetch_all', lambda symbols: data)
     monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+    monkeypatch.setattr(bot.binance, 'spot_prices', lambda: {'GOODUSDT': 100.0})
     monkeypatch.setattr(bot.binance, 'futures_prices', lambda: {'GOODUSDT': 100.3})  # within 1%
 
     bot.run_cycle()
 
     assert len(bot.STATE['open']) == 1
+    assert bot.STATE['open'][0]['price_scale'] == 1
+
+
+def test_mismatch_check_uses_live_spot_price_not_stale_candle_close(monkeypatch):
+    """Regression: the closed candle's close can be up to ~an hour stale. If it drifted from the
+    live spot price by itself (ordinary market movement, no mismatch at all), that must NOT
+    trigger exclusion - only a genuine live futures-vs-live-spot divergence should."""
+    _patch_universe_and_model(monkeypatch, ['GOODUSDT'])
+    t0 = datetime(2026, 10, 29, 0, 0)
+    # the closed candle's close (100.0) is stale/drifted vs the live spot price (105.0) - on its
+    # own, with the OLD (buggy) comparison against df.close, this would show as a ~5% "mismatch".
+    data = {'BTCUSDT': _ohlc_series(config.MIN_BARS + 5, t0),
+            'GOODUSDT': _ohlc_series(config.MIN_BARS + 5, t0, close=100.0)}
+    monkeypatch.setattr(bot, 'fetch_all', lambda symbols: data)
+    monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+    monkeypatch.setattr(bot.binance, 'spot_prices', lambda: {'GOODUSDT': 105.0})   # live spot
+    monkeypatch.setattr(bot.binance, 'futures_prices', lambda: {'GOODUSDT': 105.2})  # live futures, matches live spot
+
+    bot.run_cycle()
+
+    assert len(bot.STATE['open']) == 1, 'a stale candle close vs. live futures price must not falsely exclude the coin'
     assert bot.STATE['open'][0]['price_scale'] == 1
 
 

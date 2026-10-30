@@ -62,37 +62,40 @@ def fetch_all(symbols):
 
 
 def _price_scale_and_mismatches(info, data):
-    """Each cycle: compare each coin's futures last price against its spot close x the nearest
-    power-of-ten scale (1/1000/1000000, for 1000PEPEUSDT-style contracts). Returns
+    """Each cycle: compare each coin's LIVE futures price against its LIVE spot price x the
+    nearest power-of-ten scale (1/1000/1000000, for 1000PEPEUSDT-style contracts) - both fetched
+    fresh this cycle, not the last closed 1h candle's close (which can be up to ~an hour stale
+    and drifts from a live futures price by ordinary market movement alone, easily 1-4%, swamping
+    the real signal: a different underlying asset, e.g. RAY/AI, off by tens of percent). Returns
     (scale_map, excluded) - scale_map for coins that match within 1% (used to display futures-
-    contract-unit prices/qty), excluded for coins whose futures price diverges from spot by more
-    than 1% (a different underlying asset, e.g. RAY/AI) - these are dropped from this cycle's
-    candidates entirely. Never changes entry/SL/TP/edge math, only which coins can get a signal
-    and how prices are displayed."""
+    contract-unit prices/qty), excluded for coins whose futures price still diverges from spot by
+    more than 1% - these are dropped from this cycle's candidates entirely. Never changes
+    entry/SL/TP/edge math (still computed off the closed candle), only which coins can get a
+    signal and how prices are displayed."""
     try:
         fut_prices = binance.futures_prices()
+        spot_prices = binance.spot_prices()
     except Exception as e:
-        log.warning('futures prices unavailable this cycle (%s) - skipping scale/mismatch check', e)
+        log.warning('futures/spot prices unavailable this cycle (%s) - skipping scale/mismatch check', e)
         return {}, set()
     scale_map, excluded = {}, set()
     for s, i in info.items():
         fsym = i.get('futures')
-        df = data.get(s)
-        if not fsym or df is None or not len(df):
+        if not fsym or data.get(s) is None:
             continue
-        spot_close = float(df.close.iloc[-1])
+        sp = spot_prices.get(s)
         fp = fut_prices.get(fsym)
-        if fp is None or spot_close <= 0:
+        if fp is None or sp is None or sp <= 0:
             continue
-        scale = binance.nearest_pow10(fp / spot_close)
-        expected = spot_close * scale
+        scale = binance.nearest_pow10(fp / sp)
+        expected = sp * scale
         if expected <= 0:
             continue
         diff = abs(fp - expected) / expected
         if diff > 0.01:
             excluded.add(s)
             log.warning('%s: futures price %.6g vs spot %.6g x scale %d (%.1f%% mismatch) - '
-                        'excluding from signals this cycle', s, fp, spot_close, scale, diff * 100)
+                        'excluding from signals this cycle', s, fp, sp, scale, diff * 100)
         else:
             scale_map[s] = scale
     return scale_map, excluded

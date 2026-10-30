@@ -105,6 +105,16 @@ def price(symbol):
     return float(_get('/api/v3/ticker/price', {'symbol': symbol})['price'])
 
 
+def spot_prices():
+    """Current price for every spot symbol, in one bulk call. {symbol: price}. Used for the
+    futures/spot mismatch check, which needs a live spot snapshot - NOT the last closed 1h
+    candle's close, which can be up to ~an hour stale and drifts from a live futures price by
+    normal market movement alone (easily 1-4%), swamping the real signal (a different underlying
+    asset, e.g. RAY/AI, off by tens of percent)."""
+    info = _get('/api/v3/ticker/price')
+    return {d['symbol']: float(d['price']) for d in info}
+
+
 def nearest_pow10(ratio):
     """Rounds a futures/spot price ratio to the nearest of 1, 1000 or 1000000 (log-distance),
     for contracts like 1000PEPEUSDT/1000000MOGUSDT that quote a multiple of the base asset."""
