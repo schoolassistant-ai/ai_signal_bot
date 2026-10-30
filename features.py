@@ -423,10 +423,15 @@ def cross_sectional(frames):
     percentile rank at a given hour only ever depends on that hour's cross-section, never on
     history, so passing a single-row frame per coin reproduces exactly the row a full-history call
     would have produced for that same hour.
-    frames: {symbol: DataFrame with a 'time' column + XS_BASE_COLS, one row per hour}.
+    frames: {symbol: DataFrame with a 'time' column + XS_BASE_COLS, one row per hour}. coin_
+    features() blanks its first 300 warm-up rows entirely (including 'time') to NaN, so several
+    coins' frames have many NaN-labeled rows; those can't be set_index()'d (duplicate NaN labels),
+    so they're excluded from the ranking population here and naturally come back as NaN below via
+    reindex (a dropped row's time no longer matches anything in the cleaned source index).
     Returns {symbol: DataFrame(time, xs_rank_<col>..., xs_breadth_ema200, xs_mkt_ret24)}, each
     aligned 1:1 (same length/order) with that symbol's input frame."""
-    wide = {c: pd.concat({sym: df.set_index('time')[c] for sym, df in frames.items()}, axis=1)
+    valid = {sym: df.dropna(subset=['time']) for sym, df in frames.items()}
+    wide = {c: pd.concat({sym: df.set_index('time')[c] for sym, df in valid.items()}, axis=1)
             for c in XS_BASE_COLS}
     ranks = {c: wide[c].rank(axis=1, pct=True) for c in XS_BASE_COLS}
     valid = wide['d_ema200'].notna()

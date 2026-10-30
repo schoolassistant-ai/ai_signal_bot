@@ -124,6 +124,30 @@ def test_no_lookahead_appending_future_hours_does_not_change_past_rows():
                 assert abs(a - b) < 1e-12, f'{sym}.{col} at {t}: short={a} long={b} (look-ahead!)'
 
 
+def test_cross_sectional_handles_warm_up_rows_with_nan_time():
+    """Regression: coin_features() blanks its first N warm-up rows entirely to NaN, including
+    'time' - so several coins' real frames have many duplicate-NaN-labeled rows. This must not
+    raise (pandas refuses to set_index on an axis with duplicate labels), and those warm-up rows
+    must come back as NaN rather than being silently dropped or misaligned."""
+    rng = np.random.default_rng(9)
+    hours = [datetime(2026, 1, 1) + timedelta(hours=i) for i in range(10)]
+    times_a = [pd.NaT] * 3 + hours[3:]   # coin A has a 3-row NaN warm-up, like real coin_features()
+    times_b = [pd.NaT] * 5 + hours[5:]   # coin B's warm-up is longer
+    frames = {
+        'A': _frame(times_a, **{c: rng.standard_normal(10) for c in F.XS_BASE_COLS}),
+        'B': _frame(times_b, **{c: rng.standard_normal(10) for c in F.XS_BASE_COLS}),
+    }
+
+    out = F.cross_sectional(frames)  # must not raise
+
+    for sym, t_list in (('A', times_a), ('B', times_b)):
+        assert len(out[sym]) == 10
+        for i, t in enumerate(t_list):
+            if pd.isna(t):
+                row = out[sym].iloc[i]
+                assert pd.isna(row['xs_rank_ret24']) and pd.isna(row['xs_mkt_ret24'])
+
+
 def test_cross_sectional_output_is_aligned_1to1_with_input_order():
     rng = np.random.default_rng(1)
     hours = [datetime(2026, 1, 1) + timedelta(hours=i) for i in range(10)]
