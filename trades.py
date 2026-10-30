@@ -74,8 +74,11 @@ def tp2_keyboard(sid):
     return {'inline_keyboard': [[{'text': '🚪 قفلت الكل هنا (TP2)', 'callback_data': f'exit_tp2:{sid}'}]]}
 
 
-def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures):
-    """t_open: open time (UTC, naive) of the signal candle. Entry = its close (= next candle open)."""
+def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_notional=None, step_size=None):
+    """t_open: open time (UTC, naive) of the signal candle. Entry = its close (= next candle open).
+    min_notional/step_size: the futures symbol's exchange limits (if known), used only to size the
+    displayed quantity realistically and warn if a 50%-at-TP2 partial close would be too small -
+    never used to change entry/SL/TP/edge."""
     risk = 2.0 * atr
     s = 1 if side == 'LONG' else -1
     entry_time = t_open + timedelta(hours=1)
@@ -85,6 +88,7 @@ def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures):
             'entry': close, 'atr': atr, 'sl': close - s * risk,
             'tp': [close + s * k * risk for k in (1, 2, 3)], 'edge': edge,
             'hits': 0, 'remaining': 1.0, 'realized_R': 0.0, 'bars': 0, 'last_checked': t_open.isoformat(),
+            'min_notional': min_notional, 'step_size': step_size,
             # user layer
             'user_status': 'pending', 'entry_deadline': deadline.isoformat(),
             'user_exit_price': None, 'user_exit_reason': None, 'user_R': None,
@@ -97,14 +101,21 @@ def sizing(sig):
     dist = abs(e - sl)
     risk_usd = config.ACCOUNT_BALANCE * config.RISK_PCT / 100
     qty = risk_usd / dist
+    step = sig.get('step_size')
+    if step and step > 0:
+        rounded = math.floor(qty / step) * step
+        if rounded > 0:
+            qty = rounded
     notional = qty * e
     margin = notional / config.LEVERAGE
     mm = config.MAINT_MARGIN / 100
     liq = e * (1 - 1 / config.LEVERAGE + mm) if sig['side'] == 'LONG' else e * (1 + 1 / config.LEVERAGE - mm)
     safe = (liq < sl) if sig['side'] == 'LONG' else (liq > sl)
     max_lev = int(1 / (dist / e + mm + 0.005))
+    min_notional = sig.get('min_notional')
+    tp2_too_small = bool(min_notional) and (qty / 2 * e) < min_notional
     return dict(risk_usd=risk_usd, qty=qty, notional=notional, margin=margin, liq=liq, safe=safe, max_lev=max(1, max_lev),
-                sl_pct=dist / e * 100)
+                sl_pct=dist / e * 100, tp2_too_small=tp2_too_small)
 
 
 def signal_message(sig):
@@ -136,6 +147,8 @@ def signal_message(sig):
         f"• التصفية التقريبية: {fmt(z['liq'], d)} " + ('✅ أبعد من الـ SL' if z['safe'] else
                                                      f"⚠️ <b>أقرب من الـ SL! خلي الرافعة {z['max_lev']}x أو أقل</b>"),
     ]
+    if z['tp2_too_small']:
+        lines.append('⚠️ الصفقة صغيرة: مش هتقدر تقفل 50% عند TP2 — اقفل الكل عند TP2')
     return '\n'.join(lines)
 
 
@@ -270,12 +283,13 @@ def stats_text(st, days=None):
     if days:
         cut = datetime.utcnow() - timedelta(days=days)
         closed = [c for c in closed if datetime.fromisoformat(c['last_checked']) >= cut]
+    label = f'(آخر {days} يوم)' if days else '(من الأول)'
     if not closed:
-        return '📊 <b>كل إشارات البوت</b>\nلسه مفيش صفقات اتقفلت.'
+        return f'📊 <b>كل إشارات البوت {label}</b>\nلسه مفيش صفقات اتقفلت.'
     R = [c['realized_R'] for c in closed]
     wins = sum(r > 0 for r in R)
     usd = sum(R) * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
-    return (f"📊 <b>كل إشارات البوت{' آخر ' + str(days) + ' يوم' if days else ''}</b>\n"
+    return (f"📊 <b>كل إشارات البوت {label}</b>\n"
             f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك)")
 
@@ -286,11 +300,12 @@ def user_stats_text(st, days=None):
     if days:
         cut = datetime.utcnow() - timedelta(days=days)
         closed = [c for c in closed if datetime.fromisoformat(c.get('user_closed_at') or c['last_checked']) >= cut]
+    label = f'(آخر {days} يوم)' if days else '(من الأول)'
     if not closed:
-        return '👤 <b>صفقاتي</b>\nلسه مفيش صفقات دخلتها وقفلت.'
+        return f'👤 <b>صفقاتي {label}</b>\nلسه مفيش صفقات دخلتها وقفلت.'
     R = [c['user_R'] for c in closed]
     wins = sum(r > 0 for r in R)
     usd = sum(R) * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
-    return (f"👤 <b>صفقاتي{' آخر ' + str(days) + ' يوم' if days else ''}</b>\n"
+    return (f"👤 <b>صفقاتي {label}</b>\n"
             f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك)")

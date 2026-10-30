@@ -49,7 +49,8 @@ def spot_info():
 
 
 def futures_bases():
-    """Base assets that have a USDT perpetual (handles 1000PEPE style names). None if Futures API unreachable."""
+    """Base assets that have a USDT perpetual (handles 1000PEPE style names), with each symbol's
+    minNotional/stepSize for sizing checks. None if Futures API unreachable."""
     try:
         info = _get('/fapi/v1/exchangeInfo', bases=[config.FUTURES_BASE], tries=2)
     except Exception as e:
@@ -62,7 +63,10 @@ def futures_bases():
             for p in ('1000000', '1000'):
                 if b.startswith(p):
                     b = b[len(p):]
-            out[b] = s['symbol']
+            step = next((float(f['stepSize']) for f in s['filters'] if f['filterType'] == 'LOT_SIZE'), None)
+            min_notional = next((float(f.get('notional', f.get('minNotional')))
+                                 for f in s['filters'] if f['filterType'] == 'MIN_NOTIONAL'), None)
+            out[b] = {'symbol': s['symbol'], 'step_size': step, 'min_notional': min_notional}
     return out
 
 
@@ -83,10 +87,13 @@ def universe():
             continue
         if fut is not None and base not in fut:
             continue
+        fsym = (fut or {}).get(base) or {}
         rows.append({'symbol': s, 'base': base, 'tick': info[s]['tick'], 'qv': float(t['quoteVolume']),
-                     'futures': (fut or {}).get(base)})
+                     'futures': fsym.get('symbol'), 'step_size': fsym.get('step_size'),
+                     'min_notional': fsym.get('min_notional')})
     if not any(r['symbol'] == 'BTCUSDT' for r in rows):
-        rows.append({'symbol': 'BTCUSDT', 'base': 'BTC', 'tick': info.get('BTCUSDT', {}).get('tick', 0.01), 'qv': 0, 'futures': 'BTCUSDT'})
+        rows.append({'symbol': 'BTCUSDT', 'base': 'BTC', 'tick': info.get('BTCUSDT', {}).get('tick', 0.01), 'qv': 0,
+                     'futures': 'BTCUSDT', 'step_size': None, 'min_notional': None})
     return sorted(rows, key=lambda r: -r['qv'])
 
 

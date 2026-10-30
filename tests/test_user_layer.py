@@ -15,6 +15,8 @@ import trades
 def make_sig(sym, side='LONG', entry=100.0, atr=1.0, t0=None):
     t0 = t0 or (datetime.utcnow() - timedelta(hours=1))
     sig = trades.new_signal(sym, sym.replace('USDT', ''), 0.01, side, t0, entry, atr, 0.5, sym)
+    sig['message_id'] = 1  # a real signal always has one by the time it's tracked in STATE['open']
+    sig['message_text'] = 'entry message'
     bot.STATE['open'].append(sig)
     return sig
 

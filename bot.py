@@ -32,6 +32,10 @@ BOT_EXIT_REASON = {'sl': 'bot_sl', 'tp3': 'bot_tp3', 'time': 'bot_time'}
 NO_DATA_CYCLES = 6  # consecutive missed cycles before a symbol's open signal is force-closed
 
 
+def _now():
+    return datetime.utcnow()
+
+
 def refresh_universe(force=False):
     if force or time.time() - UNIVERSE['ts'] > 6 * 3600 or not UNIVERSE['rows']:
         UNIVERSE['rows'] = binance.universe()
@@ -56,6 +60,48 @@ def fetch_all(symbols):
     return out
 
 
+def _edit_or_retry_later(sig, text, reply_markup):
+    """Edits a signal's Telegram message. On failure, queues the same edit to be retried on the
+    next cycle (via _retry_pending_edits) instead of silently acting as if it had succeeded -
+    sig['message_text'] is only updated once the edit actually goes through."""
+    ok = telegram.edit_message(sig.get('message_id'), text, reply_markup)
+    if ok:
+        sig['message_text'] = text
+        sig['_pending_edit'] = None
+    else:
+        log.warning('edit_message failed for %s, queued for retry next cycle', sig.get('symbol') or sig.get('id'))
+        sig['_pending_edit'] = {'text': text, 'reply_markup': reply_markup}
+    return ok
+
+
+def _retry_pending_edits():
+    """Retries any signal-message edit that failed on a previous attempt (see _edit_or_retry_later)."""
+    with trades.LOCK:
+        changed = False
+        for sig in STATE['open']:
+            pending = sig.get('_pending_edit')
+            if pending and _edit_or_retry_later(sig, pending['text'], pending.get('reply_markup')):
+                changed = True
+        if changed:
+            trades.save(STATE)
+
+
+BOT_CLOSE_OUTCOME_TEXT = {'sl': '❌ ضرب الـ Stop Loss', 'tp3': '🏆 وصل TP3', 'tp2': '✅✅ وصل TP2',
+                         'time': '⌛ عدّت 48 ساعة', 'nodata': '⚠️ مفيش بيانات، قفلنا تلقائي'}
+
+
+def _report_bot_auto_close(sig, ev, reason):
+    """Mirrors a bot-layer terminal exit (SL/TP3/48h/no-data) into the user layer for a signal the
+    user had marked taken, and edits the ORIGINAL entry message with the outcome, clearing its
+    buttons - instead of leaving a stale '🚪 قفلت الصفقة' button on a trade that already closed."""
+    trades.auto_close_from_bot(sig, ev['price'], reason)
+    d = trades.decimals(sig['tick'], sig['entry'])
+    base = sig.get('message_text') or ''
+    outcome = BOT_CLOSE_OUTCOME_TEXT.get(ev['kind'], 'الصفقة اتقفلت')
+    text = base + f"\n\n{outcome} عند {trades.fmt(ev['price'], d)} | النتيجة {sig['realized_R']:+.2f}R"
+    _edit_or_retry_later(sig, text, None)
+
+
 def expire_pending():
     """Pending signals the user never answered within ENTRY_WINDOW_HOURS: mark expired, remove
     their buttons. They stay in STATE['open'], still tracked silently by the bot layer."""
@@ -67,8 +113,7 @@ def expire_pending():
                 sig['user_status'] = 'expired'
                 base = sig.get('message_text') or ''
                 text = base + '\n\n⌛ الإشارة دي خلصت (عدّى وقت الدخول)'
-                telegram.edit_message(sig.get('message_id'), text, reply_markup=None)
-                sig['message_text'] = text
+                _edit_or_retry_later(sig, text, None)
                 changed = True
         if changed:
             trades.save(STATE)
@@ -76,6 +121,7 @@ def expire_pending():
 
 def run_cycle():
     expire_pending()
+    _retry_pending_edits()
     rows = refresh_universe()
     info = {r['symbol']: r for r in rows}
     open_syms = {o['symbol'] for o in STATE['open']}
@@ -102,7 +148,7 @@ def run_cycle():
                         if mid and ev['kind'] in ('tp1', 'tp2'):
                             sig.setdefault('msgs', {})[ev['kind']] = {'id': mid, 'text': ev['text']}
                         if ev['kind'] in BOT_EXIT_REASON:
-                            trades.auto_close_from_bot(sig, ev['price'], BOT_EXIT_REASON[ev['kind']])
+                            _report_bot_auto_close(sig, ev, BOT_EXIT_REASON[ev['kind']])
             else:
                 # no klines for this symbol this cycle (delisted / unreachable): count consecutive
                 # misses, and after NO_DATA_CYCLES in a row, force-close the bot layer at the last
@@ -120,8 +166,7 @@ def run_cycle():
                         text = base + (f"\n\n⚠️ مفيش بيانات لـ {sig.get('futures') or sig['symbol']} من "
                                        f"{sig['no_data_count']} ساعات (ممكن العملة شيلت). قفلنا الصفقة تلقائي عند "
                                        f"{trades.fmt(price, d)} | النتيجة {r:+.2f}R")
-                        telegram.edit_message(sig.get('message_id'), text, reply_markup=None)
-                        sig['message_text'] = text
+                        _edit_or_retry_later(sig, text, None)
             if sig['remaining'] > 0:
                 still.append(sig)
             else:
@@ -153,24 +198,44 @@ def run_cycle():
     X['side'] = np.where(X.eL >= X.eS, 'LONG', 'SHORT')
     cand = X[(X.edge > 0) & (~X.symbol.isin({o['symbol'] for o in STATE['open']}))].sort_values('edge', ascending=False)
 
-    # 3) new signals: MAX_OPEN counts only taken-and-open signals, MAX_PENDING caps unanswered ones
+    # 3) new signals: MAX_OPEN counts only taken-and-open signals, MAX_PENDING caps unanswered ones.
+    # Never send for a symbol that already has ANY open layer-A signal (pending/taken/skipped/
+    # expired) - re-checked here against the live STATE, not just the pre-computed `cand` filter,
+    # and persisted to disk right after each send (not once at the end of the loop) so a crash or
+    # restart partway through a batch can never forget a signal the user already received.
+    candle_close = last_closed.to_pydatetime() + timedelta(hours=1)
+    stale = _now() - candle_close > timedelta(minutes=10)
+    if stale and len(cand):
+        log.warning('candle %s closed %.0f min ago - too stale to send %d new signal(s), tracking only',
+                    last_closed, (_now() - candle_close).total_seconds() / 60, len(cand))
     with trades.LOCK:
-        taken_open = sum(1 for o in STATE['open'] if trades.status(o) == 'taken')
-        pending_open = sum(1 for o in STATE['open'] if trades.status(o) == 'pending')
-        slots = max(0, min(config.MAX_OPEN - taken_open, config.MAX_PENDING - pending_open))
         sent = 0
-        for r in cand.head(slots).itertuples():
-            i = info[r.symbol]
-            sig = trades.new_signal(r.symbol, i['base'], i['tick'], r.side, last_closed.to_pydatetime(),
-                                    float(r.close), float(r.atr), float(r.edge), i.get('futures'))
-            text = trades.signal_message(sig)
-            mid = telegram.send(text, reply_markup=trades.entry_keyboard(sig['id']))
-            if mid:
-                sig['message_id'] = mid
-                sig['message_text'] = text
-                STATE['open'].append(sig)
-                sent += 1
-        trades.save(STATE)
+        if not stale:
+            taken_open = sum(1 for o in STATE['open'] if trades.status(o) == 'taken')
+            pending_open = sum(1 for o in STATE['open'] if trades.status(o) == 'pending')
+            slots = max(0, min(config.MAX_OPEN - taken_open, config.MAX_PENDING - pending_open))
+            for r in cand.itertuples():
+                if sent >= slots:
+                    break
+                open_syms_now = {o['symbol'] for o in STATE['open']}
+                if r.symbol in open_syms_now:
+                    continue  # already has an open layer-A signal (e.g. sent earlier this cycle)
+                i = info[r.symbol]
+                sig = trades.new_signal(r.symbol, i['base'], i['tick'], r.side, last_closed.to_pydatetime(),
+                                        float(r.close), float(r.atr), float(r.edge), i.get('futures'),
+                                        i.get('min_notional'), i.get('step_size'))
+                text = trades.signal_message(sig)
+                try:
+                    mid = telegram.send(text, reply_markup=trades.entry_keyboard(sig['id']))
+                except Exception as e:
+                    log.warning('sending signal for %s failed: %s', r.symbol, e)
+                    continue
+                if mid:
+                    sig['message_id'] = mid
+                    sig['message_text'] = text
+                    STATE['open'].append(sig)
+                    trades.save(STATE)  # persist immediately - don't risk losing an already-sent signal
+                    sent += 1
     skipped = len(cand) - sent
     log.info('cycle %s: scanned %d, candidates %d, sent %d, skipped(limit) %d, open %d, %.0fs',
              last_closed, len(X), len(cand), sent, max(0, skipped), len(STATE['open']), time.time() - t0)
@@ -214,9 +279,22 @@ def _close_and_report(sig, price, reason):
     d = trades.decimals(sig['tick'], sig['entry'])
     base = sig.get('message_text') or ''
     text = base + f"\n\n🚪 قفلت يدوي عند {trades.fmt(price, d)} | النتيجة {r:+.2f}R"
-    telegram.edit_message(sig.get('message_id'), text, reply_markup=None)
-    sig['message_text'] = text
+    _edit_or_retry_later(sig, text, None)
     return r
+
+
+def _already_happened_note(sig, price_now):
+    """What to tell the user, when they press 'take', about anything layer A already did to this
+    signal before they responded (BUG4: a missed TP1 alert, or the trade already closing)."""
+    price_txt = f' (السعر دلوقتي {price_now:g})' if price_now is not None else ''
+    if sig['remaining'] <= 0:
+        outcome = {'SL': 'ضربت الـ SL', 'TP3': 'وصلت TP3', 'TIME': 'عدّت 48 ساعة', 'NODATA': 'اتقفلت (مفيش بيانات)'}
+        return f"⚠️ الصفقة {outcome.get(sig.get('exit'), 'اتقفلت')} بالفعل{price_txt} — متدخلش"
+    if sig['hits'] >= 2:
+        return f'⚠️ الصفقة وصلت TP2 بالفعل{price_txt}'
+    if sig['hits'] >= 1:
+        return f'⚠️ الصفقة وصلت TP1 بالفعل{price_txt}'
+    return None
 
 
 def handle_callback(cq):
@@ -260,12 +338,28 @@ def handle_callback(cq):
         if action == 'take':
             if trades.status(sig) != 'pending':
                 telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
+            try:
+                price_now = binance.price(sig.get('futures') or sig['symbol'])
+            except Exception as e:
+                log.warning('price fetch failed for %s: %s', sid, e)
+                price_now = None
+            note = _already_happened_note(sig, price_now)
+            base = sig.get('message_text') or ''
+            if sig['remaining'] <= 0:
+                # layer A already closed this trade before the user ever answered - mirror the
+                # closed outcome instead of leaving it "taken" with a dangling close button.
+                reason = {'SL': 'bot_sl', 'TP3': 'bot_tp3', 'TIME': 'bot_time', 'NODATA': 'nodata'}.get(
+                    sig.get('exit'), 'bot_closed')
+                trades.auto_close_from_bot(sig, None, reason)
+                text = base + f"\n\n{note}"
+                _edit_or_retry_later(sig, text, None)
+                telegram.answer_callback(cq_id, 'الصفقة خلصت')
+                trades.save(STATE)
+                return
             sig['user_status'] = 'taken'
             sig['user_taken_at'] = datetime.utcnow().isoformat()
-            base = sig.get('message_text') or ''
-            text = base + '\n\n✅ سجلت إنك دخلت'
-            telegram.edit_message(sig.get('message_id'), text, reply_markup=trades.close_keyboard(sid))
-            sig['message_text'] = text
+            text = base + '\n\n✅ سجلت إنك دخلت' + (f'\n{note}' if note else '')
+            _edit_or_retry_later(sig, text, trades.close_keyboard(sid))
             telegram.answer_callback(cq_id, 'تم ✅')
 
         elif action == 'skip':
@@ -274,8 +368,7 @@ def handle_callback(cq):
             sig['user_status'] = 'skipped'
             base = sig.get('message_text') or ''
             text = base + '\n\n❌ سجلت إنك مدخلتش'
-            telegram.edit_message(sig.get('message_id'), text, reply_markup=None)
-            sig['message_text'] = text
+            _edit_or_retry_later(sig, text, None)
             telegram.answer_callback(cq_id, 'تم ❌')
 
         elif action == 'close':
@@ -297,8 +390,8 @@ def handle_callback(cq):
             m = sig.setdefault('msgs', {}).get('tp1')
             if m:
                 text = m['text'] + f"\n\n🚪 خرجت عند TP1 | النتيجة {r:+.2f}R"
-                telegram.edit_message(m['id'], text, reply_markup=None)
-                m['text'] = text
+                if telegram.edit_message(m['id'], text, reply_markup=None):
+                    m['text'] = text
             telegram.answer_callback(cq_id, 'تم 🚪')
 
         elif action == 'hold':
@@ -315,8 +408,8 @@ def handle_callback(cq):
             m = sig.setdefault('msgs', {}).get('tp2')
             if m:
                 text = m['text'] + f"\n\n🚪 خرجت عند TP2 | النتيجة {r:+.2f}R"
-                telegram.edit_message(m['id'], text, reply_markup=None)
-                m['text'] = text
+                if telegram.edit_message(m['id'], text, reply_markup=None):
+                    m['text'] = text
             telegram.answer_callback(cq_id, 'تم 🚪')
 
         else:
@@ -353,9 +446,14 @@ def handle_message(m):
                 lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | باقي {mins:.0f} دقيقة للدخول")
         telegram.send('\n'.join(lines))
     elif low.startswith('/stats'):
+        def section(fn):
+            full, d30 = fn(STATE), fn(STATE, 30)
+            # skip the 30-day block when it's identical to all-time (nothing older than 30 days)
+            # or when both are the empty state - no point showing the same numbers twice.
+            same = full.split('\n', 1)[-1] == d30.split('\n', 1)[-1]
+            return full if same else full + '\n\n' + d30
         with trades.LOCK:
-            text = (trades.stats_text(STATE) + '\n\n' + trades.stats_text(STATE, 30) +
-                    '\n\n' + trades.user_stats_text(STATE) + '\n\n' + trades.user_stats_text(STATE, 30))
+            text = section(trades.stats_text) + '\n\n' + section(trades.user_stats_text)
         telegram.send(text)
     elif low.startswith('/close'):
         parts = txt.split()
@@ -397,6 +495,25 @@ def handle_message(m):
     elif low.startswith('/help') or low.startswith('/start'):
         telegram.send('/status الصفقات المفتوحة (داخلها ومنتظرة قرارك)\n/stats النتايج\n'
                       '/close SYMBOL [price] تقفل صفقة داخلها يدوي\nالبوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
+    elif low.startswith('/dump'):
+        # diagnostic only: raw per-signal data for verifying bot-layer bookkeeping against real
+        # Binance candles. Safe/read-only - same chat-id gate as every other command.
+        with trades.LOCK:
+            lines = [f"DATA_DIR={config.DATA_DIR}  (/data mounted: {os.path.isdir('/data')})",
+                    f"open: {len(STATE['open'])}  closed: {len(STATE['closed'])}"]
+            lines.append('-- open --')
+            for o in STATE['open']:
+                lines.append(f"{o.get('futures') or o['symbol']} {o['side']} status={trades.status(o)} "
+                            f"sig={o['signal_time'][:16]} entry={o['entry']:.6g} sl={o['sl']:.6g} "
+                            f"hits={o['hits']} last_checked={o['last_checked'][:16]}")
+            lines.append('-- closed (most recent 60) --')
+            for c in STATE['closed'][-60:]:
+                lines.append(f"{c.get('futures') or c['symbol']} {c['side']} status={trades.status(c)} "
+                            f"sig={c['signal_time'][:16]} entry={c['entry']:.6g} sl={c['sl']:.6g} "
+                            f"exit={c.get('exit')} R={c['realized_R']:+.2f} last_checked={c['last_checked'][:16]}")
+        text = '\n'.join(lines)
+        for i in range(0, len(text), 3500):
+            telegram.send(text[i:i + 3500])
 
 
 def commands():
@@ -417,6 +534,9 @@ def commands():
 
 def main():
     log.info('model dir %s, trained %s, features %d', MODEL.dir, MODEL.meta['trained_at'], len(MODEL.features))
+    log.info('DATA_DIR=%s  /data mounted=%s  state.json exists=%s  open=%d closed=%d',
+             config.DATA_DIR, os.path.isdir('/data'), os.path.exists(trades.PATH),
+             len(STATE['open']), len(STATE['closed']))
     # start the Telegram command thread first so /help etc. work even if the steps below fail
     threading.Thread(target=commands, daemon=True).start()
 
