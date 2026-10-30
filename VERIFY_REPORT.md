@@ -18,11 +18,11 @@ Environment check done at start:
 | B — Reconciliation vs real market data | IN PROGRESS |
 | C — Futures contract audit | DONE (0 failures across 76 live coins) |
 | D — Training/serving parity | DONE (0 bugs; 1 model-validity note, 1 logging suggestion) |
-| E — State machine fuzzing | TODO |
-| F — Time and scheduling | TODO |
-| G — Failure injection | TODO |
-| H — Telegram output checks | TODO |
-| I — Test-suite strength (coverage + mutation) | TODO |
+| E — State machine fuzzing | DONE (0 new violations; Finding A-2 cross-validated at 79%/synthetic, 9%/real) |
+| F — Time and scheduling | DONE (0 bugs) |
+| G — Failure injection | DONE (2 findings: G-1 medium, G-2 minor) |
+| H — Telegram output checks | DONE (0 findings) |
+| I — Test-suite strength (coverage + mutation) | IN PROGRESS |
 | J — Independent review (fresh subagent) | TODO |
 
 ---
@@ -91,6 +91,7 @@ Fetched `/data/state.json` read-only (77,229 bytes; `open: 7, closed: 23`, match
         sig['user_status'] = 'expired'
     ```
     This mirrors exactly what `expire_pending()` already does for the common case (deadline passed while still open) — it does not invent new behavior, just closes the gap for the "resolved before the deadline" case. `'expired'` (not `'closed'`) is the correct terminal status since the user never actually entered the trade; using `'closed'` would risk polluting P&L stats with a trade the user was never in.
+  - **Update from Section E (state-machine fuzzing)**: this is not a hard-to-trigger edge case structurally. A 10,500-scenario property-based fuzz run hit it on 79% of all terminal signals (15,295 of 19,248) - though that number reflects the fuzzer's own (fairly volatile) synthetic price paths, not a production hit-rate estimate; Section A.3's real production snapshot separately found it on 2 of 23 real closed signals (~9%). Both confirm the same thing: the moment a signal's bot-layer exit lands before `ENTRY_WINDOW_HOURS` passes - which does happen in real trading, not just synthetic data - this gap is reached, not a one-in-a-million corner case. See Section E for the fuzzing methodology.
 
 ### A.4 Research files — DONE (1 finding, 1 minor)
 
@@ -184,21 +185,62 @@ First pass: 37/76 mismatches, all showing `pL` matching to 14 decimal places but
 
 **Suggestion (not a fix, no trading logic touched)**: `research.log_predictions` doesn't currently record a cycle identifier or which coins fed that cycle's cross-sectional ranking. Adding one (e.g. a `cycle_id` column, or just always logging the full scanned-coin-set once per cycle) would make future reconciliation runs of this kind unambiguous instead of needing the dedup-by-last-row heuristic `tools/recompute_predictions.py` now uses.
 
-## Section E — State machine fuzzing
+## Section E — State machine fuzzing — DONE (0 new violations; Finding A-2 strongly cross-validated)
 
-*(todo)*
+Built `tests/test_state_machine_fuzz.py`, two layers, both driving **real, unmodified** production functions (never a reimplementation of the transition logic):
 
-## Section F — Time and scheduling
+- **Fast layer** (`test_fast_fuzz_layer`, 10,500 random scenarios, seeded): drives `trades.new_signal`/`trades.update`/`bot.handle_callback`/`bot.expire_pending`/`trades.save`+`load` through random price paths (incl. gaps through SL/TP), random button presses (incl. double presses and presses on already-closed or nonexistent signal ids), random `/pause`/`/resume`, random mid-scenario restarts (save+reload), and random Binance (`binance.price` raising) failures. New-signal arrival mirrors `bot.py`'s own `MAX_OPEN`/`MAX_PENDING` slot arithmetic verbatim (2 trivial lines, not a reimplementation of SL/TP/48h math) so 10k+ scenarios stay fast instead of paying for a full feature/model pipeline on every step - disclosed, not hidden.
+- **Slow layer** (`test_slow_fuzz_layer_exercises_real_run_cycle_gating`, 300 scenarios): drives new-signal arrival through the **real** `bot.run_cycle()` (tiny synthetic universe/model, reusing `test_production_bugs.py`'s own helpers) specifically to exercise the true inline gating code, not the fast layer's copy of it.
 
-*(todo)*
+**Invariants checked after every single step**: `remaining` in [0,1]; `realized_R` in [-1.5,+3.5] unless a gap was involved (tracked and excluded, not just assumed); a closed signal never resurrects into `open`; `MAX_OPEN`/`MAX_PENDING` never exceeded; no new signal while paused; no duplicate symbol among open layer-A signals; every captured follow-up notification happened while `status=='taken'`; `trades.user_stats_text`'s reported total matches an independent hand-sum (at the same 2-decimal rounding the text itself uses - see below); `reminder_48h_sent` stays boolean.
 
-## Section G — Failure injection
+**Results**:
+- Fast layer: **10,500/10,500 scenarios, 0 unexpected violations.** 19,248 signals reached a terminal state; 3,440 involved a deliberate gap candle (all had their R-bound exception correctly attributed to the gap, not silently ignored).
+- Slow layer: **300/300 scenarios, 0 violations.**
+- **First run surfaced 25 "violations" that turned out to be a bug in my own test, not production**: `user_stats_text` formats its total with `{:+.2f}` (2 decimals), and my harness was comparing that *rounded display string* against a *full-precision* hand-sum with a `1e-6` tolerance - any trade sequence whose sum didn't land on an exact hundredth (almost all of them) "failed." Fixed by rounding the hand-sum to the same 2 decimals before comparing (`tests/test_state_machine_fuzz.py`, the `user_stats_text total mismatch` check) - worth recording here since it's exactly the kind of false alarm this whole exercise is supposed to avoid, and the fix is in the committed test file for anyone re-running this later.
+- **Finding A-2 strongly cross-validated, independently of production data**: added an explicit tally for "a closed signal with `user_status` still `'pending'`" (exactly Finding A-2 from Section A.3) to the fast layer. It fired on **15,295 of 19,248 terminal signals (79%)** - i.e. this is not a rare edge case, it is the *typical* outcome whenever a signal's bot-layer exit happens to land before the user answers within the entry window, which the fuzzer confirms is a common ordering. Not treated as a new failure (it's the already-reported Finding A-2, same proposed fix, same "waiting for approval" status) - reported here as independent, large-scale confirmation of how common it actually is in practice, strengthening the case for fixing it.
 
-*(todo)*
+## Section F — Time and scheduling — DONE (0 bugs)
 
-## Section H — Telegram output checks
+New file `tests/test_time_boundaries.py` (7 tests), covering what wasn't already in the existing suite (stale-cycle tracking continuation, no-data force-close, pending-deadline expiry, and the 48h-reminder/daily-report basics were already covered elsewhere and weren't duplicated):
 
-*(todo)*
+| Check | Result |
+|---|---|
+| Staleness gate: exactly 10:00 after candle close still sends; 10:00:01 after is stale (boundary is `>`, not `>=`) | PASS |
+| A cycle run at :05 vs :59 of the hour (same underlying candle data) picks the same candle and behaves identically - candle selection comes from the data's own timestamps, not wall-clock minute | PASS |
+| Daily report "today" uses the LOCAL (`Asia/Dubai`) date, not the UTC date, right at a moment where the two differ (UTC `2026-01-01 21:00` = local `2026-01-02 01:00`) | PASS |
+| `maybe_send_daily_report`'s own 23:00 gate uses the local hour, not the UTC hour (UTC 18:30 = local 22:30 must not fire; UTC 19:00 = local 23:00 must) | PASS |
+| 48h reminder: fires at exactly 2h before deadline, not 1 minute earlier, and never twice | PASS |
+| A 6-hour downtime then restart: the still-open signal survives, tracking advances through the whole gap in one cycle (no crash, no duplicate signal for the symbol that stayed open) | PASS |
+
+No findings - all boundary conditions behaved exactly as documented.
+
+## Section G — Failure injection — DONE (2 findings, both confirmed real; rest clean)
+
+New file `tests/test_failure_injection.py` (9 tests). Already covered elsewhere and not duplicated: model files missing/corrupt-partial-retrain (`test_robustness.py`), retrain subprocess crash and model-reload failure (`test_robustness.py`), one symbol missing / no data for N cycles (`test_robustness.py`), futures endpoint down with spot still up (`test_futures_scaling.py`), `edit_message` failing (`test_production_bugs.py`), liquidation-flush write failure (`test_research.py`).
+
+| Check | Result |
+|---|---|
+| Binance 418/429: `binance._get` retries and succeeds | PASS |
+| Binance 451 on every configured base: raises a clear, specific error (not a generic timeout) | PASS |
+| Binance repeated timeouts: retries then raises a clear `RuntimeError`, never an unhandled low-level exception | PASS |
+| Telegram 429: `telegram.send` respects `retry_after` and succeeds on retry | PASS |
+| Telegram persistent 500: `telegram.send` returns `None` cleanly (callers already handle this) rather than raising | PASS |
+| Liquidation websocket dropping repeatedly: `research._ws_loop`'s reconnect loop survives repeated `ConnectionError`s and keeps retrying | PASS |
+| **Corrupted `/data/state.json`** (truncated JSON) | **FINDING G-1** |
+| **Empty `/data/state.json`** | **FINDING G-1** (same root cause) |
+| **`trades.save()` failing** (e.g. disk full/permission error) | **FINDING G-2** |
+
+**Finding G-1 (medium) — `trades.load()` has no corruption/backup recovery at all.** Reproduced directly: a truncated or empty `/data/state.json` makes `json.load()` raise `json.JSONDecodeError`, uncaught. Since `bot.py` does `STATE = trades.load()` at **module import time** (`bot.py:28`), this doesn't just degrade one cycle - it crashes the entire bot at startup, with no way to recover short of manually restoring/deleting the file. The task brief explicitly anticipated this exact scenario ("a corrupted or empty state.json - it must recover from a backup copy; if there is no backup mechanism, report it as a finding"): there is no backup mechanism anywhere in `trades.save()`/`load()` today.
+  - **Proposed fix** (not applied - pending your approval, and this is file-I/O robustness, not trading logic): have `trades.save()` keep a rolling one-generation backup (e.g. copy the current `state.json` to `state.json.bak` right before replacing it, same `os.replace`-atomic pattern already used for the main write), and have `trades.load()` catch `json.JSONDecodeError`/empty-file and fall back to `state.json.bak` if present, logging a warning either way so the fallback is visible rather than silent.
+
+**Finding G-2 (minor, same root cause as G-1) — `trades.save()` failures propagate uncaught to every one of its ~10 call sites in `bot.py`.** None of them wrap it in a `try`/`except`. A transient disk-full or permission error during `save()` would crash whichever cycle or command triggered it - for the `run_cycle()` call sites, that means the *whole* hourly cycle, not just the one signal being saved. Grouped with G-1 since the same backup-write change would be a natural place to also catch and log a `save()` failure instead of letting it propagate; not proposing a broader "wrap every call site in try/except" change since that's a larger, more invasive edit than this audit should make unilaterally.
+
+## Section H — Telegram output checks — DONE (0 findings)
+
+New file `tests/test_telegram_output.py` (27 tests). For every message-producing function (`trades.signal_message`, `/status`, `/stats`, `/model`, `research.status_text`, `trades.daily_report_text`, the 48h reminder), rendered with tiny prices (`0.00000525`), huge prices (`100,000`), 1000x contract scale, 20 simultaneous open trades, missing optional fields, and - not a synthetic case - the real, currently-`TRADING` non-ASCII Binance pair found in Sections A.4/C (`币安人生USDT`). Checked: balanced HTML tags (`<b>`/`<code>`, via a tag-stack parser, not just `.count()`), no bare unescaped `&`, under 4096 characters, `callback_data` under 64 bytes (including a sweep of the single longest name in `config.TRAIN_SYMBOLS` plus `1000000SHIBUSDT`-style long scaled names), exactly 6 `<code>`-wrapped numbers in every signal message (entry/SL/TP1-3/qty) regardless of scale, and never a literal `nan`/`None`/`inf`/`NaN`/`Infinity` substring anywhere.
+
+**27/27 passed. No findings** - every message type stayed clean across every extreme value tried, including the real non-ASCII symbol's `callback_data` (comfortably under 64 bytes at ~32).
 
 ## Section I — Test-suite strength
 

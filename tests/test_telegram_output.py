@@ -1,0 +1,209 @@
+"""Section H: Telegram output checks. For every message-producing function, render with realistic
+AND extreme values (tiny prices like 0.00000525, huge prices like 100,000, 1000x contracts, 20
+open trades) and check: valid/balanced HTML tags, under 4096 characters, callback_data under 64
+bytes, <code> on the numbers in a signal message, and never literally showing "nan"/"None"/"inf".
+"""
+import re
+from datetime import datetime, timedelta
+
+import pytest
+
+import bot
+import config
+import research
+import trades
+
+TELEGRAM_MAX_CHARS = 4096
+CALLBACK_DATA_MAX_BYTES = 64
+BAD_SUBSTRINGS = ('nan', 'None', 'inf', 'NaN', 'Infinity')
+
+
+def _assert_clean(text, where):
+    assert len(text) <= TELEGRAM_MAX_CHARS, f'{where}: {len(text)} chars > {TELEGRAM_MAX_CHARS}'
+    for bad in BAD_SUBSTRINGS:
+        assert bad not in text, f'{where}: contains literal {bad!r}:\n{text}'
+    _assert_balanced_tags(text, where)
+
+
+def _assert_balanced_tags(text, where):
+    stack = []
+    for tag in re.findall(r'</?[a-zA-Z]+>', text):
+        name = tag.strip('<>/')
+        if tag.startswith('</'):
+            assert stack and stack[-1] == name, f'{where}: unbalanced closing </{name}> in:\n{text}'
+            stack.pop()
+        else:
+            stack.append(name)
+    assert not stack, f'{where}: unclosed tag(s) {stack} in:\n{text}'
+    # bare & < > outside of tags would make Telegram reject the HTML - a crude but effective check:
+    # every '&' must start a recognized entity.
+    for m in re.finditer(r'&(?!amp;|lt;|gt;|#\d+;|\w+;)', text):
+        pytest.fail(f'{where}: unescaped bare & at position {m.start()} in:\n{text}')
+
+
+def _make_sig(symbol, side='LONG', entry=100.0, atr=1.0, price_scale=1, entry_fut=None,
+              min_notional=None, step_size=None, model_version=None):
+    base = symbol.replace('USDT', '')
+    sig = trades.new_signal(symbol, base, entry / 1e5 or 0.0001, side, datetime(2026, 1, 1),
+                             entry, atr, 0.5, symbol, min_notional=min_notional, step_size=step_size,
+                             price_scale=price_scale, model_version=model_version, entry_fut=entry_fut)
+    return sig
+
+
+EXTREME_ENTRIES = [
+    ('tiny', 0.00000525, 0.0000001),
+    ('huge', 100000.0, 500.0),
+    ('normal', 100.0, 1.0),
+]
+
+
+@pytest.mark.parametrize('label,entry,atr', EXTREME_ENTRIES)
+@pytest.mark.parametrize('scale', [1, 1000, 1000000])
+@pytest.mark.parametrize('side', ['LONG', 'SHORT'])
+def test_signal_message_clean_html_and_code_tags_across_extreme_prices(label, entry, atr, scale, side):
+    sig = _make_sig('XUSDT', side=side, entry=entry, atr=atr, price_scale=scale)
+    text = trades.signal_message(sig)
+    _assert_clean(text, f'signal_message[{label},scale={scale},{side}]')
+    assert text.count('<code>') == 6, 'entry+SL+TP1-3+qty must all be <code>-wrapped'
+    assert text.count('<code>') == text.count('</code>')
+
+
+def test_signal_message_with_tp2_too_small_warning_stays_clean():
+    sig = _make_sig('XUSDT', entry=0.00000525, atr=0.0000001, min_notional=1e9)
+    text = trades.signal_message(sig)
+    assert 'صغيرة' in text
+    _assert_clean(text, 'signal_message[tp2_too_small]')
+
+
+def test_signal_message_with_real_non_ascii_symbol_stays_under_callback_limits():
+    """币安人生USDT is a real, currently-TRADING Binance pair found in Section A.4/C - not a
+    synthetic worst case. Its id/callback_data must still respect Telegram's 64-byte limit."""
+    sig = _make_sig('币安人生USDT', entry=0.5247, atr=0.002)
+    text = trades.signal_message(sig)
+    _assert_clean(text, 'signal_message[non_ascii_symbol]')
+    kb = trades.entry_keyboard(sig['id'])
+    for row in kb['inline_keyboard']:
+        for btn in row:
+            n = len(btn['callback_data'].encode('utf-8'))
+            assert n <= CALLBACK_DATA_MAX_BYTES, f"callback_data {btn['callback_data']!r} is {n} bytes"
+
+
+def test_callback_data_stays_under_64_bytes_for_the_longest_real_coin_names():
+    """Sweep every coin name that appears anywhere in config.TRAIN_SYMBOLS (the longest realistic
+    names this bot will ever see) plus the known non-ASCII pair, building worst-case ids."""
+    longest = max(config.TRAIN_SYMBOLS, key=len) + 'USDT'
+    for sym in [longest, '币安人生USDT', '1000000SHIBUSDT']:
+        sig = _make_sig(sym, entry=1.0, atr=0.01)
+        for kb_fn in (trades.entry_keyboard, trades.close_keyboard, trades.tp1_keyboard, trades.tp2_keyboard):
+            kb = kb_fn(sig['id'])
+            for row in kb['inline_keyboard']:
+                for btn in row:
+                    n = len(btn['callback_data'].encode('utf-8'))
+                    assert n <= CALLBACK_DATA_MAX_BYTES, \
+                        f"{kb_fn.__name__} for {sym}: callback_data {btn['callback_data']!r} is {n} bytes"
+
+
+def test_status_with_20_open_trades_stays_under_4096_chars(monkeypatch):
+    bot.STATE['open'] = []
+    bot.STATE['closed'] = []
+    for i in range(10):
+        sig = _make_sig(f'SYM{i}USDT', entry=100.0 + i, atr=1.0)
+        sig['user_status'] = 'taken'
+        bot.STATE['open'].append(sig)
+    for i in range(10, 20):
+        sig = _make_sig(f'SYM{i}USDT', entry=100.0 + i, atr=1.0)
+        bot.STATE['open'].append(sig)  # stays 'pending'
+
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    bot.handle_message({'text': '/status'})
+
+    assert len(sent) == 1
+    _assert_clean(sent[0], '/status[20 open]')
+    assert 'صفقات داخلها' in sent[0] and 'منتظرة قرارك' in sent[0]
+
+
+def test_stats_clean_with_mixed_legacy_and_current_model_signals(monkeypatch):
+    bot.STATE['open'] = []
+    bot.STATE['closed'] = []
+    for i in range(5):
+        sig = _make_sig(f'CURUSDT{i}', entry=100.0, atr=1.0, model_version='2026-10-30-xs1')
+        sig['realized_R'] = 1.5
+        sig['user_status'] = 'closed'
+        sig['user_R'] = 1.5
+        bot.STATE['closed'].append(sig)
+    for i in range(5):
+        sig = _make_sig(f'OLDUSDT{i}', entry=100.0, atr=1.0, model_version=None)  # legacy, no stamp
+        sig['realized_R'] = -1.0
+        bot.STATE['closed'].append(sig)
+
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    bot.handle_message({'text': '/stats'})
+
+    assert len(sent) == 1
+    _assert_clean(sent[0], '/stats[mixed legacy+current]')
+
+
+def test_model_command_clean_with_missing_optional_meta_fields(monkeypatch):
+    monkeypatch.setattr(bot.MODEL, 'meta', {'trained_at': '2026-10-30 07:00:00', 'thr_L': 0.1, 'thr_S': 0.2})
+    monkeypatch.setattr(bot.MODEL, 'features', ['a'] * 65)
+    monkeypatch.setattr(bot.MODEL, 'thrL', 0.1)
+    monkeypatch.setattr(bot.MODEL, 'thrS', 0.2)
+    monkeypatch.setattr(bot.MODEL, 'dir', '/data/models')
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    bot.handle_message({'text': '/model'})
+
+    assert len(sent) == 1
+    _assert_clean(sent[0], '/model[missing optional fields]')
+
+
+def test_research_status_text_clean_before_and_after_data_exists(tmp_path, monkeypatch):
+    monkeypatch.setattr(research, 'PREDICTIONS_CSV', str(tmp_path / 'p.csv'))
+    monkeypatch.setattr(research, 'FUTURES_CSV', str(tmp_path / 'f.csv'))
+    monkeypatch.setattr(research, 'LIQUIDATIONS_CSV', str(tmp_path / 'l.csv'))
+    _assert_clean(research.status_text(), 'research.status_text[no files]')
+
+    (tmp_path / 'p.csv').write_text('time,symbol\n2026-01-01,X\n')
+    _assert_clean(research.status_text(), 'research.status_text[one file]')
+
+
+def test_daily_report_clean_with_extreme_prices_and_many_signals():
+    bot.STATE['open'] = []
+    bot.STATE['closed'] = []
+    today = trades.now_local().date()
+    t0 = datetime.combine(today, datetime.min.time())
+    for i, entry in enumerate([0.00000525, 100000.0, 0.5]):
+        sig = _make_sig(f'EXTUSDT{i}', entry=entry, atr=entry * 0.01)
+        sig['signal_time'] = t0.isoformat()
+        sig['user_status'] = 'closed'
+        sig['exit'] = 'SL'
+        sig['realized_R'] = -1.0
+        sig['user_R'] = -1.0
+        sig['user_closed_at'] = t0.isoformat()
+        bot.STATE['closed'].append(sig)
+    for i in range(5):
+        sig = _make_sig(f'OPNUSDT{i}', entry=100.0, atr=1.0)
+        sig['signal_time'] = t0.isoformat()
+        sig['user_status'] = 'taken'
+        bot.STATE['open'].append(sig)
+
+    text = trades.daily_report_text(bot.STATE, today, model_version='2026-10-30-xs1')
+    _assert_clean(text, 'daily_report_text[extreme prices]')
+
+
+def test_48h_reminder_text_clean_with_extreme_prices(monkeypatch):
+    for entry in (0.00000525, 100000.0):
+        sig = _make_sig('EXTUSDT', entry=entry, atr=entry * 0.01)
+        sig['user_status'] = 'taken'
+        sig['last_known_close'] = entry * 1.001
+        bot.STATE['open'] = [sig]
+        sent = []
+        monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+        deadline = datetime.fromisoformat(sig['entry_time']) + timedelta(hours=trades.MAX_HOLD)
+        monkeypatch.setattr(bot, '_now', lambda deadline=deadline: deadline - timedelta(hours=2))
+        bot._check_48h_reminder(sig)
+        assert len(sent) == 1
+        _assert_clean(sent[0], f'48h_reminder[entry={entry}]')
