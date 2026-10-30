@@ -1,0 +1,6 @@
+# Trained LightGBM model dumps are plain-text but byte-format-sensitive (the parser expects exact
+# line structure). core.autocrlf=true on Windows was silently corrupting them on fresh checkouts
+# (git converting LF -> CRLF), producing "Model format error, expect a tree here" at load time.
+# Treat them as binary so git never rewrites their line endings.
+models/model_L.txt -text
+models/model_S.txt -text
