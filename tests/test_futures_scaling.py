@@ -5,7 +5,11 @@ a) scaled contracts (1000PEPEUSDT-style): displayed entry/SL/TP/liq are multipli
 b) mismatched contracts (different underlying from spot, e.g. RAY/AI): excluded from signals.
 Covers binance.nearest_pow10 and trades.sizing/signal_message directly (no network), plus
 bot.run_cycle() integration for the per-cycle mismatch exclusion and price_scale propagation,
-and PART 2's model_version stamping (these need features.py, so transitively numba)."""
+and PART 2's model_version stamping (these need features.py, so transitively numba).
+PART 4: entry_fut anchors the displayed/sized entry/SL/TP/liq to the real live futures price
+(basis included), not just the rounded power-of-ten contract-size scale; the mismatch threshold
+that gates this is 5% (ordinary futures/spot basis), not 1% (which only real asset mismatches
+should trip)."""
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -18,10 +22,11 @@ import trades
 from test_production_bugs import _patch_universe_and_model, _ohlc_series
 
 
-def _make(side='LONG', entry=100.0, atr=1.0, price_scale=1, min_notional=None, step_size=None):
+def _make(side='LONG', entry=100.0, atr=1.0, price_scale=1, min_notional=None, step_size=None, entry_fut=None):
     t0 = datetime(2026, 1, 1, 0, 0, 0)
     return trades.new_signal('1000XUSDT', 'X', 0.0001, side, t0, entry, atr, 0.5, '1000XUSDT',
-                             min_notional=min_notional, step_size=step_size, price_scale=price_scale)
+                             min_notional=min_notional, step_size=step_size, price_scale=price_scale,
+                             entry_fut=entry_fut)
 
 
 # ---------------- binance.nearest_pow10 ----------------
@@ -114,9 +119,114 @@ def test_new_signal_defaults_price_scale_to_1_when_omitted():
     assert sig['price_scale'] == 1
 
 
+# ---------------- PART 4: entry_fut anchors displayed/sized levels to the real futures price ----------------
+
+def test_signal_message_anchors_to_futures_price_with_1pt3pct_basis_like_pepe():
+    """1000PEPEUSDT-style: spot entry 0.018, contract scale 1000, and the live futures price
+    carries a realistic 1.3% premium over spot x scale. The displayed entry/SL/TP must come out
+    at entry_fut x (1 +/- the same % distance the spot levels have from the spot entry), not
+    spot x scale alone (which would silently ignore the 1.3% basis)."""
+    entry, atr = 0.018, 0.0003  # risk=0.0006 -> sl=0.0174, tp=[0.0186, 0.0192, 0.0198]
+    expected_no_basis = entry * 1000  # 18.0
+    entry_fut = expected_no_basis * 1.013  # 18.234 - the live futures price (1.3% basis)
+    sig = _make(entry=entry, atr=atr, price_scale=1000, entry_fut=entry_fut)
+
+    e_disp, sl_disp, tp_disp = trades._futures_anchor(sig)
+
+    assert e_disp == entry_fut
+    assert abs(sl_disp - 17.6262) < 1e-6          # 18.234 * (1 - 1/30)
+    assert abs(tp_disp[0] - 18.8418) < 1e-6        # 18.234 * (1 + 1/30)
+    assert abs(tp_disp[1] - 19.4496) < 1e-6        # 18.234 * (1 + 2/30)
+    assert abs(tp_disp[2] - 20.0574) < 1e-6        # 18.234 * (1 + 3/30)
+    d = trades.decimals(sig['tick'] * sig['price_scale'], e_disp)
+    text = trades.signal_message(sig)
+    assert trades.fmt(e_disp, d) in text
+    assert trades.fmt(sl_disp, d) in text
+    for tp in tp_disp:
+        assert trades.fmt(tp, d) in text
+    # tracking (spot) values on the sig itself stay exactly as computed from the closed candle
+    assert sig['entry'] == entry
+    assert sig['sl'] == entry - 2 * atr
+
+
+def test_sizing_uses_futures_anchored_distance_with_3pct_basis_like_lsk(monkeypatch):
+    """LSK-style: no contract multiplier (scale=1) but a real 3% futures/spot basis. qty/
+    notional/liq must be computed off the futures-anchored entry/SL distance, not the bare spot
+    distance - the 3% basis must show up in the sizing math, not just the displayed price."""
+    monkeypatch.setattr(config, 'ACCOUNT_BALANCE', 1000.0)
+    monkeypatch.setattr(config, 'RISK_PCT', 1.0)
+    entry, atr = 1.0, 0.02  # risk=0.04 -> sl=0.96 (LONG)
+    entry_fut = entry * 1.03  # 1.03 - 3% basis, scale=1
+    sig = _make(side='LONG', entry=entry, atr=atr, price_scale=1, entry_fut=entry_fut)
+
+    z = trades.sizing(sig)
+
+    sl_disp = entry_fut * (1 + (sig['sl'] / entry - 1))  # 1.03 * 0.96 = 0.9888
+    dist_disp = entry_fut - sl_disp
+    risk_usd = config.ACCOUNT_BALANCE * config.RISK_PCT / 100
+    assert abs(z['qty'] - risk_usd / dist_disp) < 1e-9
+    assert abs(z['notional'] - z['qty'] * entry_fut) < 1e-9
+    mm = config.MAINT_MARGIN / 100
+    expected_liq = entry_fut * (1 - 1 / config.LEVERAGE + mm)
+    assert abs(z['liq'] - expected_liq) < 1e-9
+    assert z['safe'] == (expected_liq < sl_disp)
+    # using the bare spot distance (ignoring the 3% basis) would have given a different qty
+    assert abs(z['qty'] - risk_usd / abs(entry - sig['sl'])) > 1e-6
+
+
+def test_futures_anchor_falls_back_to_price_scale_without_entry_fut():
+    """No live futures price captured this cycle (e.g. the futures-price endpoint was down) -
+    behaves exactly as before: spot price x price_scale, zero assumed basis."""
+    sig = _make(side='LONG', entry=0.1, atr=0.001, price_scale=1000, entry_fut=None)
+    e_disp, sl_disp, tp_disp = trades._futures_anchor(sig)
+    assert e_disp == 0.1 * 1000
+    assert abs(sl_disp - sig['sl'] * 1000) < 1e-9
+    for tp, disp in zip(sig['tp'], tp_disp):
+        assert abs(disp - tp * 1000) < 1e-9
+
+
 # ---------------- bot.run_cycle() integration (needs features.py -> numba) ----------------
 
 import bot  # noqa: E402  (after the pure trades/binance tests above, which don't need numba)
+
+
+def test_run_cycle_propagates_live_futures_price_into_new_signal(monkeypatch):
+    """bot.run_cycle() must pass this cycle's live futures price into trades.new_signal as
+    entry_fut, not just the rounded power-of-ten contract scale."""
+    _patch_universe_and_model(monkeypatch, ['GOODUSDT'])
+    t0 = datetime(2026, 10, 29, 0, 0)
+    data = {'BTCUSDT': _ohlc_series(config.MIN_BARS + 5, t0),
+            'GOODUSDT': _ohlc_series(config.MIN_BARS + 5, t0, close=100.0)}
+    monkeypatch.setattr(bot, 'fetch_all', lambda symbols: data)
+    monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+    monkeypatch.setattr(bot.binance, 'spot_prices', lambda: {'GOODUSDT': 100.0})
+    monkeypatch.setattr(bot.binance, 'futures_prices', lambda: {'GOODUSDT': 103.0})  # 3% basis
+
+    bot.run_cycle()
+
+    assert len(bot.STATE['open']) == 1
+    assert bot.STATE['open'][0]['entry_fut'] == 103.0
+
+
+def test_mismatch_threshold_raised_to_5pct_tolerates_real_basis_but_still_catches_different_asset(monkeypatch):
+    """A 4% divergence (a plausible real futures/spot basis) must now be tolerated (no exclusion,
+    scale/entry_fut recorded as usual); a 50% divergence (a different underlying asset) must
+    still be excluded."""
+    _patch_universe_and_model(monkeypatch, ['BASISUSDT', 'BADUSDT'])
+    t0 = datetime(2026, 10, 29, 0, 0)
+    data = {'BTCUSDT': _ohlc_series(config.MIN_BARS + 5, t0),
+            'BASISUSDT': _ohlc_series(config.MIN_BARS + 5, t0, close=100.0),
+            'BADUSDT': _ohlc_series(config.MIN_BARS + 5, t0, close=100.0)}
+    monkeypatch.setattr(bot, 'fetch_all', lambda symbols: data)
+    monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+    monkeypatch.setattr(bot.binance, 'spot_prices', lambda: {'BASISUSDT': 100.0, 'BADUSDT': 100.0})
+    monkeypatch.setattr(bot.binance, 'futures_prices',
+                        lambda: {'BASISUSDT': 104.0, 'BADUSDT': 150.0})  # 4% basis vs 50% different-asset
+
+    bot.run_cycle()
+
+    syms = {s['symbol'] for s in bot.STATE['open']}
+    assert syms == {'BASISUSDT'}, f'a 4% basis must not be excluded; a 50% mismatch still must be: {syms}'
 
 
 def test_mismatched_futures_coin_excluded_from_signals_this_cycle(monkeypatch):

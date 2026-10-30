@@ -84,13 +84,16 @@ def tp2_keyboard(sid):
 
 
 def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_notional=None, step_size=None,
-               price_scale=1, model_version=None):
+               price_scale=1, model_version=None, entry_fut=None):
     """t_open: open time (UTC, naive) of the signal candle. Entry = its close (= next candle open).
     min_notional/step_size: the futures symbol's exchange limits (if known), used only to size the
     displayed quantity realistically and warn if a 50%-at-TP2 partial close would be too small.
-    price_scale: futures_price/spot_price rounded to 1/1000/1000000 (e.g. 1000PEPEUSDT) - used only
-    to multiply/divide the DISPLAYED entry/SL/TP/liq/quantity. entry/sl/tp stay in spot terms and
-    TP/SL hits are tracked against spot candles exactly as before - never used to change edge."""
+    price_scale: futures_price/spot_price rounded to 1/1000/1000000 (e.g. 1000PEPEUSDT) - fallback
+    multiplier for the DISPLAYED entry/SL/TP/liq/quantity when entry_fut (below) isn't available.
+    entry_fut: the LIVE futures price at send time (see bot._price_scale_and_mismatches) - when
+    present, this (not price_scale) anchors the displayed/sized entry/SL/TP/liq to the real
+    futures price, basis included (see _futures_anchor). entry/sl/tp stay in spot terms and TP/SL
+    hits are tracked against spot candles exactly as before - never used to change edge."""
     risk = 2.0 * atr
     s = 1 if side == 'LONG' else -1
     entry_time = t_open + timedelta(hours=1)
@@ -101,7 +104,7 @@ def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_not
             'tp': [close + s * k * risk for k in (1, 2, 3)], 'edge': edge,
             'hits': 0, 'remaining': 1.0, 'realized_R': 0.0, 'bars': 0, 'last_checked': t_open.isoformat(),
             'min_notional': min_notional, 'step_size': step_size, 'price_scale': price_scale or 1,
-            'model_version': model_version,
+            'entry_fut': entry_fut, 'model_version': model_version,
             # user layer
             'user_status': 'pending', 'entry_deadline': deadline.isoformat(),
             'user_exit_price': None, 'user_exit_reason': None, 'user_R': None,
@@ -110,30 +113,48 @@ def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_not
             'reminder_48h_sent': False}
 
 
+def _futures_anchor(sig):
+    """The displayed/sized entry, SL and TP1-3: anchored to the live futures price captured at
+    signal time (sig['entry_fut']) rather than assumed from the spot close - SL/TP are
+    entry_fut x (1 + the same % distance the spot levels have from the spot entry), so the real
+    futures/spot basis (and any contract-size multiplier) is reflected exactly instead of assumed
+    to be zero. Falls back to spot price x price_scale (no live futures price captured this
+    cycle, e.g. the futures-price endpoint was down) - the previous, basis-less behavior.
+    Returns (entry_disp, sl_disp, [tp1_disp, tp2_disp, tp3_disp])."""
+    e = sig['entry']
+    fut = sig.get('entry_fut')
+    if fut:
+        anchor = lambda p: fut * (1 + (p / e - 1))
+        return fut, anchor(sig['sl']), [anchor(tp) for tp in sig['tp']]
+    scale = sig.get('price_scale') or 1
+    return e * scale, sig['sl'] * scale, [tp * scale for tp in sig['tp']]
+
+
 def sizing(sig):
-    """qty is returned in FUTURES-CONTRACT units (spot-asset qty / price_scale), rounded to
-    step_size in that same unit - matching how the exchange actually takes the order. notional/
-    margin/risk_usd stay in USD (scale-invariant: contract_qty * futures_price == spot_qty * spot_price)."""
+    """qty is returned in FUTURES-CONTRACT units, sized against the futures-anchored entry/SL
+    distance (see _futures_anchor - falls back to spot x price_scale with no live futures price),
+    rounded to step_size in that same unit - matching how the exchange actually takes the order.
+    notional/margin/liq are computed off that same anchored entry, so they match what the
+    exchange will actually show; risk_usd stays the plain account-risk amount."""
     e, sl = sig['entry'], sig['sl']
     dist = abs(e - sl)
     risk_usd = config.ACCOUNT_BALANCE * config.RISK_PCT / 100
-    scale = sig.get('price_scale') or 1
-    qty_spot = risk_usd / dist
-    qty = qty_spot / scale
+    e_disp, sl_disp, _ = _futures_anchor(sig)
+    dist_disp = abs(e_disp - sl_disp)
+    qty = risk_usd / dist_disp
     step = sig.get('step_size')
     if step and step > 0:
         rounded = math.floor(qty / step) * step
         if rounded > 0:
             qty = rounded
-    qty_spot = qty * scale
-    notional = qty_spot * e
+    notional = qty * e_disp
     margin = notional / config.LEVERAGE
     mm = config.MAINT_MARGIN / 100
-    liq = e * (1 - 1 / config.LEVERAGE + mm) if sig['side'] == 'LONG' else e * (1 + 1 / config.LEVERAGE - mm)
-    safe = (liq < sl) if sig['side'] == 'LONG' else (liq > sl)
+    liq = e_disp * (1 - 1 / config.LEVERAGE + mm) if sig['side'] == 'LONG' else e_disp * (1 + 1 / config.LEVERAGE - mm)
+    safe = (liq < sl_disp) if sig['side'] == 'LONG' else (liq > sl_disp)
     max_lev = int(1 / (dist / e + mm + 0.005))
     min_notional = sig.get('min_notional')
-    tp2_too_small = bool(min_notional) and (qty_spot / 2 * e) < min_notional
+    tp2_too_small = bool(min_notional) and (qty / 2 * e_disp) < min_notional
     return dict(risk_usd=risk_usd, qty=qty, notional=notional, margin=margin, liq=liq, safe=safe, max_lev=max(1, max_lev),
                 sl_pct=dist / e * 100, tp2_too_small=tp2_too_small)
 
@@ -143,10 +164,11 @@ def signal_message(sig):
     tick = sig['tick'] * scale if sig['tick'] else sig['tick']
     s = 1 if sig['side'] == 'LONG' else -1
     e = sig['entry']
-    d = decimals(tick, e * scale)
-    disp = lambda p: fmt(p * scale, d)
-    # pct is a ratio of two prices scaled identically - the scale factor cancels, so it's
-    # computed from the (unscaled) spot values exactly as before.
+    e_disp, sl_disp, tp_disp = _futures_anchor(sig)
+    d = decimals(tick, e_disp)
+    disp = lambda p: fmt(p, d)
+    # pct is a ratio of two (unscaled, spot) prices - the same % distance the futures-anchored
+    # SL/TP are built from, so it's correct whether or not entry_fut is set.
     pct = lambda p: f'{(p / e - 1) * 100 * s:+.2f}%'
     z = sizing(sig)
     t_entry = datetime.fromisoformat(sig['entry_time'])
@@ -159,11 +181,11 @@ def signal_message(sig):
         f"{head}  <b>{fut}</b>",
         f"🕐 شمعة الإشارة قفلت: {local(t_entry)}",
         '',
-        f"💵 <b>الدخول:</b> <code>{disp(e)}</code>  (سعر السوق دلوقتي)",
-        f"🛑 <b>Stop Loss:</b> <code>{disp(sig['sl'])}</code>  ({pct(sig['sl'])})",
-        f"🎯 <b>TP1:</b> <code>{disp(sig['tp'][0])}</code>  ({pct(sig['tp'][0])})  ← وصلها {config.HIT_TP1}% تاريخياً، متقفلش",
-        f"🎯 <b>TP2:</b> <code>{disp(sig['tp'][1])}</code>  ({pct(sig['tp'][1])})  ← اقفل 50%  ({config.HIT_TP2}%)",
-        f"🎯 <b>TP3:</b> <code>{disp(sig['tp'][2])}</code>  ({pct(sig['tp'][2])})  ← اقفل الباقي  ({config.HIT_TP3}%)",
+        f"💵 <b>الدخول:</b> <code>{disp(e_disp)}</code>  (سعر السوق دلوقتي)",
+        f"🛑 <b>Stop Loss:</b> <code>{disp(sl_disp)}</code>  ({pct(sig['sl'])})",
+        f"🎯 <b>TP1:</b> <code>{disp(tp_disp[0])}</code>  ({pct(sig['tp'][0])})  ← وصلها {config.HIT_TP1}% تاريخياً، متقفلش",
+        f"🎯 <b>TP2:</b> <code>{disp(tp_disp[1])}</code>  ({pct(sig['tp'][1])})  ← اقفل 50%  ({config.HIT_TP2}%)",
+        f"🎯 <b>TP3:</b> <code>{disp(tp_disp[2])}</code>  ({pct(sig['tp'][2])})  ← اقفل الباقي  ({config.HIT_TP3}%)",
         f"⌛ لو موصلتش لحد {local(expire)} اقفل اللي فاضل (48 ساعة)",
         '',
         f"⚙️ <b>الحجم</b> (رصيد {config.ACCOUNT_BALANCE:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",

@@ -67,18 +67,20 @@ def _price_scale_and_mismatches(info, data):
     fresh this cycle, not the last closed 1h candle's close (which can be up to ~an hour stale
     and drifts from a live futures price by ordinary market movement alone, easily 1-4%, swamping
     the real signal: a different underlying asset, e.g. RAY/AI, off by tens of percent). Returns
-    (scale_map, excluded) - scale_map for coins that match within 1% (used to display futures-
-    contract-unit prices/qty), excluded for coins whose futures price still diverges from spot by
-    more than 1% - these are dropped from this cycle's candidates entirely. Never changes
-    entry/SL/TP/edge math (still computed off the closed candle), only which coins can get a
-    signal and how prices are displayed."""
+    (scale_map, fut_price_map, excluded) - scale_map/fut_price_map for coins that match within 5%
+    (the raw live futures price is later used to anchor the displayed entry/SL/TP to the real
+    futures price, basis included - see trades.new_signal's entry_fut), excluded for coins whose
+    futures price still diverges from spot x scale by more than 5% (a different underlying asset,
+    not ordinary futures/spot basis) - these are dropped from this cycle's candidates entirely.
+    Never changes entry/SL/TP/edge math (still computed off the closed candle), only which coins
+    can get a signal and how prices are displayed."""
     try:
         fut_prices = binance.futures_prices()
         spot_prices = binance.spot_prices()
     except Exception as e:
         log.warning('futures/spot prices unavailable this cycle (%s) - skipping scale/mismatch check', e)
-        return {}, set()
-    scale_map, excluded = {}, set()
+        return {}, {}, set()
+    scale_map, fut_price_map, excluded = {}, {}, set()
     for s, i in info.items():
         fsym = i.get('futures')
         if not fsym or data.get(s) is None:
@@ -92,13 +94,14 @@ def _price_scale_and_mismatches(info, data):
         if expected <= 0:
             continue
         diff = abs(fp - expected) / expected
-        if diff > 0.01:
+        if diff > 0.05:
             excluded.add(s)
             log.warning('%s: futures price %.6g vs spot %.6g x scale %d (%.1f%% mismatch) - '
                         'excluding from signals this cycle', s, fp, sp, scale, diff * 100)
         else:
             scale_map[s] = scale
-    return scale_map, excluded
+            fut_price_map[s] = fp
+    return scale_map, fut_price_map, excluded
 
 
 def _edit_or_retry_later(sig, text, reply_markup):
@@ -275,7 +278,7 @@ def run_cycle():
 
     # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
     # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
-    price_scale, excluded_mismatch = _price_scale_and_mismatches(info, data)
+    price_scale, fut_price, excluded_mismatch = _price_scale_and_mismatches(info, data)
 
     # 2) features + predictions for the last closed candle. base_features excludes the
     # cross-sectional xs_* columns, which don't exist until every coin's base features are
@@ -340,7 +343,8 @@ def run_cycle():
                 sig = trades.new_signal(r.symbol, i['base'], i['tick'], r.side, last_closed.to_pydatetime(),
                                         float(r.close), float(r.atr), float(r.edge), i.get('futures'),
                                         i.get('min_notional'), i.get('step_size'),
-                                        price_scale.get(r.symbol, 1), MODEL.model_version)
+                                        price_scale.get(r.symbol, 1), MODEL.model_version,
+                                        entry_fut=fut_price.get(r.symbol))
                 text = trades.signal_message(sig)
                 try:
                     mid = telegram.send(text, reply_markup=trades.entry_keyboard(sig['id']))
