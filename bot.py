@@ -143,6 +143,60 @@ def _report_bot_auto_close(sig, ev, reason):
     _edit_or_retry_later(sig, text, None)
 
 
+def _check_48h_reminder(sig):
+    """2 hours before a TAKEN trade's 48h deadline, nudge the user to close it manually if it's
+    still open. Fires once per signal (reminder_48h_sent), using the current cycle's own last
+    known close for the price rather than an extra API call."""
+    if trades.status(sig) != 'taken' or sig['remaining'] <= 0 or sig.get('reminder_48h_sent'):
+        return
+    deadline = datetime.fromisoformat(sig['entry_time']) + timedelta(hours=trades.MAX_HOLD)
+    if _now() < deadline - timedelta(hours=2):
+        return
+    sym = sig.get('futures') or sig['symbol']
+    price = sig.get('last_known_close')
+    price_txt = ''
+    if price is not None:
+        price_txt = f" (السعر دلوقتي {trades.fmt(price, trades.decimals(sig['tick'], sig['entry']))})"
+    telegram.send(f"⏰ فاضل ساعتين وتقفل صفقة {sym} — اقفلها يدوي لو لسه مفتوحة{price_txt}")
+    sig['reminder_48h_sent'] = True
+
+
+def maybe_check_performance_guard():
+    """Auto-pauses new signals if the current model's last PERF_GUARD_WINDOW closed bot-layer
+    signals average below PERF_GUARD_THRESHOLD realized_R. /resume always clears it regardless of
+    why it triggered. Never checked again while already paused, so it doesn't re-warn every cycle."""
+    with trades.LOCK:
+        if STATE.get('paused'):
+            return
+        should_pause, avg_r, n = trades.performance_guard_check(
+            STATE, MODEL.model_version, config.PERF_GUARD_WINDOW, config.PERF_GUARD_THRESHOLD)
+        if not should_pause:
+            return
+        STATE['paused'] = True
+        STATE['pause_reason'] = 'guard'
+        trades.save(STATE)
+    telegram.send(f"🚨 <b>تحذير أداء</b>\nآخر {n} صفقة بالموديل الحالي ({MODEL.model_version}) متوسطهم "
+                  f"{avg_r:+.3f}R (أقل من حد {config.PERF_GUARD_THRESHOLD:+.2f}R).\n"
+                  f"وقفنا الإشارات الجديدة تلقائي. استخدم /resume للرجوع.")
+
+
+def maybe_send_daily_report():
+    """Sends the daily report once per local day, the first cycle at/after 23:00 TIMEZONE.
+    STATE['last_daily_report_date'] persists across restarts so a redeploy right around 23:00
+    can't send it twice (or never, if a cycle is missed - it'll just send on the next one)."""
+    now_local = trades.now_local()
+    if now_local.hour < 23:
+        return
+    today = now_local.date()
+    with trades.LOCK:
+        if STATE.get('last_daily_report_date') == today.isoformat():
+            return
+        text = trades.daily_report_text(STATE, today, MODEL.model_version)
+        STATE['last_daily_report_date'] = today.isoformat()
+        trades.save(STATE)
+    telegram.send(text)
+
+
 def expire_pending():
     """Pending signals the user never answered within ENTRY_WINDOW_HOURS: mark expired, remove
     their buttons. They stay in STATE['open'], still tracked silently by the bot layer."""
@@ -190,6 +244,7 @@ def run_cycle():
                             sig.setdefault('msgs', {})[ev['kind']] = {'id': mid, 'text': ev['text']}
                         if ev['kind'] in BOT_EXIT_REASON:
                             _report_bot_auto_close(sig, ev, BOT_EXIT_REASON[ev['kind']])
+                _check_48h_reminder(sig)
             else:
                 # no klines for this symbol this cycle (delisted / unreachable): count consecutive
                 # misses, and after NO_DATA_CYCLES in a row, force-close the bot layer at the last
@@ -215,6 +270,8 @@ def run_cycle():
         STATE['open'] = still
         STATE['closed'] = STATE['closed'][-1000:]
         trades.save(STATE)
+
+    maybe_check_performance_guard()
 
     # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
     # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
@@ -269,7 +326,7 @@ def run_cycle():
     sent_syms = set()
     with trades.LOCK:
         sent = 0
-        if not stale:
+        if not stale and not STATE.get('paused'):
             taken_open = sum(1 for o in STATE['open'] if trades.status(o) == 'taken')
             pending_open = sum(1 for o in STATE['open'] if trades.status(o) == 'pending')
             slots = max(0, min(config.MAX_OPEN - taken_open, config.MAX_PENDING - pending_open))
@@ -488,6 +545,15 @@ def handle_callback(cq):
         trades.save(STATE)
 
 
+def _pause_status_text():
+    """None when signals are running normally, otherwise a line explaining why they're paused
+    (manually via /pause, or automatically by the performance guard)."""
+    if not STATE.get('paused'):
+        return None
+    reason = 'تلقائي بسبب ضعف الأداء' if STATE.get('pause_reason') == 'guard' else 'يدوي'
+    return f'⏸ <b>الإشارات الجديدة متوقفة</b> ({reason}) — استخدم /resume للرجوع'
+
+
 def handle_message(m):
     txt = (m.get('text') or '').strip()
     low = txt.lower()
@@ -495,11 +561,15 @@ def handle_message(m):
         with trades.LOCK:
             taken = [o for o in STATE['open'] if trades.status(o) == 'taken']
             pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
+            paused_note = _pause_status_text()
+        lines = [paused_note] if paused_note else []
         if not taken and not pending:
-            telegram.send('مفيش صفقات مفتوحة دلوقتي.')
+            lines.append('مفيش صفقات مفتوحة دلوقتي.')
+            telegram.send('\n'.join(lines))
             return
         now = datetime.utcnow()
-        lines = []
+        if lines:
+            lines.append('')
         if taken:
             lines.append('✅ <b>صفقات داخلها</b>')
             for o in taken:
@@ -570,9 +640,39 @@ def handle_message(m):
         text = '🧪 <b>رسالة تجربة</b>\nده مجرد اختبار للأزرار، مفيش صفقة حقيقية ومفيش حاجة بتتسجل.'
         telegram.send(text, reply_markup={'inline_keyboard': [[
             {'text': '✅ دخلت', 'callback_data': 't_take:x'}, {'text': '❌ مدخلتش', 'callback_data': 't_skip:x'}]]})
+    elif low.startswith('/pause'):
+        with trades.LOCK:
+            STATE['paused'] = True
+            STATE['pause_reason'] = 'manual'
+            trades.save(STATE)
+        telegram.send('⏸ وقفت الإشارات الجديدة. التتبع والتقارير مستمرة. /resume للرجوع.')
+    elif low.startswith('/resume'):
+        with trades.LOCK:
+            STATE['paused'] = False
+            STATE.pop('pause_reason', None)
+            trades.save(STATE)
+        telegram.send('▶️ الإشارات الجديدة رجعت تعمل.')
+    elif low.startswith('/model'):
+        meta = MODEL.meta
+        next_retrain = (pd.Timestamp(meta['trained_at']) + pd.Timedelta(days=config.RETRAIN_DAYS)).date()
+        train_rows = meta.get('train_rows')
+        train_rows_txt = f'{train_rows:,}' if isinstance(train_rows, (int, float)) else 'غير معروف'
+        telegram.send(f"🧠 <b>الموديل الحالي</b>\n"
+                      f"الإصدار: {MODEL.model_version}\n"
+                      f"اتدرب لحد: {meta['trained_at']}\n"
+                      f"نوع الفيتشرز: {meta.get('feature_set', 'base')}\n"
+                      f"عدد الفيتشرز: {len(MODEL.features)}\n"
+                      f"thr_L: {MODEL.thrL:.4f} | thr_S: {MODEL.thrS:.4f}\n"
+                      f"صفوف التدريب: {train_rows_txt}\n"
+                      f"العملات: {meta.get('coins', 'غير معروف')}\n"
+                      f"اتحمل من: {MODEL.dir}\n"
+                      f"عدد الأيام من التدريب: {MODEL.age_days}\n"
+                      f"إعادة التدريب الجاية (لو AUTO_RETRAIN شغال): {next_retrain}")
     elif low.startswith('/help') or low.startswith('/start'):
         telegram.send('/status الصفقات المفتوحة (داخلها ومنتظرة قرارك)\n/stats النتايج\n'
                       '/close SYMBOL [price] تقفل صفقة داخلها يدوي\n'
+                      '/pause وقف الإشارات الجديدة فقط (التتبع مستمر)\n/resume رجع الإشارات الجديدة\n'
+                      '/model بيانات الموديل الحالي\n'
                       '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
     elif low.startswith('/export_research'):
@@ -638,11 +738,13 @@ def main():
         log.exception('startup universe fetch failed: %s', e)
 
     try:
+        paused_note = _pause_status_text()
         telegram.send(f"🤖 <b>بوت الإشارات اشتغل</b>\n"
                       f"العملات اللي بيفحصها: {len(rows)} (حجم تداول ≥ {config.MIN_VOLUME_USD / 1e6:g}M$"
                       f"{'، ولها فيوتشرز' if config.FUTURES_ONLY else ''})\n"
                       f"رصيد {config.ACCOUNT_BALANCE:,.0f}$ | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x | أقصى صفقات داخلها {config.MAX_OPEN}\n"
-                      f"الموديل: {MODEL.model_version} (متدرب لحد {MODEL.meta['trained_at'][:10]})\n/help للأوامر")
+                      f"الموديل: {MODEL.model_version} (متدرب لحد {MODEL.meta['trained_at'][:10]})\n/help للأوامر"
+                      + (f"\n\n{paused_note}" if paused_note else ''))
     except Exception as e:
         log.exception('startup telegram message failed: %s', e)
 
@@ -668,6 +770,10 @@ def main():
             maybe_retrain()
         except Exception as e:
             log.exception('maybe_retrain failed to start: %s', e)
+        try:
+            maybe_send_daily_report()
+        except Exception as e:
+            log.exception('maybe_send_daily_report failed: %s', e)
 
 
 if __name__ == '__main__':

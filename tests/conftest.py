@@ -68,11 +68,15 @@ def _stub_futures_prices(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def isolate_bot_state():
     """bot.STATE is a module-level singleton loaded once at import time. Tests that import bot
-    and use its handlers should not leak signals between tests, so reset it before each test."""
+    and use its handlers should not leak signals (or pause/report bookkeeping) between tests, so
+    reset it before each test."""
     try:
         import bot
         bot.STATE['open'] = []
         bot.STATE['closed'] = []
+        bot.STATE.pop('paused', None)
+        bot.STATE.pop('pause_reason', None)
+        bot.STATE.pop('last_daily_report_date', None)
     except Exception:
         pass
     yield

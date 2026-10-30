@@ -46,6 +46,11 @@ BUNDLED_MODEL_DIR = os.path.join(os.path.dirname(__file__), 'models')
 RETRAIN_DAYS = _i('RETRAIN_DAYS', 90)
 AUTO_RETRAIN = _b('AUTO_RETRAIN', True)
 
+# Performance guard: auto-pause new signals if the current model's recent bot-layer trades are
+# losing on average. /resume always overrides (clears the pause regardless of why it triggered).
+PERF_GUARD_THRESHOLD = _f('PERF_GUARD_THRESHOLD', -0.15)   # avg realized_R over the window
+PERF_GUARD_WINDOW = _i('PERF_GUARD_WINDOW', 50)             # number of most-recent closed signals
+
 # Binance endpoints (Binance blocks US IPs: deploy Railway in a Europe or Asia region)
 SPOT_BASES = [b for b in os.getenv('BINANCE_SPOT_BASES', 'https://data-api.binance.vision,https://api.binance.com').split(',') if b]
 FUTURES_BASE = os.getenv('BINANCE_FUTURES_BASE', 'https://fapi.binance.com')

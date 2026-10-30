@@ -49,6 +49,15 @@ def local(ts):
     return ts.replace(tzinfo=timezone.utc).astimezone(TZ).strftime('%a %d-%m %H:%M')
 
 
+def local_dt(iso):
+    """Parses a naive-UTC ISO timestamp string and returns it as a timezone-aware local datetime."""
+    return datetime.fromisoformat(iso).replace(tzinfo=timezone.utc).astimezone(TZ)
+
+
+def now_local():
+    return datetime.now(timezone.utc).astimezone(TZ)
+
+
 def status(sig):
     """Effective user-layer status. Missing key (pre-existing signals) behaves as 'taken'."""
     return sig.get('user_status', 'taken')
@@ -97,7 +106,8 @@ def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_not
             'user_status': 'pending', 'entry_deadline': deadline.isoformat(),
             'user_exit_price': None, 'user_exit_reason': None, 'user_R': None,
             'user_taken_at': None, 'user_closed_at': None,
-            'message_id': None, 'message_text': None, 'msgs': {}}
+            'message_id': None, 'message_text': None, 'msgs': {},
+            'reminder_48h_sent': False}
 
 
 def sizing(sig):
@@ -149,15 +159,15 @@ def signal_message(sig):
         f"{head}  <b>{fut}</b>",
         f"🕐 شمعة الإشارة قفلت: {local(t_entry)}",
         '',
-        f"💵 <b>الدخول:</b> {disp(e)}  (سعر السوق دلوقتي)",
-        f"🛑 <b>Stop Loss:</b> {disp(sig['sl'])}  ({pct(sig['sl'])})",
-        f"🎯 <b>TP1:</b> {disp(sig['tp'][0])}  ({pct(sig['tp'][0])})  ← وصلها {config.HIT_TP1}% تاريخياً، متقفلش",
-        f"🎯 <b>TP2:</b> {disp(sig['tp'][1])}  ({pct(sig['tp'][1])})  ← اقفل 50%  ({config.HIT_TP2}%)",
-        f"🎯 <b>TP3:</b> {disp(sig['tp'][2])}  ({pct(sig['tp'][2])})  ← اقفل الباقي  ({config.HIT_TP3}%)",
+        f"💵 <b>الدخول:</b> <code>{disp(e)}</code>  (سعر السوق دلوقتي)",
+        f"🛑 <b>Stop Loss:</b> <code>{disp(sig['sl'])}</code>  ({pct(sig['sl'])})",
+        f"🎯 <b>TP1:</b> <code>{disp(sig['tp'][0])}</code>  ({pct(sig['tp'][0])})  ← وصلها {config.HIT_TP1}% تاريخياً، متقفلش",
+        f"🎯 <b>TP2:</b> <code>{disp(sig['tp'][1])}</code>  ({pct(sig['tp'][1])})  ← اقفل 50%  ({config.HIT_TP2}%)",
+        f"🎯 <b>TP3:</b> <code>{disp(sig['tp'][2])}</code>  ({pct(sig['tp'][2])})  ← اقفل الباقي  ({config.HIT_TP3}%)",
         f"⌛ لو موصلتش لحد {local(expire)} اقفل اللي فاضل (48 ساعة)",
         '',
         f"⚙️ <b>الحجم</b> (رصيد {config.ACCOUNT_BALANCE:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",
-        f"• الكمية: {z['qty']:,.{qty_d}f} {unit}  =  {z['notional']:,.2f}$",
+        f"• الكمية: <code>{z['qty']:,.{qty_d}f}</code> {unit}  =  {z['notional']:,.2f}$",
         f"• الهامش: <b>{z['margin']:,.2f}$</b>",
         f"• الخسارة لو ضرب الـ SL: {z['risk_usd']:,.2f}$",
         f"• التصفية التقريبية: {disp(z['liq'])} " + ('✅ أبعد من الـ SL' if z['safe'] else
@@ -338,3 +348,74 @@ def user_stats_text(st, days=None, include_version=None, exclude_version=None):
     return (f"👤 <b>صفقاتي {label}</b>\n"
             f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك)")
+
+
+# ---- daily report ----
+
+def daily_report_text(st, day, model_version):
+    """day: a local (TIMEZONE) date. Covers signals SENT that local day (by signal_time), their
+    current user-decision breakdown, trades the user actually closed that local day (layer B, with
+    R and $), and every taken trade still open right now."""
+    all_sigs = st['open'] + st['closed']
+    sent_today = [s for s in all_sigs if local_dt(s['signal_time']).date() == day]
+    by_status = {'pending': 0, 'taken': 0, 'skipped': 0, 'expired': 0, 'closed': 0}
+    for s in sent_today:
+        by_status[status(s)] = by_status.get(status(s), 0) + 1
+    taken_total = by_status['taken'] + by_status['closed']  # 'closed' trades were taken, then exited
+
+    closed_today = [c for c in st['closed'] if status(c) == 'closed' and c.get('user_R') is not None
+                    and local_dt(c.get('user_closed_at') or c['last_checked']).date() == day]
+
+    open_taken = [o for o in st['open'] if status(o) == 'taken']
+
+    lines = [f"📅 <b>تقرير يومي</b> ({day.strftime('%a %d-%m-%Y')})",
+             f"الموديل: {model_version}",
+             '',
+             f"📨 إشارات النهاردة: {len(sent_today)} | دخل: {taken_total} | "
+             f"تخطى: {by_status['skipped']} | خلصت بدون رد: {by_status['expired']}"]
+
+    lines.append('')
+    if closed_today:
+        total_r = sum(c['user_R'] for c in closed_today)
+        total_usd = total_r * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
+        lines.append(f"🏁 <b>صفقات قفلتها النهاردة</b> ({len(closed_today)}، المجموع {total_r:+.2f}R ≈ {total_usd:+,.2f}$)")
+        for c in closed_today:
+            usd = c['user_R'] * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
+            lines.append(f"• {c.get('futures') or c['symbol']} {c['side']} | {c['user_R']:+.2f}R ≈ {usd:+,.2f}$")
+    else:
+        lines.append('🏁 مفيش صفقات قفلتها النهاردة.')
+
+    lines.append('')
+    if open_taken:
+        now = datetime.utcnow()
+        lines.append(f"📂 <b>صفقات داخلها دلوقتي</b> ({len(open_taken)})")
+        for o in open_taken:
+            hrs = (now - datetime.fromisoformat(o['entry_time'])).total_seconds() / 3600
+            lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {o['entry']:.6g} | "
+                         f"أهداف اتحققت {o['hits']}/3 | {hrs:.1f} ساعة")
+    else:
+        lines.append('📂 مفيش صفقات داخلها دلوقتي.')
+
+    return '\n'.join(lines)
+
+
+# ---- performance guard ----
+
+def recent_closed_by_version(st, model_version, window):
+    """The most recent `window` closed signals (bot layer, ordered by when they closed) stamped
+    with model_version, oldest first. May return fewer than `window` if not enough exist yet."""
+    closed = _filter_by_version(st['closed'], include_version=model_version)
+    closed = sorted(closed, key=lambda c: c['last_checked'])
+    return closed[-window:]
+
+
+def performance_guard_check(st, model_version, window, threshold):
+    """Bot-layer performance guard: looks at the last `window` closed signals for the CURRENT
+    model_version and returns (should_pause, avg_r, n). should_pause is True only once a full
+    window's worth of closed signals exists and their average realized_R is below threshold -
+    never on a partial window, so a brand-new model isn't judged on too little data."""
+    recent = recent_closed_by_version(st, model_version, window)
+    if len(recent) < window:
+        return False, None, len(recent)
+    avg_r = sum(c['realized_R'] for c in recent) / len(recent)
+    return avg_r < threshold, avg_r, len(recent)
