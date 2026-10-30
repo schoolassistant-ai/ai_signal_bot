@@ -15,15 +15,15 @@ Environment check done at start:
 | Section | Status |
 |---|---|
 | A — Production health (read-only) | DONE (3 findings: A-1 minor, A-2 medium, A-3 minor) |
-| B — Reconciliation vs real market data | IN PROGRESS |
+| B — Reconciliation vs real market data | DONE (0 mismatches across 30 real production signals) |
 | C — Futures contract audit | DONE (0 failures across 76 live coins) |
 | D — Training/serving parity | DONE (0 bugs; 1 model-validity note, 1 logging suggestion) |
 | E — State machine fuzzing | DONE (0 new violations; Finding A-2 cross-validated at 79%/synthetic, 9%/real) |
 | F — Time and scheduling | DONE (0 bugs) |
 | G — Failure injection | DONE (2 findings: G-1 medium, G-2 minor) |
 | H — Telegram output checks | DONE (0 findings) |
-| I — Test-suite strength (coverage + mutation) | IN PROGRESS |
-| J — Independent review (fresh subagent) | TODO |
+| I — Test-suite strength (coverage + mutation) | DONE (1 test-coverage gap found+fixed; coverage 67% overall, 83-99% on bot/trades/model/research) |
+| J — Independent review (fresh subagent) | DONE (4 new real findings: J-1, J-2, J-3 high; J-4 medium) |
 
 ---
 
@@ -265,9 +265,30 @@ Methodology: for each of the 10 critical lines below, applied the exact one-line
 
 **Fix applied** (per the task's instruction to add a test where none existed - this is a test-only change, no production code touched): added `test_user_layer.py::test_run_cycle_never_sends_past_max_open_taken_slots`, which drives two real `bot.run_cycle()` calls with 8 synthetic candidates against `MAX_OPEN=3`, marking signals "taken" as a real user would, and asserts the actual resulting taken-open count. Verified this new test **fails** against the mutated code (`8 taken-open signals` vs `MAX_OPEN=3`) and **passes** against the reverted, correct code - both checked before moving on.
 
-### I.1 Coverage report
+### I.1 Coverage report — DONE
 
-*(in progress - running against the complete, final test suite)*
+Ran `coverage run --source=bot,trades,features,binance,model,research -m pytest tests/` against the complete, final test suite (default addopts, i.e. excluding `live`/`replay`-marked tests, which hit real Binance and aren't part of the normal fast suite):
+
+| Module | Statements | Coverage | Notable missing |
+|---|---|---|---|
+| `trades.py` | 253 | **99%** | 3 lines (a defensive fallback branch) |
+| `model.py` | 41 | **95%** | 2 lines |
+| `research.py` | 128 | **97%** | 4 lines |
+| `bot.py` | 587 | **83%** | see below |
+| `binance.py` | 143 | **41%** | see caveat below |
+| `features.py` | 368 | **17%** | see caveat below |
+| **Total** | 1520 | **67%** | |
+
+**Important caveat on the two low numbers**: `binance.py` and `features.py`'s real network-calling/feature-computing code is, by design, almost entirely bypassed in the fast unit suite — nearly every test that touches signal generation monkeypatches `bot.F.coin_features`/`bot.F.btc_frame`/`bot.refresh_universe`/`bot.fetch_all` with lightweight fakes (`test_production_bugs.py::_patch_universe_and_model`), specifically so the suite stays fast and deterministic and never depends on live Binance being reachable. The handful of tests that *do* exercise the real functions are marked `@pytest.mark.live` (`tests/test_features_meta.py`) and excluded from the default run. Separately, **Section D's standalone tools** (`tools/parity_check.py`, `tools/recompute_predictions.py`, `tools/futures_audit.py`, `tools/reconcile.py`) exercise `features.py`'s real feature computation and `binance.py`'s real network calls extensively (fetching real data for ~90 coins, computing real 65-feature vectors, running the real LightGBM model) - but as standalone scripts run outside `pytest`, not under coverage instrumentation, so none of that real-world exercise is reflected in this percentage. **I attempted to re-run coverage with `live` tests included to get a truer number, but the run was killed twice by the environment's own memory-pressure safeguard** (not a bug in the code or the tests - see the note in "what could not be tested" below). The 17%/41% figures should be read as "not exercised *by pytest*," not "not exercised at all" - Sections B-D already provide strong, real-data evidence for the parts of `features.py`/`binance.py` that matter most (feature correctness, no-lookahead, retry/error handling).
+
+**Untested branches in critical code** (`bot.py`, the biggest gap at 83%):
+- `commands()` (the Telegram long-poll loop) and the scheduling `while True` loop inside `main()` (`bot.py:713-726`, `761-780`) are infinite loops by construction - not practically unit-testable without either breaking the loop artificially or a refactor neither of which this audit's scope covers. Startup logic *before* the loop (`main()`'s first ~25 lines) IS covered by `test_robustness.py::test_main_startup_survives_universe_and_telegram_failures`.
+- `refresh_universe`/`fetch_all`'s real bodies (`bot.py:40-61`) are always replaced by test doubles in the fast suite - exercised for real only by the `live` tests.
+- Three defensive early-exits in `run_cycle`'s feature-building loop are never hit by any existing test: the per-coin `except Exception` when `F.coin_features` raises for just one coin among several (`bot.py:293-294`), `if not per_coin: ... return` when every coin's features come back invalid (`bot.py:296`), and `if X.empty: ... return` when everything is NaN after the cross-sectional merge (`bot.py:307-309`). All three are defensive/rare-path code, not identified as reachable bugs, but worth test coverage for regression safety.
+- The `/testsignal`-style demo button handlers (`t_take`/`t_skip`/`t_close`/`t_exit_tp1`/`t_hold`, `bot.py:440-460`) are cosmetic/demo-only (never touch `STATE`) and untested - lowest priority of the gaps found.
+- A handful of `/stats`/`/dump`/`/export_research` formatting branches (`bot.py:613-645`, `676`, `756-759`) for less-common argument combinations.
+
+No new tests were added for these (out of scope given time - flagged for your awareness, not blocking).
 
 ## Section J — Independent review — DONE (4 new real findings, all independently verified)
 
@@ -302,4 +323,87 @@ Spawned a fresh subagent with no context from this session, given only the repo 
 
 ## Final verdict
 
-*(pending — filled in once all sections above are DONE)*
+**Overall: the bot's core trading math (SL/TP/48h tracking, futures-anchored sizing/display, feature/prediction pipeline) is solid and verified against real production data and the live market with zero discrepancies.** The real issues found are all in the *edges*: user-interaction ordering (a stale button, a signal resolved before the user answers), failure handling (a price-fetch outage, a corrupted state file), and one blind spot in the existing test suite. Nothing found changes a trade's SL/TP math, and nothing found is a new regression from this session's own `telegram-ux`/futures-anchoring work (verified clean across Sections B-D, C especially, against the real live universe). **Three findings (J-1, J-2, J-3) are high-severity and worth prioritizing** - they can make the bot show nonsensical prices or silently misrecord a trade's result under specific but real conditions. Recommend fixing J-1/J-2/J-3 soon; the rest can be scheduled at normal priority. **Nothing has been pushed, deployed, or applied to production code** - every finding below is a reproducing test only, per the task's rules, waiting on your decision.
+
+### Every check, PASS/FAIL
+
+| Section | Check | Result |
+|---|---|---|
+| A.1 | Railway logs, 24h: errors/warnings by type | PASS (100% of "errors" were deprecation-warning noise - Finding A-1) |
+| A.1 | Every hourly cycle present | PASS (26/26 hours, zero gaps across 7 restarts) |
+| A.1 | Cycle duration max/median | PASS (max 29s, median 10s) |
+| A.1 | Memory max/median | PASS (max 0.85GB, median 0.3GB of 8GB) |
+| A.2 | Model file integrity (sha256, loads correctly) | PASS |
+| A.2 | meta.json: 65 features, correct order | PASS |
+| A.2 | Bot loads /data/models not bundled | PASS (confirmed via live log + meta logic) |
+| A.3 | state.json: no duplicate IDs/symbols, remaining in [0,1] | PASS |
+| A.3 | Every closed signal has exit/R/last_checked | PASS |
+| A.3 | No signal stuck at a non-terminal status | **FAIL - Finding A-2** |
+| A.4 | Research files exist, grow, correct headers | PASS (`liquidations_hourly.csv` not yet populated - Finding A-3, explained) |
+| B | Reconcile 30 real signals against fresh Binance data | PASS (0 mismatches) |
+| C | Futures audit, 76 live coins, all checks | PASS (0 failures) |
+| D | Base-feature warm-up convergence | PASS (converges by ~2000 bars) |
+| D | xs_* cross-sectional skew quantified | PASS (model-validity note, not a bug) |
+| D | No-lookahead, 30 real (coin,hour) pairs | PASS (0 mismatches) |
+| D | predictions.csv reconciliation | PASS (74/76 exact, 2 explained) |
+| E | 10,500-scenario state-machine fuzz | PASS (0 unexpected violations) |
+| E | 300-scenario real-run_cycle gating fuzz | PASS |
+| F | Staleness gate, candle-selection, local-date, 48h boundary, 6h downtime | PASS (all 7 checks) |
+| G | Binance/Telegram retry behavior, websocket reconnect | PASS |
+| G | state.json corruption recovery | **FAIL - Finding G-1** |
+| G | trades.save() failure handling | **FAIL - Finding G-2** |
+| H | Telegram HTML/length/callback_data/no-nan across 27 extreme-value renders | PASS (0 findings) |
+| I.1 | Coverage (bot/trades/model/research) | PASS (83-99%) - features.py/binance.py undercounted, see caveat |
+| I.2 | 10 mutation spot-checks | 9/10 caught immediately; 1 gap found and fixed (Finding I-1) |
+| J | Independent fresh-subagent review | **3 new HIGH + 1 new MEDIUM finding** (J-1 through J-4) |
+
+### Findings, ranked
+
+**High**
+- **J-1**: `binance.price()` always queries the spot ticker endpoint, breaking manual-close for any 1000x/1,000,000x-style futures contract and silently using spot (not futures) price for the R calc on every other manual close. (`tests/test_section_j_findings.py`)
+- **J-2**: a total bulk futures/spot price-fetch failure silently defaults every coin's `price_scale` to 1 instead of excluding unverifiable ones - produces nonsensical displayed prices (e.g. a rendered `SL: -10000.00%`) for a coin that actually needs a 1000x scale. (`tests/test_section_j_findings.py`)
+- **J-3**: a stale "exited at TP1" button, left live after TP2 already fired, overwrites the trade's real result with a hardcoded `+1R` and blocks further bot-layer alerts on the rest of the position. (`tests/test_section_j_findings.py`)
+
+**Medium**
+- **A-2**: a signal the bot closes before the user answers is left stuck at `user_status='pending'` forever (should resolve to `'expired'`). Confirmed in real production data (2/23 signals) and reproduced in 79% of fuzzer scenarios. (`bot.py:269-272`, proposed 2-line fix in Section A.3)
+- **G-1**: a corrupted or empty `/data/state.json` crashes the entire bot at startup - no backup/recovery mechanism exists. (`tests/test_failure_injection.py`)
+- **J-4** (lower confidence): a coin with exactly zero ATR can raise an uncaught `ZeroDivisionError` that aborts the whole hourly cycle, not just that candidate. (`tests/test_section_j_findings.py`)
+
+**Minor**
+- **A-1**: `datetime.utcnow()` deprecation warnings are misclassified as log-level `error` by Railway, masking real errors from any `@level:error`-keyed alert.
+- **A-3**: the liquidation research log isn't restart-safe (in-memory aggregator, unlike the other two research CSVs) - silent, unlogged gaps correlated with every redeploy.
+- **G-2**: `trades.save()` failures propagate uncaught from every one of its ~10 call sites (same root cause/fix as G-1).
+- Two low-confidence findings from Section J noted but not separately reproduced: `trades.decimals()` can raise on a zero price; `auto_close_from_bot` can record a `None` exit price.
+
+**Not a bug, but worth noting**: Section D's xs_* cross-sectional skew between the 64-coin training set and the live scanned universe - a real, quantified train/serve statistical skew, but a modeling/product characteristic, not a code defect.
+
+### Reconciliation results (Section B)
+30/30 real production signals (7 open, 23 closed) matched an independent re-simulation against freshly-downloaded real Binance candles exactly - 0 mismatches in exit reason, exit time, or R. `tools/reconcile.py` is reusable for the weekly re-check the task asked for.
+
+### Futures audit table (Section C)
+76/76 live coins (the full current scanned universe) passed every check (anchoring formula, notional, stepSize, TP2-warning, liquidation side) against an independent re-derivation. 0 excluded by the mismatch check at the time of the run; live basis ranged -1.22% to +0.50%. Full per-coin data in `tools/futures_audit.py`'s output.
+
+### Parity numbers (Section D)
+- Base-feature truncation sensitivity: long-memory indicators (EMA/ADX-style) move by up to a few percent between 600 and 2499 bars of warm-up, but are stable to 5-6 significant digits from ~2000 bars onward (what the live bot actually uses).
+- xs_* skew (64-coin training set vs 76-coin live universe, 49 coins in common): mean absolute difference 0.013-0.060 (percentile-rank scale), max up to 0.086.
+- No-lookahead: 0/30 mismatches.
+- predictions.csv reconciliation: 74/76 exact (97%), 2 explained (one thin-history coin, one cross-sectional-population reconstruction ambiguity in the log format itself - not a stored-number error).
+
+### Coverage numbers (Section I.1)
+`trades.py` 99%, `model.py` 95%, `research.py` 97%, `bot.py` 83%, `binance.py` 41%*, `features.py` 17%* (*undercounted - see the caveat in Section I.1; both are exercised much more thoroughly by Section D's standalone tools and by `live`-marked tests than this number shows). Overall 67% (1520 statements, 501 missed).
+
+### Mutation results (Section I.2)
+9 of 10 deliberate one-line mutations across `trades.py`/`bot.py`/`features.py` were caught immediately by the existing suite. The 10th (`MAX_OPEN` check direction) was not caught by *anything*, including the Section E fuzzer, because the only existing tests for it re-derived the same formula inline instead of exercising the real code - fixed with a new real integration test, verified to fail on the mutation and pass on the correct code.
+
+### What could not be tested, and why
+- **Section D**: did not literally reproduce `train.py`'s 3-year-history fetch (would mean several hundred thousand candles just to re-prove a property - finite-lookback invariance to history length - that holds by construction for every indicator in `features.py`); used a disclosed, cheaper warm-up-length proxy instead.
+- **Section A**: only ~1 hourly cycle of production data exists so far *after* this session's futures-anchoring/threshold-raise fix went live (it was deployed minutes before this audit started) - too early to fully confirm sustained behavior over many hours. Recommend re-checking Section A.1's mismatch-warning count in a day or two.
+- **Section G**: the liquidation-websocket-reconnect test substitutes a fake `websocket` module for the loop-structure check: it validates `research._ws_loop`'s own retry/exception handling, not the real `websocket-client` library's actual reconnection timing/semantics against a live socket.
+- **Section I.1**: a coverage run including the `live`-marked tests (to get a truer number for `binance.py`/`features.py`) was attempted twice and killed both times by the environment's own memory-pressure safeguard, unrelated to the code under test. Reported the mocked-test-only coverage number instead, with the caveat spelled out above.
+- **Section I.2**: only the 10 lines the task named were spot-checked; this does not mean every other line in the codebase would survive a mutation - it's a sample, not an exhaustive sweep.
+- **Section H**: never sent a real Telegram message (DRY_RUN throughout, per the task's own explicit constraint) - HTML validity was checked structurally (balanced tags, no bare `&`), not by round-tripping through the real Telegram API's own parser.
+- **General**: this audit's read-only Railway access (`railway ssh`/`railway logs`/`railway metrics`) reflects one point in time; market basis, redeploy frequency, and research-log growth should all be spot-checked again in the future using the same commands documented in Section A/B.
+
+---
+
+**Everything above is a reproducing test or a documented observation - nothing has been fixed, pushed, or deployed.** Per your instructions: stopping here and waiting for your decision on which findings to fix, in what order, and whether to also address the test-coverage/documentation suggestions (the `datetime.utcnow()` deprecation cleanup, the `state.json` backup mechanism, logging a cycle's full coin-set for exact future reconciliation).
