@@ -5,3 +5,9 @@ state/
 .venv/
 .claude/
 *.log
+
+# verify-2 audit scratch artifacts - reproducible via tools/*.py + the documented railway ssh commands
+tools/parity_cache.pkl
+parity_report.json
+prod_models/
+prod_predictions.csv

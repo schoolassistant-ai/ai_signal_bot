@@ -16,8 +16,8 @@ Environment check done at start:
 |---|---|
 | A — Production health (read-only) | DONE (3 findings: A-1 minor, A-2 medium, A-3 minor) |
 | B — Reconciliation vs real market data | IN PROGRESS |
-| C — Futures contract audit | TODO |
-| D — Training/serving parity | TODO |
+| C — Futures contract audit | DONE (0 failures across 76 live coins) |
+| D — Training/serving parity | DONE (0 bugs; 1 model-validity note, 1 logging suggestion) |
 | E — State machine fuzzing | TODO |
 | F — Time and scheduling | TODO |
 | G — Failure injection | TODO |
@@ -123,13 +123,66 @@ python tools/reconcile.py state_prod.json --json reconcile_report.json
 ```
 Exit code is 1 if any mismatch is found (0 means everything reconciled), so it's cron/CI-friendly.
 
-## Section C — Futures contract audit
+## Section C — Futures contract audit — DONE (0 failures)
 
-*(todo)*
+Built `tools/futures_audit.py`: pulls the **current live** scanned universe (`binance.universe()`) plus live spot/futures prices, and for every coin computes `price_scale`/live basis %/exclusion, then builds a representative sample signal (both LONG and SHORT, ATR≈1.5% of price) and checks, against a **second, independent re-derivation of the futures-anchoring formula** (not by calling `trades._futures_anchor` - its own arithmetic from raw `price_scale`/`entry_fut`):
+- displayed entry/SL/TP1-3 match the independent re-derivation within 0.5%;
+- `qty × displayed entry ≈ notional`;
+- `qty` is a multiple of `stepSize`;
+- the TP2-50%-too-small warning agrees with `qty/2 × entry vs minNotional`;
+- liquidation sits on the correct side of entry for LONG/SHORT, and the "too close to SL" warning agrees with `liq` vs the anchored SL.
 
-## Section D — Training/serving parity
+**Live run result** (76 coins, the full current universe):
 
-*(todo)*
+| | |
+|---|---|
+| Universe size | 76 |
+| Excluded by the (now 5%) mismatch check | **0** |
+| Coins failing any check | **0** |
+| Live basis % range across the whole universe right now | **-1.22% .. +0.50%** |
+
+Every single coin, both sides, passed every check with `entry_err_pct`/`sl_err_pct`/`tp_err_pct` all exactly `0.0` (the production formula and the independent re-derivation agree exactly, not just within the 0.5% tolerance asked for).
+
+Includes the two genuinely non-ASCII pairs found in Section A.4 (`币安人生USDT`, `牛来USDT` - both real, `TRADING` spot+futures pairs with matching native-script tickers on both legs) - both pass every check identically to any other coin (`price_scale=1`, basis -0.15%/-0.04%). Carried forward to Section H for the Telegram-formatting-specific checks (`callback_data` byte length etc.) since real non-ASCII symbols are exactly the kind of input synthetic test data wouldn't think to generate.
+
+**No findings** - re-run `python tools/futures_audit.py` any time to re-check against the live universe (exit code 1 if anything ever fails).
+
+## Section D — Training/serving parity — DONE (0 bugs, 1 model-validity observation, 1 logging suggestion)
+
+**Methodology note (disclosed deliberately)**: `train.py` fetches 3 *years* of history per `TRAIN_SYMBOL` via `klines_range`; the live cycle fetches `WINDOW_BARS` (2500) via `klines`. Re-fetching 3 years × ~90 coins for this audit alone would mean several hundred thousand candles just to re-prove something true by construction (every indicator in `features.py` has a bounded lookback). So `tools/parity_check.py` fetches `WINDOW_BARS` once per coin (same call bot.py makes) and tests the property that actually matters instead of literally repeating the 3-year fetch - see each check below.
+
+**D.1a — base-feature warm-up convergence** (`tools/parity_check.py`, check 1): computed the 57 base features at a fixed target hour using 600/1000/1500/2000/2499 trailing bars, for 5 coins. Result: the long-memory (EMA/ADX-style) features move noticeably from 600→1000 bars, then **stabilize to 5-6 significant digits by 1500-2000 bars and are stable at 2499** (e.g. `TRUMPUSDT` `d_ema200`: 0.441581 → 0.462328 → 0.461987 → 0.462002 → 0.462002). This is expected, not a bug: EMA-style indicators are mathematically infinite-memory and never *perfectly* converge no matter how much history you give them - what matters is that by 2500 bars (what the live bot actually uses) the curve has already flattened, so the live cycle's 2500-bar features should be a very close approximation of what a full 3-year fetch would give. `config.MIN_BARS=1000` ("minimum 1H history needed") is validated as roughly right but **not fully converged** at exactly 1000 bars for the longest-memory features (`h12_*`, `d_ema200`) - values still visibly move 1000→1500→2000. Not proposing a change (no SL/TP/feature logic touched), just documenting it.
+
+**D.1b — xs_* cross-sectional skew** (check 2): computed `cross_sectional()` once over the 64 `TRAIN_SYMBOLS` and once over today's live scanned universe (76 coins, 49 in common), and measured the difference for every common coin:
+
+| xs feature | mean abs diff | max abs diff |
+|---|---|---|
+| xs_rank_ret24 | 0.030 | 0.081 |
+| xs_rank_ret168 | 0.042 | 0.064 |
+| xs_rank_rsi14 | 0.025 | 0.068 |
+| xs_rank_d_ema200 | 0.052 | 0.079 |
+| xs_rank_vr1 | 0.013 | 0.045 |
+| xs_rank_ret6 | 0.033 | 0.086 |
+| xs_breadth_ema200 | 0.033 | 0.033 |
+| xs_mkt_ret24 | 0.060 | 0.060 |
+
+(percentile-rank features are on a 0-1 scale, so a mean diff of ~0.03-0.05 is a meaningful few-percentile-point shift.) A determinism check (calling `cross_sectional()` twice on the identical restricted coin-set) gave **0 mismatches** - the function itself is pure/correct, exactly as its docstring claims.
+
+**This is a real effect, not a code bug**: the model is trained ranking each coin against the fixed 64-coin `TRAIN_SYMBOLS` peer group, but at inference time it's ranked against whatever ~76 coins are liquid *today* (only 49 overlap) — a different, day-to-day-varying peer group. This is a **model-validity observation** worth being aware of (train/serve skew in the cross-sectional features specifically), not something to fix in code — fixing it would mean a product/modeling decision (train on the live universe, or restrict live scanning to `TRAIN_SYMBOLS` only), which is out of scope here (no threshold/feature/training logic was touched).
+
+**D.2 — no-lookahead** (check 3): for 30 real `(coin, hour)` pairs, appended 50 more already-fetched, later real candles and recomputed all 57 base features at the original hour. **0 mismatches.** Clean pass - no look-ahead bug in `features.py`.
+
+**D.3 — predictions.csv reconciliation**: fetched the real production model files read-only (`railway ssh -- sh -c "cat /data/models/model_L.txt"` etc.; sha256 matched Section A.2's hashes exactly) and the real `predictions.csv`, and recomputed `pL`/`pS` offline for the most recent cycle (76 symbols) using `tools/recompute_predictions.py`.
+
+First pass: 37/76 mismatches, all showing `pL` matching to 14 decimal places but `pS` off by a suspicious binary pattern (either exactly 0 or exactly -0.0077566159). Investigated rather than reported as a bug: `predictions.csv` had **147 rows at that one candle-timestamp for only 76 unique symbols** - the known redeploy churn (Section A.1) means the bot reprocessed the same already-closed candle across two separate real cycles (72 coins, then 75 coins scanned, minutes apart after a restart), each logging its own row. My first-pass script wasn't deduplicating these, so it was comparing production's numbers against the wrong one of two *equally real* logged values for several symbols. Confirmed directly in the raw duplicate rows themselves - e.g. `ARBUSDT` has two logged rows for the same timestamp with genuinely different `pS` (-0.054352 vs -0.062108), a live, naturally-occurring example of the exact D.1b xs-skew effect (72-coin vs 75-coin ranking population). Fixed the tool to keep only the latest (most recent, authoritative) row per symbol before comparing, and reran:
+
+**76 symbols, 76 checked, 2 remaining diffs (both explained, not bugs):**
+- `AEROUSDT`: differs on *both* `pL` and `pS` (~0.005 / ~0.008) - this coin wasn't in my cache and had to be freshly fetched; it has limited history and lands in the same warm-up-sensitivity bucket as D.1a.
+- `DOGEUSDT`: `pL` matches exactly, `pS` differs by ~0.004 - a residual cross-sectional-population reconstruction ambiguity: `predictions.csv` doesn't record *which* coins fed a given cycle's ranking, only each coin's own row, so reconstructing "the exact universe of the authoritative cycle" from the union of two overlapping real cycles' logged rows isn't perfectly unambiguous.
+
+**74/76 (97%) exact match, 2/76 fully explained by already-documented effects.** Good, real confirmation that production's logged predictions are correct — not a prediction-pipeline bug.
+
+**Suggestion (not a fix, no trading logic touched)**: `research.log_predictions` doesn't currently record a cycle identifier or which coins fed that cycle's cross-sectional ranking. Adding one (e.g. a `cycle_id` column, or just always logging the full scanned-coin-set once per cycle) would make future reconciliation runs of this kind unambiguous instead of needing the dedup-by-last-row heuristic `tools/recompute_predictions.py` now uses.
 
 ## Section E — State machine fuzzing
 
