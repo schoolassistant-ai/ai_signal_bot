@@ -32,11 +32,12 @@ Endpoints used here (verified against the current Binance USDⓈ-M Futures docs,
                                      STOP_ORDER_SWITCH_ALGO. algoType=CONDITIONAL is mandatory;
                                      the id field is clientAlgoId (max 36 chars), not
                                      newClientOrderId; the status field is algoStatus, not status.
-  GET    /fapi/v1/algoOpenOrders     list open algo orders for a symbol (by REST convention with
-                                     the DELETE "cancel all" below - not independently verified
-                                     from the docs page, which was truncated before this section;
-                                     flagged for confirmation on the first live testnet run).
-  DELETE /fapi/v1/algoOpenOrders     cancel every open algo order for a symbol
+  GET    /fapi/v1/openAlgoOrders     list open algo orders for a symbol (Current All Algo Open
+                                     Orders) - CONFIRMED against the real testnet API by an e2e
+                                     run: /fapi/v1/algoOpenOrders (the initial guess, by REST
+                                     convention with the DELETE below) 400s with -5000 on this path.
+  DELETE /fapi/v1/algoOpenOrders     cancel every open algo order for a symbol - a different,
+                                     separately-confirmed path from the GET listing above.
   GET    /fapi/v1/income             REALIZED_PNL/COMMISSION/FUNDING_FEE history (USER_DATA)
   POST/PUT/DELETE /fapi/v1/listenKey   user-data-stream listenKey lifecycle (USER_STREAM)
 
@@ -227,7 +228,13 @@ def set_leverage(symbol, leverage):
 # ---- plain orders (writes; testnet-only) ----
 
 def new_order(symbol, side, order_type, quantity=None, price=None, reduce_only=None,
-             time_in_force=None, new_client_order_id=None, position_side=None):
+             time_in_force=None, new_client_order_id=None, position_side=None, new_order_resp_type=None):
+    """new_order_resp_type='RESULT' (vs the default ACK) is required to get a real fill back
+    (avgPrice/executedQty) synchronously for a MARKET order - ACK's executedQty is always "0",
+    which an e2e testnet run showed left the entry thinking it filled 0 even though a real
+    position opened (then sized TP orders at qty 0, rejected with -4003). The engine always
+    requests RESULT for its MARKET orders (entry, 48h exit, /panic) and ALSO falls back to
+    positionRisk as the ultimate source of truth for filled qty - see execution.py."""
     params = {'symbol': symbol, 'side': side, 'type': order_type}
     if quantity is not None:
         params['quantity'] = quantity
@@ -237,6 +244,8 @@ def new_order(symbol, side, order_type, quantity=None, price=None, reduce_only=N
         params['reduceOnly'] = 'true' if reduce_only else 'false'
     if time_in_force is not None:
         params['timeInForce'] = time_in_force
+    if new_order_resp_type is not None:
+        params['newOrderRespType'] = new_order_resp_type
     if new_client_order_id is not None:
         params['newClientOrderId'] = new_client_order_id
     if position_side is not None:
@@ -306,7 +315,11 @@ def query_algo_order(client_algo_id):
 
 
 def open_algo_orders(symbol):
-    return _request('GET', '/fapi/v1/algoOpenOrders', {'symbol': symbol})
+    """Confirmed against the real testnet API (an e2e run caught this): the LISTING path is
+    GET /fapi/v1/openAlgoOrders - NOT /fapi/v1/algoOpenOrders (that path 400s with -5000 on the
+    live endpoint). The DELETE "cancel all" path below is a different, separately-confirmed path
+    and is unaffected."""
+    return _request('GET', '/fapi/v1/openAlgoOrders', {'symbol': symbol})
 
 
 def cancel_algo_order(client_algo_id):

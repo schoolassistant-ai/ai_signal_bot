@@ -164,6 +164,26 @@ def _execute_entry(st, sig):
         _mark_error(sig, f'futures_anchor failed: {e}')
         return
 
+    # Never send a second entry when a REAL position already exists for this symbol (e.g. a
+    # previous attempt's entry filled but the process died before protective orders were placed,
+    # or on_signal_sent is somehow invoked twice) - adopt the existing position instead of
+    # placing another one. positionRisk, not our own bookkeeping, is the check here on purpose.
+    try:
+        existing_positions = be.position_risk(fsym)
+    except Exception as e:
+        existing_positions = []
+        log.warning('pre-entry position check failed for %s (%s) - proceeding cautiously', fsym, e)
+    existing_amt = abs(existing_positions[0]['position_amt']) if existing_positions else 0.0
+    if existing_amt > 0:
+        log.warning('%s already has an open position (%.6g) - adopting it instead of entering again',
+                    fsym, existing_amt)
+        sig['exec_entry_price'] = existing_positions[0].get('entry_price') or e_disp
+        sig['exec_qty'] = existing_amt
+        sig['exec_opened_at'] = trades.utcnow().isoformat()
+        sig['exec_status'] = 'open'
+        _place_protective_orders(sig, fsym, opp_side, existing_amt, sl_disp, tp_disp)
+        return
+
     # 2c: price check - skip if the testnet price has already moved > ENTRY_PRICE_MOVE_SKIP_R
     # against the signal entry.
     try:
@@ -235,7 +255,25 @@ def _execute_entry(st, sig):
         _mark_error(sig, 'entry order could not be confirmed')
         return
     fill_price = float(order.get('avgPrice') or 0) or e_disp
-    filled_qty = float(order.get('executedQty') or qty)
+    filled_qty = float(order.get('executedQty') or 0)
+    if filled_qty <= 0:
+        # An e2e testnet run caught this: the default ACK response always reports
+        # executedQty "0" even when the order genuinely filled and opened a real position - the
+        # order's own response is NOT trustworthy for fill size. positionRisk is.
+        try:
+            positions = be.position_risk(fsym)
+        except Exception as e:
+            log.warning('post-entry position check failed for %s: %s', fsym, e)
+            positions = []
+        pos_amt = abs(positions[0]['position_amt']) if positions else 0.0
+        if pos_amt > 0:
+            filled_qty = pos_amt
+            fill_price = positions[0].get('entry_price') or fill_price
+            log.warning('%s: entry response reported zero fill - using positionRisk as the '
+                        'source of truth (qty=%.6g)', fsym, filled_qty)
+        else:
+            _mark_error(sig, 'entry order reported zero fill and no position was found')
+            return
     sig['exec_entry_price'] = fill_price
     sig['exec_qty'] = filled_qty
     sig['exec_opened_at'] = trades.utcnow().isoformat()
@@ -256,7 +294,8 @@ def _place_entry_idempotent(symbol, side, qty, client_id):
     if existing is not None:
         return existing
     try:
-        return be.new_order(symbol, side, 'MARKET', quantity=qty, new_client_order_id=client_id)
+        return be.new_order(symbol, side, 'MARKET', quantity=qty, new_client_order_id=client_id,
+                            new_order_resp_type='RESULT')
     except Exception as e:
         log.warning('entry order call failed/timed out for %s (%s) - checking by clientOrderId '
                     'before any retry', client_id, e)
@@ -283,6 +322,10 @@ def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp):
     rest_qty = _round_step(qty - half_qty, sig.get('step_size'))
     for label, q, px in (('tp2', half_qty, tp_disp[1]), ('tp3', rest_qty, tp_disp[2])):
         if q <= 0:
+            # Never send a TP order with qty <= 0 (Binance rejects it with -4003) - log it and
+            # keep going with the SL only; the position still has its stop protection.
+            log.warning('%s %s: computed quantity rounds to zero (qty=%.6g) - skipping this TP, '
+                        'keeping the SL only', fsym, label, q)
             continue
         client_id = f"{sig['id']}-{label.upper()}"
         sig[f'exec_{label}_client_id'] = client_id

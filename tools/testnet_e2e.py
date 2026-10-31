@@ -88,10 +88,20 @@ def main():
     client_tag = f'e2e{int(time.time())}'
     entry_id = f'{client_tag}-E'
     try:
-        order = be.new_order(symbol, 'BUY', 'MARKET', quantity=qty, new_client_order_id=entry_id)
-        entry_price = float(order.get('avgPrice') or price) or price
-        filled_qty = float(order.get('executedQty') or qty)
-        results.append(step(True, 'open MARKET entry', f'filled {filled_qty:g} @ {entry_price:g}'))
+        order = be.new_order(symbol, 'BUY', 'MARKET', quantity=qty, new_client_order_id=entry_id,
+                             new_order_resp_type='RESULT')
+        entry_price = float(order.get('avgPrice') or 0) or price
+        filled_qty = float(order.get('executedQty') or 0)
+        if filled_qty <= 0:
+            # positionRisk is the source of truth for fill size, same as execution.py - a plain
+            # ACK response (or an unexpectedly empty RESULT) must never be trusted as "filled 0".
+            positions = be.position_risk(symbol)
+            filled_qty = abs(positions[0]['position_amt']) if positions else 0.0
+            if positions:
+                entry_price = positions[0].get('entry_price') or entry_price
+        results.append(step(filled_qty > 0, 'open MARKET entry', f'filled {filled_qty:g} @ {entry_price:g}'))
+        if filled_qty <= 0:
+            return 1
     except Exception as e:
         results.append(step(False, 'open MARKET entry', str(e)))
         return 1
@@ -143,14 +153,20 @@ def main():
 
     time.sleep(1)
     try:
-        positions_after = be.position_risk(symbol)
-        algos_after = be.open_algo_orders(symbol)
-        plain_after = be.open_orders(symbol)
-        clean = not positions_after and not algos_after and not plain_after
-        results.append(step(clean, 'verify cleanup (no position, no orders left)',
-                            '' if clean else f'positions={positions_after} algos={algos_after} orders={plain_after}'))
+        algos_after = be.open_algo_orders(symbol)  # GET /fapi/v1/openAlgoOrders - confirmed path
+        results.append(step(not algos_after, 'verify no algo (conditional) orders remain',
+                            '' if not algos_after else f'algos={algos_after}'))
     except Exception as e:
-        results.append(step(False, 'verify cleanup', str(e)))
+        results.append(step(False, 'verify no algo (conditional) orders remain', str(e)))
+        algos_after = None
+    try:
+        positions_after = be.position_risk(symbol)
+        plain_after = be.open_orders(symbol)
+        clean = not positions_after and not plain_after
+        results.append(step(clean, 'verify no position and no plain orders remain',
+                            '' if clean else f'positions={positions_after} orders={plain_after}'))
+    except Exception as e:
+        results.append(step(False, 'verify no position and no plain orders remain', str(e)))
 
     ok = all(results)
     print(f"\n{'ALL CHECKS PASSED' if ok else 'SOME CHECKS FAILED'} ({sum(results)}/{len(results)})")

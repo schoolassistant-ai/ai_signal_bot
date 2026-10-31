@@ -177,6 +177,36 @@ def test_query_algo_order_returns_none_on_no_such_order(monkeypatch):
     assert be.query_algo_order('sig1-SL') is None
 
 
+def test_open_algo_orders_uses_the_confirmed_listing_path_not_the_cancel_all_path(monkeypatch):
+    """An e2e testnet run caught this: GET /fapi/v1/algoOpenOrders (the initial guess, by REST
+    convention with the DELETE cancel-all path) 400s with -5000. The real listing path is
+    GET /fapi/v1/openAlgoOrders (Current All Algo Open Orders)."""
+    captured = {}
+
+    def fake_request(method, url, headers=None, timeout=None):
+        captured['method'], captured['url'] = method, url
+        return FakeResponse([])
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    be.open_algo_orders('BTCUSDT')
+    assert captured['method'] == 'GET'
+    assert '/fapi/v1/openAlgoOrders' in captured['url']
+    assert '/fapi/v1/algoOpenOrders' not in captured['url']
+
+
+def test_new_order_can_request_result_response_type(monkeypatch):
+    """newOrderRespType=RESULT is required to get a real fill (avgPrice/executedQty) back
+    synchronously for a MARKET order - the default ACK always reports executedQty "0"."""
+    captured = {}
+
+    def fake_request(method, url, headers=None, timeout=None):
+        captured['url'] = url
+        return FakeResponse({'orderId': 1, 'avgPrice': '100.0', 'executedQty': '2.0', 'status': 'FILLED'})
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    be.new_order('BTCUSDT', 'BUY', 'MARKET', quantity=2.0, new_client_order_id='sig1-E',
+                new_order_resp_type='RESULT')
+    assert 'newOrderRespType=RESULT' in captured['url']
+
+
 def test_cancel_all_algo_open_orders_calls_the_right_endpoint(monkeypatch):
     captured = {}
 

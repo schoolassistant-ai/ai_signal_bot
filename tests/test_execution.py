@@ -115,6 +115,101 @@ def test_entry_sizing_falls_back_to_env_balance_when_the_real_account_is_unavail
     assert seen_qty['entry'] == pytest.approx(500.0 * 0.01 / 4.0)
 
 
+# ---------------- entry-fill robustness (bugs found by the real testnet e2e run) ----------------
+
+def test_ack_response_with_zero_executed_qty_falls_back_to_position_risk(monkeypatch):
+    """Reproduces the real bug: the default ACK response reports executedQty "0" (and avgPrice
+    "0") even though the order genuinely filled and opened a real position. The entry must use
+    positionRisk as the source of truth for fill size/price instead of trusting the response."""
+    calls = {'n': 0}
+
+    def position_risk(symbol=None):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            return []  # pre-entry "already open?" check: nothing yet
+        return _position(0.0925)  # post-entry check: the real fill, entry_price=100.0
+    monkeypatch.setattr(be, 'position_risk', position_risk)
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: {'orderId': 1, 'status': 'NEW',
+                                                          'avgPrice': '0', 'executedQty': '0'})
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert sig['exec_status'] == 'open'
+    assert sig['exec_qty'] == pytest.approx(0.0925)
+    assert sig['exec_entry_price'] == 100.0
+
+
+def test_zero_fill_with_no_real_position_either_marks_a_genuine_error(monkeypatch):
+    """If the response says zero AND positionRisk shows nothing either, that's a real failure
+    (not a reporting quirk) - must not fabricate a fill."""
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: {'orderId': 1, 'status': 'NEW',
+                                                          'avgPrice': '0', 'executedQty': '0'})
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)  # must not raise
+
+    assert sig['exec_status'] == 'error'
+
+
+def test_existing_position_blocks_a_second_entry_and_adopts_it(monkeypatch):
+    """2d/safety: never send a second entry when a real position already exists for the symbol -
+    adopt it instead."""
+    new_order_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: new_order_calls.append(k) or {})
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(1.5))  # already open
+    algo_calls = []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(k) or {'algoId': 1})
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    entry_calls = [c for c in new_order_calls if c.get('new_client_order_id', '').endswith('-E')]
+    assert entry_calls == []  # no second entry was ever placed
+    assert sig['exec_status'] == 'open'
+    assert sig['exec_qty'] == 1.5
+    assert len(algo_calls) == 1  # SL is still placed for the adopted position
+
+
+def test_entry_request_asks_for_result_response_type(monkeypatch):
+    captured = {}
+
+    def fake_new_order(*a, **k):
+        captured.update(k)
+        return {'orderId': 1, 'avgPrice': '100.0', 'executedQty': '2.5'}
+    monkeypatch.setattr(be, 'new_order', fake_new_order)
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert captured.get('new_order_resp_type') == 'RESULT'
+
+
+def test_tp_quantity_rounding_to_zero_is_logged_and_skipped_keeping_sl_only(monkeypatch, caplog):
+    """A TP order must never be sent with qty <= 0 (Binance rejects it with -4003) - log it and
+    keep the SL only."""
+    algo_calls = []
+    order_calls = []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(k) or {'algoId': 1})
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_calls.append(k) or
+                        {'orderId': 1, 'avgPrice': '100.0', 'executedQty': '0.05'})  # a tiny fill
+    sig = _signal(entry=100.0, atr=2.0, step_size=1.0)  # half of 0.05 rounds to 0 at step 1.0
+    st = {'open': [sig], 'closed': []}
+
+    with caplog.at_level('WARNING'):
+        execution.on_signal_sent(st, sig)
+
+    assert len(algo_calls) == 1  # SL still placed
+    tp_calls = [c for c in order_calls if '-TP' in c.get('new_client_order_id', '')]
+    assert tp_calls == []  # no TP order was ever sent
+    assert any('rounds to zero' in r.message for r in caplog.records)
+
+
 # ---------------- 1) happy path to TP3 ----------------
 
 def test_happy_path_entry_then_tp3_close(monkeypatch):
