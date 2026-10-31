@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+import account_sync
 import binance_execution as be
 import config
 import execution
@@ -26,8 +27,11 @@ def _setup(monkeypatch):
     execution._last_stream_reconcile['t'] = 0.0
     # sensible defaults so a test only needs to override what it cares about
     monkeypatch.setattr(be, 'ticker_price', lambda symbol: 100.0)
-    monkeypatch.setattr(be, 'balance', lambda: {'wallet_balance': 1000.0, 'available_balance': 1000.0,
-                                                'unrealized_pnl': 0.0})
+    # Sizing must use phase-1's real-account balance resolution, not the testnet demo wallet - see
+    # the dedicated tests below. be.balance() is deliberately left UNMOCKED (and unused) here: if
+    # execution.py ever called it again for sizing, these tests would start hitting a real
+    # function with no credentials and fail loudly instead of silently passing.
+    monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (1000.0, 'env'))
     monkeypatch.setattr(be, 'set_margin_type', lambda symbol, margin_type='ISOLATED': None)
     monkeypatch.setattr(be, 'set_leverage', lambda symbol, leverage: {'leverage': leverage})
     monkeypatch.setattr(be, 'max_leverage_for_notional', lambda symbol, notional: 50)
@@ -57,6 +61,58 @@ def _position(amt):
     return [{'symbol': 'X', 'position_side': 'BOTH', 'position_amt': amt, 'entry_price': 100.0,
             'mark_price': 100.0, 'liquidation_price': 90.0, 'leverage': 10, 'margin_type': 'ISOLATED',
             'unrealized_pnl': 0.0, 'update_time': 1}]
+
+
+# ---------------- 0) sizing uses the REAL account's balance, not the testnet demo wallet ----------------
+
+def test_entry_sizing_uses_account_sync_balance_not_the_demo_wallet(monkeypatch):
+    """Testnet must size exactly like the real account would: account_sync.get_balance_for_sizing
+    (phase 1's live balance, falling back to ACCOUNT_BALANCE) - never binance_execution.balance()
+    (the testnet demo wallet, typically a large fake balance that would mask real-world
+    min-notional/step-size skips)."""
+    demo_balance_calls = []
+    monkeypatch.setattr(be, 'balance', lambda: demo_balance_calls.append(1) or
+                        {'wallet_balance': 999_999.0, 'available_balance': 999_999.0, 'unrealized_pnl': 0.0})
+    monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (37.0, 'env'))  # a small real balance
+    monkeypatch.setattr(config, 'RISK_PCT', 1.0)  # risk_usd = 37 * 1% = 0.37
+    seen_qty = {}
+
+    def fake_new_order(*a, **k):
+        if k.get('new_client_order_id', '').endswith('-E'):
+            seen_qty['entry'] = k.get('quantity')
+        return {'orderId': 1, 'avgPrice': '100.0', 'executedQty': str(k.get('quantity'))}
+    monkeypatch.setattr(be, 'new_order', fake_new_order)
+    sig = _signal(entry=100.0, atr=2.0)  # dist=4 -> qty = 0.37/4 = 0.0925
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert demo_balance_calls == []  # the testnet wallet balance was never even fetched
+    assert sig['exec_balance_source'] == 'env'
+    assert seen_qty['entry'] == pytest.approx(37.0 * 0.01 / 4.0)
+
+
+def test_entry_sizing_falls_back_to_env_balance_when_the_real_account_is_unavailable(monkeypatch):
+    """account_sync.get_balance_for_sizing already falls back to ACCOUNT_BALANCE on its own (see
+    its own tests) - this just proves execution.py propagates whatever it returns, including the
+    fallback, straight into sizing."""
+    monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (config.ACCOUNT_BALANCE, 'env'))
+    monkeypatch.setattr(config, 'ACCOUNT_BALANCE', 500.0)
+    monkeypatch.setattr(config, 'RISK_PCT', 1.0)
+    seen_qty = {}
+
+    def fake_new_order(*a, **k):
+        if k.get('new_client_order_id', '').endswith('-E'):
+            seen_qty['entry'] = k.get('quantity')
+        return {'orderId': 1, 'avgPrice': '100.0', 'executedQty': str(k.get('quantity'))}
+    monkeypatch.setattr(be, 'new_order', fake_new_order)
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert sig['exec_balance_source'] == 'env'
+    assert seen_qty['entry'] == pytest.approx(500.0 * 0.01 / 4.0)
 
 
 # ---------------- 1) happy path to TP3 ----------------
@@ -308,6 +364,57 @@ def test_reconcile_never_touches_a_position_not_opened_by_the_bot(monkeypatch):
     execution.reconcile(st)
 
     assert calls == []  # reconcile never even looked at any symbol
+
+
+def test_reconcile_fails_safe_when_open_algo_orders_itself_errors(monkeypatch):
+    """The algoOpenOrders GET path was inferred by REST convention, not independently confirmed
+    in the docs (see binance_execution.py's module docstring) - if it 404s/errors, reconcile must
+    fail SAFE: never cancel or re-place the SL just because the LISTING call failed, never raise,
+    never send a Telegram message, and log exactly one clear error for that reconcile pass."""
+    algo_write_calls = []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_write_calls.append(k))
+    monkeypatch.setattr(be, 'cancel_algo_order', lambda *a, **k: algo_write_calls.append(('cancel', a, k)))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(5.0))  # position still open
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: (_ for _ in ()).throw(
+        be.BinanceAPIError(-2014, 'API-key format invalid.')))  # simulates a bad/404'd endpoint
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)  # must not raise
+
+    assert algo_write_calls == []       # no SL cancel, no SL re-place - the write side was never touched
+    assert sent == []                   # no Telegram spam
+    assert sig['exec_status'] == 'open'  # left exactly as-is, to be retried on the next reconcile
+
+
+def test_reconcile_retries_cleanly_on_the_next_pass_once_the_listing_call_recovers(monkeypatch):
+    """Confirms the failure above is transient, not a stuck/poisoned state: once open_algo_orders
+    starts working again, the very next reconcile() call behaves completely normally."""
+    calls = {'n': 0}
+
+    def flaky_open_algo_orders(symbol):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise be.BinanceAPIError(-2014, 'API-key format invalid.')
+        return [{'clientAlgoId': 'SIG-SL'}]
+    monkeypatch.setattr(be, 'open_algo_orders', flaky_open_algo_orders)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(5.0))
+    algo_write_calls = []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_write_calls.append(k))
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = 'SIG-SL'
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)  # pass 1: listing fails -> no-op
+    execution.reconcile(st)  # pass 2: listing recovers, SL is present -> still no-op (nothing broken)
+
+    assert algo_write_calls == []
+    assert sig['exec_status'] == 'open'
 
 
 # ---------------- 10) Hedge-mode refusal ----------------

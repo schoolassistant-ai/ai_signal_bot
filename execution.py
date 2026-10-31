@@ -26,6 +26,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+import account_sync
 import binance_execution as be
 import config
 import telegram
@@ -179,11 +180,17 @@ def _execute_entry(st, sig):
         telegram.send(f"🧪 Testnet ⏭️ {fsym}: السعر تحرك {moved_r:.2f}R ضد الدخول - اتخطينا الصفقة")
         return
 
+    # Sizing uses the SAME balance resolution as the real account (phase 1's
+    # account_sync.get_balance_for_sizing: the live Binance wallet balance, falling back to the
+    # env ACCOUNT_BALANCE) - NOT the testnet demo wallet (which is typically a large fake
+    # balance). This makes testnet size exactly like the real account would, so it also surfaces
+    # real-world min-notional/step-size skips instead of masking them behind demo-sized orders.
     try:
-        bal = be.balance()['wallet_balance']
+        bal, bal_source = account_sync.get_balance_for_sizing()
     except Exception as e:
         _mark_error(sig, f'balance fetch failed: {e}')
         return
+    sig['exec_balance_source'] = bal_source
     z = trades.sizing(sig, balance=bal)
     qty = _round_step(z['qty'], sig.get('step_size'))
     if qty <= 0:
