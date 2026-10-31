@@ -64,6 +64,24 @@ MATCH_WINDOW_EXTRA_HOURS = _f('MATCH_WINDOW_EXTRA_HOURS', 1.0)   # grace period 
 USER_STREAM_KEEPALIVE_MINUTES = _i('USER_STREAM_KEEPALIVE_MINUTES', 30)
 BINANCE_FUTURES_WS_BASE = os.getenv('BINANCE_FUTURES_WS_BASE', 'wss://fstream.binance.com')
 
+# Order-execution engine, phase 2 of 3 - TESTNET ONLY. EXECUTION_MODE='off' is the default and
+# the only other value is 'testnet' - there is no live-trading mode in this phase. Separate keys
+# from the phase-1 read-only sync (which keeps using BINANCE_API_KEY/SECRET against FUTURES_BASE,
+# unchanged) - demo trading keys are issued by a separate portal and are not interchangeable with
+# live keys. Base URLs verified against the current Binance docs (2026-10-31): the migration to
+# the Algo Order API for conditional order types (STOP_MARKET/TAKE_PROFIT_MARKET/STOP/
+# TAKE_PROFIT/TRAILING_STOP_MARKET) took effect 2025-12-09 - see binance_execution.py.
+EXECUTION_MODE = os.getenv('EXECUTION_MODE', 'off').strip().lower()   # 'off' | 'testnet'
+BINANCE_TESTNET_API_KEY = os.getenv('BINANCE_TESTNET_API_KEY', '')
+BINANCE_TESTNET_API_SECRET = os.getenv('BINANCE_TESTNET_API_SECRET', '')
+BINANCE_TESTNET_BASE = os.getenv('BINANCE_TESTNET_BASE', 'https://demo-fapi.binance.com')
+BINANCE_TESTNET_WS_BASE = os.getenv('BINANCE_TESTNET_WS_BASE', 'wss://demo-fstream.binance.com')
+MAX_OPEN_TESTNET = _i('MAX_OPEN_TESTNET', 5)                  # testnet positions, counted separately from MAX_OPEN
+MAX_NOTIONAL_PER_TRADE = _f('MAX_NOTIONAL_PER_TRADE', 2000.0) # USDT, testnet order sizing cap
+MAX_TOTAL_MARGIN = _f('MAX_TOTAL_MARGIN', 5000.0)             # USDT, testnet total margin-in-use cap
+ENTRY_PRICE_MOVE_SKIP_R = _f('ENTRY_PRICE_MOVE_SKIP_R', 0.3)  # skip testnet entry if price moved this many R against the signal
+EXECUTION_RECONCILE_INTERVAL_SECONDS = _i('EXECUTION_RECONCILE_INTERVAL_SECONDS', 10)  # debounce for stream-triggered reconcile
+
 # Coins the model is retrained on (validated set). Live signals cover every liquid coin.
 TRAIN_SYMBOLS = os.getenv('TRAIN_SYMBOLS', ','.join([
     'XRP', 'SUI', 'DOGE', 'WLD', 'ENA', 'PEPE', 'ADA', 'PUMP', 'TRX', 'STRK', 'ONDO', 'FET', 'ZRO', 'HBAR', 'FIL', 'ARB', 'XLM',

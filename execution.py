@@ -1,0 +1,540 @@
+"""Order-execution engine, phase 2 of 3 - TESTNET ONLY (EXECUTION_MODE='testnet'). Auto-executes
+every signal the bot SENDS on Binance Futures Demo Trading: MARKET entry sized with the same risk
+logic as the signal message (trades.sizing/_futures_anchor - untouched, only read), protective SL
+(Algo Order STOP_MARKET closePosition) and TP2/TP3 (reduceOnly LIMIT) orders, 48h forced exit, and
+hourly + stream-triggered reconciliation (restores a missing SL, cleans up orphan orders, never
+touches a position the bot didn't open).
+
+This is a THIRD, fully independent bookkeeping layer (sig['exec_*'] fields) - it never reads or
+writes trades.py's bot layer (layer A: SL/TP/48h math, untouched) or its user layer (layer B:
+user_status/user_R/...), and never touches account_sync.py's phase-1 fields (real_*,
+binance_matched, manual_positions) or its LIVE keys. The phase-1 read-only sync keeps running
+exactly as before, against the live account, regardless of this module's state.
+
+Hooks (called from bot.py, each independently wrapped in try/except so a failure here can never
+affect the signal loop, the bot-layer SL/TP/48h tracking, or phase-1's live sync):
+  on_signal_sent(st, sig)   right after a new signal is sent and appended to st['open']
+  on_bot_event(st, sig, ev) for each bot-layer event (sl/tp1/tp2/tp3/time) from trades.update()
+  reconcile(st)             once per hourly cycle, and (debounced) on every user-data-stream event
+  startup_check(), start_user_stream(st)   called once from bot.main()
+  orders_text(st), stats_text(st, days=None), panic(st)   for /orders, /stats, /panic
+"""
+import json
+import logging
+import math
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import binance_execution as be
+import config
+import telegram
+import trades
+
+log = logging.getLogger('execution')
+
+RECONNECT_DELAY_SECONDS = 5
+
+_blocked = {'hedge': False}
+_last_stream_reconcile = {'t': 0.0}
+
+
+def enabled():
+    return be.enabled()
+
+
+# ---- startup (2a) ----
+
+def startup_check():
+    """Verifies One-way mode on testnet; refuses to trade (globally, via _blocked['hedge']) if
+    Hedge. Never raises - any failure to verify is treated as 'refuse to trade' (the safer
+    default)."""
+    if not be.enabled():
+        return
+    try:
+        if be.position_mode():
+            _blocked['hedge'] = True
+            log.error('testnet account is in HEDGE mode - execution engine will refuse all trades')
+            telegram.send('🧪 Testnet ⚠️ الحساب في Hedge Mode - محرك التنفيذ متوقف لحد ما يتغير لـ One-way.')
+        else:
+            _blocked['hedge'] = False
+    except Exception as e:
+        _blocked['hedge'] = True
+        log.warning('could not verify testnet position mode - refusing to trade: %s', e)
+
+
+# ---- helpers ----
+
+def _round_step(qty, step):
+    if not step or step <= 0:
+        return qty
+    return math.floor(qty / step) * step
+
+
+def _round_tick(price, tick):
+    if not tick or tick <= 0:
+        return price
+    d = max(0, int(round(-math.log10(tick))))
+    return round(price, d)
+
+
+def _mark_error(sig, msg):
+    sig['exec_status'] = 'error'
+    sig['exec_skip_reason'] = msg
+    log.error('testnet execution error for %s: %s', sig.get('symbol'), msg)
+    try:
+        telegram.send(f"🧪 Testnet ⚠️ {sig.get('futures') or sig['symbol']}: فشل التنفيذ - {str(msg)[:200]}")
+    except Exception:
+        pass
+
+
+def _tracked_open(st):
+    """Every signal this module has an open testnet position for, regardless of whether the bot
+    layer (layer A) has already moved it from st['open'] into st['closed'] - the two can close at
+    different times, since the bot layer's own SL/TP3/48h is candle-based while the testnet
+    position's real close is reconciled independently."""
+    return [s for s in st['open'] + st['closed'] if s.get('exec_status') == 'open']
+
+
+def _current_total_margin(st):
+    total = 0.0
+    for s in _tracked_open(st):
+        if not s.get('exec_qty'):
+            continue
+        e_disp, _, _ = trades._futures_anchor(s)
+        total += s['exec_qty'] * e_disp / (s.get('exec_leverage') or config.LEVERAGE)
+    return total
+
+
+def _safe_leverage(fsym, max_lev_from_sizing):
+    """2b: leverage = config.LEVERAGE, lowered automatically if the liquidation would be within
+    the SL (max_lev_from_sizing, the exact same cap trades.sizing() already computes and shows in
+    the signal message), and capped by the symbol's leverage brackets."""
+    lev = min(config.LEVERAGE, max_lev_from_sizing)
+    try:
+        bracket_cap = be.max_leverage_for_notional(fsym, 0)
+        lev = min(lev, bracket_cap)
+    except Exception as e:
+        log.warning('leverage bracket lookup failed for %s (%s) - using the SL-safe cap only', fsym, e)
+    return max(1, int(lev))
+
+
+def _cancel_all_bot_orders(sig, fsym):
+    try:
+        be.cancel_all_algo_open_orders(fsym)
+    except Exception as e:
+        log.warning('cancel_all_algo_open_orders failed for %s: %s', fsym, e)
+    try:
+        be.cancel_all_open_orders(fsym)
+    except Exception as e:
+        log.warning('cancel_all_open_orders failed for %s: %s', fsym, e)
+
+
+# ---- entry (2a-2e) ----
+
+def _within_limits(st, sig):
+    open_testnet = len(_tracked_open(st))
+    if open_testnet >= config.MAX_OPEN_TESTNET:
+        sig['exec_status'] = 'skipped_limit'
+        log.info('testnet MAX_OPEN_TESTNET reached (%d) - skipping %s', config.MAX_OPEN_TESTNET, sig['symbol'])
+        return False
+    return True
+
+
+def on_signal_sent(st, sig):
+    """2a-2e: auto-executes a freshly-sent signal on testnet. Never raises - the caller (bot.py)
+    also wraps this, belt-and-suspenders, since a failure here must never affect the signal loop."""
+    if not be.enabled() or _blocked['hedge']:
+        if _blocked['hedge']:
+            sig['exec_status'] = 'blocked_hedge'
+        return
+    if not _within_limits(st, sig):
+        return
+    _execute_entry(st, sig)
+
+
+def _execute_entry(st, sig):
+    fsym = sig.get('futures') or sig['symbol']
+    side = 'BUY' if sig['side'] == 'LONG' else 'SELL'
+    opp_side = 'SELL' if side == 'BUY' else 'BUY'
+    try:
+        e_disp, sl_disp, tp_disp = trades._futures_anchor(sig)
+    except Exception as e:
+        _mark_error(sig, f'futures_anchor failed: {e}')
+        return
+
+    # 2c: price check - skip if the testnet price has already moved > ENTRY_PRICE_MOVE_SKIP_R
+    # against the signal entry.
+    try:
+        price_now = be.ticker_price(fsym)
+    except Exception as e:
+        _mark_error(sig, f'price check failed: {e}')
+        return
+    risk_disp = abs(e_disp - sl_disp)
+    s = 1 if sig['side'] == 'LONG' else -1
+    moved_r = s * (price_now - e_disp) / risk_disp if risk_disp else 0.0
+    if moved_r < -config.ENTRY_PRICE_MOVE_SKIP_R:
+        sig['exec_status'] = 'skipped_price_move'
+        sig['exec_skip_reason'] = f'price moved {moved_r:.2f}R against entry'
+        telegram.send(f"🧪 Testnet ⏭️ {fsym}: السعر تحرك {moved_r:.2f}R ضد الدخول - اتخطينا الصفقة")
+        return
+
+    try:
+        bal = be.balance()['wallet_balance']
+    except Exception as e:
+        _mark_error(sig, f'balance fetch failed: {e}')
+        return
+    z = trades.sizing(sig, balance=bal)
+    qty = _round_step(z['qty'], sig.get('step_size'))
+    if qty <= 0:
+        _mark_error(sig, 'rounded quantity is zero')
+        return
+    notional = qty * e_disp
+    if notional > config.MAX_NOTIONAL_PER_TRADE:
+        sig['exec_status'] = 'skipped_notional_cap'
+        telegram.send(f"🧪 Testnet ⏭️ {fsym}: الحجم {notional:.2f}$ أكبر من الحد الأقصى "
+                      f"{config.MAX_NOTIONAL_PER_TRADE:.2f}$ - اتخطينا")
+        return
+    try:
+        in_use = _current_total_margin(st)
+    except Exception as e:
+        log.warning('margin-in-use check failed (%s) - proceeding without the cap this time', e)
+        in_use = 0.0
+    margin_needed = notional / config.LEVERAGE
+    if in_use + margin_needed > config.MAX_TOTAL_MARGIN:
+        sig['exec_status'] = 'skipped_margin_cap'
+        telegram.send(f"🧪 Testnet ⏭️ {fsym}: الهامش الكلي هيتعدى الحد ({config.MAX_TOTAL_MARGIN:.2f}$) - اتخطينا")
+        return
+
+    try:
+        be.set_margin_type(fsym, 'ISOLATED')
+    except Exception as e:
+        _mark_error(sig, f'set_margin_type failed: {e}')
+        return
+    lev = _safe_leverage(fsym, z['max_lev'])
+    try:
+        be.set_leverage(fsym, lev)
+    except Exception as e:
+        _mark_error(sig, f'set_leverage failed: {e}')
+        return
+    sig['exec_leverage'] = lev
+    sig['exec_risk_usd'] = z['risk_usd']
+
+    client_id = f"{sig['id']}-E"
+    sig['exec_client_id'] = client_id
+    sig['exec_status'] = 'entering'
+    order = _place_entry_idempotent(fsym, side, qty, client_id)
+    if order is None:
+        _mark_error(sig, 'entry order could not be confirmed')
+        return
+    fill_price = float(order.get('avgPrice') or 0) or e_disp
+    filled_qty = float(order.get('executedQty') or qty)
+    sig['exec_entry_price'] = fill_price
+    sig['exec_qty'] = filled_qty
+    sig['exec_opened_at'] = trades.utcnow().isoformat()
+    sig['exec_status'] = 'open'
+
+    _place_protective_orders(sig, fsym, opp_side, filled_qty, sl_disp, tp_disp)
+    telegram.send(f"🧪 Testnet ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
+
+
+def _place_entry_idempotent(symbol, side, qty, client_id):
+    """2d: MARKET entry with newClientOrderId=client_id. On a timeout or an unknown status,
+    queries by clientOrderId BEFORE retrying - never double-enters."""
+    try:
+        existing = be.query_order(symbol, client_id)
+    except Exception as e:
+        log.warning('pre-entry idempotency check failed for %s (%s) - proceeding to place', client_id, e)
+        existing = None
+    if existing is not None:
+        return existing
+    try:
+        return be.new_order(symbol, side, 'MARKET', quantity=qty, new_client_order_id=client_id)
+    except Exception as e:
+        log.warning('entry order call failed/timed out for %s (%s) - checking by clientOrderId '
+                    'before any retry', client_id, e)
+        try:
+            return be.query_order(symbol, client_id)
+        except Exception as e2:
+            log.warning('post-failure order lookup also failed for %s: %s', client_id, e2)
+            return None
+
+
+def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp):
+    """2e: SL via the Algo Order API (STOP_MARKET closePosition - conditional types were migrated
+    off the plain order endpoint on 2025-12-09); TP2/TP3 as plain reduceOnly LIMIT orders."""
+    sl_client_id = f"{sig['id']}-SL"
+    sig['exec_sl_client_algo_id'] = sl_client_id
+    try:
+        be.new_algo_order(fsym, opp_side, 'STOP_MARKET', trigger_price=_round_tick(sl_disp, sig.get('tick')),
+                          close_position=True, working_type='CONTRACT_PRICE', client_algo_id=sl_client_id)
+    except Exception as e:
+        log.error('SL placement FAILED for %s - will be restored by the next reconcile: %s', fsym, e)
+        sig['exec_sl_missing'] = True
+
+    half_qty = _round_step(qty / 2, sig.get('step_size'))
+    rest_qty = _round_step(qty - half_qty, sig.get('step_size'))
+    for label, q, px in (('tp2', half_qty, tp_disp[1]), ('tp3', rest_qty, tp_disp[2])):
+        if q <= 0:
+            continue
+        client_id = f"{sig['id']}-{label.upper()}"
+        sig[f'exec_{label}_client_id'] = client_id
+        px_rounded = _round_tick(px, sig.get('tick'))
+        try:
+            be.new_order(fsym, opp_side, 'LIMIT', quantity=q, price=px_rounded, reduce_only=True,
+                        time_in_force='GTC', new_client_order_id=client_id)
+        except be.BinanceAPIError as e:
+            if e.code == be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER:
+                # 2e: a TP limit would execute immediately (price already beyond it) - report it
+                # instead of silently failing or retrying as a market order.
+                log.warning('%s %s would trigger immediately (price past level): %s', fsym, label, e)
+                telegram.send(f"🧪 Testnet ⚠️ {fsym} {label.upper()}: السعر فات المستوى بالفعل - "
+                              f"الأمر مش هيتنفذ كـ limit عادي، راجعها يدوي")
+            else:
+                log.error('%s %s placement failed: %s', fsym, label, e)
+        except Exception as e:
+            log.error('%s %s placement failed: %s', fsym, label, e)
+
+
+# ---- bot-layer event hooks (2f, 2g) ----
+
+def on_bot_event(st, sig, ev):
+    """Hooks into the bot layer's own SL/TP/48h detection (price-based, from closed candles) -
+    used ONLY to trigger order cleanup/forced exit. The actual close/PnL of record always comes
+    from reconcile()'s real order/position/income data, never from this synthetic event."""
+    if sig.get('exec_status') != 'open':
+        return
+    kind = ev['kind']
+    fsym = sig.get('futures') or sig['symbol']
+    if kind in ('sl', 'tp3'):
+        _cancel_all_bot_orders(sig, fsym)
+    elif kind == 'time':
+        _exit_at_48h(sig, fsym)
+
+
+def _exit_at_48h(sig, fsym):
+    close_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
+    try:
+        positions = be.position_risk(fsym)
+    except Exception as e:
+        log.error('48h exit: position_risk failed for %s: %s', fsym, e)
+        positions = []
+    remaining = abs(positions[0]['position_amt']) if positions else 0.0
+    if remaining > 0:
+        try:
+            be.new_order(fsym, close_side, 'MARKET', quantity=remaining, reduce_only=True,
+                        new_client_order_id=f"{sig['id']}-T48")
+        except Exception as e:
+            log.error('48h reduceOnly close failed for %s: %s', fsym, e)
+    _cancel_all_bot_orders(sig, fsym)
+    sig['exec_close_reason'] = sig.get('exec_close_reason') or 'time'
+    telegram.send(f"🧪 Testnet ⌛ {fsym}: قفلنا الباقي بعد 48 ساعة")
+
+
+# ---- reconciliation (2h) ----
+
+def reconcile(st):
+    """Once per hourly cycle, plus (debounced) on every user-data-stream event. Never raises."""
+    if not be.enabled():
+        return
+    for sig in _tracked_open(st):
+        fsym = sig.get('futures') or sig['symbol']
+        try:
+            _reconcile_one(sig, fsym)
+        except Exception as e:
+            log.warning('reconcile failed for %s: %s', fsym, e)
+
+
+def _reconcile_one(sig, fsym):
+    try:
+        positions = be.position_risk(fsym)
+    except Exception as e:
+        log.warning('reconcile: position_risk failed for %s: %s', fsym, e)
+        return
+    amt = abs(positions[0]['position_amt']) if positions else 0.0
+    if amt <= 0:
+        _finalize_close(sig, fsym)
+        return
+    try:
+        algos = be.open_algo_orders(fsym)
+    except Exception as e:
+        log.warning('reconcile: open_algo_orders failed for %s: %s', fsym, e)
+        return
+    has_sl = any(a.get('clientAlgoId') == sig.get('exec_sl_client_algo_id') for a in algos)
+    if not has_sl:
+        _restore_missing_sl(sig, fsym)
+
+
+def _restore_missing_sl(sig, fsym):
+    log.error('%s: bot position has NO stop-loss order - restoring immediately', fsym)
+    opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
+    try:
+        _, sl_disp, _ = trades._futures_anchor(sig)
+    except Exception as e:
+        log.error('cannot restore SL for %s - futures_anchor failed: %s', fsym, e)
+        telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} بدون Stop Loss ومحتاج تدخل يدوي فوري! ({e})")
+        return
+    client_id = sig.get('exec_sl_client_algo_id') or f"{sig['id']}-SL"
+    sig['exec_sl_client_algo_id'] = client_id
+    try:
+        be.new_algo_order(fsym, opp_side, 'STOP_MARKET', trigger_price=_round_tick(sl_disp, sig.get('tick')),
+                          close_position=True, working_type='CONTRACT_PRICE', client_algo_id=client_id)
+        sig['exec_sl_missing'] = False
+        telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} كان بدون Stop Loss - رجعناه تلقائياً عند {sl_disp:g}")
+    except Exception as e:
+        log.error('restoring SL failed for %s: %s', fsym, e)
+        telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي فوري! ({e})")
+
+
+def _finalize_close(sig, fsym):
+    """The position is gone (amt==0): cancel any stragglers, pull real income since the real
+    entry, and finalize this signal's testnet-layer result. Idempotent."""
+    if sig.get('exec_status') == 'closed':
+        return
+    _cancel_all_bot_orders(sig, fsym)
+    try:
+        start_ms = int(datetime.fromisoformat(sig['exec_opened_at']).replace(tzinfo=timezone.utc).timestamp() * 1000)
+        real_pnl = be.pnl_since(fsym, start_ms)
+    except Exception as e:
+        log.warning('income fetch failed for %s - closing testnet layer without a real USDT figure: %s', fsym, e)
+        real_pnl = None
+    risk_usd = sig.get('exec_risk_usd') or (config.ACCOUNT_BALANCE * config.RISK_PCT / 100)
+    real_r = (real_pnl / risk_usd) if (real_pnl is not None and risk_usd) else None
+    sig['exec_status'] = 'closed'
+    sig['exec_closed_at'] = trades.utcnow().isoformat()
+    sig['exec_close_reason'] = sig.get('exec_close_reason') or 'closed'
+    sig['exec_realized_pnl_usdt'] = real_pnl
+    sig['exec_realized_R'] = real_r
+    pnl_txt = f"{real_pnl:+.2f}$" if real_pnl is not None else 'غير معروف'
+    r_txt = f"{real_r:+.2f}R" if real_r is not None else 'غير معروف'
+    telegram.send(f"🧪 Testnet 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}")
+
+
+# ---- /panic ----
+
+def panic(st):
+    """Closes every bot testnet position (reduceOnly MARKET) and cancels every bot testnet order.
+    Only ever touches signals this module itself opened - never a manual testnet position."""
+    closed_syms = []
+    for sig in _tracked_open(st):
+        fsym = sig.get('futures') or sig['symbol']
+        close_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
+        try:
+            positions = be.position_risk(fsym)
+        except Exception as e:
+            log.warning('panic: position_risk failed for %s: %s', fsym, e)
+            positions = []
+        remaining = abs(positions[0]['position_amt']) if positions else 0.0
+        if remaining > 0:
+            try:
+                be.new_order(fsym, close_side, 'MARKET', quantity=remaining, reduce_only=True,
+                            new_client_order_id=f"{sig['id']}-PANIC")
+            except Exception as e:
+                log.error('panic close failed for %s: %s', fsym, e)
+        _cancel_all_bot_orders(sig, fsym)
+        sig['exec_close_reason'] = 'panic'
+        closed_syms.append(fsym)
+    try:
+        reconcile(st)
+    except Exception as e:
+        log.warning('post-panic reconcile failed: %s', e)
+    return closed_syms
+
+
+# ---- /orders, /stats text ----
+
+def orders_text(st):
+    if not be.enabled():
+        return '🧪 Testnet\nمحرك التنفيذ متوقف (EXECUTION_MODE != testnet).'
+    tracked = _tracked_open(st)
+    if not tracked:
+        return '🧪 Testnet\nمفيش صفقات تستنت مفتوحة دلوقتي.'
+    lines = [f'🧪 <b>Testnet - صفقات مفتوحة</b> ({len(tracked)})']
+    for sig in tracked:
+        fsym = sig.get('futures') or sig['symbol']
+        lines.append(f"• {fsym} {sig['side']} | دخول {sig.get('exec_entry_price', 0):.6g} | "
+                     f"كمية {sig.get('exec_qty', 0):.6g} | رافعة {sig.get('exec_leverage', 0)}x")
+    return '\n'.join(lines)
+
+
+def stats_text(st, days=None):
+    """A separate 'Testnet' stats block from real fills/income (exec_* fields) only - never mixed
+    with trades.py's layer A/B stats or account_sync's phase-1 (live) real_* fields."""
+    closed = [c for c in st['closed'] + st['open']
+             if c.get('exec_status') == 'closed' and c.get('exec_realized_R') is not None]
+    if days:
+        cut = trades.utcnow() - timedelta(days=days)
+        closed = [c for c in closed if datetime.fromisoformat(c['exec_closed_at']) >= cut]
+    label = f'(آخر {days} يوم)' if days else '(من الأول)'
+    if not closed:
+        return f'🧪 <b>Testnet {label}</b>\nلسه مفيش صفقات تستنت اتقفلت.'
+    R = [c['exec_realized_R'] for c in closed]
+    usd = sum(c['exec_realized_pnl_usdt'] for c in closed if c.get('exec_realized_pnl_usdt') is not None)
+    wins = sum(r > 0 for r in R)
+    return (f"🧪 <b>Testnet {label}</b>\n"
+            f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
+            f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ حقيقي)")
+
+
+# ---- real-time user-data stream ----
+
+def handle_user_stream_event(st, msg):
+    """One raw user-data-stream websocket text message. Never raises - triggers a debounced
+    out-of-cycle reconcile() (the authoritative hourly reconcile() always catches up regardless)."""
+    try:
+        d = json.loads(msg)
+    except Exception:
+        return
+    if d.get('e') not in ('ACCOUNT_UPDATE', 'ORDER_TRADE_UPDATE'):
+        return
+    now = time.time()
+    if now - _last_stream_reconcile['t'] < config.EXECUTION_RECONCILE_INTERVAL_SECONDS:
+        return
+    _last_stream_reconcile['t'] = now
+    try:
+        reconcile(st)
+    except Exception as e:
+        log.warning('stream-triggered reconcile failed: %s', e)
+
+
+def _user_stream_loop(st):
+    while True:
+        try:
+            key = be.listen_key_start()
+        except Exception as e:
+            log.warning('could not start testnet user data stream listenKey: %s', e)
+            time.sleep(RECONNECT_DELAY_SECONDS * 6)
+            continue
+        stop = threading.Event()
+
+        def keepalive_loop():
+            while not stop.wait(config.USER_STREAM_KEEPALIVE_MINUTES * 60):
+                try:
+                    be.listen_key_keepalive()
+                except Exception as e:
+                    log.warning('testnet listenKey keepalive failed: %s', e)
+        threading.Thread(target=keepalive_loop, daemon=True).start()
+        try:
+            import websocket
+            url = (f'{config.BINANCE_TESTNET_WS_BASE}/private/ws?listenKey={key}'
+                  f'&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE')
+            ws = websocket.WebSocketApp(
+                url,
+                on_message=lambda ws, msg: handle_user_stream_event(st, msg),
+                on_error=lambda ws, err: log.warning('testnet user data stream error: %s', err),
+                on_open=lambda ws: log.info('testnet user data stream connected'))
+            ws.run_forever(ping_interval=180, ping_timeout=10)
+        except Exception as e:
+            log.warning('testnet user data stream loop failed: %s', e)
+        finally:
+            stop.set()
+        time.sleep(RECONNECT_DELAY_SECONDS)
+
+
+def start_user_stream(st):
+    if not be.enabled():
+        return
+    try:
+        threading.Thread(target=_user_stream_loop, args=(st,), daemon=True).start()
+    except Exception as e:
+        log.warning('could not start testnet user data stream thread: %s', e)

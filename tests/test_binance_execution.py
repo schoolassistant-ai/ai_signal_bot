@@ -1,0 +1,213 @@
+"""binance_execution.py: HMAC-signed access to the Binance futures TESTNET API, plus the hard
+guard that blocks any write (order/algoOrder/leverage/marginType/positionSide) unless the target
+base URL is EXACTLY the testnet base - there is no live-trading mode in this phase. No real
+network access - every test mocks binance_execution.S (the requests.Session)."""
+import pytest
+
+import binance_execution as be
+import config
+
+
+@pytest.fixture(autouse=True)
+def _keys(monkeypatch):
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
+    monkeypatch.setattr(config, 'BINANCE_TESTNET_API_KEY', 'test-key')
+    monkeypatch.setattr(config, 'BINANCE_TESTNET_API_SECRET', 'test-secret')
+
+
+class FakeResponse:
+    def __init__(self, json_body, status_code=200):
+        self._json = json_body
+        self.status_code = status_code
+        self.text = '' if json_body is None else 'x'
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f'HTTP {self.status_code}')
+
+    def json(self):
+        return self._json
+
+
+def _err(code, msg, status_code=400):
+    return FakeResponse({'code': code, 'msg': msg}, status_code=status_code)
+
+
+def test_enabled_requires_mode_and_both_keys(monkeypatch):
+    assert be.enabled() is True
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'off')
+    assert be.enabled() is False
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
+    monkeypatch.setattr(config, 'BINANCE_TESTNET_API_KEY', '')
+    assert be.enabled() is False
+
+
+# ---------------- THE live-URL guard (requirement: testnet-only writes) ----------------
+
+@pytest.mark.parametrize('method,path', [
+    ('POST', '/fapi/v1/order'), ('PUT', '/fapi/v1/order'), ('DELETE', '/fapi/v1/order'),
+    ('DELETE', '/fapi/v1/allOpenOrders'),
+    ('POST', '/fapi/v1/algoOrder'), ('DELETE', '/fapi/v1/algoOrder'), ('DELETE', '/fapi/v1/algoOpenOrders'),
+    ('POST', '/fapi/v1/leverage'), ('POST', '/fapi/v1/marginType'),
+])
+def test_write_against_the_live_base_url_is_blocked(monkeypatch, method, path):
+    def boom(*a, **k):
+        raise AssertionError('must never reach the network - the guard must raise first')
+    monkeypatch.setattr(be.S, 'request', boom)
+    with pytest.raises(be.LiveTradingBlocked):
+        be._request(method, path, base=config.FUTURES_BASE)  # the LIVE base, on purpose
+
+
+def test_write_against_the_testnet_base_url_is_allowed(monkeypatch):
+    captured = {}
+
+    def fake_request(method, url, headers=None, timeout=None):
+        captured['url'] = url
+        return FakeResponse({})
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    be._request('POST', '/fapi/v1/leverage', {'symbol': 'BTCUSDT', 'leverage': 10})  # default base = testnet
+    assert config.BINANCE_TESTNET_BASE in captured['url']
+
+
+def test_guard_blocks_even_when_credentials_are_missing(monkeypatch):
+    monkeypatch.setattr(config, 'BINANCE_TESTNET_API_KEY', '')
+    monkeypatch.setattr(config, 'BINANCE_TESTNET_API_SECRET', '')
+    with pytest.raises(be.LiveTradingBlocked):
+        be._request('POST', '/fapi/v1/order', base=config.FUTURES_BASE)
+
+
+def test_get_to_a_guarded_path_prefix_against_the_live_base_is_not_blocked(monkeypatch):
+    """Only WRITE verbs are base-gated - a GET (e.g. querying positionRisk) is not a trading
+    action and isn't blocked by this guard regardless of base."""
+    captured = {}
+
+    def fake_request(method, url, headers=None, timeout=None):
+        captured['method'] = method
+        return FakeResponse([])
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    be._request('GET', '/fapi/v2/positionRisk', base=config.FUTURES_BASE)
+    assert captured['method'] == 'GET'
+
+
+# ---------------- plain orders ----------------
+
+def test_new_order_market_entry(monkeypatch):
+    captured = {}
+
+    def fake_request(method, url, headers=None, timeout=None):
+        captured['url'] = url
+        return FakeResponse({'orderId': 1, 'avgPrice': '100.5', 'executedQty': '2.0', 'status': 'FILLED'})
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    out = be.new_order('BTCUSDT', 'BUY', 'MARKET', quantity=2.0, new_client_order_id='sig1-E')
+    assert 'quantity=2.0' in captured['url']
+    assert 'newClientOrderId=sig1-E' in captured['url']
+    assert out['avgPrice'] == '100.5'
+
+
+def test_query_order_returns_none_on_no_such_order(monkeypatch):
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: _err(be.ERR_NO_SUCH_ORDER, 'Order does not exist.'))
+    assert be.query_order('BTCUSDT', 'sig1-E') is None
+
+
+def test_query_order_reraises_other_errors(monkeypatch):
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: _err(-9999, 'something else'))
+    with pytest.raises(be.BinanceAPIError):
+        be.query_order('BTCUSDT', 'sig1-E')
+
+
+def test_cancel_order_swallows_unknown_order_sent(monkeypatch):
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: _err(be.ERR_UNKNOWN_ORDER_SENT, 'Unknown order sent.'))
+    assert be.cancel_order('BTCUSDT', 'sig1-E') is None
+
+
+def test_cancel_all_open_orders_calls_the_right_endpoint(monkeypatch):
+    captured = {}
+
+    def fake_request(method, url, headers=None, timeout=None):
+        captured['method'], captured['url'] = method, url
+        return FakeResponse({})
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    be.cancel_all_open_orders('BTCUSDT')
+    assert captured['method'] == 'DELETE'
+    assert '/fapi/v1/allOpenOrders' in captured['url']
+
+
+# ---------------- margin type / leverage ----------------
+
+def test_set_margin_type_ignores_no_need_to_change(monkeypatch):
+    monkeypatch.setattr(be.S, 'request',
+                        lambda *a, **k: _err(be.ERR_NO_NEED_TO_CHANGE_MARGIN_TYPE, 'No need to change margin type.'))
+    be.set_margin_type('BTCUSDT', 'ISOLATED')  # must not raise
+
+
+def test_set_margin_type_reraises_other_errors(monkeypatch):
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: _err(-9999, 'boom'))
+    with pytest.raises(be.BinanceAPIError):
+        be.set_margin_type('BTCUSDT', 'ISOLATED')
+
+
+def test_max_leverage_for_notional_picks_the_matching_bracket(monkeypatch):
+    brackets = [{'bracket': 1, 'initialLeverage': 50, 'notionalFloor': 0, 'notionalCap': 10000},
+                {'bracket': 2, 'initialLeverage': 20, 'notionalFloor': 10000, 'notionalCap': 50000}]
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: FakeResponse([{'symbol': 'BTCUSDT', 'brackets': brackets}]))
+    assert be.max_leverage_for_notional('BTCUSDT', 500) == 50
+    assert be.max_leverage_for_notional('BTCUSDT', 20000) == 20
+
+
+# ---------------- algo orders (CONDITIONAL - SL) ----------------
+
+def test_new_algo_order_sl_sets_algo_type_and_close_position(monkeypatch):
+    captured = {}
+
+    def fake_request(method, url, headers=None, timeout=None):
+        captured['url'] = url
+        return FakeResponse({'algoId': 5, 'clientAlgoId': 'sig1-SL', 'algoStatus': 'NEW'})
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    be.new_algo_order('BTCUSDT', 'SELL', 'STOP_MARKET', trigger_price=95.0, close_position=True,
+                      client_algo_id='sig1-SL')
+    assert 'algoType=CONDITIONAL' in captured['url']
+    assert 'type=STOP_MARKET' in captured['url']
+    assert 'closePosition=true' in captured['url']
+    assert 'clientAlgoId=sig1-SL' in captured['url']
+    assert 'quantity' not in captured['url']  # never sent together with closePosition
+
+
+def test_query_algo_order_returns_none_on_no_such_order(monkeypatch):
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: _err(be.ERR_NO_SUCH_ORDER, 'Order does not exist.'))
+    assert be.query_algo_order('sig1-SL') is None
+
+
+def test_cancel_all_algo_open_orders_calls_the_right_endpoint(monkeypatch):
+    captured = {}
+
+    def fake_request(method, url, headers=None, timeout=None):
+        captured['method'], captured['url'] = method, url
+        return FakeResponse({})
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    be.cancel_all_algo_open_orders('BTCUSDT')
+    assert captured['method'] == 'DELETE'
+    assert '/fapi/v1/algoOpenOrders' in captured['url']
+
+
+# ---------------- income ----------------
+
+def test_pnl_since_sums_only_the_three_relevant_income_types(monkeypatch):
+    rows = [{'incomeType': 'REALIZED_PNL', 'income': '30.0'}, {'incomeType': 'COMMISSION', 'income': '-2.0'},
+            {'incomeType': 'FUNDING_FEE', 'income': '-1.0'}, {'incomeType': 'TRANSFER', 'income': '500.0'}]
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: FakeResponse(rows))
+    assert be.pnl_since('BTCUSDT', 1000) == pytest.approx(27.0)
+
+
+# ---------------- listenKey ----------------
+
+def test_listen_key_lifecycle_uses_post_put_delete(monkeypatch):
+    methods = []
+
+    def fake_request(method, url, headers=None, params=None, timeout=None):
+        methods.append(method)
+        return FakeResponse({'listenKey': 'abc'})
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    be.listen_key_start()
+    be.listen_key_keepalive()
+    be.listen_key_close()
+    assert methods == ['POST', 'PUT', 'DELETE']

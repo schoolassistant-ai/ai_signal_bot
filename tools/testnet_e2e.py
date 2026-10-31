@@ -1,0 +1,161 @@
+"""Live TESTNET integration check for the order-execution engine (phase 2 of 3): opens the
+MINIMUM valid size on one liquid coin, verifies the SL (Algo Order STOP_MARKET) and a TP
+(reduceOnly LIMIT) both exist, closes the position, verifies every bot order was cleaned up, and
+prints a step-by-step summary. Never touches the live account - this only ever calls
+binance_execution.py (testnet-only, HARD-guarded against the live base URL).
+
+Run on Railway, once BINANCE_TESTNET_API_KEY/SECRET are set and EXECUTION_MODE=testnet:
+    python tools/testnet_e2e.py [--symbol 1000PEPEUSDT]
+Minimum size and current prices come from the exchange's PUBLIC market data (step/minNotional
+filters are the same structure on testnet as live; only the account/order calls below are
+testnet-specific), so this needs no extra configuration beyond the testnet keys.
+"""
+import argparse
+import math
+import sys
+import time
+
+sys.path.insert(0, __file__.rsplit('tools', 1)[0] or '.')
+import binance              # noqa: E402
+import binance_execution as be  # noqa: E402
+import config                # noqa: E402
+
+DEFAULT_SYMBOL = 'BTCUSDT'
+SL_DISTANCE_PCT = 0.10   # 10% away - just needs to be a valid, clearly-non-triggering trigger price
+TP_DISTANCE_PCT = 0.10
+
+
+def step(ok, label, detail=''):
+    mark = '✅' if ok else '❌'
+    print(f'{mark} {label}' + (f' - {detail}' if detail else ''))
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--symbol', default=DEFAULT_SYMBOL, help='futures symbol to test with (default: BTCUSDT)')
+    args = ap.parse_args()
+    symbol = args.symbol.upper()
+
+    results = []
+
+    if config.EXECUTION_MODE != 'testnet':
+        print(f'EXECUTION_MODE={config.EXECUTION_MODE!r} - refusing to run (must be "testnet").')
+        return 1
+    if not be.enabled():
+        print('BINANCE_TESTNET_API_KEY/SECRET not set - refusing to run.')
+        return 1
+
+    try:
+        hedge = be.position_mode()
+    except Exception as e:
+        return not step(False, 'query position mode', str(e)) and 1
+    results.append(step(not hedge, 'account is in One-way mode', 'Hedge mode - aborting' if hedge else ''))
+    if hedge:
+        return 1
+
+    try:
+        price = be.ticker_price(symbol)
+    except Exception as e:
+        results.append(step(False, f'fetch {symbol} ticker price', str(e)))
+        return 1
+    results.append(step(True, f'fetch {symbol} ticker price', f'{price:g}'))
+
+    # minimum valid size, from the exchange's public symbol filters (same structure on testnet)
+    try:
+        fut = binance.futures_bases() or {}
+        base = symbol[:-4] if symbol.endswith('USDT') else symbol
+        for p in ('1000000', '1000'):
+            if base.startswith(p):
+                base = base[len(p):]
+        info = fut.get(base, {})
+        step_size = info.get('step_size') or 0.001
+        min_notional = info.get('min_notional') or 5.0
+    except Exception as e:
+        step_size, min_notional = 0.001, 5.0
+        print(f'(could not fetch exchange filters, using fallbacks: {e})')
+    qty = math.ceil((min_notional * 1.2 / price) / step_size) * step_size
+    results.append(step(True, 'compute minimum valid order size', f'qty={qty:g} (~{qty * price:.2f}$ notional)'))
+
+    try:
+        be.set_margin_type(symbol, 'ISOLATED')
+        be.set_leverage(symbol, 5)
+        results.append(step(True, 'set margin type ISOLATED and leverage 5x'))
+    except Exception as e:
+        results.append(step(False, 'set margin type / leverage', str(e)))
+        return 1
+
+    client_tag = f'e2e{int(time.time())}'
+    entry_id = f'{client_tag}-E'
+    try:
+        order = be.new_order(symbol, 'BUY', 'MARKET', quantity=qty, new_client_order_id=entry_id)
+        entry_price = float(order.get('avgPrice') or price) or price
+        filled_qty = float(order.get('executedQty') or qty)
+        results.append(step(True, 'open MARKET entry', f'filled {filled_qty:g} @ {entry_price:g}'))
+    except Exception as e:
+        results.append(step(False, 'open MARKET entry', str(e)))
+        return 1
+
+    sl_price = round(entry_price * (1 - SL_DISTANCE_PCT), 6)
+    tp_price = round(entry_price * (1 + TP_DISTANCE_PCT), 6)
+    sl_id = f'{client_tag}-SL'
+    tp_id = f'{client_tag}-TP'
+    try:
+        be.new_algo_order(symbol, 'SELL', 'STOP_MARKET', trigger_price=sl_price, close_position=True,
+                          working_type='CONTRACT_PRICE', client_algo_id=sl_id)
+        results.append(step(True, 'place SL (Algo Order STOP_MARKET closePosition)', f'trigger {sl_price:g}'))
+    except Exception as e:
+        results.append(step(False, 'place SL', str(e)))
+    try:
+        be.new_order(symbol, 'SELL', 'LIMIT', quantity=filled_qty, price=tp_price, reduce_only=True,
+                    time_in_force='GTC', new_client_order_id=tp_id)
+        results.append(step(True, 'place TP (reduceOnly LIMIT)', f'price {tp_price:g}'))
+    except Exception as e:
+        results.append(step(False, 'place TP', str(e)))
+
+    time.sleep(1)
+    try:
+        algos = be.open_algo_orders(symbol)
+        plain = be.open_orders(symbol)
+        has_sl = any(a.get('clientAlgoId') == sl_id for a in algos)
+        has_tp = any(o.get('clientOrderId') == tp_id for o in plain)
+        results.append(step(has_sl, 'verify SL exists on the exchange'))
+        results.append(step(has_tp, 'verify TP exists on the exchange'))
+    except Exception as e:
+        results.append(step(False, 'verify SL/TP exist', str(e)))
+
+    try:
+        positions = be.position_risk(symbol)
+        remaining = abs(positions[0]['position_amt']) if positions else 0.0
+        if remaining > 0:
+            be.new_order(symbol, 'SELL', 'MARKET', quantity=remaining, reduce_only=True,
+                        new_client_order_id=f'{client_tag}-CLOSE')
+        results.append(step(True, 'close the position', f'closed {remaining:g}'))
+    except Exception as e:
+        results.append(step(False, 'close the position', str(e)))
+
+    try:
+        be.cancel_all_algo_open_orders(symbol)
+        be.cancel_all_open_orders(symbol)
+        results.append(step(True, 'cancel all remaining orders'))
+    except Exception as e:
+        results.append(step(False, 'cancel all remaining orders', str(e)))
+
+    time.sleep(1)
+    try:
+        positions_after = be.position_risk(symbol)
+        algos_after = be.open_algo_orders(symbol)
+        plain_after = be.open_orders(symbol)
+        clean = not positions_after and not algos_after and not plain_after
+        results.append(step(clean, 'verify cleanup (no position, no orders left)',
+                            '' if clean else f'positions={positions_after} algos={algos_after} orders={plain_after}'))
+    except Exception as e:
+        results.append(step(False, 'verify cleanup', str(e)))
+
+    ok = all(results)
+    print(f"\n{'ALL CHECKS PASSED' if ok else 'SOME CHECKS FAILED'} ({sum(results)}/{len(results)})")
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

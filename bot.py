@@ -16,6 +16,7 @@ import pandas as pd
 import account_sync
 import binance
 import config
+import execution
 import features as F
 import research
 import telegram
@@ -318,6 +319,10 @@ def run_cycle():
                                     log.warning('clearing stale TP1 buttons for %s failed: %s', sig.get('symbol'), e)
                         if ev['kind'] in BOT_EXIT_REASON:
                             _report_bot_auto_close(sig, ev, BOT_EXIT_REASON[ev['kind']])
+                    try:
+                        execution.on_bot_event(STATE, sig, ev)
+                    except Exception as e:
+                        log.warning('testnet execution on_bot_event failed for %s: %s', sig.get('symbol'), e)
                 _check_48h_reminder(sig)
             else:
                 # no klines for this symbol this cycle (delisted / unreachable): count consecutive
@@ -367,6 +372,15 @@ def run_cycle():
         _safe_save()
     except Exception as e:
         log.warning('account sync failed: %s', e)
+
+    # 1.7) Testnet order-execution reconciliation (phase 2 of 3): restores a missing SL, cleans
+    # up orphan orders, finalizes any testnet position that closed since the last cycle - never
+    # allowed to affect the signal loop, even though reconcile() already guards itself too.
+    try:
+        execution.reconcile(STATE)
+        _safe_save()
+    except Exception as e:
+        log.warning('testnet execution reconcile failed: %s', e)
 
     # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
     # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
@@ -484,6 +498,10 @@ def run_cycle():
                     sig['message_id'] = mid
                     sig['message_text'] = text
                     STATE['open'].append(sig)
+                    try:
+                        execution.on_signal_sent(STATE, sig)
+                    except Exception as e:
+                        log.warning('testnet auto-execution failed for %s: %s', r.symbol, e)
                     _safe_save()  # persist immediately - don't risk losing an already-sent signal
                     sent += 1
                     sent_syms.add(r.symbol)
@@ -587,6 +605,24 @@ def handle_callback(cq):
         elif action == 't_hold':
             telegram.answer_callback(cq_id, 'تم')
             telegram.edit_message(mid, base, reply_markup=None)
+        return
+
+    if action == 'panic_confirm':
+        if sid == 'yes':
+            telegram.answer_callback(cq_id, 'تم')
+            try:
+                with trades.LOCK:
+                    closed = execution.panic(STATE)
+                    _safe_save()
+                text = (f"🧪 Testnet 🛑 قفلنا {len(closed)} صفقة وألغينا كل الأوامر: {', '.join(closed)}"
+                        if closed else '🧪 Testnet 🛑 مفيش صفقات تستنت مفتوحة أصلاً.')
+            except Exception as e:
+                log.exception('panic failed: %s', e)
+                text = f'⚠️ فشل /panic: {str(e)[:200]}'
+            telegram.edit_message(mid, text, reply_markup=None)
+        else:
+            telegram.answer_callback(cq_id, 'إلغاء')
+            telegram.edit_message(mid, 'تم الإلغاء - صفقات التستنت لسه مفتوحة.', reply_markup=None)
         return
 
     with trades.LOCK:
@@ -743,6 +779,10 @@ def handle_message(m):
                 parts += ['🗄 <b>نتايج موديلات قديمة</b>',
                          section(trades.stats_text, exclude_version=cur),
                          section(trades.user_stats_text, exclude_version=cur)]
+            has_testnet = execution.enabled() or any(
+                c.get('exec_status') == 'closed' for c in STATE['closed'] + STATE['open'])
+            if has_testnet:
+                parts.append(section(execution.stats_text))
             text = '\n\n'.join(parts)
         telegram.send(text)
     elif low.startswith('/close'):
@@ -812,11 +852,22 @@ def handle_message(m):
                       f"إعادة التدريب الجاية (لو AUTO_RETRAIN شغال): {next_retrain}")
     elif low.startswith('/account'):
         telegram.send(account_sync.account_text(STATE))
+    elif low.startswith('/orders'):
+        telegram.send(execution.orders_text(STATE))
+    elif low.startswith('/panic'):
+        if not execution.enabled():
+            telegram.send('🧪 Testnet متوقف (EXECUTION_MODE != testnet) - مفيش حاجة تقفلها.')
+            return
+        telegram.send('🧪 Testnet ⚠️ هتقفل كل صفقات التستنت المفتوحة وتلغي كل الأوامر. مؤكد؟',
+                      reply_markup={'inline_keyboard': [[
+                          {'text': '✅ قفل الكل', 'callback_data': 'panic_confirm:yes'},
+                          {'text': '❌ إلغاء', 'callback_data': 'panic_confirm:no'}]]})
     elif low.startswith('/help') or low.startswith('/start'):
         telegram.send('/status الصفقات المفتوحة (داخلها ومنتظرة قرارك)\n/stats النتايج\n'
                       '/close SYMBOL [price] تقفل صفقة داخلها يدوي\n'
                       '/pause وقف الإشارات الجديدة فقط (التتبع مستمر)\n/resume رجع الإشارات الجديدة\n'
                       '/model بيانات الموديل الحالي\n/account حساب Binance (رصيد/صفقات مباشرة/يدوية)\n'
+                      '/orders صفقات وأوامر Testnet المفتوحة\n/panic قفل كل صفقات Testnet فوراً (بتأكيد)\n'
                       '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
     elif low.startswith('/export_research'):
@@ -882,6 +933,11 @@ def main():
         account_sync.start_user_stream(STATE)
     except Exception as e:
         log.exception('starting account-sync user data stream failed: %s', e)
+    try:
+        execution.startup_check()
+        execution.start_user_stream(STATE)
+    except Exception as e:
+        log.exception('starting testnet execution engine failed: %s', e)
 
     rows = []
     try:

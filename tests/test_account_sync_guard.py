@@ -1,8 +1,10 @@
 """Account sync phase 1 is READ-ONLY, permanently: no code path in this project may place, modify
-or cancel an order. This greps every top-level .py source file for an order/algo-order/leverage/
-margin-type/position-side-mode endpoint path literal (the one place it's allowed to appear is
-binance_account.py's own guard pattern list, where it exists only to BLOCK that path), and checks
-that binance_account.py never issues a write HTTP call outside its single guarded _request()."""
+or cancel an order THROUGH THE LIVE ACCOUNT. This greps every top-level .py source file for an
+order/algo-order/leverage/margin-type/position-side-mode endpoint path literal (the only places
+it's allowed to appear are binance_account.py's own guard pattern list, where it exists only to
+BLOCK that path against the live account, and binance_execution.py, phase 2's TESTNET-ONLY
+execution client - see tests/test_execution_guard.py for ITS guard tests), and checks that
+binance_account.py never issues a write HTTP call outside its single guarded _request()."""
 import os
 import re
 
@@ -18,8 +20,11 @@ ORDER_PATH_LITERAL_RE = re.compile(r'/fapi/v\d/(order|algoOrder|leverage|marginT
 def test_no_source_file_contains_a_literal_order_placing_endpoint_path():
     offenders = []
     for fname in PY_FILES:
-        if fname == 'binance_account.py':
-            continue  # the guard module itself legitimately names these paths, only to BLOCK them
+        if fname in ('binance_account.py', 'binance_execution.py'):
+            continue  # binance_account.py's guard names these paths only to BLOCK them against
+            # the live account; binance_execution.py is phase 2's TESTNET-ONLY execution client,
+            # which legitimately calls them (guarded by base URL instead - see
+            # tests/test_execution_guard.py).
         with open(os.path.join(PROJECT_ROOT, fname), encoding='utf-8') as f:
             text = f.read()
         if ORDER_PATH_LITERAL_RE.search(text):
