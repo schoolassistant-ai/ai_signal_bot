@@ -62,17 +62,19 @@ def _sign(params):
     return query + '&signature=' + sig
 
 
-def _request(method, path, params=None, signed=True, tries=3):
+def _request(method, path, params=None, signed=True, tries=3, base=None):
     """Every network call this module makes goes through here. method/path are checked against
     the order-placement guard BEFORE anything else, unconditionally - including before the
-    enabled()/credentials check, so the guard can be exercised (and tested) on its own."""
+    enabled()/credentials check, so the guard can be exercised (and tested) on its own.
+    base defaults to the futures API - api_restrictions() below is the one caller that overrides
+    it to the SPOT API base, since that account-restrictions endpoint is SAPI-only."""
     if method in ('POST', 'PUT', 'DELETE') and any(p.match(path) for p in _GUARDED_PATH_PATTERNS):
         raise OrderPlacementBlocked(f'{method} {path} is blocked - account sync phase 1 is read-only')
     if not enabled():
         raise RuntimeError('Binance account sync is not configured (missing API key/secret)')
     params = dict(params or {})
     headers = {'X-MBX-APIKEY': config.BINANCE_API_KEY}
-    url = config.FUTURES_BASE + path
+    url = (base or config.FUTURES_BASE) + path
     last = None
     for attempt in range(tries):
         try:
@@ -109,6 +111,22 @@ def balance():
 def position_mode():
     """True = Hedge Mode (dualSidePosition), False = One-way Mode."""
     return bool(_request('GET', '/fapi/v1/positionSide/dual')['dualSidePosition'])
+
+
+# Permission flags on the /sapi/v1/account/apiRestrictions response that mean this key can do
+# more than read: any trading or fund-movement capability. enableReading/enableFixReadOnly are
+# intentionally excluded - those are what a read-only key is SUPPOSED to have.
+RISKY_PERMISSION_FLAGS = ('enableSpotAndMarginTrading', 'enableWithdrawals', 'enableInternalTransfer',
+                          'permitsUniversalTransfer', 'enableMargin', 'enableFutures',
+                          'enableVanillaOptions', 'enablePortfolioMarginTrading', 'enableFixApiTrade')
+
+
+def api_restrictions():
+    """The LIVE key's permissions (GET /sapi/v1/account/apiRestrictions - SAPI, hence the SPOT API
+    base override). Read-only; never logs or returns the key/secret themselves (the response
+    doesn't contain them, by Binance's own design - this function only passes through whatever
+    the signed GET returns)."""
+    return _request('GET', '/sapi/v1/account/apiRestrictions', base=config.BINANCE_SPOT_API_BASE)
 
 
 def position_risk():

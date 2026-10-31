@@ -77,6 +77,22 @@ def test_get_to_a_guarded_path_prefix_is_not_blocked(monkeypatch):
         return FakeResponse({'dualSidePosition': False})
     monkeypatch.setattr(ba.S, 'request', fake_request)
     assert ba.position_mode() is False
+
+
+# ---------------- api_restrictions (Layer 8: the live key must be read-only) ----------------
+
+def test_api_restrictions_hits_the_spot_api_base_not_futures(monkeypatch):
+    captured = {}
+
+    def fake_request(method, url, headers=None, timeout=None):
+        captured['method'], captured['url'] = method, url
+        return FakeResponse({'enableReading': True, 'enableSpotAndMarginTrading': False})
+    monkeypatch.setattr(ba.S, 'request', fake_request)
+    out = ba.api_restrictions()
+    assert captured['method'] == 'GET'
+    assert captured['url'].startswith(config.BINANCE_SPOT_API_BASE)
+    assert '/sapi/v1/account/apiRestrictions' in captured['url']
+    assert out['enableReading'] is True
     assert captured['method'] == 'GET'
 
 

@@ -54,6 +54,7 @@ PERF_GUARD_WINDOW = _i('PERF_GUARD_WINDOW', 50)             # number of most-rec
 # Binance endpoints (Binance blocks US IPs: deploy Railway in a Europe or Asia region)
 SPOT_BASES = [b for b in os.getenv('BINANCE_SPOT_BASES', 'https://data-api.binance.vision,https://api.binance.com').split(',') if b]
 FUTURES_BASE = os.getenv('BINANCE_FUTURES_BASE', 'https://fapi.binance.com')
+BINANCE_SPOT_API_BASE = os.getenv('BINANCE_SPOT_API_BASE', 'https://api.binance.com')  # SAPI account endpoints only
 
 # Binance account sync (read-only), phase 1 of 3 - the feature is simply off if either is blank.
 BINANCE_API_KEY = os.getenv('BINANCE_API_KEY', '')

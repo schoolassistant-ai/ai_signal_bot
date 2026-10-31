@@ -338,6 +338,65 @@ def test_sync_failure_inside_stream_handler_never_raises(monkeypatch):
     account_sync.handle_user_stream_event({}, json.dumps({'e': 'ACCOUNT_UPDATE'}))  # must not raise
 
 
+# ---------------- live key must be read-only (Layer 8) ----------------
+
+def test_check_key_permissions_is_empty_for_a_correctly_read_only_key(monkeypatch):
+    monkeypatch.setattr(ba, 'api_restrictions', lambda: {
+        'enableReading': True, 'enableFixReadOnly': True, 'enableSpotAndMarginTrading': False,
+        'enableWithdrawals': False, 'enableFutures': False, 'ipRestrict': False})
+    assert account_sync.check_key_permissions() == []
+
+
+def test_check_key_permissions_flags_any_risky_permission(monkeypatch):
+    monkeypatch.setattr(ba, 'api_restrictions', lambda: {
+        'enableReading': True, 'enableSpotAndMarginTrading': True, 'enableWithdrawals': True,
+        'enableFutures': False})
+    risky = account_sync.check_key_permissions()
+    assert set(risky) == {'enableSpotAndMarginTrading', 'enableWithdrawals'}
+
+
+def test_warn_if_live_key_is_not_read_only_sends_an_alert_when_risky(monkeypatch):
+    monkeypatch.setattr(ba, 'api_restrictions', lambda: {'enableWithdrawals': True})
+    sent = []
+    monkeypatch.setattr(account_sync.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    account_sync.warn_if_live_key_is_not_read_only()
+
+    assert len(sent) == 1
+    assert 'enableWithdrawals' in sent[0]
+
+
+def test_warn_if_live_key_is_not_read_only_stays_silent_when_safe(monkeypatch):
+    monkeypatch.setattr(ba, 'api_restrictions', lambda: {'enableReading': True})
+    sent = []
+    monkeypatch.setattr(account_sync.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    account_sync.warn_if_live_key_is_not_read_only()
+
+    assert sent == []
+
+
+def test_warn_if_live_key_check_never_raises_on_api_failure(monkeypatch):
+    monkeypatch.setattr(ba, 'api_restrictions', lambda: (_ for _ in ()).throw(RuntimeError('API down')))
+    sent = []
+    monkeypatch.setattr(account_sync.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    account_sync.warn_if_live_key_is_not_read_only()  # must not raise
+
+    assert len(sent) == 1  # still reports that the check itself failed
+
+
+def test_warn_if_live_key_check_is_a_noop_when_not_enabled(monkeypatch):
+    monkeypatch.setattr(config, 'BINANCE_API_KEY', '')
+    monkeypatch.setattr(config, 'BINANCE_API_SECRET', '')
+    called = []
+    monkeypatch.setattr(ba, 'api_restrictions', lambda: called.append(1))
+
+    account_sync.warn_if_live_key_is_not_read_only()
+
+    assert called == []
+
+
 # ---------------- /account text ----------------
 
 def test_account_text_when_disabled(monkeypatch):

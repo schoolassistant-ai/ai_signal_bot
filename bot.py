@@ -930,6 +930,10 @@ def main():
     except Exception as e:
         log.exception('loading liquidation partial aggregate failed: %s', e)
     try:
+        account_sync.warn_if_live_key_is_not_read_only()
+    except Exception as e:
+        log.exception('live key permission check failed: %s', e)
+    try:
         account_sync.start_user_stream(STATE)
     except Exception as e:
         log.exception('starting account-sync user data stream failed: %s', e)

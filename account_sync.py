@@ -39,6 +39,33 @@ PARTIAL_CLOSE_FRACTION = 0.6  # a position at or below 60% of its matched size c
 _last_stream_sync = {'t': 0.0}
 
 
+# ---- startup safety check: the live key must be read-only ----
+
+def check_key_permissions():
+    """AUDIT v3 / Layer 8: the live key is supposed to be read-only. Returns the list of risky
+    permission names that are actually enabled (empty if the key is correctly read-only). Raises
+    on failure to even check - callers decide how to handle that (bot.py logs it and warns, since
+    'couldn't verify' is itself worth knowing about, but must never crash startup)."""
+    restrictions = binance_account.api_restrictions()
+    return [flag for flag in binance_account.RISKY_PERMISSION_FLAGS if restrictions.get(flag)]
+
+
+def warn_if_live_key_is_not_read_only():
+    """Called once at startup. Never raises - a failed check is logged and reported, not fatal."""
+    if not binance_account.enabled():
+        return
+    try:
+        risky = check_key_permissions()
+    except Exception as e:
+        log.warning('could not verify the live key is read-only: %s', e)
+        telegram.send(f'⚠️ مقدرناش نتأكد إن مفتاح Binance الحقيقي read-only بس: {str(e)[:200]}')
+        return
+    if risky:
+        log.error('LIVE Binance key has non-read-only permissions enabled: %s', risky)
+        telegram.send('🚨 <b>تحذير أمان</b>\nمفتاح Binance الحقيقي (phase 1) عنده صلاحيات أكتر من '
+                      f'القراءة: {", ".join(risky)}\nراجعه فوراً على Binance وقفل أي صلاحية تداول/سحب.')
+
+
 # ---- balance for sizing (feature 2) ----
 
 def get_balance_for_sizing():
