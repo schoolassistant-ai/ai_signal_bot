@@ -55,6 +55,15 @@ PERF_GUARD_WINDOW = _i('PERF_GUARD_WINDOW', 50)             # number of most-rec
 SPOT_BASES = [b for b in os.getenv('BINANCE_SPOT_BASES', 'https://data-api.binance.vision,https://api.binance.com').split(',') if b]
 FUTURES_BASE = os.getenv('BINANCE_FUTURES_BASE', 'https://fapi.binance.com')
 
+# Binance account sync (read-only), phase 1 of 3 - the feature is simply off if either is blank.
+BINANCE_API_KEY = os.getenv('BINANCE_API_KEY', '')
+BINANCE_API_SECRET = os.getenv('BINANCE_API_SECRET', '')
+_account_balance_source = os.getenv('ACCOUNT_BALANCE_SOURCE', '').strip().lower()
+ACCOUNT_BALANCE_SOURCE = _account_balance_source or ('binance' if (BINANCE_API_KEY and BINANCE_API_SECRET) else 'env')
+MATCH_WINDOW_EXTRA_HOURS = _f('MATCH_WINDOW_EXTRA_HOURS', 1.0)   # grace period past ENTRY_WINDOW_HOURS for auto-take matching
+USER_STREAM_KEEPALIVE_MINUTES = _i('USER_STREAM_KEEPALIVE_MINUTES', 30)
+BINANCE_FUTURES_WS_BASE = os.getenv('BINANCE_FUTURES_WS_BASE', 'wss://fstream.binance.com')
+
 # Coins the model is retrained on (validated set). Live signals cover every liquid coin.
 TRAIN_SYMBOLS = os.getenv('TRAIN_SYMBOLS', ','.join([
     'XRP', 'SUI', 'DOGE', 'WLD', 'ENA', 'PEPE', 'ADA', 'PUMP', 'TRX', 'STRK', 'ONDO', 'FET', 'ZRO', 'HBAR', 'FIL', 'ARB', 'XLM',

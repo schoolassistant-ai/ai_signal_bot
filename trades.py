@@ -181,15 +181,17 @@ def _futures_anchor(sig):
     return e * scale, sig['sl'] * scale, [tp * scale for tp in sig['tp']]
 
 
-def sizing(sig):
+def sizing(sig, balance=None):
     """qty is returned in FUTURES-CONTRACT units, sized against the futures-anchored entry/SL
     distance (see _futures_anchor - falls back to spot x price_scale with no live futures price),
     rounded to step_size in that same unit - matching how the exchange actually takes the order.
     notional/margin/liq are computed off that same anchored entry, so they match what the
-    exchange will actually show; risk_usd stays the plain account-risk amount."""
+    exchange will actually show; risk_usd stays the plain account-risk amount.
+    balance: overrides config.ACCOUNT_BALANCE (e.g. the live Binance wallet balance) - omit for
+    the previous, always-identical behavior."""
     e, sl = sig['entry'], sig['sl']
     dist = abs(e - sl)
-    risk_usd = config.ACCOUNT_BALANCE * config.RISK_PCT / 100
+    risk_usd = (balance if balance is not None else config.ACCOUNT_BALANCE) * config.RISK_PCT / 100
     e_disp, sl_disp, _ = _futures_anchor(sig)
     dist_disp = abs(e_disp - sl_disp)
     qty = risk_usd / dist_disp
@@ -210,7 +212,10 @@ def sizing(sig):
                 sl_pct=dist / e * 100, tp2_too_small=tp2_too_small)
 
 
-def signal_message(sig):
+def signal_message(sig, balance=None, balance_source=None):
+    """balance/balance_source: the live Binance wallet balance and where it came from ('binance'/
+    'env'), for sizing and the footer line - both omitted (the default) reproduces the previous
+    message text exactly, byte for byte."""
     scale = sig.get('price_scale') or 1
     tick = sig['tick'] * scale if sig['tick'] else sig['tick']
     s = 1 if sig['side'] == 'LONG' else -1
@@ -221,7 +226,8 @@ def signal_message(sig):
     # pct is a ratio of two (unscaled, spot) prices - the same % distance the futures-anchored
     # SL/TP are built from, so it's correct whether or not entry_fut is set.
     pct = lambda p: f'{(p / e - 1) * 100 * s:+.2f}%'
-    z = sizing(sig)
+    z = sizing(sig, balance)
+    bal_disp = balance if balance is not None else config.ACCOUNT_BALANCE
     t_entry = datetime.fromisoformat(sig['entry_time'])
     expire = t_entry + timedelta(hours=MAX_HOLD)
     head = '🟢 <b>LONG</b>' if s == 1 else '🔴 <b>SHORT</b>'
@@ -239,7 +245,7 @@ def signal_message(sig):
         f"🎯 <b>TP3:</b> <code>{disp(tp_disp[2])}</code>  ({pct(sig['tp'][2])})  ← اقفل الباقي  ({config.HIT_TP3}%)",
         f"⌛ لو موصلتش لحد {local(expire)} اقفل اللي فاضل (48 ساعة)",
         '',
-        f"⚙️ <b>الحجم</b> (رصيد {config.ACCOUNT_BALANCE:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",
+        f"⚙️ <b>الحجم</b> (رصيد {bal_disp:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",
         f"• الكمية: <code>{z['qty']:,.{qty_d}f}</code> {unit}  =  {z['notional']:,.2f}$",
         f"• الهامش: <b>{z['margin']:,.2f}$</b>",
         f"• الخسارة لو ضرب الـ SL: {z['risk_usd']:,.2f}$",
@@ -248,6 +254,8 @@ def signal_message(sig):
     ]
     if z['tp2_too_small']:
         lines.append('⚠️ الصفقة صغيرة: مش هتقدر تقفل 50% عند TP2 — اقفل الكل عند TP2')
+    if balance_source is not None:
+        lines.append(f"💳 مصدر الرصيد: {'Binance (مباشر)' if balance_source == 'binance' else 'env (ثابت)'}")
     return '\n'.join(lines)
 
 
@@ -416,7 +424,10 @@ def stats_text(st, days=None, include_version=None, exclude_version=None):
 
 
 def user_stats_text(st, days=None, include_version=None, exclude_version=None):
-    """Layer B: only trades the user actually marked taken and that later closed."""
+    """Layer B: only trades the user actually marked taken and that later closed. The $ total
+    prefers each trade's real Binance USDT result (real_pnl_usdt, set by account_sync's auto-close
+    - see Finding/feature 'account sync') where available, falling back to the R x account-size
+    approximation for button-based trades exactly as before."""
     closed = [c for c in st['closed'] if status(c) == 'closed' and c.get('user_R') is not None]
     closed = _filter_by_version(closed, include_version, exclude_version)
     if days:
@@ -427,10 +438,13 @@ def user_stats_text(st, days=None, include_version=None, exclude_version=None):
         return f'👤 <b>صفقاتي {label}</b>\nلسه مفيش صفقات دخلتها وقفلت.'
     R = [c['user_R'] for c in closed]
     wins = sum(r > 0 for r in R)
-    usd = sum(R) * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
+    usd = sum(c['real_pnl_usdt'] if c.get('real_pnl_usdt') is not None
+             else c['user_R'] * config.ACCOUNT_BALANCE * config.RISK_PCT / 100 for c in closed)
+    n_real = sum(1 for c in closed if c.get('user_exit_reason') == 'binance')
+    real_line = f"\nمن Binance مباشر: {n_real} | بالأزرار: {len(closed) - n_real}" if n_real else ''
     return (f"👤 <b>صفقاتي {label}</b>\n"
             f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
-            f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك)")
+            f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك){real_line}")
 
 
 # ---- daily report ----

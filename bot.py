@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 
+import account_sync
 import binance
 import config
 import features as F
@@ -358,6 +359,15 @@ def run_cycle():
 
     maybe_check_performance_guard()
 
+    # 1.6) Binance account sync (read-only, phase 1 of 3): reconcile real futures positions
+    # against open signals (auto-take/auto-close with real fills) - never allowed to affect the
+    # signal loop below, even though sync() already guards itself too.
+    try:
+        account_sync.sync(STATE)
+        _safe_save()
+    except Exception as e:
+        log.warning('account sync failed: %s', e)
+
     # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
     # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
     price_scale, fut_price, excluded_mismatch, price_check_failed = _price_scale_and_mismatches(info, data)
@@ -441,6 +451,7 @@ def run_cycle():
         log.warning('candle %s closed %.0f min ago - too stale to send %d new signal(s), tracking only',
                     last_closed, (_now() - candle_close).total_seconds() / 60, len(cand))
     sent_syms = set()
+    bal, bal_source = account_sync.get_balance_for_sizing()
     with trades.LOCK:
         sent = 0
         if not stale and not price_check_failed and not STATE.get('paused'):
@@ -460,7 +471,7 @@ def run_cycle():
                                             i.get('min_notional'), i.get('step_size'),
                                             price_scale.get(r.symbol, 1), MODEL.model_version,
                                             entry_fut=fut_price.get(r.symbol))
-                    text = trades.signal_message(sig)
+                    text = trades.signal_message(sig, balance=bal, balance_source=bal_source)
                 except Exception as e:
                     log.warning('building signal for %s failed: %s', r.symbol, e)
                     continue
@@ -799,11 +810,13 @@ def handle_message(m):
                       f"اتحمل من: {MODEL.dir}\n"
                       f"عدد الأيام من التدريب: {MODEL.age_days}\n"
                       f"إعادة التدريب الجاية (لو AUTO_RETRAIN شغال): {next_retrain}")
+    elif low.startswith('/account'):
+        telegram.send(account_sync.account_text(STATE))
     elif low.startswith('/help') or low.startswith('/start'):
         telegram.send('/status الصفقات المفتوحة (داخلها ومنتظرة قرارك)\n/stats النتايج\n'
                       '/close SYMBOL [price] تقفل صفقة داخلها يدوي\n'
                       '/pause وقف الإشارات الجديدة فقط (التتبع مستمر)\n/resume رجع الإشارات الجديدة\n'
-                      '/model بيانات الموديل الحالي\n'
+                      '/model بيانات الموديل الحالي\n/account حساب Binance (رصيد/صفقات مباشرة/يدوية)\n'
                       '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
     elif low.startswith('/export_research'):
@@ -865,6 +878,10 @@ def main():
         research.load_liq_partial()
     except Exception as e:
         log.exception('loading liquidation partial aggregate failed: %s', e)
+    try:
+        account_sync.start_user_stream(STATE)
+    except Exception as e:
+        log.exception('starting account-sync user data stream failed: %s', e)
 
     rows = []
     try:

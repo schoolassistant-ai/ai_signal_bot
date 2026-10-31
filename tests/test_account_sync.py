@@ -1,0 +1,365 @@
+"""account_sync.py: reconciles real Binance futures positions against the bot's own signals.
+No real network access - every test mocks binance_account's functions directly (position_risk,
+balance, pnl_since, position_mode, listen_key_*). Telegram is always DRY_RUN (conftest.py)."""
+import json
+from datetime import datetime, timedelta
+
+import pytest
+
+import account_sync
+import binance_account as ba
+import config
+import trades
+
+
+@pytest.fixture(autouse=True)
+def _keys(monkeypatch):
+    monkeypatch.setattr(config, 'BINANCE_API_KEY', 'test-key')
+    monkeypatch.setattr(config, 'BINANCE_API_SECRET', 'test-secret')
+
+
+def _signal(symbol='PEPEUSDT', base='PEPE', side='LONG', futures='1000PEPEUSDT', status='pending',
+           entry_deadline_hours_ago=None):
+    t0 = datetime(2026, 1, 1, 0, 0, 0)
+    sig = trades.new_signal(symbol, base, 0.0000001, side, t0, 0.018, 0.0005, 0.5, futures, price_scale=1000)
+    sig['user_status'] = status
+    sig['message_text'] = 'ORIGINAL'
+    sig['message_id'] = 42
+    if entry_deadline_hours_ago is not None:
+        sig['entry_deadline'] = (trades.utcnow() - timedelta(hours=entry_deadline_hours_ago)).isoformat()
+    return sig
+
+
+def _position(symbol='1000PEPEUSDT', amt=500.0, entry=0.02, mark=0.021, liq=0.015, lev=10, margin='isolated', pnl=5.0):
+    return {'symbol': symbol, 'position_side': 'LONG' if amt > 0 else 'SHORT', 'position_amt': amt,
+            'entry_price': entry, 'mark_price': mark, 'liquidation_price': liq, 'leverage': lev,
+            'margin_type': margin, 'unrealized_pnl': pnl, 'update_time': 1}
+
+
+# ---------------- feature 3: auto-take ----------------
+
+def test_a_matching_pending_signal_is_auto_marked_taken(monkeypatch):
+    sig = _signal(status='pending')
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'taken'
+    assert sig['real_entry_price'] == 0.02
+    assert sig['real_qty'] == 500.0
+    assert st['binance_matched'] == {'1000PEPEUSDT': sig['id']}
+    assert 'اتسجلت تلقائياً من Binance' in sig['message_text']
+
+
+def test_1000x_symbol_match_uses_either_the_futures_or_base_token(monkeypatch):
+    """A position on 1000PEPEUSDT must match a signal whose base is PEPE even though the position
+    symbol itself carries the 1000x prefix."""
+    sig = _signal(symbol='PEPEUSDT', base='PEPE', futures='1000PEPEUSDT', status='pending')
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position(symbol='1000PEPEUSDT')])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'taken'
+
+
+def test_opposite_side_position_does_not_match(monkeypatch):
+    sig = _signal(side='LONG', status='pending')
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position(amt=-500.0)])  # SHORT position
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'pending'
+    assert st['manual_positions'] and st['manual_positions'][0]['symbol'] == '1000PEPEUSDT'
+
+
+def test_expired_signal_within_grace_window_is_still_matched(monkeypatch):
+    monkeypatch.setattr(config, 'MATCH_WINDOW_EXTRA_HOURS', 1.0)
+    sig = _signal(status='expired', entry_deadline_hours_ago=0.5)
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'taken'
+
+
+def test_expired_signal_past_grace_window_is_not_matched_and_becomes_manual(monkeypatch):
+    monkeypatch.setattr(config, 'MATCH_WINDOW_EXTRA_HOURS', 1.0)
+    sig = _signal(status='expired', entry_deadline_hours_ago=5.0)
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'expired'
+    assert st['manual_positions'][0]['symbol'] == '1000PEPEUSDT'
+
+
+def test_a_manually_taken_signal_is_never_touched_by_auto_take(monkeypatch):
+    """Once the user has pressed 'take' themselves, the signal is no longer 'pending' - sync()
+    must leave it completely alone even if a matching live position exists."""
+    sig = _signal(status='taken')
+    sig['real_entry_price'] = None  # sentinel: must stay unset
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert sig['real_entry_price'] is None
+    assert st.get('binance_matched', {}) == {}
+
+
+def test_oldest_eligible_signal_is_matched_first_when_several_qualify(monkeypatch):
+    older = _signal(status='pending')
+    older['signal_time'] = datetime(2025, 12, 1).isoformat()
+    older['id'] = 'older'
+    newer = _signal(status='pending')
+    newer['signal_time'] = datetime(2026, 1, 1).isoformat()
+    newer['id'] = 'newer'
+    st = {'open': [newer, older], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(older) == 'taken'
+    assert trades.status(newer) == 'pending'
+
+
+# ---------------- feature 4: auto-close (full + partial) ----------------
+
+def test_full_close_pulls_real_income_and_computes_real_r(monkeypatch):
+    monkeypatch.setattr(config, 'ACCOUNT_BALANCE', 1000.0)
+    monkeypatch.setattr(config, 'RISK_PCT', 1.0)  # risk_usd = 10.0
+    sig = _signal(status='taken')
+    sig['user_taken_at'] = trades.utcnow().isoformat()
+    sig['real_entry_price'] = 0.02
+    sig['real_qty'] = 500.0
+    st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT': sig['id']}}
+    # first sync: position still open
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+    account_sync.sync(st)
+    assert trades.status(sig) == 'taken'
+    # second sync: position gone -> fully closed
+    monkeypatch.setattr(ba, 'position_risk', lambda: [])
+    monkeypatch.setattr(ba, 'pnl_since', lambda symbol, start_ms, end_ms=None: 25.0)
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'closed'
+    assert sig['user_exit_reason'] == 'binance'
+    assert sig['real_pnl_usdt'] == 25.0
+    assert sig['user_R'] == pytest.approx(2.5)  # 25.0 / 10.0 risk_usd
+    assert '1000PEPEUSDT' not in st['binance_matched']
+    assert 'قفلت على Binance' in sig['message_text']
+
+
+def test_income_fetch_failure_still_closes_with_a_fallback_r(monkeypatch):
+    sig = _signal(status='taken')
+    sig['user_taken_at'] = trades.utcnow().isoformat()
+    sig['last_known_close'] = 0.021
+    st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT': sig['id']}}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [])
+    monkeypatch.setattr(ba, 'pnl_since', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('income API down')))
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)  # must not raise
+
+    assert trades.status(sig) == 'closed'
+    assert sig['real_pnl_usdt'] is None
+    assert sig['user_R'] is not None
+
+
+def test_a_signal_already_closed_manually_is_not_reprocessed_when_the_position_disappears(monkeypatch):
+    """The user pressed the manual close button before sync() noticed the real position was
+    gone - sync() must leave the already-closed signal completely alone (no double R, no
+    overwritten message)."""
+    sig = _signal(status='taken')
+    sig['user_taken_at'] = trades.utcnow().isoformat()
+    r = trades.manual_close(sig, 0.025, 'manual')
+    sig['message_text'] = 'MANUALLY CLOSED TEXT'
+    st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT': sig['id']}}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [])
+    monkeypatch.setattr(ba, 'pnl_since', lambda *a, **k: 999.0)
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert sig['user_exit_reason'] == 'manual'
+    assert sig['user_R'] == r
+    assert sig['message_text'] == 'MANUALLY CLOSED TEXT'
+
+
+def test_partial_close_at_roughly_half_size_is_noted_but_does_not_close_the_signal(monkeypatch):
+    sig = _signal(status='taken')
+    sig['real_qty'] = 500.0
+    st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT': sig['id']}}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position(amt=240.0)])  # 48% of original
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'taken'  # still open
+    assert sig['real_tp2_seen'] is True
+    assert sig['real_qty'] == 240.0
+    assert 'TP2' in sig['message_text']
+
+
+def test_partial_close_is_only_noted_once(monkeypatch):
+    sig = _signal(status='taken')
+    sig['real_qty'] = 500.0
+    sig['real_tp2_seen'] = True  # already noted on a previous sync
+    sig['message_text'] = 'UNCHANGED'
+    st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT': sig['id']}}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position(amt=240.0)])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert sig['message_text'] == 'UNCHANGED'
+
+
+# ---------------- feature 5: manual positions ----------------
+
+def test_an_unmatched_position_is_listed_as_manual(monkeypatch):
+    st = {'open': [], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position(symbol='ETHUSDT', amt=2.0)])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert len(st['manual_positions']) == 1
+    assert st['manual_positions'][0]['symbol'] == 'ETHUSDT'
+
+
+# ---------------- never affects the signal loop ----------------
+
+def test_sync_is_a_noop_when_not_enabled(monkeypatch):
+    monkeypatch.setattr(config, 'BINANCE_API_KEY', '')
+    monkeypatch.setattr(config, 'BINANCE_API_SECRET', '')
+    called = []
+    monkeypatch.setattr(ba, 'position_risk', lambda: called.append(1))
+    st = {'open': [], 'closed': []}
+
+    account_sync.sync(st)  # must not raise, must not call position_risk
+
+    assert called == []
+
+
+def test_sync_survives_position_risk_api_failure(monkeypatch):
+    monkeypatch.setattr(ba, 'position_risk', lambda: (_ for _ in ()).throw(RuntimeError('API down')))
+    st = {'open': [_signal(status='pending')], 'closed': []}
+
+    account_sync.sync(st)  # must not raise
+
+    assert trades.status(st['open'][0]) == 'pending'  # untouched
+
+
+def test_get_balance_for_sizing_falls_back_to_env_on_api_failure(monkeypatch):
+    monkeypatch.setattr(config, 'ACCOUNT_BALANCE_SOURCE', 'binance')
+    monkeypatch.setattr(config, 'ACCOUNT_BALANCE', 777.0)
+    monkeypatch.setattr(ba, 'balance', lambda: (_ for _ in ()).throw(RuntimeError('API down')))
+
+    bal, source = account_sync.get_balance_for_sizing()
+
+    assert (bal, source) == (777.0, 'env')
+
+
+def test_get_balance_for_sizing_uses_live_balance_when_configured(monkeypatch):
+    monkeypatch.setattr(config, 'ACCOUNT_BALANCE_SOURCE', 'binance')
+    monkeypatch.setattr(ba, 'balance', lambda: {'wallet_balance': 1234.0, 'available_balance': 1000.0,
+                                                'unrealized_pnl': 0.0})
+
+    bal, source = account_sync.get_balance_for_sizing()
+
+    assert (bal, source) == (1234.0, 'binance')
+
+
+def test_get_balance_for_sizing_uses_env_when_source_is_env(monkeypatch):
+    monkeypatch.setattr(config, 'ACCOUNT_BALANCE_SOURCE', 'env')
+    monkeypatch.setattr(config, 'ACCOUNT_BALANCE', 555.0)
+    called = []
+    monkeypatch.setattr(ba, 'balance', lambda: called.append(1))
+
+    bal, source = account_sync.get_balance_for_sizing()
+
+    assert (bal, source) == (555.0, 'env')
+    assert called == []
+
+
+# ---------------- real-time stream (debounced trigger only) ----------------
+
+def test_stream_event_triggers_a_sync(monkeypatch):
+    calls = []
+    monkeypatch.setattr(account_sync, 'sync', lambda st: calls.append(st))
+    account_sync._last_stream_sync['t'] = 0.0
+    st = {'open': []}
+
+    account_sync.handle_user_stream_event(st, json.dumps({'e': 'ACCOUNT_UPDATE'}))
+
+    assert calls == [st]
+
+
+def test_stream_event_is_debounced(monkeypatch):
+    calls = []
+    monkeypatch.setattr(account_sync, 'sync', lambda st: calls.append(st))
+    account_sync._last_stream_sync['t'] = 0.0
+    st = {'open': []}
+
+    account_sync.handle_user_stream_event(st, json.dumps({'e': 'ORDER_TRADE_UPDATE'}))
+    account_sync.handle_user_stream_event(st, json.dumps({'e': 'ORDER_TRADE_UPDATE'}))
+
+    assert len(calls) == 1
+
+
+def test_malformed_stream_message_is_ignored(monkeypatch):
+    calls = []
+    monkeypatch.setattr(account_sync, 'sync', lambda st: calls.append(st))
+
+    account_sync.handle_user_stream_event({}, 'not json at all {{{')
+    account_sync.handle_user_stream_event({}, json.dumps({'e': 'SOMETHING_ELSE'}))
+
+    assert calls == []
+
+
+def test_sync_failure_inside_stream_handler_never_raises(monkeypatch):
+    monkeypatch.setattr(account_sync, 'sync', lambda st: (_ for _ in ()).throw(RuntimeError('boom')))
+    account_sync._last_stream_sync['t'] = 0.0
+
+    account_sync.handle_user_stream_event({}, json.dumps({'e': 'ACCOUNT_UPDATE'}))  # must not raise
+
+
+# ---------------- /account text ----------------
+
+def test_account_text_when_disabled(monkeypatch):
+    monkeypatch.setattr(config, 'BINANCE_API_KEY', '')
+    monkeypatch.setattr(config, 'BINANCE_API_SECRET', '')
+    text = account_sync.account_text({'open': []})
+    assert 'متوقفة' in text
+
+
+def test_account_text_shows_balance_and_manual_positions(monkeypatch):
+    monkeypatch.setattr(ba, 'balance', lambda: {'wallet_balance': 1000.0, 'available_balance': 900.0,
+                                                 'unrealized_pnl': 10.0})
+    st = {'open': [], 'manual_positions': [_position(symbol='ETHUSDT', amt=2.0)], 'binance_matched': {},
+          'dual_side_position': False}
+
+    text = account_sync.account_text(st)
+
+    assert '1,000.00' in text or '1000.00' in text
+    assert 'ETHUSDT' in text
+
+
+def test_account_text_handles_balance_fetch_failure_gracefully(monkeypatch):
+    monkeypatch.setattr(ba, 'balance', lambda: (_ for _ in ()).throw(RuntimeError('down')))
+    text = account_sync.account_text({'open': []})
+    assert 'فشل جلب الرصيد' in text
