@@ -14,6 +14,18 @@ if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 
+def _redact(exc):
+    """Telegram's API embeds the bot token directly in the request URL
+    (api.telegram.org/bot<TOKEN>/<method>), and a network-level exception from `requests`
+    (ConnectionError, Timeout, ...) includes the full URL it was trying to reach in its own
+    string representation - so logging a raw exception object would leak the token in plaintext
+    on any connection error. Every log line below goes through this first."""
+    text = str(exc)
+    if config.TELEGRAM_BOT_TOKEN:
+        text = text.replace(config.TELEGRAM_BOT_TOKEN, '***')
+    return text
+
+
 def _buttons_text(reply_markup):
     if not reply_markup:
         return ''
@@ -39,7 +51,7 @@ def send(text, reply_markup=None):
             if r.status_code == 429:
                 time.sleep(int(r.json().get('parameters', {}).get('retry_after', 5)))
         except Exception as e:
-            log.warning('telegram send error %s', e)
+            log.warning('telegram send error %s', _redact(e))
             time.sleep(2)
     return None
 
@@ -60,7 +72,7 @@ def edit_message(message_id, text, reply_markup=None):
             return True
         log.warning('telegram edit %s %s', r.status_code, r.text[:200])
     except Exception as e:
-        log.warning('telegram edit error %s', e)
+        log.warning('telegram edit error %s', _redact(e))
     return False
 
 
@@ -80,7 +92,7 @@ def send_document(path, caption=None):
                 return True
             log.warning('telegram send_document %s %s', r.status_code, r.text[:200])
     except Exception as e:
-        log.warning('telegram send_document error %s', e)
+        log.warning('telegram send_document error %s', _redact(e))
     return False
 
 
@@ -93,7 +105,7 @@ def answer_callback(callback_id, text=None, show_alert=False):
                           json={'callback_query_id': callback_id, 'text': text or '', 'show_alert': show_alert}, timeout=15)
         return r.status_code == 200
     except Exception as e:
-        log.warning('telegram answer_callback error %s', e)
+        log.warning('telegram answer_callback error %s', _redact(e))
         return False
 
 
