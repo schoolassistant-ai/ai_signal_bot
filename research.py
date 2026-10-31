@@ -48,10 +48,27 @@ def _ensure_dir():
 
 
 def _append_csv(path, header, rows):
+    """Refuses to append (logs one clear error, returns) if the file already exists with a
+    DIFFERENT header than the one being written now - e.g. a column was added to one of the
+    *_HEADER lists above without migrating files already on disk. Appending anyway would
+    silently misalign every subsequent row's columns (this happened to predictions.csv - see
+    tools/migrate_predictions_csv.py for the one-off fix for files already in that state)."""
     if not rows:
         return
     _ensure_dir()
     new = not os.path.exists(path)
+    if not new:
+        try:
+            with open(path, newline='') as f:
+                existing_header = next(csv.reader(f), None)
+        except Exception as e:
+            log.error('%s: could not read the existing header (%s) - refusing to append', path, e)
+            return
+        if existing_header != header:
+            log.error('%s: existing header %s does not match the expected header %s - refusing '
+                      'to append (this would silently misalign every column). Migrate the file '
+                      'first.', path, existing_header, header)
+            return
     with open(path, 'a', newline='') as f:
         w = csv.writer(f)
         if new:

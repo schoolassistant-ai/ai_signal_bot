@@ -59,6 +59,66 @@ def test_log_predictions_never_raises_on_malformed_input():
     assert not os.path.exists(research.PREDICTIONS_CSV)
 
 
+# ---------------- _append_csv: refuses to append to a mismatched header, for every CSV ----------------
+
+@pytest.mark.parametrize('header', [
+    research.PREDICTIONS_HEADER, research.FUTURES_HEADER, research.LIQUIDATIONS_HEADER, research.CYCLES_HEADER])
+def test_append_csv_refuses_when_the_existing_header_differs(tmp_path, caplog, header):
+    """A column added to a *_HEADER list (like cycle_id was to PREDICTIONS_HEADER) must never
+    silently misalign every row of a file that already exists with the OLD header - this is
+    exactly the bug found in predictions.csv (see tools/migrate_predictions_csv.py)."""
+    path = str(tmp_path / 'x.csv')
+    old_header = header[:-1]  # one column short, like the real predictions.csv bug
+    with open(path, 'w', newline='') as f:
+        csv.writer(f).writerow(old_header)
+        csv.writer(f).writerow(['x'] * len(old_header))
+    with caplog.at_level('ERROR'):
+        research._append_csv(path, header, [['y'] * len(header)])
+    rows = _read_csv(path)
+    assert len(rows) == 2  # nothing appended
+    assert any('refusing to append' in r.message for r in caplog.records)
+
+
+def test_append_csv_appends_normally_once_the_header_matches(tmp_path):
+    path = str(tmp_path / 'x.csv')
+    header = ['a', 'b']
+    research._append_csv(path, header, [['1', '2']])
+    research._append_csv(path, header, [['3', '4']])
+    rows = _read_csv(path)
+    assert rows == [header, ['1', '2'], ['3', '4']]
+
+
+def test_append_csv_refuses_on_an_empty_existing_file(tmp_path, caplog):
+    """An existing-but-empty file has no header at all to compare against - refuse rather than
+    guess (and never raise)."""
+    path = str(tmp_path / 'x.csv')
+    open(path, 'w').close()  # exists, 0 bytes, no header line
+    with caplog.at_level('ERROR'):
+        research._append_csv(path, ['a', 'b'], [['1', '2']])  # must not raise
+    rows = _read_csv(path)
+    assert rows == []  # left exactly as it was
+    assert any('refusing to append' in r.message for r in caplog.records)
+
+
+def test_log_predictions_refuses_to_corrupt_an_old_format_file_end_to_end(caplog):
+    """Reproduces the real incident end to end: an existing predictions.csv with the OLD
+    (pre-cycle_id) 11-column header must never receive new 12-column rows under it."""
+    with open(research.PREDICTIONS_CSV, 'w', newline='') as f:
+        old_header = research.PREDICTIONS_HEADER[:1] + research.PREDICTIONS_HEADER[2:]  # no cycle_id
+        csv.writer(f).writerow(old_header)
+        csv.writer(f).writerow(['2026-01-01T00:00:00', 'AUSDT', '0.1', '-0.1', '0.05', '0.05', '0.05',
+                                'LONG', 'no', '0.01', '0.0'])
+    X = _predictions_frame([{'symbol': 'BUSDT', 'pL': 0.3, 'pS': -0.1, 'edge': 0.1, 'side': 'LONG',
+                             'atrp': 0.02, 'ret24': 1.5}])
+    import datetime
+    with caplog.at_level('ERROR'):
+        research.log_predictions(X, 0.15, 0.2, set(), datetime.datetime(2026, 1, 1), cycle_id='2026010100')
+
+    rows = _read_csv(research.PREDICTIONS_CSV)
+    assert len(rows) == 2  # still just the header + the one pre-existing row - BUSDT was never appended
+    assert any('refusing to append' in r.message for r in caplog.records)
+
+
 # ---------------- futures_hourly.csv ----------------
 
 def test_log_futures_hourly_writes_rows_for_coins_with_futures(monkeypatch):
