@@ -21,10 +21,10 @@ affect the signal loop, the bot-layer SL/TP/48h tracking, or phase-1's live sync
 """
 import json
 import logging
-import math
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 import account_sync
 import binance_execution as be
@@ -35,6 +35,7 @@ import trades
 log = logging.getLogger('execution')
 
 RECONNECT_DELAY_SECONDS = 5
+MAX_TP_RESTORE_ATTEMPTS = 3  # give up restoring a missing TP after this many failed attempts, alert once, keep the SL untouched
 
 _blocked = {'hedge': False}
 _last_stream_reconcile = {'t': 0.0}
@@ -67,16 +68,101 @@ def startup_check():
 # ---- helpers ----
 
 def _round_step(qty, step):
+    """Decimal-based floor rounding to an exact multiple of step - never float math. A float
+    division/floor can LOOK like the right number of decimals but not actually serialize as an
+    exact decimal multiple of step once sent over the wire (the same category of bug fixed below
+    for prices). Quantities always round DOWN, never up."""
     if not step or step <= 0:
         return qty
-    return math.floor(qty / step) * step
+    d_qty, d_step = Decimal(str(qty)), Decimal(str(step))
+    units = (d_qty / d_step).to_integral_value(rounding=ROUND_DOWN)
+    return float(units * d_step)
 
 
-def _round_tick(price, tick):
+def _round_price_toward_entry(price, tick, entry):
+    """Decimal-based rounding to an EXACT multiple of tick, toward the entry price - never float
+    math. This is the fix for a real production incident: BTCUSDT's futures tick is 0.1, but
+    round(85635.55, 1) in float arithmetic does not reliably serialize as an exact multiple of
+    0.1 the way Binance's strict validator checks it, and was rejected with -4014 'Price not
+    increased by tick size' (a previous day's run happened to pass only because that day's price
+    coincidentally landed exactly on a tick boundary in float arithmetic too).
+    'Toward entry' (not 'nearest'): a price above entry rounds DOWN, a price below entry rounds
+    UP - so a TP is never further from entry than planned, and an SL's real risk never exceeds
+    the planned risk, regardless of which side of entry it sits on."""
     if not tick or tick <= 0:
         return price
-    d = max(0, int(round(-math.log10(tick))))
-    return round(price, d)
+    d_price, d_tick, d_entry = Decimal(str(price)), Decimal(str(tick)), Decimal(str(entry))
+    rounding = ROUND_DOWN if d_price >= d_entry else ROUND_UP
+    units = (d_price / d_tick).to_integral_value(rounding=rounding)
+    return float(units * d_tick)
+
+
+def _clamp_price(price, min_price, max_price):
+    if min_price and price < min_price:
+        return min_price
+    if max_price and price > max_price:
+        return max_price
+    return price
+
+
+def _check_percent_price(fsym, price):
+    """Best-effort PERCENT_PRICE awareness: logs a warning (never blocks - Binance enforces this
+    server-side regardless of anything checked here) if a computed price looks like it would
+    fall outside the symbol's allowed band around the current mark price."""
+    try:
+        f = be.symbol_filters(fsym)
+        up, down = f.get('multiplier_up'), f.get('multiplier_down')
+        if up is None or down is None:
+            return
+        mark = be.ticker_price(fsym)
+        if price > mark * up or price < mark * down:
+            log.warning('%s: price %.6g looks outside the PERCENT_PRICE band (%.4g-%.4gx mark '
+                        '%.6g) - Binance may reject it', fsym, price, down, up, mark)
+    except Exception:
+        pass  # best-effort only - never blocks placing the real order
+
+
+def resolve_price_filters(fsym, fallback_tick=None):
+    """(tick, min_price, max_price) for fsym, from THIS testnet instance's own exchangeInfo -
+    NEVER the signal's sig['tick'] (that's the SPOT tick, used only for display formatting in
+    trades.py's signal message - the real incident above happened because the futures contract's
+    own tick can be coarser than the spot tick, which is what sig['tick'] actually holds). Falls
+    back to fallback_tick (sig['tick']) with no price bounds if the live lookup fails, so a
+    transient exchangeInfo outage degrades gracefully instead of blocking every order."""
+    try:
+        f = be.symbol_filters(fsym)
+        tick = f.get('tick_size') or fallback_tick
+        return tick, f.get('min_price'), f.get('max_price')
+    except Exception as e:
+        log.warning('price filter lookup failed for %s (%s) - falling back to the signal tick', fsym, e)
+        return fallback_tick, None, None
+
+
+def round_price_for_order(fsym, price, entry, fallback_tick=None):
+    """THE single shared helper for every price this module (or tools/testnet_e2e.py) ever sends
+    to Binance: SL trigger, TP2/TP3, and any restored order - the -2021 immediate-close path uses
+    a MARKET order, which carries no price field at all. Rounds to the symbol's REAL futures tick
+    size, toward entry, Decimal-exact, then clamps to [min_price, max_price] and best-effort
+    checks PERCENT_PRICE."""
+    tick, min_price, max_price = resolve_price_filters(fsym, fallback_tick)
+    rounded = _round_price_toward_entry(price, tick, entry)
+    clamped = _clamp_price(rounded, min_price, max_price)
+    _check_percent_price(fsym, clamped)
+    return clamped
+
+
+def round_qty_for_order(fsym, qty, fallback_step=None):
+    """THE single shared helper for every quantity this module sends to Binance. Rounds DOWN to
+    the symbol's real futures LOT_SIZE stepSize (sig['step_size'] is already correctly
+    futures-sourced - see binance.futures_bases - this mainly adds Decimal-exact math plus a
+    live cross-check; fallback_step is used if the live lookup fails)."""
+    try:
+        f = be.symbol_filters(fsym)
+        step = f.get('step_size') or fallback_step
+    except Exception as e:
+        log.warning('step size lookup failed for %s (%s) - falling back to the signal step_size', fsym, e)
+        step = fallback_step
+    return _round_step(qty, step)
 
 
 def _mark_error(sig, msg):
@@ -216,7 +302,7 @@ def _execute_entry(st, sig, save_fn=None):
         return
     sig['exec_balance_source'] = bal_source
     z = trades.sizing(sig, balance=bal)
-    qty = _round_step(z['qty'], sig.get('step_size'))
+    qty = round_qty_for_order(fsym, z['qty'], sig.get('step_size'))
     if qty <= 0:
         _mark_error(sig, 'rounded quantity is zero')
         return
@@ -329,8 +415,10 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp):
     if existing is not None:
         sig['exec_sl_missing'] = False
         return True
+    entry = sig.get('exec_entry_price') or sig['entry']
+    trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'))
     try:
-        be.new_algo_order(fsym, opp_side, 'STOP_MARKET', trigger_price=_round_tick(sl_disp, sig.get('tick')),
+        be.new_algo_order(fsym, opp_side, 'STOP_MARKET', trigger_price=trigger_price,
                           close_position=True, working_type='CONTRACT_PRICE', client_algo_id=sl_client_id)
         sig['exec_sl_missing'] = False
         return True
@@ -380,24 +468,30 @@ def _market_close_now(sig, fsym, opp_side, client_id):
 def _ensure_tp(sig, fsym, opp_side, label, qty, px):
     """Idempotent: a no-op if this TP already exists (checked by clientOrderId). qty <= 0 (e.g. a
     tiny fill that rounds to zero at this symbol's step size) is logged and skipped, never sent -
-    Binance rejects a zero-quantity order with -4003."""
+    Binance rejects a zero-quantity order with -4003.
+    Returns True if nothing further needs doing (already existed, placed successfully, correctly
+    skipped for zero qty, or already reported as 'would trigger immediately'), False only for a
+    real placement failure - the caller (_ensure_protective_orders_present) uses this to cap
+    retries instead of hammering the same rejected order forever."""
     client_id = sig.get(f'exec_{label}_client_id') or f"{sig['id']}-{label.upper()}"
     sig[f'exec_{label}_client_id'] = client_id
     if qty <= 0:
         log.warning('%s %s: computed quantity rounds to zero (qty=%.6g) - skipping this TP',
                     fsym, label, qty)
-        return
+        return True
     try:
         existing = be.query_order(fsym, client_id)
     except Exception as e:
         log.warning('%s existence check failed for %s (%s) - attempting to place anyway', label, fsym, e)
         existing = None
     if existing is not None:
-        return
-    px_rounded = _round_tick(px, sig.get('tick'))
+        return True
+    entry = sig.get('exec_entry_price') or sig['entry']
+    px_rounded = round_price_for_order(fsym, px, entry, sig.get('tick'))
     try:
         be.new_order(fsym, opp_side, 'LIMIT', quantity=qty, price=px_rounded, reduce_only=True,
                     time_in_force='GTC', new_client_order_id=client_id)
+        return True
     except be.BinanceAPIError as e:
         if e.code == be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER:
             # 2e: a TP limit would execute immediately (price already beyond it) - report it
@@ -405,10 +499,12 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px):
             log.warning('%s %s would trigger immediately (price past level): %s', fsym, label, e)
             telegram.send(f"🧪 Testnet ⚠️ {fsym} {label.upper()}: السعر فات المستوى بالفعل - "
                           f"الأمر مش هيتنفذ كـ limit عادي، راجعها يدوي")
-        else:
-            log.error('%s %s placement failed: %s', fsym, label, e)
+            return True
+        log.error('%s %s placement failed: %s', fsym, label, e)
+        return False
     except Exception as e:
         log.error('%s %s placement failed: %s', fsym, label, e)
+        return False
 
 
 def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp):
@@ -417,8 +513,8 @@ def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp):
     call more than once for the same signal (recovery, reconcile) - every order below is placed
     idempotently."""
     _ensure_sl(sig, fsym, opp_side, sl_disp)
-    half_qty = _round_step(qty / 2, sig.get('step_size'))
-    rest_qty = _round_step(qty - half_qty, sig.get('step_size'))
+    half_qty = round_qty_for_order(fsym, qty / 2, sig.get('step_size'))
+    rest_qty = round_qty_for_order(fsym, qty - half_qty, sig.get('step_size'))
     _ensure_tp(sig, fsym, opp_side, 'tp2', half_qty, tp_disp[1])
     _ensure_tp(sig, fsym, opp_side, 'tp3', rest_qty, tp_disp[2])
 
@@ -525,13 +621,27 @@ def _ensure_protective_orders_present(sig, fsym):
         return
     open_ids = {o.get('clientOrderId') for o in opens}
     qty = sig.get('exec_qty') or 0
-    half_qty = _round_step(qty / 2, sig.get('step_size'))
-    rest_qty = _round_step(qty - half_qty, sig.get('step_size'))
+    half_qty = round_qty_for_order(fsym, qty / 2, sig.get('step_size'))
+    rest_qty = round_qty_for_order(fsym, qty - half_qty, sig.get('step_size'))
     for label, q, px in (('tp2', half_qty, tp_disp[1]), ('tp3', rest_qty, tp_disp[2])):
         cid = sig.get(f'exec_{label}_client_id')
-        if cid and cid not in open_ids:
-            log.warning('%s: %s order missing - restoring', fsym, label.upper())
-            _ensure_tp(sig, fsym, opp_side, label, q, px)
+        if not cid or cid in open_ids:
+            continue
+        fail_key = f'exec_{label}_restore_failures'
+        if sig.get(fail_key, 0) >= MAX_TP_RESTORE_ATTEMPTS:
+            continue  # already gave up on this one and alerted once - SL stays untouched either way
+        log.warning('%s: %s order missing - restoring (attempt %d/%d)', fsym, label.upper(),
+                    sig.get(fail_key, 0) + 1, MAX_TP_RESTORE_ATTEMPTS)
+        ok = _ensure_tp(sig, fsym, opp_side, label, q, px)
+        if ok:
+            sig[fail_key] = 0
+            continue
+        sig[fail_key] = sig.get(fail_key, 0) + 1
+        if sig[fail_key] >= MAX_TP_RESTORE_ATTEMPTS:
+            log.error('%s: giving up restoring %s after %d failed attempts - SL stays untouched, '
+                      'manual follow-up needed', fsym, label.upper(), MAX_TP_RESTORE_ATTEMPTS)
+            telegram.send(f"🧪 Testnet 🚨 {fsym}: فشلنا نرجع {label.upper()} بعد {MAX_TP_RESTORE_ATTEMPTS} "
+                          f"محاولات - وقفنا المحاولة. الـ SL لسه شغال، لازم تتابعها يدوي.")
 
 
 def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt):

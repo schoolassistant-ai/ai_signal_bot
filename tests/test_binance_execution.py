@@ -228,6 +228,52 @@ def test_pnl_since_sums_only_the_three_relevant_income_types(monkeypatch):
     assert be.pnl_since('BTCUSDT', 1000) == pytest.approx(27.0)
 
 
+# ---------------- AUDIT v3: symbol_filters - the FUTURES exchange's own tick/step/notional rules ----------------
+
+_BTCUSDT_EXCHANGE_INFO = {'symbols': [
+    {'symbol': 'BTCUSDT', 'filters': [
+        {'filterType': 'PRICE_FILTER', 'tickSize': '0.10', 'minPrice': '556.80', 'maxPrice': '4529764'},
+        {'filterType': 'LOT_SIZE', 'stepSize': '0.001', 'minQty': '0.001', 'maxQty': '1000'},
+        {'filterType': 'MIN_NOTIONAL', 'notional': '100'},
+        {'filterType': 'PERCENT_PRICE', 'multiplierUp': '1.0500', 'multiplierDown': '0.9500'},
+    ]},
+]}
+
+
+def test_symbol_filters_parses_every_filter_type(monkeypatch):
+    be._exchange_info_cache['symbols'] = {}
+    be._exchange_info_cache['t'] = 0.0
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: FakeResponse(_BTCUSDT_EXCHANGE_INFO))
+    f = be.symbol_filters('BTCUSDT')
+    assert f['tick_size'] == 0.10
+    assert f['min_price'] == 556.80
+    assert f['max_price'] == 4529764.0
+    assert f['step_size'] == 0.001
+    assert f['min_qty'] == 0.001
+    assert f['max_qty'] == 1000.0
+    assert f['min_notional'] == 100.0
+    assert f['multiplier_up'] == 1.05
+    assert f['multiplier_down'] == 0.95
+
+
+def test_symbol_filters_raises_for_an_unknown_symbol(monkeypatch):
+    be._exchange_info_cache['symbols'] = {}
+    be._exchange_info_cache['t'] = 0.0
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: FakeResponse(_BTCUSDT_EXCHANGE_INFO))
+    with pytest.raises(RuntimeError):
+        be.symbol_filters('NOPEUSDT')
+
+
+def test_symbol_filters_caches_and_does_not_refetch_within_the_ttl(monkeypatch):
+    be._exchange_info_cache['symbols'] = {}
+    be._exchange_info_cache['t'] = 0.0
+    calls = []
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: calls.append(1) or FakeResponse(_BTCUSDT_EXCHANGE_INFO))
+    be.symbol_filters('BTCUSDT')
+    be.symbol_filters('BTCUSDT')
+    assert len(calls) == 1
+
+
 # ---------------- AUDIT v3 / Layer 5: -1021 (timestamp) gets a backoff retry, other codes don't ----------------
 
 def test_invalid_timestamp_error_is_retried_with_a_fresh_timestamp(monkeypatch):

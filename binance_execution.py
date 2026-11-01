@@ -182,6 +182,54 @@ def ticker_price(symbol):
     return float(_request('GET', '/fapi/v1/ticker/price', {'symbol': symbol}, signed=False)['price'])
 
 
+# ---- symbol filters (PRICE_FILTER/LOT_SIZE/MIN_NOTIONAL/PERCENT_PRICE - the exchange's OWN,
+# authoritative tick/step/notional rules for this testnet instrument) ----
+
+_exchange_info_cache = {'t': 0.0, 'symbols': {}}
+EXCHANGE_INFO_CACHE_SECONDS = 3600  # filters change rarely; avoid re-fetching the whole list every call
+
+
+def _load_exchange_info():
+    now = time.time()
+    if _exchange_info_cache['symbols'] and now - _exchange_info_cache['t'] < EXCHANGE_INFO_CACHE_SECONDS:
+        return _exchange_info_cache['symbols']
+    info = _request('GET', '/fapi/v1/exchangeInfo', signed=False)
+    symbols = {}
+    for s in info.get('symbols', []):
+        filters = {f['filterType']: f for f in s.get('filters', [])}
+        pf = filters.get('PRICE_FILTER', {})
+        lf = filters.get('LOT_SIZE', {})
+        mn = filters.get('MIN_NOTIONAL', {})
+        pp = filters.get('PERCENT_PRICE') or {}
+        symbols[s['symbol']] = {
+            'tick_size': float(pf['tickSize']) if pf.get('tickSize') else None,
+            'min_price': float(pf['minPrice']) if pf.get('minPrice') else None,
+            'max_price': float(pf['maxPrice']) if pf.get('maxPrice') else None,
+            'step_size': float(lf['stepSize']) if lf.get('stepSize') else None,
+            'min_qty': float(lf['minQty']) if lf.get('minQty') else None,
+            'max_qty': float(lf['maxQty']) if lf.get('maxQty') else None,
+            'min_notional': float(mn['notional']) if mn.get('notional') else None,
+            'multiplier_up': float(pp['multiplierUp']) if pp.get('multiplierUp') else None,
+            'multiplier_down': float(pp['multiplierDown']) if pp.get('multiplierDown') else None,
+        }
+    _exchange_info_cache['symbols'] = symbols
+    _exchange_info_cache['t'] = now
+    return symbols
+
+
+def symbol_filters(symbol):
+    """tick_size/min_price/max_price (PRICE_FILTER), step_size/min_qty/max_qty (LOT_SIZE),
+    min_notional (MIN_NOTIONAL), multiplier_up/multiplier_down (PERCENT_PRICE) for one futures
+    symbol - straight from THIS testnet instance's own /fapi/v1/exchangeInfo, never assumed from
+    the spot market (a real incident: the spot tick for a symbol can be finer than its futures
+    tick, and rounding a price to the spot tick then sending it to the futures API fails with
+    -4014 'Price not increased by tick size')."""
+    symbols = _load_exchange_info()
+    if symbol not in symbols:
+        raise RuntimeError(f'{symbol} not found in testnet exchangeInfo')
+    return symbols[symbol]
+
+
 def position_risk(symbol=None):
     params = {'symbol': symbol} if symbol else None
     rows = _request('GET', '/fapi/v2/positionRisk', params)

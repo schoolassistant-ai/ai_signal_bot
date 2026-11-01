@@ -47,6 +47,12 @@ def _setup(monkeypatch):
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
     monkeypatch.setattr(be, 'pnl_since', lambda symbol, start_ms, end_ms=None: 0.0)
+    # No real exchangeInfo filters by default - every test falls back to the signal's own
+    # tick/step_size exactly as before this was added (dedicated tests below override this).
+    monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {
+        'tick_size': None, 'min_price': None, 'max_price': None, 'step_size': None,
+        'min_qty': None, 'max_qty': None, 'min_notional': None,
+        'multiplier_up': None, 'multiplier_down': None})
 
 
 def _signal(side='LONG', entry=100.0, atr=1.0, futures=None, symbol='PEPEUSDT', base='PEPE',
@@ -726,6 +732,51 @@ def test_ensure_protective_orders_present_restores_a_missing_tp_independently_of
 
     assert algo_calls == []  # SL was already there - never touched
     assert set(order_calls) == {sig['exec_tp2_client_id'], sig['exec_tp3_client_id']}
+
+
+def test_tp_restore_gives_up_after_max_attempts_alerts_once_and_leaves_sl_untouched(monkeypatch):
+    """A persistently-failing TP restore must not be retried forever - stop after
+    MAX_TP_RESTORE_ATTEMPTS, alert exactly once, and never touch the (already-fine) SL."""
+    algo_calls, order_calls, sent = [], [], []
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 2.0
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['exec_tp2_client_id'] = f"{sig['id']}-TP2"
+    sig['entry_time'] = trades.utcnow().isoformat()
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': sig['exec_sl_client_algo_id']}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [])  # TP2 always reported missing
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(k))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_calls.append(1) or (_ for _ in ()).throw(
+        RuntimeError('rejected')))
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    st = {'open': [sig], 'closed': []}
+
+    for _ in range(execution.MAX_TP_RESTORE_ATTEMPTS + 2):  # a few passes past the cap
+        execution.reconcile(st)
+
+    assert len(order_calls) == execution.MAX_TP_RESTORE_ATTEMPTS  # stopped retrying at the cap
+    assert algo_calls == []  # the SL (already fine) was never touched by any of this
+    assert len(sent) == 1  # alerted exactly once, not once per failed attempt
+
+
+def test_tp_restore_failure_count_resets_once_it_succeeds(monkeypatch):
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 2.0
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['exec_tp2_client_id'] = f"{sig['id']}-TP2"
+    sig['exec_tp2_restore_failures'] = execution.MAX_TP_RESTORE_ATTEMPTS - 1  # one more failure would hit the cap
+    sig['entry_time'] = trades.utcnow().isoformat()
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': sig['exec_sl_client_algo_id']}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [])
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: {})  # succeeds this time
+
+    execution.reconcile(st := {'open': [sig], 'closed': []})
+
+    assert sig['exec_tp2_restore_failures'] == 0
 
 
 def test_place_protective_orders_is_idempotent_does_not_double_place_existing_orders(monkeypatch):

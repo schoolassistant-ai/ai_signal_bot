@@ -16,9 +16,9 @@ import sys
 import time
 
 sys.path.insert(0, __file__.rsplit('tools', 1)[0] or '.')
-import binance              # noqa: E402
 import binance_execution as be  # noqa: E402
 import config                # noqa: E402
+import execution             # noqa: E402 - the SAME round_price_for_order/round_qty_for_order the engine uses
 
 DEFAULT_SYMBOL = 'BTCUSDT'
 SL_DISTANCE_PCT = 0.10   # 10% away - just needs to be a valid, clearly-non-triggering trigger price
@@ -61,20 +61,20 @@ def main():
         return 1
     results.append(step(True, f'fetch {symbol} ticker price', f'{price:g}'))
 
-    # minimum valid size, from the exchange's public symbol filters (same structure on testnet)
+    # minimum valid size, from THIS testnet instance's own exchangeInfo (never the live/spot one -
+    # see round_price_for_order's docstring for why that distinction is exactly what this script
+    # is here to catch).
     try:
-        fut = binance.futures_bases() or {}
-        base = symbol[:-4] if symbol.endswith('USDT') else symbol
-        for p in ('1000000', '1000'):
-            if base.startswith(p):
-                base = base[len(p):]
-        info = fut.get(base, {})
-        step_size = info.get('step_size') or 0.001
-        min_notional = info.get('min_notional') or 5.0
+        filters = be.symbol_filters(symbol)
+        step_size = filters.get('step_size') or 0.001
+        min_notional = filters.get('min_notional') or 5.0
     except Exception as e:
         step_size, min_notional = 0.001, 5.0
         print(f'(could not fetch exchange filters, using fallbacks: {e})')
-    qty = math.ceil((min_notional * 1.2 / price) / step_size) * step_size
+    # ceil (not the usual round-down) is deliberate here: this qty must come out >= min_notional,
+    # so a conservative 20% margin is rounded UP to the nearest valid step - the one place in this
+    # script qty is intentionally NOT floored.
+    qty = execution.round_qty_for_order(symbol, math.ceil((min_notional * 1.2 / price) / step_size) * step_size, step_size)
     results.append(step(True, 'compute minimum valid order size', f'qty={qty:g} (~{qty * price:.2f}$ notional)'))
 
     try:
@@ -106,8 +106,12 @@ def main():
         results.append(step(False, 'open MARKET entry', str(e)))
         return 1
 
-    sl_price = round(entry_price * (1 - SL_DISTANCE_PCT), 6)
-    tp_price = round(entry_price * (1 + TP_DISTANCE_PCT), 6)
+    # THE shared helper (also used by execution.py itself) - Decimal-exact, rounded toward entry,
+    # using THIS symbol's real futures tick size. A naive round(x, 6) here is exactly the bug this
+    # script exists to catch: it ignores the actual tick size entirely, and failed for real on
+    # BTCUSDT (tick 0.1) with -4014 "Price not increased by tick size".
+    sl_price = execution.round_price_for_order(symbol, entry_price * (1 - SL_DISTANCE_PCT), entry_price)
+    tp_price = execution.round_price_for_order(symbol, entry_price * (1 + TP_DISTANCE_PCT), entry_price)
     sl_id = f'{client_tag}-SL'
     tp_id = f'{client_tag}-TP'
     try:
