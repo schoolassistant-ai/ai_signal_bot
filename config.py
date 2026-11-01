@@ -92,3 +92,8 @@ TRAIN_SYMBOLS = os.getenv('TRAIN_SYMBOLS', ','.join([
 
 # Historical hit-rates of the model's out-of-sample trades (walk-forward 2023-2026, 64 coins)
 HIT_TP1, HIT_TP2, HIT_TP3 = 53, 31, 18
+
+# Optional dead-man heartbeat (healthchecks.io-style). Off entirely if unset. The URL is a
+# capability URL (bearer-token-like) - treated as a secret, never logged (see healthcheck.py).
+HEALTHCHECK_URL = os.getenv('HEALTHCHECK_URL', '')
+HEALTHCHECK_TIMEOUT_SECONDS = _i('HEALTHCHECK_TIMEOUT_SECONDS', 10)
