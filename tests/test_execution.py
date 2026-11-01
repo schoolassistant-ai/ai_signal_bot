@@ -710,6 +710,28 @@ def test_recover_orphaned_entries_ignores_signals_not_in_entering_state(monkeypa
     assert calls == []  # neither signal was even looked at
 
 
+def test_recover_orphaned_entries_requires_the_bot_entry_client_id_not_just_the_status(monkeypatch):
+    """Defense in depth: exec_status=='entering' alone is not enough - the signal must ALSO carry
+    the bot's own entry clientOrderId breadcrumb ("<sig id>-E", set in the same two lines right
+    before the risky call - see _execute_entry). A signal missing it is never adopted, even if a
+    real position exists for its symbol."""
+    calls = []
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: calls.append(1) or _position(1.0))
+    sig_no_client_id = _signal(entry=100.0, atr=2.0)
+    sig_no_client_id['exec_status'] = 'entering'
+    # exec_client_id deliberately never set
+    sig_wrong_client_id = _signal(entry=100.0, atr=2.0, symbol='XUSDT', base='X', futures='XUSDT')
+    sig_wrong_client_id['exec_status'] = 'entering'
+    sig_wrong_client_id['exec_client_id'] = 'something-else-entirely'
+    st = {'open': [sig_no_client_id, sig_wrong_client_id], 'closed': []}
+
+    execution.recover_orphaned_entries(st)
+
+    assert calls == []  # neither was even looked at
+    assert sig_no_client_id['exec_status'] == 'entering'  # left exactly as-is, not adopted or errored
+    assert sig_wrong_client_id['exec_status'] == 'entering'
+
+
 def test_ensure_protective_orders_present_restores_a_missing_tp_independently_of_sl(monkeypatch):
     """Crash-safety for 'after SL, before TPs': the SL exists but TP2/TP3 don't - reconcile must
     restore the missing ones without touching the SL that's already there."""
@@ -822,7 +844,9 @@ def test_maybe_retry_overdue_48h_exit_does_nothing_before_the_deadline(monkeypat
 
 def test_sl_placement_rejected_as_already_triggered_closes_at_market_instead(monkeypatch):
     """Price already beyond SL at entry (-2021): a conditional stop there is meaningless -
-    close the position at market immediately instead of retrying the same rejected order."""
+    close the position at market immediately instead of retrying the same rejected order. This
+    is SL-only - _ensure_tp's own -2021 handling never calls _market_close_now (see the dedicated
+    'is SL-only' test below)."""
     close_calls = []
 
     def fake_new_algo_order(*a, **k):
@@ -830,33 +854,63 @@ def test_sl_placement_rejected_as_already_triggered_closes_at_market_instead(mon
     monkeypatch.setattr(be, 'new_algo_order', fake_new_algo_order)
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
     monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append(k) or {})
-    sent = []
-    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
     sig = _signal(side='LONG', entry=100.0, atr=2.0)
 
-    ok = execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', 96.0)
+    result = execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', 96.0)
 
-    assert ok is True
+    assert result == 'closed_at_market'
     assert len(close_calls) == 1
     assert close_calls[0]['reduce_only'] is True
     assert close_calls[0]['quantity'] == 2.0
     assert sig['exec_sl_missing'] is False
-    assert any('فوراً' in t for t in sent)
 
 
 def test_sl_placement_rejected_as_already_triggered_but_market_close_also_fails(monkeypatch):
     monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: (_ for _ in ()).throw(
         be.BinanceAPIError(be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER, 'Order would immediately trigger.')))
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: (_ for _ in ()).throw(RuntimeError('API down')))
-    sent = []
-    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
     sig = _signal(side='LONG', entry=100.0, atr=2.0)
 
-    ok = execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', 96.0)
+    result = execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', 96.0)
 
-    assert ok is False
+    assert result == 'failed'
     assert sig['exec_sl_missing'] is True
-    assert any('URGENT' in t for t in sent)
+
+
+def test_the_2021_market_close_path_is_sl_only_never_triggered_by_a_tp():
+    """_ensure_tp's own -2021 handling must never call _market_close_now - a missing TP doesn't
+    put the position at risk the way a missing SL does, so it's only reported, never closed."""
+    import inspect
+    src = inspect.getsource(execution._ensure_tp)
+    assert '_market_close_now' not in src
+
+
+def test_sl_restore_via_reconcile_retries_every_pass_but_alerts_only_once_while_failing(monkeypatch):
+    """Answers the exact question: if the -2021-triggered market close itself fails, is it
+    retried on every reconcile pass (yes - no attempt cap for the SL) and alerted only once
+    (yes - a repeat-failure dedup flag, distinct from the TP's attempt-capped alert)?"""
+    algo_calls, sent = [], []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(1) or (_ for _ in ()).throw(
+        be.BinanceAPIError(be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER, 'Order would immediately trigger.')))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))  # market-close-now also fails: no amt==0 ever reported...
+    # ^ position_risk is used both for the missing-SL market-close-now AND the outer "is the
+    # position still open" check in reconcile - keep it non-zero throughout so the SL check path
+    # keeps running every pass.
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('close rejected too')))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])  # SL never shows up as present
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['entry_time'] = trades.utcnow().isoformat()  # not 48h-overdue
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)
+    execution.reconcile(st)
+    execution.reconcile(st)
+
+    assert len(algo_calls) == 3  # retried every single pass - no cap, unlike a TP restore
+    assert len(sent) == 1  # but alerted only once across all three identical failures
 
 
 def test_reconcile_recovers_orphans_before_processing_tracked_signals(monkeypatch):

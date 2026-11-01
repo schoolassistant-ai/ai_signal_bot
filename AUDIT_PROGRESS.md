@@ -195,7 +195,13 @@ Update this file after every batch so the audit can resume after an interruption
 - [ ] parity_check
 
 ## Layer 12 — Phase-3 readiness
-- [ ] gap list
+- [ ] gap list (collected as the audit proceeds; finalized in AUDIT_V3_REPORT.md)
+  - **binance_execution.symbol_filters() reads TESTNET exchangeInfo only.** For real-money
+    execution it must read the LIVE exchangeInfo instead - tick/step/min-notional CAN differ
+    between demo and live for the same symbol (this is exactly the category of bug just fixed:
+    the wrong exchangeInfo source silently producing a rejected order). There must be a test
+    proving the live order-placing client never falls back to or mixes in testnet filters -
+    added when phase 3 is built, not before (no live write client exists yet to test this on).
 
 ## Output
 - [ ] AUDIT_V3_REPORT.md: summary table, risk register, bugs fixed, proposed changes, gap list

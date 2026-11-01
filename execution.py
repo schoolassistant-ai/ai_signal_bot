@@ -403,8 +403,14 @@ def _place_entry_idempotent(symbol, side, qty, client_id):
 
 def _ensure_sl(sig, fsym, opp_side, sl_disp):
     """Idempotent: a no-op if the SL already exists (checked by clientAlgoId), so this is safe to
-    call again from reconcile()/recovery without ever double-placing. Returns True once the SL
-    exists (already did, or was just placed), False if placement failed."""
+    call again from reconcile()/recovery without ever double-placing (and, since reconcile calls
+    this on EVERY pass until it succeeds, retried indefinitely on its own - there is no attempt
+    cap for the SL, unlike a TP restore, because the SL is the one thing that must never be
+    allowed to simply stay missing).
+    Returns 'exists' (already there, or just placed normally), 'closed_at_market' (the trigger
+    price had already been passed - -2021 - so the position was closed directly instead, which
+    also counts as 'protected'), or 'failed'. Never sends Telegram itself - callers decide
+    alerting, and whether to de-duplicate repeated alerts across retries of the same failure."""
     sl_client_id = sig.get('exec_sl_client_algo_id') or f"{sig['id']}-SL"
     sig['exec_sl_client_algo_id'] = sl_client_id
     try:
@@ -414,35 +420,36 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp):
         existing = None
     if existing is not None:
         sig['exec_sl_missing'] = False
-        return True
+        return 'exists'
     entry = sig.get('exec_entry_price') or sig['entry']
     trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'))
     try:
         be.new_algo_order(fsym, opp_side, 'STOP_MARKET', trigger_price=trigger_price,
                           close_position=True, working_type='CONTRACT_PRICE', client_algo_id=sl_client_id)
         sig['exec_sl_missing'] = False
-        return True
+        return 'exists'
     except be.BinanceAPIError as e:
         if e.code == be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER:
             # The price has already passed the SL's trigger level (e.g. a crash delayed placement
             # into a fast move) - a conditional stop there is meaningless; the stop's own job
             # (close now) is done directly instead of retrying the same rejected order forever.
+            # This branch is SL-only: a TP's own -2021 handling (_ensure_tp) never closes
+            # anything, it only reports and leaves the TP unset (the position isn't at risk from
+            # a missing TP the way it is from a missing SL).
             log.error('%s: SL trigger %.6g already passed before it could be placed - closing at '
                       'market immediately instead', fsym, sl_disp)
             if _market_close_now(sig, fsym, opp_side, f"{sig['id']}-SLNOW"):
                 sig['exec_sl_missing'] = False
-                telegram.send(f"🧪 Testnet 🚨 {fsym}: السعر فات مستوى الـ SL قبل ما نضيفه - قفلنا الصفقة فوراً بالسعر الحالي")
-                return True
+                return 'closed_at_market'
             sig['exec_sl_missing'] = True
-            telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} السعر فات الـ SL وفشلنا نقفل الصفقة فوراً - تدخل يدوي فوري!")
-            return False
+            return 'failed'
         log.error('SL placement FAILED for %s: %s', fsym, e)
         sig['exec_sl_missing'] = True
-        return False
+        return 'failed'
     except Exception as e:
         log.error('SL placement FAILED for %s: %s', fsym, e)
         sig['exec_sl_missing'] = True
-        return False
+        return 'failed'
 
 
 def _market_close_now(sig, fsym, opp_side, client_id):
@@ -512,7 +519,12 @@ def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp):
     off the plain order endpoint on 2025-12-09); TP2/TP3 as plain reduceOnly LIMIT orders. Safe to
     call more than once for the same signal (recovery, reconcile) - every order below is placed
     idempotently."""
-    _ensure_sl(sig, fsym, opp_side, sl_disp)
+    sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp)
+    if sl_result == 'closed_at_market':
+        telegram.send(f"🧪 Testnet 🚨 {fsym}: السعر فات مستوى الـ SL قبل ما نضيفه - قفلنا الصفقة فوراً بالسعر الحالي")
+    elif sl_result == 'failed':
+        telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} فشلنا نحمي الصفقة بـ Stop Loss - تدخل يدوي فوري! "
+                      f"(هيتعاد المحاولة تلقائياً كل reconcile)")
     half_qty = round_qty_for_order(fsym, qty / 2, sig.get('step_size'))
     rest_qty = round_qty_for_order(fsym, qty - half_qty, sig.get('step_size'))
     _ensure_tp(sig, fsym, opp_side, 'tp2', half_qty, tp_disp[1])
@@ -609,10 +621,23 @@ def _ensure_protective_orders_present(sig, fsym):
         has_sl = any(a.get('clientAlgoId') == sig.get('exec_sl_client_algo_id') for a in algos)
         if not has_sl:
             log.error('%s: bot position has NO stop-loss order - restoring immediately', fsym)
-            if _ensure_sl(sig, fsym, opp_side, sl_disp):
+            sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp)
+            if sl_result == 'exists':
+                sig['exec_sl_restore_alerted'] = False
                 telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} كان بدون Stop Loss - رجعناه تلقائياً عند {sl_disp:g}")
+            elif sl_result == 'closed_at_market':
+                sig['exec_sl_restore_alerted'] = False
+                telegram.send(f"🧪 Testnet 🚨 {fsym}: السعر فات مستوى الـ SL - قفلنا الصفقة فوراً بالسعر الحالي")
             else:
-                telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي فوري!")
+                # Retried every reconcile pass regardless (the SL has no attempt cap - it's the
+                # one thing that must never be left simply missing) - but only ALERTED once per
+                # failure streak, so a stuck condition doesn't spam Telegram every pass/stream
+                # event. The flag resets above the moment it succeeds, so a LATER failure (after
+                # a success) alerts again correctly.
+                if not sig.get('exec_sl_restore_alerted'):
+                    sig['exec_sl_restore_alerted'] = True
+                    telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
+                                  f"فوري! (هيتعاد المحاولة تلقائياً كل reconcile، التنبيه ده مرة واحدة بس)")
 
     try:
         opens = be.open_orders(fsym)
@@ -678,6 +703,16 @@ def recover_orphaned_entries(st):
         return
     for sig in st['open'] + st['closed']:
         if sig.get('exec_status') != 'entering':
+            continue
+        # Defense in depth: exec_status='entering' and exec_client_id are always set together,
+        # in the same two lines, right before the risky entry call (see _execute_entry) - so this
+        # should never actually differ in practice. Requiring BOTH explicitly means a signal can
+        # only ever be adopted here if it carries the bot's OWN entry clientOrderId breadcrumb,
+        # never just because its status happens to read 'entering'.
+        if sig.get('exec_client_id') != f"{sig['id']}-E":
+            log.warning('%s: exec_status is "entering" but exec_client_id is missing/unexpected '
+                        '(%r) - skipping recovery for this signal defensively',
+                        sig.get('symbol'), sig.get('exec_client_id'))
             continue
         fsym = sig.get('futures') or sig['symbol']
         try:
