@@ -86,6 +86,32 @@ def _match_side(position_amt):
     return 'LONG' if position_amt > 0 else 'SHORT'
 
 
+def _position_key(symbol, position_side):
+    """AUDIT v3 / Layer 4: in Hedge Mode, Binance reports a LONG and a SHORT position on the SAME
+    symbol as two separate rows from position_risk(). Keying tracking by bare symbol alone (the
+    original implementation) collapses both rows into one dict entry - whichever side's row
+    happens to overwrite the other in the dict comprehension silently vanishes from auto-take,
+    auto-close and the manual-positions list, and a signal already matched to the vanished side
+    never gets its real close recorded. The composite key keeps both sides independent."""
+    return f'{symbol}|{position_side}'
+
+
+def _migrate_matched_keys(matched, by_key):
+    """One-time, in-place upgrade of an older st['binance_matched'] that still uses the pre-fix
+    bare-symbol key format. A bare key for a position that's still open is rewritten to the new
+    'SYMBOL|POSITION_SIDE' form using that position's real side, so the very next sync after this
+    fix deploys doesn't mistake every already-matched signal for a closed one. A bare key whose
+    position is already gone is left alone - sync()'s normal closure path below still matches and
+    closes it under that same old key."""
+    for old_key in [k for k in matched if '|' not in k]:
+        candidates = [k for k in by_key if k.rsplit('|', 1)[0] == old_key]
+        if len(candidates) == 1:
+            matched[candidates[0]] = matched.pop(old_key)
+        # 0 candidates: position already closed - handled by the normal path, under the old key.
+        # >1 candidates: Hedge Mode was switched on with both sides already live against old,
+        # ambiguous data - left as bare for now; it resolves itself once either side closes.
+
+
 def _base_token(fsym):
     base = fsym[:-4] if fsym.endswith('USDT') else fsym
     for p in ('1000000', '1000'):
@@ -202,26 +228,27 @@ def sync(st):
     except Exception as e:
         log.warning('position_risk fetch failed - skipping this sync: %s', e)
         return
-    by_symbol = {p['symbol']: p for p in positions}
+    by_key = {_position_key(p['symbol'], p['position_side']): p for p in positions}
     with trades.LOCK:
         matched = st.setdefault('binance_matched', {})
-        for fsym in list(matched.keys()):
-            if fsym in by_symbol:
+        _migrate_matched_keys(matched, by_key)
+        for key in list(matched.keys()):
+            if key in by_key:
                 continue
-            sig_id = matched.pop(fsym)
+            sig_id = matched.pop(key)
             sig = next((s for s in st['open'] if s.get('id') == sig_id), None)
             if sig is not None:
-                _finish_binance_close(st, sig, fsym)
-        for fsym, pos in by_symbol.items():
-            sig_id = matched.get(fsym)
+                _finish_binance_close(st, sig, key.split('|', 1)[0])
+        for key, pos in by_key.items():
+            sig_id = matched.get(key)
             sig = next((s for s in st['open'] if s.get('id') == sig_id), None) if sig_id else None
             if sig is None:
                 sig = _try_auto_take(st, pos)
                 if sig is not None:
-                    matched[fsym] = sig['id']
+                    matched[key] = sig['id']
             if sig is not None:
                 _check_partial_close(sig, pos)
-        st['manual_positions'] = [p for fsym, p in by_symbol.items() if fsym not in matched]
+        st['manual_positions'] = [p for key, p in by_key.items() if key not in matched]
         try:
             st['dual_side_position'] = binance_account.position_mode()
         except Exception as e:
@@ -256,7 +283,8 @@ def account_text(st):
     lines.append('')
     if matched:
         lines.append(f'✅ <b>صفقات متوافقة مع إشارات البوت</b> ({len(matched)})')
-        for fsym, sig_id in matched.items():
+        for key, sig_id in matched.items():
+            fsym = key.split('|', 1)[0]  # key is 'SYMBOL|POSITION_SIDE' (or a bare symbol, pre-migration)
             sig = open_by_id.get(sig_id)
             if sig:
                 lines.append(f"• {fsym} {sig['side']} | دخول {sig.get('real_entry_price', sig['entry']):.6g}")

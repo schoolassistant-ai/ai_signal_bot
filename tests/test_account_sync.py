@@ -49,7 +49,7 @@ def test_a_matching_pending_signal_is_auto_marked_taken(monkeypatch):
     assert trades.status(sig) == 'taken'
     assert sig['real_entry_price'] == 0.02
     assert sig['real_qty'] == 500.0
-    assert st['binance_matched'] == {'1000PEPEUSDT': sig['id']}
+    assert st['binance_matched'] == {'1000PEPEUSDT|LONG': sig['id']}
     assert 'اتسجلت تلقائياً من Binance' in sig['message_text']
 
 
@@ -226,6 +226,71 @@ def test_partial_close_is_only_noted_once(monkeypatch):
     account_sync.sync(st)
 
     assert sig['message_text'] == 'UNCHANGED'
+
+
+# ---------------- Layer 4: Hedge Mode - two positions on the SAME symbol ----------------
+
+def test_hedge_mode_long_and_short_on_the_same_symbol_are_both_tracked_independently(monkeypatch):
+    """AUDIT v3 / Layer 4: in Hedge Mode, Binance reports a LONG and a SHORT position on the same
+    symbol as two separate rows. Keying position tracking by bare symbol alone collapses them
+    into one - whichever row wins the dict overwrite silently erases the other from auto-take,
+    auto-close and the manual-positions list."""
+    long_sig = _signal(symbol='PEPEUSDT', base='PEPE', futures='1000PEPEUSDT', side='LONG', status='pending')
+    short_sig = _signal(symbol='PEPEUSDT', base='PEPE', futures='1000PEPEUSDT', side='SHORT', status='pending')
+    long_sig['id'] = 'long-sig'
+    short_sig['id'] = 'short-sig'
+    st = {'open': [long_sig, short_sig], 'closed': []}
+    long_pos = _position(symbol='1000PEPEUSDT', amt=500.0)
+    short_pos = _position(symbol='1000PEPEUSDT', amt=-300.0)
+    monkeypatch.setattr(ba, 'position_risk', lambda: [long_pos, short_pos])
+    monkeypatch.setattr(ba, 'position_mode', lambda: True)
+
+    account_sync.sync(st)
+
+    assert trades.status(long_sig) == 'taken', 'the LONG side must be auto-taken'
+    assert trades.status(short_sig) == 'taken', 'the SHORT side must ALSO be auto-taken, independently'
+    assert len(st['binance_matched']) == 2, 'both positions must be tracked - one must not overwrite the other'
+    assert st.get('manual_positions', []) == []
+
+
+def test_hedge_mode_closing_one_side_does_not_affect_the_other(monkeypatch):
+    long_sig = _signal(symbol='PEPEUSDT', base='PEPE', futures='1000PEPEUSDT', side='LONG', status='taken')
+    short_sig = _signal(symbol='PEPEUSDT', base='PEPE', futures='1000PEPEUSDT', side='SHORT', status='taken')
+    long_sig['id'] = 'long-sig'
+    short_sig['id'] = 'short-sig'
+    long_sig['user_taken_at'] = trades.utcnow().isoformat()
+    short_sig['user_taken_at'] = trades.utcnow().isoformat()
+    long_pos = _position(symbol='1000PEPEUSDT', amt=500.0)
+    short_pos = _position(symbol='1000PEPEUSDT', amt=-300.0)
+    st = {'open': [long_sig, short_sig], 'closed': [],
+          'binance_matched': {'1000PEPEUSDT|LONG': 'long-sig', '1000PEPEUSDT|SHORT': 'short-sig'}}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [long_pos, short_pos])
+    monkeypatch.setattr(ba, 'position_mode', lambda: True)
+    account_sync.sync(st)  # first pass: both still open, both already matched
+
+    # second pass: only the SHORT side closes on Binance
+    monkeypatch.setattr(ba, 'position_risk', lambda: [long_pos])
+    monkeypatch.setattr(ba, 'pnl_since', lambda symbol, start_ms, end_ms=None: -10.0)
+    account_sync.sync(st)
+
+    assert trades.status(short_sig) == 'closed', 'the closed SHORT side must be finalized'
+    assert trades.status(long_sig) == 'taken', 'the still-open LONG side on the same symbol must be untouched'
+
+
+def test_old_bare_symbol_matched_key_is_migrated_without_a_false_close(monkeypatch):
+    """Deploy safety: st['binance_matched'] persisted from before this fix used bare symbol keys.
+    The first sync() after deploying must not mistake a still-open position for closed just
+    because its key format changed - it has to recognize and migrate the old key first."""
+    sig = _signal(status='taken')
+    sig['user_taken_at'] = trades.utcnow().isoformat()
+    st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT': sig['id']}}  # pre-fix format
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])  # still open on Binance
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'taken', 'a still-open position must not be falsely closed on migration'
+    assert st['binance_matched'] == {'1000PEPEUSDT|LONG': sig['id']}, 'the old key must be migrated to the new format'
 
 
 # ---------------- feature 5: manual positions ----------------
