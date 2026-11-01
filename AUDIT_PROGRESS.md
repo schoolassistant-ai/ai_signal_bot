@@ -38,13 +38,68 @@ Update this file after every batch so the audit can resume after an interruption
       unit tests (operational/audit scripts, exercised by running them - see Layer 11).
 
 ## Layer 2 — Signal pipeline
-- [ ] tools/parity_check.py run on fresh data (live-vs-training feature parity)
-- [ ] xs reference population behaviour review
-- [ ] thresholds / model load + fallback review
-- [ ] retrain path: failure keeps old model, memory use, model_version
-- [ ] candle-closed check / stale-candle guard
-- [ ] missed cycles after downtime - must never send stale signals
-- [ ] double cycle on redeploy at minute 0 (re-verify dedup is airtight)
+- [x] tools/parity_check.py run on fresh data (live-vs-training feature parity): re-run against a
+      fresh live fetch (no cached parity_cache.pkl existed) to re-verify Section D after the two
+      cross_sectional()-related fixes already on this branch (`6551acf` NaN-row exclusion,
+      `2f94312` xs_breadth_ema200 dtype). **0 new code bugs.** [1] warm-up convergence: same
+      shape as the original VERIFY_REPORT finding - long-memory features stabilize by 1500-2000
+      bars. [2] xs_* cross-sectional skew: **larger than the original run** (mean_abs_diff 0.09-
+      0.21 vs the original 0.03-0.06; `xs_mkt_ret24` mean_abs_diff 0.98) - investigated, not a
+      regression: today's live universe is much smaller (40 coins vs the original run's 76, only
+      22 in common with the 64 TRAIN_SYMBOLS vs 49 before), which mechanically widens the
+      *already-documented* train/serve population-skew effect (same root cause as VERIFY_REPORT
+      D.1b) rather than indicating new broken code - `ret24`/`ret6` etc. are ATR-normalized, not
+      percentages, so a ~1 unit median difference between two differently-sized populations at a
+      single snapshot is within plausible range, and the determinism check still gave 0
+      mismatches (the function itself is still pure/correct after the recent fixes). [3] no-
+      lookahead: 0 mismatches (30 pairs), same clean result as before.
+- [x] xs reference population behaviour review: read `cross_sectional_vs_reference()` in full -
+      verified its percentile-insertion formula for a non-reference query coin
+      (`pct = (lt + 0.5*eq + 1) / (n + 1)`) algebraically matches pandas' own
+      `rank(method='average', pct=True)` convention for a value inserted into an n-row population
+      (derived by hand: avg_rank = lt + 1 + 0.5*eq over n+1 total rows). Already covered by
+      `tests/test_xs_reference_population.py` (passing). No gap found.
+- [x] thresholds / model load + fallback review: `Model.load()` loads everything into locals and
+      only assigns to `self` at the very end, so a corrupt retrained file leaves the previously-
+      working model fully intact; its one caller (`maybe_retrain`'s job) already wraps the reload
+      in try/except and tells the user the bot is still running the old model on failure. No gap
+      found.
+- [x] retrain path: `train.py` runs as a separate OS subprocess (memory isolation - the retrain's
+      large DataFrames can never pressure the live bot process), writes to a `models_new` staging
+      dir and does `shutil.rmtree(final); os.replace(out, final)` only after every file is fully
+      written - a crash before that point leaves the previous `/data/models` completely untouched
+      (POSIX `rename()`/Windows `MoveFileEx` both require an empty/absent destination for a
+      directory, so the rmtree-then-replace pattern is a real necessity, not sloppiness; a crash
+      in the narrow window between the two falls back safely to the bundled model via
+      `Model._dir()`'s existence check, never to a half-written directory). `model_version` is a
+      `@property` recomputed fresh from `self.meta` every time, so it can't go stale after a
+      reload. No gap found.
+- [x] candle-closed check / stale-candle guard: `stale = _now() - candle_close > timedelta(minutes=10)`
+      blocks new signal sends (but keeps tracking existing ones) once a cycle is running more than
+      10 minutes behind its own candle's close - reasonable slack for normal processing time while
+      still catching a real catch-up-after-downtime cycle. No gap found.
+- [x] missed cycles after downtime: each cycle always acts on `data['BTCUSDT'].time.iloc[-1]` (the
+      single most-recently-closed candle from a fresh fetch), never a backlog of missed hours, so
+      a new signal after downtime is always based on current price action, not replayed stale
+      data. Already corroborated with real production evidence in VERIFY_REPORT.md Section A.1
+      ("every hour ... processed with no gaps" across 7 real redeploys). No gap found.
+- [~] **double cycle on redeploy at minute 0: real, production-evidenced risk, not fully closed -
+      proposed, not applied.** `STATE` is loaded once per process at import time (`bot.py:31`) and
+      only that process's in-memory copy is mutated/saved - there is no cross-process lock or
+      read-merge-write on `state.json`. VERIFY_REPORT.md Section A.1 already caught **two
+      genuinely overlapping real processes** scanning the same already-closed candle minutes
+      apart after a Railway redeploy (observed as duplicate `predictions.csv` rows at an identical
+      timestamp with different ranking populations - 72-coin vs 75-coin). `railway.json` sets no
+      explicit deploy strategy, so nothing rules out this overlap recurring. If it ever lines up
+      with an actual *new signal* candidate (not just logging) in that overlap window, both
+      processes would independently decide the symbol isn't yet in `open_syms_now` and each send
+      its own Telegram message - the user gets two messages for one signal, and whichever
+      process's `_safe_save()` runs last silently overwrites the other's `state.json` write, so
+      only one of the two ever gets SL/TP/48h-tracked even though the user saw two "take/skip"
+      buttons. Not fixed here: a real fix needs either a Railway-level deploy-strategy change (no
+      overlapping instances) or an in-code cross-process lock/read-merge-write on `state.json` -
+      both are structural changes beyond a single clear-bug fix, so proposing instead of applying,
+      per the audit's own rule. Added to the phase-3 gap list.
 
 ## Layer 3 — Trade logic
 - [ ] levels / futures anchoring / 1000x/1M scaling review
@@ -264,6 +319,15 @@ Update this file after every batch so the audit can resume after an interruption
     the wrong exchangeInfo source silently producing a rejected order). There must be a test
     proving the live order-placing client never falls back to or mixes in testnet filters -
     added when phase 3 is built, not before (no live write client exists yet to test this on).
+  - **No cross-process guard against an overlapping redeploy sending a duplicate new signal.**
+    `STATE` is loaded once per process and mutated/saved in-memory only, with no lock or
+    read-merge-write on `state.json`. VERIFY_REPORT.md Section A.1 already caught two real
+    processes overlapping after a Railway redeploy (duplicate `predictions.csv` rows, same
+    timestamp, different ranking populations). If that overlap ever lines up with a genuine new
+    signal candidate, both processes could each send their own Telegram message for it, and
+    whichever saves `state.json` last silently drops the other's tracking. Needs either a
+    Railway-level deploy-strategy fix (no overlapping instances) or a cross-process lock/
+    read-merge-write on state.json before phase 3 - see AUDIT_PROGRESS.md Layer 2.
   - **binance_account.pnl_since() makes a single income() call, capped at 1000 rows, no
     pagination.** Only a practical risk for a real position held open ~300+ days straight
     (funding fires 3x/day) - not realistic under the bot's own 48h exit, but a real position the
@@ -296,6 +360,20 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 5** (Layer 2, signal pipeline): re-ran `tools/parity_check.py` fresh (live data, no
+  cache) to re-verify Section D after the branch's two cross_sectional() fixes - 0 new code bugs;
+  the larger xs-skew numbers this run are explained by today's much smaller live universe (40
+  coins vs the original run's 76), not a regression. Reviewed `cross_sectional_vs_reference()`'s
+  percentile-insertion math by hand - correct. Reviewed model load/fallback, the retrain path's
+  atomic directory swap, candle-staleness guard, and downtime catch-up - all clean, no gaps.
+  Real, production-evidenced risk found and documented (not code-fixed - a structural change, so
+  proposed): overlapping processes during a Railway redeploy have no cross-process lock on
+  state.json, and VERIFY_REPORT.md already caught two real overlapping processes after a redeploy
+  (duplicate predictions.csv rows) - if that overlap ever lines up with a new signal candidate,
+  both processes could send their own Telegram message for it and one's tracking would silently
+  vanish on save. Added to the phase-3 gap list. No code changes this batch (review-only; nothing
+  rose to a "clear bug" fixable in one safe commit). Next: Layer 3 (trade logic), per the user's
+  reordering.
 - **Batch 4** (Layer 4, account sync): reviewed every sub-item. Real bug found and fixed: Hedge
   Mode collapses a symbol's LONG+SHORT position pair into one tracking-dict entry (keyed by bare
   symbol), silently losing one side from auto-take/auto-close/manual-positions - a signal matched
