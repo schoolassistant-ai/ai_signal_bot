@@ -205,6 +205,20 @@ Update this file after every batch so the audit can resume after an interruption
 **Order note (per user, after batch 1)**: remaining layers are done in this order: 5, 10, 4, 2, 3,
 6, 7, 11, 12, then 9 last (not the numeric order the checklist above lists them in).
 
+**URGENT out-of-band fix (between batch 2 and Layer 10), commit `a7ef3aa`**: the user ran
+`tools/testnet_e2e.py` on Railway against commit `8297704` and got 11/13 - TP placement failed
+with -4014 "Price not increased by tick size" on a real BTCUSDT entry (77850.5). Root cause
+(confirmed by reading the code, not just the symptom): every price sent to Binance was rounded
+using `sig['tick']` - the signal's SPOT tick (for display formatting only) - never the futures
+contract's OWN tick, which for BTCUSDT is coarser; on top of that, the rounding itself used float
+`round()`, not guaranteed to serialize as an exact decimal multiple of tick at all. Fixed with
+ONE shared, public helper (`execution.round_price_for_order`/`round_qty_for_order`, Decimal-based,
+direction-aware toward entry, sourced from `binance_execution.symbol_filters()` - this testnet
+instance's own exchangeInfo, cached) used by every price/qty call site in the engine AND by
+`tools/testnet_e2e.py`'s own (previously even cruder) SL/TP computation. Also added: reconcile's
+missing-TP restore now gives up after `MAX_TP_RESTORE_ATTEMPTS` (3), alerts once, leaves the SL
+untouched. Property-based tests (hypothesis) + the exact regression. Full suite re-run, green.
+
 ---
 ## Batch log
 (newest first)
