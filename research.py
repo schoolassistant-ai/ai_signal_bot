@@ -48,6 +48,11 @@ _liq_lock = threading.Lock()
 _liq_agg = {}  # {symbol: {'long_count': int, 'long_usd': float, 'short_count': int, 'short_usd': float}}
 _liq_last_persist = {'t': 0.0}
 
+LIQ_STALE_THRESHOLD_SECONDS = 30 * 60      # the original ask: warn after 0 messages for 30 min
+LIQ_STALE_CHECK_INTERVAL_SECONDS = 5 * 60  # how often the background monitor checks
+_liq_last_message_at = {'t': None}         # None until the first message this process has ever seen
+_liq_stale_warned = {'v': False}           # so the warning logs once per stale episode, not every check
+
 
 def _ensure_dir():
     os.makedirs(DIR, exist_ok=True)
@@ -151,7 +156,12 @@ def log_futures_hourly(symbols, info, last_closed):
 
 def handle_liquidation_message(msg):
     """msg: the raw !forceOrder@arr JSON text. A 'SELL' forced order closes a LONG; a 'BUY'
-    forced order closes a SHORT. Never raises - a malformed message is just skipped."""
+    forced order closes a SHORT. Never raises - a malformed message is just skipped.
+    _mark_liq_message_received() is called unconditionally, even for a message that fails to
+    parse below - what it proves is that the TRANSPORT is delivering frames at all, which is
+    exactly the thing that silently broke before (the socket reported 'connected' for months
+    while the gateway category delivered nothing - see WS_URL's docstring)."""
+    _mark_liq_message_received()
     try:
         d = json.loads(msg)
         o = d.get('o') or {}
@@ -254,10 +264,47 @@ def _ws_loop():
         time.sleep(RECONNECT_DELAY_SECONDS)
 
 
+def _mark_liq_message_received():
+    _liq_last_message_at['t'] = time.time()
+    _liq_stale_warned['v'] = False  # a fresh message always clears any prior staleness warning
+
+
+def liq_minutes_since_last_message():
+    """None if no message has ever been received since this process started (e.g. right after a
+    fresh deploy, before the first liquidation anywhere has even happened yet) - minutes elapsed
+    otherwise. Used by bot.py's /status - this is the only thing that would have caught the
+    collector silently receiving zero messages for months, since the socket itself reported
+    'connected' the whole time."""
+    t = _liq_last_message_at['t']
+    if t is None:
+        return None
+    return (time.time() - t) / 60
+
+
+def _check_liq_staleness():
+    t = _liq_last_message_at['t']
+    if t is None:
+        return  # nothing received yet this run at all - startup grace, not (yet) "stale"
+    elapsed = time.time() - t
+    if elapsed > LIQ_STALE_THRESHOLD_SECONDS and not _liq_stale_warned['v']:
+        _liq_stale_warned['v'] = True
+        log.warning('liquidation stream: no messages received for %.0f minutes - the socket may '
+                    'be silently dead (connected but delivering nothing)', elapsed / 60)
+
+
+def _liq_staleness_monitor_loop():
+    while True:
+        try:
+            _check_liq_staleness()
+        except Exception as e:
+            log.warning('liquidation staleness check failed: %s', e)
+        time.sleep(LIQ_STALE_CHECK_INTERVAL_SECONDS)
+
+
 def start_liquidation_stream():
-    """Starts the background auto-reconnecting websocket thread. A total failure to even start
-    it (e.g. the library import fails) must never take down the bot - it just means no
-    liquidation data gets collected."""
+    """Starts the background auto-reconnecting websocket thread (plus the staleness monitor). A
+    total failure to even start it (e.g. the library import fails) must never take down the bot -
+    it just means no liquidation data gets collected."""
     try:
         signal.signal(signal.SIGTERM, _handle_sigterm)  # A-3: flush on a clean shutdown too
     except Exception as e:
@@ -266,6 +313,10 @@ def start_liquidation_stream():
         threading.Thread(target=_ws_loop, daemon=True).start()
     except Exception as e:
         log.warning('could not start liquidation websocket thread: %s', e)
+    try:
+        threading.Thread(target=_liq_staleness_monitor_loop, daemon=True).start()
+    except Exception as e:
+        log.warning('could not start liquidation staleness monitor thread: %s', e)
 
 
 def log_cycle(X, thrL, thrS, sent_symbols, info, last_closed, cycle_id='', ref_symbols=()):

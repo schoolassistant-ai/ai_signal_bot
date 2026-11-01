@@ -216,6 +216,60 @@ def test_flush_liquidations_never_raises_on_write_failure(monkeypatch):
 
 # ---------------- AUDIT v3 / Layer 10: the liquidation stream must use a LIVE gateway path ----------------
 
+def test_liq_minutes_since_last_message_is_none_before_any_message_ever_arrives():
+    research._liq_last_message_at['t'] = None
+    assert research.liq_minutes_since_last_message() is None
+
+
+def test_handle_liquidation_message_marks_received_even_for_a_malformed_message():
+    """The transport-level signal must fire regardless of whether the payload parses - that's
+    exactly what proves frames are actually arriving at all (the real incident: the socket
+    reported 'connected' for months while delivering nothing)."""
+    research._liq_last_message_at['t'] = None
+    research.handle_liquidation_message('not valid json at all {{{')
+    assert research.liq_minutes_since_last_message() is not None
+    assert research.liq_minutes_since_last_message() < 0.01
+
+
+def test_handle_liquidation_message_marks_received_for_a_well_formed_message():
+    research._liq_last_message_at['t'] = None
+    research.handle_liquidation_message(_liq_msg('AUSDT', 'SELL', 10, 2.0))
+    assert research.liq_minutes_since_last_message() is not None
+
+
+def test_check_liq_staleness_warns_once_after_the_threshold_and_resets_on_a_new_message(caplog):
+    import time as time_mod
+    research._liq_last_message_at['t'] = time_mod.time() - (research.LIQ_STALE_THRESHOLD_SECONDS + 1)
+    research._liq_stale_warned['v'] = False
+
+    with caplog.at_level('WARNING'):
+        research._check_liq_staleness()
+        research._check_liq_staleness()  # a second check right after must NOT warn again
+
+    warnings = [r for r in caplog.records if 'no messages received' in r.message]
+    assert len(warnings) == 1
+
+    research.handle_liquidation_message(_liq_msg('AUSDT', 'SELL', 10, 2.0))  # a fresh message arrives
+    assert research._liq_stale_warned['v'] is False  # the warning flag is cleared
+
+
+def test_check_liq_staleness_does_not_warn_before_the_threshold():
+    import time as time_mod
+    research._liq_last_message_at['t'] = time_mod.time()  # just now
+    research._liq_stale_warned['v'] = False
+    research._check_liq_staleness()
+    assert research._liq_stale_warned['v'] is False
+
+
+def test_check_liq_staleness_is_a_noop_before_any_message_has_ever_arrived():
+    """Startup grace: no message yet (e.g. right after a fresh deploy) must never be treated as
+    'stale' - there's nothing to compare against."""
+    research._liq_last_message_at['t'] = None
+    research._liq_stale_warned['v'] = False
+    research._check_liq_staleness()  # must not raise, must not warn
+    assert research._liq_stale_warned['v'] is False
+
+
 def test_liquidation_ws_url_uses_the_market_gateway_not_the_decommissioned_legacy_path():
     """Confirmed dead in production: the legacy bare /ws/!forceOrder@arr path still completes the
     WS handshake ('connected' logs every time) but silently delivers nothing - !forceOrder@arr is

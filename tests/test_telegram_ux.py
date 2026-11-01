@@ -295,6 +295,27 @@ def test_status_and_startup_show_pause_banner_with_reason(monkeypatch):
     assert 'يدوي' in bot._pause_status_text()
 
 
+def test_status_shows_liquidation_feed_freshness(monkeypatch):
+    """AUDIT v3 / Layer 10: the ONLY thing that would have caught the liquidation collector
+    silently receiving zero messages for months - the socket itself reported 'connected' the
+    whole time, so /status has to surface the data flow directly, not the connection state."""
+    import research
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    research._liq_last_message_at['t'] = None
+    bot.handle_message({'text': '/status'})
+    assert 'liquidations' in sent[-1]
+    assert 'لسه مفيش' in sent[-1]
+
+    import time as time_mod
+    research._liq_last_message_at['t'] = time_mod.time() - 600  # 10 minutes ago
+    sent.clear()
+    bot.handle_message({'text': '/status'})
+    assert 'liquidations' in sent[-1]
+    assert '10' in sent[-1]
+
+
 # ======================================================================================
 # 5) /model
 # ======================================================================================

@@ -18,6 +18,7 @@ import binance
 import config
 import execution
 import features as F
+import healthcheck
 import research
 import telegram
 import trades
@@ -732,6 +733,16 @@ def _pause_status_text():
     return f'⏸ <b>الإشارات الجديدة متوقفة</b> ({reason}) — استخدم /resume للرجوع'
 
 
+def _liq_status_line():
+    """AUDIT v3 / Layer 10: this is the ONLY thing that would have caught the liquidation
+    collector silently receiving zero messages for months (the socket itself reported
+    'connected' the whole time - see research.py's staleness warning for the other half)."""
+    mins = research.liq_minutes_since_last_message()
+    if mins is None:
+        return '📈 liquidations: لسه مفيش رسالة من الاتصال ده'
+    return f'📈 liquidations: آخر رسالة من {mins:.0f} دقيقة'
+
+
 def handle_message(m):
     txt = (m.get('text') or '').strip()
     low = txt.lower()
@@ -741,6 +752,7 @@ def handle_message(m):
             pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
             paused_note = _pause_status_text()
         lines = [paused_note] if paused_note else []
+        lines.append(_liq_status_line())
         if not taken and not pending:
             lines.append('مفيش صفقات مفتوحة دلوقتي.')
             telegram.send('\n'.join(lines))
@@ -917,6 +929,22 @@ def commands():
                 log.exception('update handling failed: %s', e)
 
 
+def _run_hourly_cycle():
+    """One iteration of main()'s hourly loop: run_cycle() plus the optional dead-man heartbeat
+    (healthcheck.ping_ok()/ping_fail() - no-op unless HEALTHCHECK_URL is set). Extracted out of
+    the while-loop so it's unit-testable without driving main()'s infinite loop."""
+    try:
+        run_cycle()
+        healthcheck.ping_ok()
+    except Exception as e:
+        log.exception('cycle failed: %s', e)
+        try:
+            telegram.send(f'⚠️ خطأ في الدورة: {str(e)[:300]}')
+        except Exception:
+            pass
+        healthcheck.ping_fail(str(e)[:200])
+
+
 def main():
     log.info('model dir %s, trained %s, features %d', MODEL.dir, MODEL.meta['trained_at'], len(MODEL.features))
     log.info('DATA_DIR=%s  /data mounted=%s  state.json exists=%s  open=%d closed=%d',
@@ -979,14 +1007,7 @@ def main():
         now = trades.utcnow()
         nxt = (now + timedelta(hours=1)).replace(minute=0, second=45, microsecond=0)
         time.sleep(max(5, (nxt - now).total_seconds()))
-        try:
-            run_cycle()
-        except Exception as e:
-            log.exception('cycle failed: %s', e)
-            try:
-                telegram.send(f'⚠️ خطأ في الدورة: {str(e)[:300]}')
-            except Exception:
-                pass
+        _run_hourly_cycle()
         try:
             maybe_retrain()
         except Exception as e:
