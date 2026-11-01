@@ -183,10 +183,38 @@ Update this file after every batch so the audit can resume after an interruption
 - [ ] invariant: memory/file sizes don't grow unbounded
 
 ## Layer 10 — Ops
-- [ ] process death / hang: heartbeat or dead-man alert?
-- [ ] liquidation collector (!forceOrder@arr) - confirm dead/alive since the stream split
-- [ ] Dockerfile + volume review
-- [ ] scheduler timezone review
+- [x] process death: handled by Railway's `restartPolicyType: ALWAYS` (railway.json).
+      **Hang (process alive but stuck): nothing would catch this** - no heartbeat/dead-man alert
+      exists anywhere in the codebase (confirmed by grep - no hits). Every network call has an
+      explicit timeout (requests `timeout=15`/`60`) and there's only ONE lock in the whole
+      project (trades.LOCK - no multi-lock deadlock potential), which minimizes but doesn't
+      eliminate the risk. Proposed (not built - a new monitoring feature, not a bug fix): a
+      lightweight heartbeat (timestamp written to state.json or a dedicated file each cycle),
+      checked by an external monitor. See AUDIT_V3_REPORT.md gap list.
+- [x] liquidation collector (!forceOrder@arr): **confirmed dead, real bug, fixed.** Verified live
+      on Railway: the websocket reports "connected" every time, but `liquidations_hourly.csv`
+      had NEVER been created at all (zero rows, ever) - !forceOrder@arr is a MARKET-category
+      stream, and the code was still using the legacy bare `/ws/` path, which Binance's
+      2026-10-30 gateway-split notice says only still delivers /public-category data after the
+      2026-04-23 cutover. Fixed: `wss://fstream.binance.com/market/ws/!forceOrder@arr`. One test
+      added (can't test the live data flow itself, only that the URL is the correct, current
+      gateway path - verified the fix against the same notice used for phase-1/2's private
+      streams, which already use the correct `/private/ws` form and are confirmed working live).
+- [x] Dockerfile + volume review: libgomp1 installed for lightgbm's OpenMP runtime (correct);
+      `PYTHONUNBUFFERED=1` set (matches bot.py's `stream=sys.stdout` logging); no HEALTHCHECK
+      instruction (not needed for a non-HTTP worker service on Railway); `/data` volume is
+      configured via Railway itself (confirmed via `railway status`), not the Dockerfile - correct,
+      nothing to fix there. **Gap found and fixed (hygiene, not a bug - no automated test
+      possible without a real docker build)**: no `.dockerignore` existed - `COPY . .` doesn't
+      respect `.gitignore`, so a future local `.env` file (none exists today - checked) would get
+      baked into the image. Added `.dockerignore` mirroring `.gitignore` plus tests/docs (kept
+      `tools/` - those scripts ARE run on the container via `railway ssh`, unlike `tests/`, which
+      isn't - pytest isn't even installed there, confirmed earlier this session).
+- [x] scheduler timezone review: the hourly cycle scheduler runs entirely in naive UTC
+      (`trades.utcnow()`, aligned to `:00:45`) - correct, since Binance candles close on UTC hour
+      boundaries regardless of display timezone. `config.TIMEZONE` (Asia/Dubai) is used ONLY for
+      display (`trades.now_local()`) and the daily-report's 23:00-local trigger - cleanly
+      separated from the candle-alignment logic, no bug found.
 
 ## Layer 11 — Live checks (read-only on Railway)
 - [ ] python tools/testnet_e2e.py
@@ -228,6 +256,16 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ---
 ## Batch log
 (newest first)
+
+- **Batch 3** (Layer 10): the liquidation collector was confirmed DEAD in production (connected
+  every time, zero rows ever written) - a real bug, same category as the gateway-split issue
+  already fixed for phase 1/2's private streams, just missed on this older module. Fixed:
+  `wss://fstream.binance.com/market/ws/!forceOrder@arr`, commit `faa3e2b`. Also added
+  `.dockerignore` (hygiene). Reviewed and found no further issues: process-death handling
+  (Railway restartPolicy), Dockerfile/volume setup, scheduler timezone separation. Found but only
+  PROPOSED (new feature, not a bug): no heartbeat/dead-man alert exists for a HUNG (not dead)
+  process - see the phase-3 gap list. Full suite re-run in chunks, green. Next: Layer 4 (account
+  sync), per the user's reordering.
 
 - **Batch 2** (Layer 5): 4 real crash-safety gaps found and fixed in execution.py/
   binance_execution.py, all in commit `8297704` (bundled - they're one coherent engineering pass
