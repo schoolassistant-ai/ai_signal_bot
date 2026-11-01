@@ -67,20 +67,62 @@ Update this file after every batch so the audit can resume after an interruption
 - [ ] partial manual closes
 
 ## Layer 5 — Execution (testnet), crash/restart at every step
-- [ ] after entry, before SL
-- [ ] after SL, before TPs
-- [ ] during the 48h exit
-- [ ] during /panic
-- [ ] idempotent client IDs
-- [ ] partial fills
-- [ ] price already beyond SL at entry (-2021)
-- [ ] step size / tick size / min notional
-- [ ] leverage bracket + liquidation-before-SL check
-- [ ] symbol delisted/halted/settling
-- [ ] errors 429/418/-1021/-5000/5xx backoff
-- [ ] testnet down for hours
-- [ ] stream events out of order / duplicated
-- [ ] SL hit and TP fill in the same second
+- [x] after entry, before SL: **real gap, fixed** - a crash here left a real position with no
+      tracked signal in state.json at all. Fixed via a pre-entry save breadcrumb
+      (exec_status='entering') + new `recover_orphaned_entries()`. Commit `8297704`.
+- [x] after SL, before TPs: **real gap, fixed** - reconcile() only ever checked for a missing SL,
+      never a missing TP. Fixed via idempotent `_ensure_sl`/`_ensure_tp` + independent TP checks
+      in reconcile(). Commit `8297704`.
+- [x] during the 48h exit: **real gap, fixed** - the 48h close had exactly one trigger, ever, with
+      no retry if that attempt failed. Fixed via `_maybe_retry_overdue_48h_exit`, retried on every
+      reconcile() pass past the deadline. Commit `8297704`.
+- [x] during /panic: reviewed - a crash mid-/panic leaves later signals in the loop untouched
+      (their SL stays intact in the meantime, so not unsafe, just incomplete); the next
+      `reconcile()` pass continues protecting them normally, and re-running /panic resumes the
+      rest. No resumable-panic state machine built - judged out of proportion for a manual,
+      ad-hoc kill switch. Noted as an accepted limitation, not a bug.
+- [x] idempotent client IDs: entry (pre-check by clientOrderId before placing, and again after a
+      failed/timed-out call before any retry), SL/TP (existence-checked by client id, safe to
+      call repeatedly), 48h exit and /panic close (stable deterministic client ids).
+- [x] partial fills: covered (pre-existing test + the zero-fill ACK bug fixed earlier) -
+      exec_qty/protective order sizing always follows the ACTUAL filled amount, never the
+      requested one.
+- [x] price already beyond SL at entry (-2021): **real gap, fixed** - this specific rejection
+      used to just log-and-leave-unprotected (retried identically forever by reconcile, which
+      would keep failing the same way). Fixed: closes at market immediately instead. Commit
+      `8297704`.
+- [x] step size / tick size / min notional: step/tick rounding reviewed, correct throughout
+      (_round_step/_round_tick, shared with trades.sizing's own math). **Gap found, NOT fixed
+      (proposed only, per the rule - this one DOES touch when an entry is skipped, arguably a
+      behaviour change)**: there is no pre-check against the symbol's OWN exchange min_notional
+      (sig['min_notional']) before placing the entry - a too-small order is rejected by Binance
+      and surfaces only as a generic "entry order could not be confirmed" error rather than a
+      specific, actionable message. Not unsafe (fails closed, no crash, no money at risk), just
+      less informative. See AUDIT_V3_REPORT.md proposed changes.
+- [x] leverage bracket + liquidation-before-SL check: reviewed, already implemented correctly
+      (`_safe_leverage` combines trades.sizing's own SL-safe max_lev with the exchange's real
+      leverage bracket cap for that notional).
+- [-] symbol delisted/halted/settling: not independently testable without a real occurrence;
+      relies on the existing generic exception handling in every be.* call (logs, never crashes).
+      Flagged in the report as best-effort, not a dedicated code path.
+- [x] errors 429/418/-1021/-5000/5xx with backoff: 429/418 (status-code based) and generic 5xx
+      (raises, caught by the existing retry loop) were already retried. **-1021 was NOT - real
+      gap, fixed**: now retried with a fresh timestamp (the only BinanceAPIError code that is).
+      -5000 (unknown/wrong-endpoint) is correctly NOT retried (deterministic, a retry can't fix a
+      wrong path - this is exactly how the openAlgoOrders path bug surfaced in the first place).
+      Commit `8297704`.
+- [x] testnet down for hours: reviewed - every be.* call already fails individually (logged,
+      never crashes); reconcile()/recovery/retries all re-run fresh on the next pass once it
+      comes back, with no special "long outage" state to get stuck in. Already robust by the
+      retry-every-pass design; no code change needed.
+- [x] stream events out of order / duplicated: reviewed - `handle_user_stream_event` never parses
+      the event's own payload fields, only its type, to trigger a debounced reconcile() - which
+      always re-derives truth from REST (position_risk/open_orders), never trusts anything in the
+      stream message itself. Ordering/duplication of the raw messages is structurally irrelevant.
+- [x] SL hit and TP fill in the same second: reviewed - reconcile() only ever asks "is the
+      position now 0" (amt<=0 -> finalize) and sums realized income generically, regardless of
+      how many fills or which order(s) caused the close. No per-order race is possible to get
+      wrong because no code path attributes the close to a specific order.
 
 ## Layer 6 — Persistence
 - [ ] atomic writes
@@ -160,10 +202,22 @@ Update this file after every batch so the audit can resume after an interruption
 - [ ] Full test-suite result (chunked)
 - [ ] Push command for audit-v3 (branch only, no push to master)
 
+**Order note (per user, after batch 1)**: remaining layers are done in this order: 5, 10, 4, 2, 3,
+6, 7, 11, 12, then 9 last (not the numeric order the checklist above lists them in).
+
 ---
 ## Batch log
 (newest first)
 
+- **Batch 2** (Layer 5): 4 real crash-safety gaps found and fixed in execution.py/
+  binance_execution.py, all in commit `8297704` (bundled - they're one coherent engineering pass
+  over the same file, each with its own failing-first tests): orphaned position after a crash
+  between entry and SL; a missing TP never restored (only SL was checked); the 48h exit had no
+  retry if its one attempt failed; SL placement rejected as already-triggered (-2021) now closes
+  at market instead of failing identically forever. Also fixed: -1021 (timestamp) now gets a
+  backoff retry. One gap found but NOT fixed (proposed only - touches when an entry is skipped):
+  no pre-check against a symbol's exchange min_notional before entry. Full suite re-run in
+  chunks, green. Next: Layer 10 (ops), per the user's reordering.
 - **Batch 1**: Layer 1 (inventory) done. Layer 8 (security) done except nothing else found beyond
   what's listed. 2 real bugs fixed, each its own commit with failing-first tests, full chunked
   suite re-run green after each: `4d222dc` (live-key read-only startup check, new capability
