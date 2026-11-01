@@ -499,7 +499,7 @@ def run_cycle():
                     sig['message_text'] = text
                     STATE['open'].append(sig)
                     try:
-                        execution.on_signal_sent(STATE, sig)
+                        execution.on_signal_sent(STATE, sig, save_fn=_safe_save)
                     except Exception as e:
                         log.warning('testnet auto-execution failed for %s: %s', r.symbol, e)
                     _safe_save()  # persist immediately - don't risk losing an already-sent signal
@@ -939,6 +939,8 @@ def main():
         log.exception('starting account-sync user data stream failed: %s', e)
     try:
         execution.startup_check()
+        execution.recover_orphaned_entries(STATE)  # fast SL/TP recovery after a crash - don't wait for the next hourly cycle
+        _safe_save()
         execution.start_user_stream(STATE)
     except Exception as e:
         log.exception('starting testnet execution engine failed: %s', e)

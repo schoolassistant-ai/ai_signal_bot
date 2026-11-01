@@ -76,6 +76,7 @@ ERR_STOP_ORDER_SWITCH_ALGO = -4120
 ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER = -2021
 ERR_NO_SUCH_ORDER = -2013
 ERR_UNKNOWN_ORDER_SENT = -2011
+ERR_INVALID_TIMESTAMP = -1021
 INSUFFICIENT_MARGIN_CODES = {-2019, -2018, -4050, -4051}
 REDUCE_ONLY_REJECT_CODES = {-2022, -4118, -4062}
 
@@ -143,7 +144,16 @@ def _request(method, path, params=None, base=None, signed=True, tries=3):
                     raise BinanceAPIError(body['code'], body.get('msg', ''))
                 r.raise_for_status()
             return r.json() if r.text else {}
-        except BinanceAPIError:
+        except BinanceAPIError as e:
+            # Most BinanceAPIError codes are deterministic business-logic rejections that a
+            # retry can't fix (e.g. -4046, -2021) - re-raise immediately. -1021 (timestamp
+            # outside recvWindow) is the exception: it's transient clock/latency skew, and the
+            # next attempt computes a FRESH `timestamp` above, so retrying it can genuinely
+            # succeed where the first attempt didn't.
+            if e.code == ERR_INVALID_TIMESTAMP and attempt < tries - 1:
+                last = e
+                time.sleep(1 + attempt)
+                continue
             raise
         except Exception as e:
             last = e

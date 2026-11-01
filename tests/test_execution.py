@@ -36,6 +36,8 @@ def _setup(monkeypatch):
     monkeypatch.setattr(be, 'set_leverage', lambda symbol, leverage: {'leverage': leverage})
     monkeypatch.setattr(be, 'max_leverage_for_notional', lambda symbol, notional: 50)
     monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)
+    monkeypatch.setattr(be, 'query_algo_order', lambda client_algo_id: None)
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [])
     monkeypatch.setattr(be, 'new_order', lambda *a, **k: {'orderId': 1, 'avgPrice': '100.0',
                                                           'executedQty': str(k.get('quantity', a[3] if len(a) > 3 else 1))})
     monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: {'algoId': 1, 'algoStatus': 'NEW'})
@@ -554,23 +556,38 @@ def test_engine_never_targets_a_non_testnet_base():
 
 def test_panic_closes_all_tracked_positions_and_cancels_orders(monkeypatch):
     close_calls, cancel_calls = [], []
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(3.0))
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append((a, k)) or {})
+    closed_symbols = set()
+    monkeypatch.setattr(be, 'position_risk',
+                        lambda symbol=None: [] if symbol in closed_symbols else _position(3.0))
+
+    def fake_new_order(symbol, *a, **k):
+        close_calls.append((symbol, a, k))
+        closed_symbols.add(symbol)  # reflects reality: after a close, the position is gone
+        return {}
+    monkeypatch.setattr(be, 'new_order', fake_new_order)
     monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: cancel_calls.append(symbol))
     monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: cancel_calls.append(symbol))
+    monkeypatch.setattr(be, 'pnl_since', lambda symbol, start_ms, end_ms=None: 0.0)
     sig1 = _signal(symbol='AAAUSDT', base='AAA', futures='AAAUSDT', entry=100.0, atr=2.0)
     sig1['exec_status'] = 'open'
+    sig1['exec_opened_at'] = trades.utcnow().isoformat()
     sig2 = _signal(side='SHORT', symbol='BBBUSDT', base='BBB', futures='BBBUSDT', entry=50.0, atr=1.0)
     sig2['exec_status'] = 'open'
+    sig2['exec_opened_at'] = trades.utcnow().isoformat()
     st = {'open': [sig1, sig2], 'closed': []}
 
     closed = execution.panic(st)
 
     assert set(closed) == {'AAAUSDT', 'BBBUSDT'}
     assert len(close_calls) == 2
-    assert len(cancel_calls) == 4  # 2 symbols x (algo + plain)
+    # 2 symbols x (algo + plain) from panic() itself, then AGAIN from the reconcile() call at the
+    # end of panic() once it sees the now-closed positions and finalizes them - this is correct:
+    # /panic should fully finalize stats, not just flag the signal and leave exec_status='open'.
+    assert len(cancel_calls) == 8
     assert sig1['exec_close_reason'] == 'panic'
     assert sig2['exec_close_reason'] == 'panic'
+    assert sig1['exec_status'] == 'closed'
+    assert sig2['exec_status'] == 'closed'
 
 
 def test_panic_does_not_touch_a_manual_or_untracked_position(monkeypatch):
@@ -604,3 +621,203 @@ def test_1000x_symbol_uses_the_futures_symbol_and_scaled_sizing_throughout(monke
     assert order_symbols and all(s == '1000PEPEUSDT' for s in order_symbols)
     assert algo_symbols and all(s == '1000PEPEUSDT' for s in algo_symbols)
     assert sig['exec_entry_price'] == 18.0
+
+
+# ---------------- AUDIT v3 / Layer 5: crash/restart at every step ----------------
+
+def test_on_signal_sent_saves_a_breadcrumb_before_the_risky_entry_call(monkeypatch):
+    """A crash during the entry's network call must leave 'entering' + exec_client_id on disk -
+    save_fn is called BEFORE _place_entry_idempotent, not after."""
+    calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: calls.append('entry') or
+                        {'orderId': 1, 'avgPrice': '100.0', 'executedQty': '2.5'})
+
+    def fake_save():
+        calls.append('save')
+        assert sig['exec_status'] == 'entering'
+        assert sig.get('exec_client_id')
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig, save_fn=fake_save)
+
+    assert calls[0] == 'save'  # save happened BEFORE the entry call
+
+
+def test_on_signal_sent_still_works_without_a_save_fn(monkeypatch):
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+    execution.on_signal_sent(st, sig)  # no save_fn - must not raise
+    assert sig['exec_status'] == 'open'
+
+
+def test_recover_orphaned_entries_adopts_a_real_position_left_in_entering_state(monkeypatch):
+    """Crash-safety for 'after entry, before SL': the process died right after the entry filled
+    but before exec_status was ever set to 'open' - a real position exists with no protection and
+    no signal marked 'open' to tell the normal reconcile() loop to look at it."""
+    algo_calls, order_calls = [], []
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.5))
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(k) or {'algoId': 1})
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_calls.append(k) or {})
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'entering'
+    sig['exec_client_id'] = f"{sig['id']}-E"
+    sig['entry_time'] = trades.utcnow().isoformat()  # fresh - not overdue for the 48h check
+    st = {'open': [sig], 'closed': []}
+
+    execution.recover_orphaned_entries(st)
+
+    assert sig['exec_status'] == 'open'
+    assert sig['exec_qty'] == 2.5
+    assert len(algo_calls) == 1  # SL placed
+    assert len(order_calls) == 2  # TP2 + TP3 placed
+
+
+def test_recover_orphaned_entries_marks_error_without_retrying_when_nothing_was_ever_opened(monkeypatch):
+    """The entry never actually reached the exchange (crashed before or during the call, no real
+    position resulted) - must be marked failed, never silently retried with possibly-stale sizing."""
+    order_calls = []
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_calls.append(1))
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'entering'
+    sig['exec_client_id'] = f"{sig['id']}-E"
+    st = {'open': [sig], 'closed': []}
+
+    execution.recover_orphaned_entries(st)
+
+    assert sig['exec_status'] == 'error'
+    assert order_calls == []  # never retried
+
+
+def test_recover_orphaned_entries_ignores_signals_not_in_entering_state(monkeypatch):
+    calls = []
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: calls.append(1) or _position(1.0))
+    sig_open = _signal(entry=100.0, atr=2.0)
+    sig_open['exec_status'] = 'open'
+    sig_none = _signal(entry=100.0, atr=2.0, symbol='XUSDT', base='X', futures='XUSDT')
+    # exec_status left unset entirely (a signal execution never touched, e.g. MAX_OPEN_TESTNET)
+    st = {'open': [sig_open, sig_none], 'closed': []}
+
+    execution.recover_orphaned_entries(st)
+
+    assert calls == []  # neither signal was even looked at
+
+
+def test_ensure_protective_orders_present_restores_a_missing_tp_independently_of_sl(monkeypatch):
+    """Crash-safety for 'after SL, before TPs': the SL exists but TP2/TP3 don't - reconcile must
+    restore the missing ones without touching the SL that's already there."""
+    algo_calls, order_calls = [], []
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 2.0
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['exec_tp2_client_id'] = f"{sig['id']}-TP2"
+    sig['exec_tp3_client_id'] = f"{sig['id']}-TP3"
+    sig['entry_time'] = trades.utcnow().isoformat()
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': sig['exec_sl_client_algo_id']}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [])  # neither TP exists
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(k))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_calls.append(k.get('new_client_order_id')))
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)
+
+    assert algo_calls == []  # SL was already there - never touched
+    assert set(order_calls) == {sig['exec_tp2_client_id'], sig['exec_tp3_client_id']}
+
+
+def test_place_protective_orders_is_idempotent_does_not_double_place_existing_orders(monkeypatch):
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['exec_tp2_client_id'] = f"{sig['id']}-TP2"
+    sig['exec_tp3_client_id'] = f"{sig['id']}-TP3"
+    monkeypatch.setattr(be, 'query_algo_order', lambda cid: {'algoId': 1})  # SL already exists
+    monkeypatch.setattr(be, 'query_order', lambda sym, cid: {'orderId': 1})  # TPs already exist
+    algo_calls, order_calls = [], []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(1))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_calls.append(1))
+
+    execution._place_protective_orders(sig, 'PEPEUSDT', 'SELL', 2.0, 96.0, [102.0, 104.0, 106.0])
+
+    assert algo_calls == []
+    assert order_calls == []
+
+
+def test_maybe_retry_overdue_48h_exit_retries_when_deadline_passed_and_position_still_open(monkeypatch):
+    close_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append(k))
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)  # entry_time is 2026-01-01 - long overdue
+
+    execution._maybe_retry_overdue_48h_exit(sig, 'PEPEUSDT', 5.0)
+
+    assert len(close_calls) == 1
+    assert close_calls[0]['reduce_only'] is True
+    assert close_calls[0]['quantity'] == 5.0
+    assert sig['exec_close_reason'] == 'time'
+
+
+def test_maybe_retry_overdue_48h_exit_does_nothing_before_the_deadline(monkeypatch):
+    close_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append(k))
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['entry_time'] = trades.utcnow().isoformat()  # just entered - nowhere near 48h yet
+
+    execution._maybe_retry_overdue_48h_exit(sig, 'PEPEUSDT', 5.0)
+
+    assert close_calls == []
+
+
+def test_sl_placement_rejected_as_already_triggered_closes_at_market_instead(monkeypatch):
+    """Price already beyond SL at entry (-2021): a conditional stop there is meaningless -
+    close the position at market immediately instead of retrying the same rejected order."""
+    close_calls = []
+
+    def fake_new_algo_order(*a, **k):
+        raise be.BinanceAPIError(be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER, 'Order would immediately trigger.')
+    monkeypatch.setattr(be, 'new_algo_order', fake_new_algo_order)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append(k) or {})
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+
+    ok = execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', 96.0)
+
+    assert ok is True
+    assert len(close_calls) == 1
+    assert close_calls[0]['reduce_only'] is True
+    assert close_calls[0]['quantity'] == 2.0
+    assert sig['exec_sl_missing'] is False
+    assert any('فوراً' in t for t in sent)
+
+
+def test_sl_placement_rejected_as_already_triggered_but_market_close_also_fails(monkeypatch):
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: (_ for _ in ()).throw(
+        be.BinanceAPIError(be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER, 'Order would immediately trigger.')))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: (_ for _ in ()).throw(RuntimeError('API down')))
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+
+    ok = execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', 96.0)
+
+    assert ok is False
+    assert sig['exec_sl_missing'] is True
+    assert any('URGENT' in t for t in sent)
+
+
+def test_reconcile_recovers_orphans_before_processing_tracked_signals(monkeypatch):
+    """reconcile() must run recover_orphaned_entries() first, every pass - not just at startup,
+    since a stream-triggered reconcile can fire well before the next hourly cycle."""
+    order = []
+    monkeypatch.setattr(execution, 'recover_orphaned_entries', lambda st: order.append('recover'))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: order.append('position_risk') or [])
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)
+
+    assert order[0] == 'recover'

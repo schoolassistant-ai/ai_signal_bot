@@ -228,6 +228,49 @@ def test_pnl_since_sums_only_the_three_relevant_income_types(monkeypatch):
     assert be.pnl_since('BTCUSDT', 1000) == pytest.approx(27.0)
 
 
+# ---------------- AUDIT v3 / Layer 5: -1021 (timestamp) gets a backoff retry, other codes don't ----------------
+
+def test_invalid_timestamp_error_is_retried_with_a_fresh_timestamp(monkeypatch):
+    calls = []
+
+    def fake_request(method, url, headers=None, timeout=None):
+        calls.append(url)
+        if len(calls) == 1:
+            return _err(be.ERR_INVALID_TIMESTAMP, "Timestamp for this request is outside of the recvWindow.")
+        return FakeResponse({'dualSidePosition': False})
+    monkeypatch.setattr(be.S, 'request', fake_request)
+    monkeypatch.setattr(be.time, 'sleep', lambda *_: None)
+
+    assert be.position_mode() is False
+    assert len(calls) == 2  # retried once, then succeeded
+    # both calls carry a timestamp param (recomputed fresh each attempt, not reused from a
+    # closure) - a real clock/latency hiccup is exactly the case a fresh timestamp can fix.
+    for url in calls:
+        assert 'timestamp=' in url
+
+
+def test_other_binance_api_errors_are_not_retried(monkeypatch):
+    calls = []
+
+    def fake_request(method, url, headers=None, timeout=None):
+        calls.append(url)
+        return _err(-4046, 'No need to change margin type.')
+    monkeypatch.setattr(be.S, 'request', fake_request)
+
+    with pytest.raises(be.BinanceAPIError):
+        be._request('GET', '/fapi/v1/positionSide/dual')
+    assert len(calls) == 1  # no retry - this error is deterministic, retrying can't help
+
+
+def test_invalid_timestamp_still_raises_after_exhausting_retries(monkeypatch):
+    monkeypatch.setattr(be.S, 'request',
+                        lambda *a, **k: _err(be.ERR_INVALID_TIMESTAMP, 'Timestamp for this request is outside of the recvWindow.'))
+    monkeypatch.setattr(be.time, 'sleep', lambda *_: None)
+
+    with pytest.raises(be.BinanceAPIError):
+        be._request('GET', '/fapi/v1/positionSide/dual', tries=3)
+
+
 # ---------------- listenKey ----------------
 
 def test_listen_key_lifecycle_uses_post_put_delete(monkeypatch):
