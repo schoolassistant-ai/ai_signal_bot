@@ -34,7 +34,13 @@ FUTURES_HEADER = ['time', 'futures_symbol', 'open_interest', 'open_interest_valu
 LIQUIDATIONS_HEADER = ['time', 'symbol', 'long_count', 'long_usd', 'short_count', 'short_usd']
 CYCLES_HEADER = ['time', 'cycle_id', 'n_ref_coins', 'ref_coins']
 
-WS_URL = 'wss://fstream.binance.com/ws/!forceOrder@arr'
+WS_URL = 'wss://fstream.binance.com/market/ws/!forceOrder@arr'
+# Binance split its futures WebSocket gateway into /public, /market and /private entry points
+# (notice dated 2026-10-30; legacy bare /ws/stream paths were decommissioned 2026-04-23).
+# !forceOrder@arr is a MARKET-category stream - the legacy path still completes the WS handshake
+# (on_open fires, "connected" logs) but silently delivers nothing, since legacy connections only
+# receive /public data after the cutoff. Confirmed dead in production this way: connected every
+# time, zero rows ever written to liquidations_hourly.csv (the file didn't even exist).
 RECONNECT_DELAY_SECONDS = 5
 LIQ_PERSIST_INTERVAL_SECONDS = 60  # A-3: rate-limit how often the in-progress aggregator hits disk
 

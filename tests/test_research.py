@@ -214,6 +214,19 @@ def test_flush_liquidations_never_raises_on_write_failure(monkeypatch):
     research.flush_liquidations_hourly(datetime.datetime(2026, 1, 1))  # must not raise
 
 
+# ---------------- AUDIT v3 / Layer 10: the liquidation stream must use a LIVE gateway path ----------------
+
+def test_liquidation_ws_url_uses_the_market_gateway_not_the_decommissioned_legacy_path():
+    """Confirmed dead in production: the legacy bare /ws/!forceOrder@arr path still completes the
+    WS handshake ('connected' logs every time) but silently delivers nothing - !forceOrder@arr is
+    a MARKET-category stream, and only /public-category connections still flow over the legacy
+    path after Binance's 2026-04-23 gateway-split cutoff. liquidations_hourly.csv had never been
+    created at all despite the stream reporting itself connected the whole time."""
+    assert research.WS_URL.startswith('wss://fstream.binance.com/market/ws/')
+    assert research.WS_URL != 'wss://fstream.binance.com/ws/!forceOrder@arr'
+    assert '!forceOrder@arr' in research.WS_URL
+
+
 # ---------------- /research status text ----------------
 
 def test_status_text_reports_no_data_before_anything_logged():

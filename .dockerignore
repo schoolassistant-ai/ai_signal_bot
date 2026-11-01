@@ -1,0 +1,24 @@
+# AUDIT v3 / Layer 10: the Dockerfile's `COPY . .` doesn't respect .gitignore - without this
+# file, anything in the build context (including a future local .env, if one is ever created)
+# would get baked into the image. None of this is needed at runtime.
+.git/
+.gitignore
+.github/
+.claude/
+.venv/
+__pycache__/
+*.pyc
+*.log
+.env
+.env.*
+state/
+tests/
+AUDIT_PROGRESS.md
+AUDIT_V3_REPORT.md
+VERIFY_REPORT.md
+TEST_REPORT.md
+README.md
+tools/parity_cache.pkl
+parity_report.json
+prod_models/
+prod_predictions.csv
