@@ -58,13 +58,40 @@ Update this file after every batch so the audit can resume after an interruption
 - [ ] buttons (take/skip/close/exit_tp1/hold/exit_tp2)
 
 ## Layer 4 — Account sync (phase 1)
-- [ ] user-data stream disconnect/reconnect
-- [ ] listenKey/session expiry handling
-- [ ] stale balance / REST fallback
-- [ ] matching auto-taken/auto-close to signals
-- [ ] manual positions
-- [ ] positions opened outside the bot
-- [ ] partial manual closes
+- [x] user-data stream disconnect/reconnect: `_user_stream_loop` gets a brand new listenKey and
+      reconnects on any drop (ws.run_forever returns, outer while True restarts); the keepalive
+      thread is torn down (`stop.set()`) and a fresh one started each cycle. No gap found.
+- [x] listenKey/session expiry: kept alive every `USER_STREAM_KEEPALIVE_MINUTES` (30 min default),
+      safely under Binance's 60-min listenKey TTL. A keepalive failure just logs and keeps trying;
+      if the key actually expires server-side, the resulting disconnect is caught by the same
+      reconnect path above (gets a fresh key). No gap found.
+- [x] stale balance / REST fallback: `get_balance_for_sizing()` already falls back to the env
+      `ACCOUNT_BALANCE` on any live-balance fetch failure, tested. No gap found.
+- [x] matching auto-taken/auto-close to signals: **real bug found and fixed** - in Hedge Mode,
+      `position_risk()` returns a separate row per (symbol, position_side), so a symbol with both
+      a LONG and a SHORT open at once reports two rows. `sync()` keyed its tracking dict by bare
+      symbol alone, so the dict comprehension collapsed both rows into one entry - whichever
+      side's row won the overwrite silently vanished from auto-take/auto-close/manual-positions,
+      and a signal already matched to the vanished side would get stuck 'taken' forever (its
+      symbol never actually leaves the position list - the surviving opposite-side row keeps it
+      there). Fixed by keying positions as `'SYMBOL|POSITION_SIDE'` instead, with a one-time
+      migration for already-persisted bare-symbol keys (st['binance_matched'] is deployed state)
+      so the first sync() after this fix doesn't mistake a still-open position for closed just
+      because its key format changed. Commit `6715e5c`.
+- [x] manual positions: listed correctly (now keyed per side too, via the same fix above).
+- [x] positions opened outside the bot: covered by the manual-positions path above - never
+      auto-matched (only 'pending'/'expired' signals are eligible candidates).
+- [x] partial manual closes: `_check_partial_close` notes a ~50%+ size reduction once (TP2-style),
+      never re-fires, and never closes the user layer on a partial. Reviewed, no gap found.
+- [-] Lock-held-during-Telegram-call pattern (`sync()` calls `telegram.edit_message` while holding
+      `trades.LOCK`): reviewed - this is NOT unique to account_sync.py, it's an established
+      pattern throughout bot.py too (4 of its 15 `with trades.LOCK` blocks already do the same).
+      Bounded by `requests`' own 15s timeout, so not a hang risk on its own (the new heartbeat
+      from Layer 10 would catch a real hang regardless) - not a bug, not fixed.
+- [-] `pnl_since()`'s single `income()` call is capped at 1000 rows with no pagination: only a
+      practical risk for a real position held open (manually, outside the bot's own 48h exit)
+      for roughly 300+ days straight (funding fires 3x/day). Noted for the phase-3 gap list, not
+      fixed - no realistic repro under normal bot usage.
 
 ## Layer 5 — Execution (testnet), crash/restart at every step
 - [x] after entry, before SL: **real gap, fixed** - a crash here left a real position with no
@@ -237,6 +264,11 @@ Update this file after every batch so the audit can resume after an interruption
     the wrong exchangeInfo source silently producing a rejected order). There must be a test
     proving the live order-placing client never falls back to or mixes in testnet filters -
     added when phase 3 is built, not before (no live write client exists yet to test this on).
+  - **binance_account.pnl_since() makes a single income() call, capped at 1000 rows, no
+    pagination.** Only a practical risk for a real position held open ~300+ days straight
+    (funding fires 3x/day) - not realistic under the bot's own 48h exit, but a real position the
+    user manages manually outside the bot could exceed it. Add pagination (loop on startTime)
+    if/when phase 3 needs income history over longer real holding periods.
 
 ## Output
 - [ ] AUDIT_V3_REPORT.md: summary table, risk register, bugs fixed, proposed changes, gap list
@@ -264,6 +296,17 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 4** (Layer 4, account sync): reviewed every sub-item. Real bug found and fixed: Hedge
+  Mode collapses a symbol's LONG+SHORT position pair into one tracking-dict entry (keyed by bare
+  symbol), silently losing one side from auto-take/auto-close/manual-positions - a signal matched
+  to the vanished side would get stuck 'taken' forever. Fixed by keying positions as
+  `'SYMBOL|POSITION_SIDE'`, with a migration shim for already-persisted bare-symbol keys (deploy
+  safety - the first sync() after this fix must not misread a still-open position as closed).
+  Commit `6715e5c`. Everything else reviewed clean (stream reconnect, listenKey keepalive,
+  balance fallback, partial closes). Two items added to the phase-3 gap list (income() pagination
+  cap; the pre-existing lock-held-during-Telegram-call pattern noted but not treated as a bug -
+  it's established elsewhere in bot.py too, and bounded by requests' own timeout). Full suite
+  re-run in chunks, green. Next: Layer 2 (signal pipeline), per the user's reordering.
 - **Batch 3 follow-up** (still Layer 10, before continuing to Layer 4): two items the user asked
   about after reviewing batch 3. (1) The liquidation collector fix didn't yet include the
   staleness WARNING/`/status` line that was the original ask - added now (commit `c75727a`):
