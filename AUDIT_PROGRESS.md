@@ -184,13 +184,20 @@ Update this file after every batch so the audit can resume after an interruption
 
 ## Layer 10 — Ops
 - [x] process death: handled by Railway's `restartPolicyType: ALWAYS` (railway.json).
-      **Hang (process alive but stuck): nothing would catch this** - no heartbeat/dead-man alert
-      exists anywhere in the codebase (confirmed by grep - no hits). Every network call has an
-      explicit timeout (requests `timeout=15`/`60`) and there's only ONE lock in the whole
-      project (trades.LOCK - no multi-lock deadlock potential), which minimizes but doesn't
-      eliminate the risk. Proposed (not built - a new monitoring feature, not a bug fix): a
-      lightweight heartbeat (timestamp written to state.json or a dedicated file each cycle),
-      checked by an external monitor. See AUDIT_V3_REPORT.md gap list.
+      **Hang (process alive but stuck): built, per explicit follow-up request (not deferred to
+      phase 3 after all)** - `healthcheck.py`, an optional dead-man heartbeat (healthchecks.io-
+      style): `HEALTHCHECK_URL` pinged at the end of every successful hourly cycle (`ping_ok`),
+      `<url>/fail` with a short reason if a cycle raises (`ping_fail`); entirely off unless the
+      env var is set. The ping URL is a capability URL/secret - redacted from logs the same way
+      the Telegram bot token leak was fixed, from the start. Commits `c75727a` (liquidation
+      staleness, see below) + `43c1aed` (the heartbeat module itself).
+- [x] liquidation-feed staleness monitoring added (the ORIGINAL ask that wasn't done when the
+      WS_URL bug was first fixed - caught on follow-up): research.py tracks the last-message
+      time (even for a message that fails to parse - that's what proves the transport is
+      delivering frames at all), warns once after 30 minutes of silence (resets on the next
+      message), and `/status` now shows "liquidations: last msg X min ago" (or "none yet").
+      Commit `c75727a`. This is the only thing that would have caught the original silent
+      failure - the socket reported "connected" the entire time it was dead.
 - [x] liquidation collector (!forceOrder@arr): **confirmed dead, real bug, fixed.** Verified live
       on Railway: the websocket reports "connected" every time, but `liquidations_hourly.csv`
       had NEVER been created at all (zero rows, ever) - !forceOrder@arr is a MARKET-category
@@ -257,6 +264,14 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 3 follow-up** (still Layer 10, before continuing to Layer 4): two items the user asked
+  about after reviewing batch 3. (1) The liquidation collector fix didn't yet include the
+  staleness WARNING/`/status` line that was the original ask - added now (commit `c75727a`):
+  30-min-silence warning (resets on the next message) + `/status` shows "liquidations: last msg
+  X min ago". (2) The heartbeat, originally proposed for phase 3, built NOW instead per explicit
+  request: `healthcheck.py`, optional `HEALTHCHECK_URL` ping at the end of every successful
+  cycle, `/fail` with a reason if one raises, URL redacted from logs like the Telegram token fix
+  (commit `43c1aed`). Full suite re-run in chunks, green.
 - **Batch 3** (Layer 10): the liquidation collector was confirmed DEAD in production (connected
   every time, zero rows ever written) - a real bug, same category as the gateway-split issue
   already fixed for phase 1/2's private streams, just missed on this older module. Fixed:
