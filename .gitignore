@@ -11,3 +11,7 @@ tools/parity_cache.pkl
 parity_report.json
 prod_models/
 prod_predictions.csv
+
+# audit-v3 Layer 9: fetched once (read-only) and cached by tests/test_long_run_simulation.py -
+# reproducible via a real (if slow) network call, not source
+tests/fixtures/longrun_cache.pkl
