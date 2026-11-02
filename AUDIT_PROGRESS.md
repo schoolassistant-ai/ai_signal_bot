@@ -455,13 +455,10 @@ Update this file after every batch so the audit can resume after an interruption
       separated from the candle-alignment logic, no bug found.
 
 ## Layer 11 — Live checks (read-only on Railway)
-- [~] **python tools/testnet_e2e.py: needs the user to run it.** It writes real testnet orders
-      (allowed per the rules) using BINANCE_TESTNET_API_KEY/SECRET, which only exist on Railway,
-      not locally - and running it via `railway ssh` would only exercise whatever's currently
-      DEPLOYED (pre-audit-v3), not this branch's fixes, since I never push to master. Same
-      pattern as earlier in this audit: the user ran it themselves after each execution-layer
-      batch. Best done once audit-v3 is deployed, to actually validate Layers 3/5/6's execution-
-      path changes (the duplicate-entry pre-check, atomic saves around a fill, etc.).
+- [x] **python tools/testnet_e2e.py: run by the user on the deployed audit-v3 code - 3 runs, all
+      13/13 checks passed.** Confirms the branch's execution-path changes since the last testnet
+      verification (Layer 3's duplicate-entry pre-check, Layer 6's atomic saves around a fill,
+      the instance lock/graceful shutdown) didn't regress real order placement on testnet.
 - [x] **tools/reconcile.py: run for real against the live production state.json (pulled read-
       only via `railway ssh -- sh -c "cat /data/state.json"`) - found and fixed a real bug in
       the tool itself, not in production.** First run: 44 signals, 39 OK, 5 MISMATCH. Investigated
