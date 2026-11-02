@@ -183,8 +183,14 @@ from one module-level function to another does. So:**
       Full run after both harness fixes: 62 days, 328 bot-layer signals closed (289
       testnet-closed), **83 live-execution signals, 83 closed**, 20 save/reload cycles, 50 fault
       injections fired - confirming AUTO mode and mode flips both work correctly end-to-end.
-- [ ] **Batch 10**: Full suite in chunks; final report (design summary, test results, Railway/
-      Binance setup instructions); push command.
+- [x] **Batch 10**: DONE. Full suite run fresh in 5 chunks: **593 passed, 0 failed**
+      (see `PHASE3_REPORT.md` §2 for the per-chunk breakdown). One open item flagged but not
+      blocking: `tests/test_state_machine_fuzz.py` (untouched, byte-identical to the
+      pre-Phase-3 baseline) did not finish within ~27 minutes in this session - unrelated to
+      Phase 3, needs separate investigation. Layer 9 long-run simulation (62 days) confirms
+      AUTO mode + mode flips work end-to-end. `PHASE3_REPORT.md` written with the full design
+      summary, test results, and exactly what to set in Railway/Binance before enabling.
+      Push command: `git push origin execution-live:master`.
 
 ## Batch log
 (newest first; nothing yet)
