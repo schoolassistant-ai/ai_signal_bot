@@ -45,6 +45,7 @@ import pytest
 
 import bot
 import config
+import research
 import trades
 from test_production_bugs import _ohlc_series, _patch_universe_and_model
 
@@ -181,11 +182,20 @@ class Harness:
         else:
             sid = f'NONEXISTENT-{self.rng.randint(0, 999999)}'
         fail_price = self.rng.random() < 0.1
+        # bot._position_price (called from handle_callback's take/skip/close/exit_* actions)
+        # prefers binance.futures_price over binance.price whenever sig['futures'] is set - and
+        # every signal this harness creates has one (act_new_signal passes sym as `futures` too).
+        # Mocking binance.price alone (as this used to) left that path completely unmocked, so
+        # ~1-in-6 button presses made a REAL network call to Binance - a pre-existing test gap,
+        # not a production bug (confirmed identical on the pre-Phase-3 baseline).
         orig_price = bot.binance.price
+        orig_futures_price = bot.binance.futures_price
         if fail_price:
             bot.binance.price = lambda sym: (_ for _ in ()).throw(RuntimeError('binance down'))
+            bot.binance.futures_price = lambda sym: (_ for _ in ()).throw(RuntimeError('binance down'))
         else:
             bot.binance.price = self.fake_price
+            bot.binance.futures_price = self.fake_price
         try:
             cq = {'id': 'cb', 'message': {'chat': {'id': config.TELEGRAM_CHAT_ID}, 'message_id': 1},
                   'data': f'{action}:{sid}'}
@@ -194,6 +204,7 @@ class Harness:
             self.violations.append(('button_press', sid, f'handle_callback raised {type(e).__name__}', str(e)))
         finally:
             bot.binance.price = orig_price
+            bot.binance.futures_price = orig_futures_price
 
     def act_pause_resume(self):
         text = self.rng.choice(['/pause', '/resume'])
@@ -297,6 +308,14 @@ def test_slow_fuzz_layer_exercises_real_run_cycle_gating(monkeypatch):
     rng = random.Random(777)
     violations = []
     N = 300
+    # bot.run_cycle()'s research-logging step (research.log_cycle -> log_futures_hourly) makes
+    # ~2 real Binance calls per scanned symbol (open interest + long/short ratio) plus one bulk
+    # funding-rate call, via a thread pool - unmocked, 300 iterations x 6 symbols means ~3,900
+    # real network round-trips per test run. Every OTHER test that drives a real run_cycle()
+    # mocks this (see test_long_run_simulation.py, test_atomic_save.py); this one didn't, and
+    # under real-world rate-limiting/throttling that compounds into the test taking many minutes
+    # or appearing to hang outright - a test-fixture gap, not a production code issue.
+    monkeypatch.setattr(research, 'log_cycle', lambda *a, **k: None)
     for i in range(N):
         bot.STATE = {'open': [], 'closed': []}
         _patch_universe_and_model(monkeypatch, SYMBOLS[:6])
