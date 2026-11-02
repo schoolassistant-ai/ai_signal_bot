@@ -74,15 +74,27 @@ def simulate(entry, sl, tp, side, rows):
 
 
 def _candles_after(symbol, after_dt, cache):
-    if symbol not in cache:
+    """AUDIT v3 / Layer 11: found via a real mismatch against production data - two signals on
+    the same symbol can need DIFFERENT start windows (an older closed signal needs much earlier
+    history than a newer open one), and main()'s signal order is state['open'] + state['closed'],
+    so a currently-open (hence usually more recent) signal is processed before older closed ones
+    on the same symbol. The cache used to be keyed by symbol alone with no record of how far back
+    it actually reaches - once populated by the later signal's narrower start_ms, an earlier
+    signal processed afterward silently reused that too-late-starting cache and missed its own
+    real SL/TP-hit candle entirely, producing a false "never reaches a terminal condition" or a
+    wrong, much-later exit. Now tracks the earliest after_dt the cache currently covers and
+    re-fetches (extending backward) whenever a call needs data from before that point, so the
+    result is correct regardless of what order signals on the same symbol are processed in."""
+    cached = cache.get(symbol)
+    if cached is None or (cached[0] == 'OK' and after_dt < cached[2]):
         start_ms = int(after_dt.timestamp() * 1000) - 3600_000 * 2
         try:
             df = binance.klines_range(symbol, start_ms)
         except Exception as e:
-            cache[symbol] = ('ERROR', str(e))
-            return cache[symbol]
-        cache[symbol] = ('OK', df)
-    kind, payload = cache[symbol]
+            cache[symbol] = ('ERROR', str(e), after_dt)
+            return cache[symbol][0], cache[symbol][1]
+        cache[symbol] = ('OK', df, after_dt)
+    kind, payload, _ = cache[symbol]
     if kind == 'ERROR':
         return kind, payload
     df = payload[payload.time > after_dt]
@@ -156,6 +168,10 @@ def main():
     if args.symbol:
         wanted = set(s.upper() for s in args.symbol)
         signals = [s for s in signals if s['symbol'].upper() in wanted]
+    # Oldest signal_time first, regardless of open/closed - _candles_after() is now correct
+    # either way (see its docstring), but sorting means each symbol's cache is populated by its
+    # own earliest signal first, so later ones on the same symbol never trigger a re-fetch at all.
+    signals = sorted(signals, key=lambda s: s['signal_time'])
 
     cache = {}
     results = [reconcile_signal(s, cache) for s in signals]

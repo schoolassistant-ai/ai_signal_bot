@@ -82,3 +82,61 @@ def test_no_terminal_condition_returns_none():
     rows = _candles([(100, 100.5, 99.5, 100)] * 5)
     r = reconcile.simulate(entry=100, sl=98, tp=[102, 104, 106], side='LONG', rows=rows)
     assert r is None
+
+
+# ---------------- _candles_after caching: real bug found against production data ----------------
+
+def _fake_df(start, n, close=100.0):
+    """A pandas DataFrame shaped like binance.klines_range()'s real return value."""
+    import pandas as pd
+    times = [start + timedelta(hours=i) for i in range(n)]
+    return pd.DataFrame({'time': times, 'open': close, 'high': close, 'low': close, 'close': close})
+
+
+def test_an_earlier_signal_processed_after_a_later_one_still_gets_correctly_early_data(monkeypatch):
+    """Reproduces a real mismatch found against production state.json: main()'s signal order is
+    state['open'] + state['closed'] - a currently-open (usually more recent) signal on a symbol
+    is processed before an older closed signal on the SAME symbol. The cache used to be keyed by
+    symbol alone with no record of how far back it reaches - once populated by the later signal's
+    narrower start_ms, the earlier signal's lookup silently reused that too-late-starting cache
+    and missed its own real candles entirely."""
+    import binance
+    fetch_calls = []
+
+    def fake_klines_range(symbol, start_ms):
+        fetch_calls.append(start_ms)
+        start = datetime(2026, 1, 1) + timedelta(milliseconds=start_ms - int(datetime(2026, 1, 1).timestamp() * 1000))
+        return _fake_df(start, 2000)
+    monkeypatch.setattr(binance, 'klines_range', fake_klines_range)
+
+    cache = {}
+    later_signal_time = datetime(2026, 1, 10)   # processed FIRST (simulates an open signal)
+    earlier_signal_time = datetime(2026, 1, 1)  # processed SECOND (simulates an older closed one)
+
+    reconcile._candles_after('ZZZUSDT', later_signal_time, cache)
+    kind, rows = reconcile._candles_after('ZZZUSDT', earlier_signal_time, cache)
+
+    assert kind == 'OK'
+    assert rows, 'the earlier signal must get its own real candles, not an empty/too-late window'
+    assert rows[0].time <= earlier_signal_time + timedelta(hours=1), \
+        f'earliest row {rows[0].time} is after the earlier signal time {earlier_signal_time} - cache was not re-fetched'
+    assert len(fetch_calls) == 2, 'the earlier call must trigger its own re-fetch, not reuse the too-late cache'
+
+
+def test_a_later_signal_after_an_earlier_one_reuses_the_cache_without_refetching(monkeypatch):
+    """The common case (signals processed oldest-first, as main() now sorts them): no redundant
+    network call for a later signal on the same symbol once an earlier one already cached data
+    that extends far enough forward (klines_range always fetches up to "now")."""
+    import binance
+    fetch_calls = []
+
+    def fake_klines_range(symbol, start_ms):
+        fetch_calls.append(start_ms)
+        return _fake_df(datetime(2026, 1, 1), 2000)
+    monkeypatch.setattr(binance, 'klines_range', fake_klines_range)
+
+    cache = {}
+    reconcile._candles_after('ZZZUSDT', datetime(2026, 1, 1), cache)
+    reconcile._candles_after('ZZZUSDT', datetime(2026, 1, 10), cache)
+
+    assert len(fetch_calls) == 1, 'a later after_dt already covered by the cache must not re-fetch'
