@@ -296,11 +296,41 @@ Update this file after every batch so the audit can resume after an interruption
       wrong because no code path attributes the close to a specific order.
 
 ## Layer 6 — Persistence
-- [ ] atomic writes
-- [ ] corrupted / half-written JSON on /data
-- [ ] disk full
-- [ ] scheduler thread vs Telegram handler concurrent state writes
-- [ ] loading old state formats
+- [x] atomic writes: `save()`'s write-tmp-then-rename pattern reviewed. Hardened (not a proven
+      bug, just a latent risk removed): the temp file is now closed explicitly via `with` before
+      the renames, instead of relying on CPython's refcounting GC to close the unreferenced file
+      object - that happens to work today but isn't guaranteed by the language. Commit `94052a4`.
+- [x] **corrupted / half-written JSON on /data: real bug found and fixed.** `load()`'s "file
+      doesn't exist" branch returned an empty state immediately, never trying `state.json.bak` -
+      but `save()`'s own rotation is TWO separate `os.replace()` calls (old state.json -> .bak,
+      then new tmp -> state.json), so a crash in the exact window between them leaves state.json
+      genuinely MISSING, with a perfectly good `.bak` sitting right next to it. This wasn't
+      hypothetical - it's a direct consequence of save()'s own two-step process. Unified the
+      missing/corrupted paths so both now fall back to `.bak` identically; a genuinely fresh
+      install (neither file present) still returns silently with no warning, verified with its
+      own test so this fix can't regress that. Commit `94052a4`.
+- [x] disk full: `_safe_save()` already catches and reports any `trades.save()` failure (Finding
+      G-2, pre-existing) - **but its own docstring's "alerted once" claim didn't match the
+      implementation: real bug found and fixed.** `_safe_save()` is called many times per cycle
+      now (once per signal sent, once per testnet entry fill, ...), and had no dedup at all, so a
+      sustained disk-full condition would spam a fresh Telegram alert on every single call until
+      it recovered. Added the same once-per-episode dedup flag already used elsewhere in this
+      codebase for this exact class of problem. Commit `94052a4`.
+- [x] **scheduler thread vs Telegram handler concurrent state writes: real bug found and fixed.**
+      `account_sync.sync()`/`execution.reconcile()` each acquire+release `trades.LOCK`
+      internally for their own mutations, but the `_safe_save()` call right after them in
+      `run_cycle()` (and after `execution.recover_orphaned_entries()` at startup) was NOT itself
+      inside a `with trades.LOCK:` block - the Telegram command thread could be mid-mutation
+      (holding the lock for its own button handling) at the exact moment one of these unguarded
+      calls serialized STATE to JSON, with nothing excluding the two from interleaving. Fixed by
+      wrapping just the save call in its own (separate, later) lock acquisition at all three call
+      sites. Regression test drives a real cycle/startup and records whether `trades.LOCK.locked()`
+      is true at the moment `trades.save()` actually runs - confirmed failing against the pre-fix
+      code (temporarily reverted to verify) before the fix, passing after. Commit `be18538`.
+- [x] loading old state formats: already handled throughout (`trades.status()`'s `.get('user_
+      status', 'taken')` default for pre-user-layer signals; `model_version` missing-key handling
+      in `_filter_by_version`) - reviewed, no new gap found, consistent with VERIFY_REPORT's prior
+      documentation of this exact backward-compat behavior.
 
 ## Layer 7 — Telegram
 - [ ] rate limits
@@ -446,6 +476,19 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 7** (Layer 6, persistence): 3 real bugs found and fixed. (1) `load()`'s "file missing"
+  branch never tried `.bak`, even though `save()`'s own two-step rotation can itself leave
+  state.json genuinely missing with a good `.bak` right next to it - unified both paths, with a
+  dedicated test proving a genuinely fresh install (neither file) still stays silent. (2)
+  `_safe_save()`'s "alerted once" docstring claim didn't match its implementation - no dedup, so
+  a sustained disk-full would spam an alert on every one of the now-many save calls per cycle;
+  added the dedup flag. (3) the save call right after `account_sync.sync()`/`execution.
+  reconcile()` (and after startup recovery) ran outside `trades.LOCK`, racing the Telegram
+  command thread's own locked mutations - wrapped each in its own lock acquisition, with a
+  regression test confirmed failing pre-fix (temporarily reverted to verify) and passing after.
+  Also hardened save()'s temp-file close (explicit `with`, not implicit GC) - not a proven bug,
+  just a latent risk removed. Commits `94052a4`, `be18538`. Full suite re-run in chunks, green.
+  Next: Layer 7 (Telegram).
 - **Batch 6 follow-up** (user's explicit decision on the MAX_OPEN gap - message-only, no hard
   block, since they trade manually on Binance too and sync auto-detects those positions anyway):
   (1) a warning line on a new signal when real exposure (taken + manual positions) is at/over
