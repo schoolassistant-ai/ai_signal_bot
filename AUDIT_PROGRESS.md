@@ -83,23 +83,34 @@ Update this file after every batch so the audit can resume after an interruption
       a new signal after downtime is always based on current price action, not replayed stale
       data. Already corroborated with real production evidence in VERIFY_REPORT.md Section A.1
       ("every hour ... processed with no gaps" across 7 real redeploys). No gap found.
-- [~] **double cycle on redeploy at minute 0: real, production-evidenced risk, not fully closed -
-      proposed, not applied.** `STATE` is loaded once per process at import time (`bot.py:31`) and
-      only that process's in-memory copy is mutated/saved - there is no cross-process lock or
-      read-merge-write on `state.json`. VERIFY_REPORT.md Section A.1 already caught **two
-      genuinely overlapping real processes** scanning the same already-closed candle minutes
-      apart after a Railway redeploy (observed as duplicate `predictions.csv` rows at an identical
-      timestamp with different ranking populations - 72-coin vs 75-coin). `railway.json` sets no
-      explicit deploy strategy, so nothing rules out this overlap recurring. If it ever lines up
-      with an actual *new signal* candidate (not just logging) in that overlap window, both
-      processes would independently decide the symbol isn't yet in `open_syms_now` and each send
-      its own Telegram message - the user gets two messages for one signal, and whichever
-      process's `_safe_save()` runs last silently overwrites the other's `state.json` write, so
-      only one of the two ever gets SL/TP/48h-tracked even though the user saw two "take/skip"
-      buttons. Not fixed here: a real fix needs either a Railway-level deploy-strategy change (no
-      overlapping instances) or an in-code cross-process lock/read-merge-write on `state.json` -
-      both are structural changes beyond a single clear-bug fix, so proposing instead of applying,
-      per the audit's own rule. Added to the phase-3 gap list.
+- [x] **double cycle on redeploy at minute 0: FIXED (escalated by the user to "now, not phase 3"
+      after Layer 4 - testnet execution is live, so an overlap means real double testnet entries
+      today).** Checked Railway's own docs directly (docs.railway.com/reference/volumes) rather
+      than assuming: Railway explicitly "prevent[s] multiple deployments from being active and
+      mounted to the same service at once" and disallows replicas on a volume-backed service - so
+      two containers literally writing to `/data` at the same instant is already ruled out by the
+      platform. The real, still-live risk is **sequential**, not concurrent: a new container's
+      RUN_NOW startup cycle can reprocess the exact same already-closed candle the just-torn-down
+      old container's last cycle also processed (VERIFY_REPORT.md's real evidence: duplicate
+      `predictions.csv` rows, same timestamp, two ranking populations, minutes apart). Fixed with
+      three pieces:
+      1. `instance_lock.py` - an exclusive file lock (`fcntl.flock`/`msvcrt.locking`) acquired
+         before ANYTHING else at startup (before any stream, Telegram send, or state write); exits
+         non-zero if not acquired within 60s. Given Railway's own guarantee above, this is mainly
+         a fail-loud safety net (a platform bug, a future architecture change, a human running a
+         second instance by accident) rather than the thing solving the sequential-restart case -
+         documented honestly in the module's own docstring, not oversold.
+      2. Graceful SIGTERM (`bot._handle_sigterm`/`_interruptible_sleep_until`): lets the CURRENT
+         step finish (never aborts mid-cycle) before saving state and releasing the lock - this is
+         what actually matters for the sequential case, since it guarantees a signal already sent
+         via Telegram is always durably on `state.json` before the old container exits, so the new
+         container's first cycle correctly sees it as already-open instead of re-sending it.
+      3. `execution.py`'s new pre-entry check (open orders, not just positionRisk) - closes the
+         same gap specifically for testnet entries, for the brief window before a concurrent
+         entry is reflected in positionRisk.
+      Commits `1ea88a1`, `2a7b8a8`, `7532e41`. Consolidated research.py's own independent SIGTERM
+      handler into bot.py's single handler in the process (registering two `signal.signal(SIGTERM,
+      ...)` calls would have silently overwritten one). Removed from the phase-3 gap list.
 
 ## Layer 3 — Trade logic
 - [ ] levels / futures anchoring / 1000x/1M scaling review
@@ -319,15 +330,6 @@ Update this file after every batch so the audit can resume after an interruption
     the wrong exchangeInfo source silently producing a rejected order). There must be a test
     proving the live order-placing client never falls back to or mixes in testnet filters -
     added when phase 3 is built, not before (no live write client exists yet to test this on).
-  - **No cross-process guard against an overlapping redeploy sending a duplicate new signal.**
-    `STATE` is loaded once per process and mutated/saved in-memory only, with no lock or
-    read-merge-write on `state.json`. VERIFY_REPORT.md Section A.1 already caught two real
-    processes overlapping after a Railway redeploy (duplicate `predictions.csv` rows, same
-    timestamp, different ranking populations). If that overlap ever lines up with a genuine new
-    signal candidate, both processes could each send their own Telegram message for it, and
-    whichever saves `state.json` last silently drops the other's tracking. Needs either a
-    Railway-level deploy-strategy fix (no overlapping instances) or a cross-process lock/
-    read-merge-write on state.json before phase 3 - see AUDIT_PROGRESS.md Layer 2.
   - **binance_account.pnl_since() makes a single income() call, capped at 1000 rows, no
     pagination.** Only a practical risk for a real position held open ~300+ days straight
     (funding fires 3x/day) - not realistic under the bot's own 48h exit, but a real position the
@@ -360,6 +362,22 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 5 follow-up** (escalated out of Layer 2's "propose, don't apply" item, done now because
+  testnet execution is live - fixed, not deferred): single-instance file lock (`instance_lock.py`,
+  `fcntl.flock`/`msvcrt.locking`, acquired before anything else at startup, exit non-zero on
+  failure), graceful SIGTERM (`bot._handle_sigterm`/`_interruptible_sleep_until` - finishes the
+  current step, saves state, releases the lock; consolidated research.py's own independent
+  SIGTERM handler into this one, since two `signal.signal(SIGTERM,...)` registrations would have
+  silently clobbered each other), and an execution-side pre-entry check (open orders, not just
+  positionRisk) for a concurrent entry still in flight. Checked Railway's own volume docs
+  directly: it already prevents two containers mounting the same volume at once, so the real
+  residual risk is sequential restarts reprocessing the same candle, not true concurrency - the
+  lock is documented honestly as a fail-loud safety net for that, with graceful SIGTERM (ensuring
+  a sent signal is always durably saved before the old container exits) doing the actual load-
+  bearing work. Commits `1ea88a1`, `2a7b8a8`, `7532e41`. One pre-existing test
+  (`test_sigterm_handler_force_persists_before_exiting`) updated to match the consolidated
+  handler - it was testing research.py's now-removed standalone SIGTERM registration. Full suite
+  re-run in chunks, green. Next: Layer 3 (trade logic), per the user's reordering.
 - **Batch 5** (Layer 2, signal pipeline): re-ran `tools/parity_check.py` fresh (live data, no
   cache) to re-verify Section D after the branch's two cross_sectional() fixes - 0 new code bugs;
   the larger xs-skew numbers this run are explained by today's much smaller live universe (40
