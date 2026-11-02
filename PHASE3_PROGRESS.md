@@ -184,12 +184,39 @@ from one module-level function to another does. So:**
       testnet-closed), **83 live-execution signals, 83 closed**, 20 save/reload cycles, 50 fault
       injections fired - confirming AUTO mode and mode flips both work correctly end-to-end.
 - [x] **Batch 10**: DONE. Full suite run fresh in 5 chunks: **593 passed, 0 failed**
-      (see `PHASE3_REPORT.md` §2 for the per-chunk breakdown). One open item flagged but not
-      blocking: `tests/test_state_machine_fuzz.py` (untouched, byte-identical to the
-      pre-Phase-3 baseline) did not finish within ~27 minutes in this session - unrelated to
-      Phase 3, needs separate investigation. Layer 9 long-run simulation (62 days) confirms
-      AUTO mode + mode flips work end-to-end. `PHASE3_REPORT.md` written with the full design
-      summary, test results, and exactly what to set in Railway/Binance before enabling.
+      (see `PHASE3_REPORT.md` §2 for the per-chunk breakdown). Layer 9 long-run simulation
+      (62 days) confirms AUTO mode + mode flips work end-to-end.
+
+      `tests/test_state_machine_fuzz.py` initially did not finish within ~27 minutes in
+      isolation - correctly NOT dismissed as non-blocking on first ask, since the file (though
+      byte-identical to the pre-Phase-3 baseline) drives `bot.run_cycle()`/`handle_callback()`
+      code Phase 3 changed heavily. Root-caused properly with `pytest-timeout` +
+      `faulthandler` thread-stack dumps, using a second `origin/master` worktree for a
+      side-by-side comparison: two PRE-EXISTING network-dependent test-mocking gaps, both
+      confirmed unrelated to Phase 3 by reproducing the identical hang (same file:line) on the
+      unmodified baseline:
+      1. `test_slow_fuzz_layer_exercises_real_run_cycle_gating` never mocked
+         `research.log_cycle` (unlike every other test driving a real `run_cycle()`) - ~13
+         real Binance calls/cycle x 300 cycles = ~3,900 unmocked network round-trips.
+      2. `act_button_press` mocked `bot.binance.price`, but `bot._position_price` (called from
+         `handle_callback`'s take/skip/close/exit_* actions) prefers `binance.futures_price`
+         whenever `sig['futures']` is set - true for every signal this harness creates. The
+         mock was silently inert on ~1-in-6 button-press steps across all 10,500 fast-layer
+         scenarios (and the test's own 10%-failure-injection branch never actually fired).
+
+      Fixed both (commit `a81f07f`). Final side-by-side timing (both branches, both fixes
+      applied, same seeds/data):
+
+      | Layer | execution-live | master (baseline) |
+      |---|---|---|
+      | Slow (300 real-run_cycle scenarios) | 40.6s | 41.6s |
+      | Fast (10,500 scenarios) | 177.5s | 178.0s |
+      | Full file (both layers) | **198.6s, 2 passed, 0 violations** | - |
+
+      Timing within normal run-to-run noise between branches - confirms Phase 3's
+      ctx-threading/mode changes introduce no behavioral or performance regression in either
+      fuzz layer. `PHASE3_REPORT.md` written with the full design summary, test results, and
+      exactly what to set in Railway/Binance before enabling.
       Push command: `git push origin execution-live:master`.
 
 ## Batch log

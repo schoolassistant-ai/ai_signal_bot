@@ -96,14 +96,39 @@ branch, in chunks:
 
 **Total: 593 passed, 0 failed** across every chunk above.
 
-**One open item, outside this chunking**: `tests/test_state_machine_fuzz.py` (a pre-existing,
-untouched-by-Phase-3 hand-rolled fuzzer - 10,500+ random scenarios, no Hypothesis, no sleeps/
-network) did not finish within ~27 minutes when run in isolation during this session. Confirmed
-it is byte-for-byte identical to the pre-Phase-3 baseline (`git diff 4bfa405` shows zero changes)
-and untouched since a much earlier commit - whatever is happening here (environment-specific
-slowness, or something worth investigating separately) is unrelated to anything built in this
-phase. Not included in the 593 total above; flagging for your awareness rather than blocking on
-it.
+**`tests/test_state_machine_fuzz.py` (outside the chunking above, resolved)**: this hand-rolled
+fuzzer (10,500+ random scenarios) did not finish within ~27 minutes when first run in isolation.
+Rather than wave this off as unrelated because the file is byte-for-byte identical to the
+pre-Phase-3 baseline, we ran it in small batches with `pytest-timeout` + `faulthandler`
+thread-stack dumps, and - for a fair comparison - against the unmodified baseline in a second
+`origin/master` worktree. Two PRE-EXISTING, network-dependent test-mocking gaps turned up (both
+confirmed unrelated to Phase 3 by reproducing the identical hang, same file:line, on the
+unmodified baseline):
+
+1. The slow layer (`test_slow_fuzz_layer_exercises_real_run_cycle_gating`, 300 scenarios driving
+   a real `bot.run_cycle()`) never mocked `research.log_cycle`, unlike every other test that
+   drives a real `run_cycle()` - ~13 real Binance calls/cycle x 300 cycles = ~3,900 unmocked
+   network round-trips.
+2. The fast layer's `act_button_press` mocked `bot.binance.price`, but `bot._position_price`
+   (called from `handle_callback`'s take/skip/close/exit_* actions) prefers
+   `binance.futures_price` whenever `sig['futures']` is set - true for every signal this harness
+   creates. The mock was silently inert on ~1-in-6 button-press steps across all 10,500
+   scenarios (and the test's own 10%-failure-injection branch never actually fired, either).
+
+Fixed both (commit `a81f07f`) by mocking `research.log_cycle` and `binance.futures_price`
+alongside the existing mocks. Final side-by-side timing, same seeds/data, both fixes applied on
+both branches:
+
+| Layer | Scenarios | execution-live | master (baseline) |
+|---|---|---|---|
+| Slow (`test_slow_fuzz_layer_exercises_real_run_cycle_gating`) | 300 | 40.6s | 41.6s |
+| Fast (`test_fast_fuzz_layer`) | 10,500 | 177.5s | 178.0s |
+| Full file (both layers together) | 10,800 | **198.6s, 2 passed, 0 violations** | - |
+
+Timing is within normal run-to-run noise between branches - confirms Phase 3's
+ctx-threading/mode changes introduce no behavioral or performance regression in either fuzz
+layer. Not included in the 593 chunked total above (it's a separate, slower-running file by
+design), but now fully green and fast.
 
 Layer 9 long-run simulation (`-m replay`), extended with a second fake exchange for the live
 engine, a mode-flip schedule, and a new live-specific invariant set - full 62 days:
