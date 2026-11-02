@@ -439,6 +439,22 @@ def run_cycle():
     except Exception as e:
         log.warning('testnet execution reconcile failed: %s', e)
 
+    # Phase 3: live order-execution reconciliation, plus the risk limits that can force the mode
+    # back to MANUAL (EQUITY_STOP_PCT, rolling avg R) - checked once per cycle regardless of the
+    # current mode, since the forced-MANUAL safety net must apply even if nothing is executing
+    # right now. Never closes an open position - only stops NEW ones.
+    if execution.live_enabled():
+        try:
+            execution.live_reconcile(STATE)
+            risk = execution.live_risk_check(STATE)
+            if risk['force_manual'] and STATE.get('mode') != 'MANUAL':
+                STATE['mode'] = 'MANUAL'
+                telegram.send(f"🚨 اضطرينا نرجع وضع التنفيذ الحقيقي لـ MANUAL: {risk['force_manual_reason']}")
+            with trades.LOCK:
+                _safe_save()
+        except Exception as e:
+            log.warning('live execution reconcile/risk-check failed: %s', e)
+
     # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
     # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
     price_scale, fut_price, excluded_mismatch, price_check_failed = _price_scale_and_mismatches(info, data)

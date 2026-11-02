@@ -217,6 +217,27 @@ def _finish_binance_close(st, sig, fsym):
     log.info('auto-close: %s real_pnl=%s real_R=%.2f', fsym, real_pnl, real_r)
 
 
+def attribute_live_fill(st, sig, fsym, position_side='BOTH'):
+    """Phase 3: called by execution.py the INSTANT its own live-execution engine opens a real
+    position for `sig` - attributes it to this exact signal immediately and deterministically
+    (the bot already knows precisely which signal caused this fill, via its own client-ID
+    bookkeeping), instead of waiting for sync()'s next, necessarily heuristic pass
+    (_try_auto_take picks the OLDEST pending signal on this symbol+side) to guess it - which
+    could misattribute to a DIFFERENT pending signal sharing the same symbol+side, or leave the
+    position sitting in manual_positions until the next cycle happens to run. Idempotent - a
+    no-op if already attributed to this signal (a later sync() racing in, or this being called
+    twice)."""
+    key = _position_key(fsym, position_side)
+    matched = st.setdefault('binance_matched', {})
+    if matched.get(key) == sig['id'] and trades.status(sig) == 'taken':
+        return
+    sig['user_status'] = 'taken'
+    sig['user_taken_at'] = sig.get('user_taken_at') or trades.utcnow().isoformat()
+    sig['real_entry_price'] = sig.get('live_entry_price')
+    sig['real_qty'] = sig.get('live_qty')
+    matched[key] = sig['id']
+
+
 def real_open_count(st):
     """Total REAL concurrent exposure right now: bot-tracked taken signals (whether taken via the
     Telegram button or auto-detected here from a real Binance position) PLUS real positions never

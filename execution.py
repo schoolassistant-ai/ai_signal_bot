@@ -60,23 +60,47 @@ class _Ctx:
     _TESTNET_CTX`-style identity nowhere, only read its fields, so this is just a parameter
     bundle, not a polymorphism point."""
 
-    def __init__(self, *, be, field_prefix, telegram_prefix, max_open, ws_base, scope_cancels_to_signal):
+    def __init__(self, *, be, field_prefix, telegram_prefix, max_open_attr, ws_base_attr, scope_cancels_to_signal,
+                 open_count_fn=None, skip_if_manual_position=False, on_fill=None, check_daily_loss=False):
         self.be = be
         self.field_prefix = field_prefix
         self.telegram_prefix = telegram_prefix
-        self.max_open = max_open
-        self.ws_base = ws_base
+        # Both read fresh via config on every access (properties below), never cached at
+        # construction time - the pre-refactor code always read config.MAX_OPEN_TESTNET etc.
+        # fresh at the point of use, and a monkeypatched test (or, in principle, config reloaded
+        # at runtime) must keep seeing that.
+        self.max_open_attr = max_open_attr
+        self.ws_base_attr = ws_base_attr
         self.scope_cancels_to_signal = scope_cancels_to_signal
+        # MAX_OPEN counting: testnet counts only the bot's own tracked positions (default, below).
+        # Live counts bot + manual real positions (account_sync.real_open_count) - see Batch 5's
+        # notes in PHASE3_PROGRESS.md for why that only works correctly once a bot-live fill is
+        # attributed to its signal immediately (on_fill, below) rather than left for sync()'s own
+        # next, ambiguous pass.
+        self.open_count_fn = open_count_fn or (lambda st, ctx: len(_tracked_open(st, ctx)))
+        self.skip_if_manual_position = skip_if_manual_position
+        self.on_fill = on_fill
+        self.check_daily_loss = check_daily_loss
         self.blocked = {'hedge': False}
         self.last_stream_reconcile = {'t': 0.0}
 
+    @property
+    def max_open(self):
+        return getattr(config, self.max_open_attr)
+
+    @property
+    def ws_base(self):
+        return getattr(config, self.ws_base_attr)
+
 
 _TESTNET_CTX = _Ctx(be=be, field_prefix='exec', telegram_prefix='🧪 Testnet',
-                    max_open=config.MAX_OPEN_TESTNET, ws_base=config.BINANCE_TESTNET_WS_BASE,
+                    max_open_attr='MAX_OPEN_TESTNET', ws_base_attr='BINANCE_TESTNET_WS_BASE',
                     scope_cancels_to_signal=False)
 _LIVE_CTX = _Ctx(be=live_be, field_prefix='live', telegram_prefix='🤖 حقيقي',
-                 max_open=config.MAX_OPEN_LIVE, ws_base=config.BINANCE_FUTURES_WS_BASE,
-                 scope_cancels_to_signal=True)
+                 max_open_attr='MAX_OPEN_LIVE', ws_base_attr='BINANCE_FUTURES_WS_BASE',
+                 scope_cancels_to_signal=True, open_count_fn=lambda st, ctx: account_sync.real_open_count(st),
+                 skip_if_manual_position=True, check_daily_loss=True,
+                 on_fill=lambda st, sig, fsym: account_sync.attribute_live_fill(st, sig, fsym))
 
 # Backward-compat aliases: these are the SAME dict objects _TESTNET_CTX holds, not copies, so
 # existing tests that do `execution._blocked['hedge'] = ...` keep working unchanged.
@@ -249,6 +273,18 @@ def _safe_leverage(fsym, max_lev_from_sizing, ctx=_TESTNET_CTX):
     return max(1, int(lev))
 
 
+def _fire_on_fill(st, sig, fsym, ctx=_TESTNET_CTX):
+    """Live only (ctx.on_fill is None for testnet): attributes a just-opened real position to
+    this signal immediately - see account_sync.attribute_live_fill's own docstring for why this
+    can't just wait for the next sync() pass. Never raises."""
+    if not ctx.on_fill:
+        return
+    try:
+        ctx.on_fill(st, sig, fsym)
+    except Exception as e:
+        log.warning('on_fill attribution hook failed for %s: %s', fsym, e)
+
+
 def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
     """Testnet (ctx.scope_cancels_to_signal=False): a blanket per-symbol cancel - the account
     never carries anything but this bot's own orders, so this is safe and simpler (and the
@@ -296,11 +332,18 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
 # ---- entry (2a-2e) ----
 
 def _within_limits(st, sig, ctx=_TESTNET_CTX):
-    open_count = len(_tracked_open(st, ctx))
+    open_count = ctx.open_count_fn(st, ctx)
     if open_count >= ctx.max_open:
         sig[f'{ctx.field_prefix}_status'] = 'skipped_limit'
         log.info('%s max-open reached (%d) - skipping %s', ctx.field_prefix, ctx.max_open, sig['symbol'])
         return False
+    if ctx.check_daily_loss:
+        blocked, reason = live_daily_loss_blocked(st)
+        if blocked:
+            sig[f'{ctx.field_prefix}_status'] = 'skipped_daily_loss_limit'
+            sig[f'{ctx.field_prefix}_skip_reason'] = reason
+            log.info('%s daily loss limit hit - skipping %s: %s', ctx.field_prefix, sig['symbol'], reason)
+            return False
     return True
 
 
@@ -332,6 +375,17 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         _mark_error(sig, f'futures_anchor failed: {e}', ctx)
         return
 
+    # Live only: never open a second position on a symbol the user is already manually trading -
+    # account_sync.py's manual_positions is the user's own, untouched, real exposure. Checked
+    # BEFORE the existing-position-adoption logic below, since that logic is about THIS signal's
+    # own prior attempt, not about a position that was never the bot's to begin with.
+    if ctx.skip_if_manual_position:
+        manual_syms = {p.get('symbol') for p in (st.get('manual_positions') or [])}
+        if fsym in manual_syms:
+            sig[f'{p}_status'] = 'skipped_manual_position'
+            telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه صفقة يدوية مفتوحة بالفعل على العملة دي - اتخطينا")
+            return
+
     # Never send a second entry when a REAL position already exists for this symbol (e.g. a
     # previous attempt's entry filled but the process died before protective orders were placed,
     # or on_signal_sent is somehow invoked twice) - adopt the existing position instead of
@@ -349,6 +403,7 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         sig[f'{p}_qty'] = existing_amt
         sig[f'{p}_opened_at'] = trades.utcnow().isoformat()
         sig[f'{p}_status'] = 'open'
+        _fire_on_fill(st, sig, fsym, ctx)
         if save_fn:  # AUDIT v3: same as the normal-fill path below - save the adopted fill now
             try:
                 save_fn()
@@ -493,6 +548,7 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     sig[f'{p}_qty'] = filled_qty
     sig[f'{p}_opened_at'] = trades.utcnow().isoformat()
     sig[f'{p}_status'] = 'open'
+    _fire_on_fill(st, sig, fsym, ctx)
     # AUDIT v3: save right here, before placing protective orders - a real position now exists
     # and this is the fill detail (price/qty/opened_at) a kill right after this point would
     # otherwise lose, leaving only the earlier 'entering' breadcrumb on disk. It isn't a silent
@@ -885,6 +941,7 @@ def recover_orphaned_entries(st, ctx=_TESTNET_CTX):
         sig[f'{p}_qty'] = amt
         sig[f'{p}_opened_at'] = sig.get(f'{p}_opened_at') or trades.utcnow().isoformat()
         sig[f'{p}_status'] = 'open'
+        _fire_on_fill(st, sig, fsym, ctx)
         _place_protective_orders(sig, fsym, opp_side, amt, sl_disp, tp_disp, ctx)
         telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
 
@@ -1101,3 +1158,84 @@ def live_open_count(st):
     side of the live MAX_OPEN count (see account_sync.real_open_count for the full bot+manual
     count used to hard-enforce MAX_OPEN_LIVE)."""
     return len(_tracked_open(st, _LIVE_CTX))
+
+
+# ---- risk limits (7): DAILY_LOSS_LIMIT_R, EQUITY_STOP_PCT, rolling avg R ----
+
+def _live_closed_trades(st):
+    return [c for c in st['closed'] + st['open']
+            if c.get('live_status') == 'closed' and c.get('live_realized_R') is not None]
+
+
+def live_daily_realized_R(st, as_of=None):
+    """Sum of live_realized_R for every live trade closed on as_of's UTC calendar date (today,
+    by default) - the figure DAILY_LOSS_LIMIT_R is measured against."""
+    as_of = as_of or trades.utcnow()
+    today = as_of.date()
+    total = 0.0
+    for c in _live_closed_trades(st):
+        try:
+            closed_at = datetime.fromisoformat(c['live_closed_at'])
+        except Exception:
+            continue
+        if closed_at.date() == today:
+            total += c['live_realized_R']
+    return total
+
+
+def live_rolling_avg_R(st, window=None):
+    """Average live_realized_R over the most recent `window` (default
+    config.LIVE_ROLLING_WINDOW_TRADES) CLOSED live trades, oldest-to-newest by close time. None
+    if fewer than `window` trades have closed yet - the rolling check simply doesn't apply."""
+    window = window or config.LIVE_ROLLING_WINDOW_TRADES
+    closed = sorted(_live_closed_trades(st), key=lambda c: c['live_closed_at'])
+    if len(closed) < window:
+        return None
+    recent = closed[-window:]
+    return sum(c['live_realized_R'] for c in recent) / len(recent)
+
+
+def live_daily_loss_blocked(st):
+    """(blocked: bool, reason: str|None) - no network call (sums existing sig fields only), so
+    this is cheap enough to check before every single new live entry, not just once per cycle."""
+    daily_R = live_daily_realized_R(st)
+    if daily_R <= -config.DAILY_LOSS_LIMIT_R:
+        return True, (f'خسارة اليوم {daily_R:+.2f}R تجاوزت الحد ({config.DAILY_LOSS_LIMIT_R:.1f}R) - '
+                      f'هيرجع يسمح بدخول جديد بعد 00:00 UTC')
+    return False, None
+
+
+def live_risk_check(st):
+    """Called once per hourly cycle. Never raises. This module has no access to bot.py's
+    STATE['mode'], so APPLYING force_manual (actually setting the mode, and alerting on the
+    transition) is the caller's job - this just reports current conditions fresh each time; it
+    holds no state of its own, so bot.py deciding to only alert on the MANUAL transition edge is
+    what keeps this from spamming every single cycle while the underlying condition persists.
+    Returns {'daily_loss_blocked': bool, 'daily_loss_reason': str|None,
+             'force_manual': bool, 'force_manual_reason': str|None}."""
+    daily_loss_blocked, daily_loss_reason = live_daily_loss_blocked(st)
+    out = {'daily_loss_blocked': daily_loss_blocked, 'daily_loss_reason': daily_loss_reason,
+           'force_manual': False, 'force_manual_reason': None}
+
+    try:
+        bal = live_be.balance()
+        equity = bal['wallet_balance'] + bal['unrealized_pnl']
+    except Exception as e:
+        equity = None
+        log.warning('live_risk_check: balance fetch failed: %s', e)
+    if equity is not None:
+        floor = config.LIVE_START_EQUITY * (1 - config.EQUITY_STOP_PCT / 100)
+        if equity < floor:
+            out['force_manual'] = True
+            out['force_manual_reason'] = (f'الرأس مال الحالي {equity:.2f}$ نزل تحت حد التوقف '
+                                          f'({floor:.2f}$ = {config.EQUITY_STOP_PCT:.0f}% من '
+                                          f'{config.LIVE_START_EQUITY:.2f}$)')
+
+    avg_R = live_rolling_avg_R(st)
+    if avg_R is not None and avg_R < config.LIVE_ROLLING_AVG_R_THRESHOLD:
+        out['force_manual'] = True
+        extra = (f'متوسط آخر {config.LIVE_ROLLING_WINDOW_TRADES} صفقة {avg_R:+.3f}R تحت الحد '
+                f'({config.LIVE_ROLLING_AVG_R_THRESHOLD:+.2f}R)')
+        out['force_manual_reason'] = f"{out['force_manual_reason']} | {extra}" if out['force_manual_reason'] else extra
+
+    return out

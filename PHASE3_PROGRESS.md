@@ -104,12 +104,38 @@ from one module-level function to another does. So:**
       `execution.live_on_signal_sent` and surfaces whatever `live_skip_reason` it recorded
       (single source of truth for the ENTRY_PRICE_MOVE_SKIP_R threshold stays in execution.py,
       not duplicated in bot.py). 11 new tests (`tests/test_live_confirm_auto.py`).
-- [ ] **Batch 5**: MAX_OPEN hard-enforced for live (bot + manual real positions), skip a
-      symbol that already has a manual position, risk limits (DAILY_LOSS_LIMIT_R,
-      EQUITY_STOP_PCT, rolling-100-trade avg R) each forcing MANUAL with an alert (never
-      closes open positions).
-- [ ] **Batch 6**: `income()` pagination; account_sync <-> live-execution attribution (a bot
-      fill is attributed to the bot immediately, never misread as manual).
+- [x] **Batch 5**: DONE (pulled the account_sync attribution fix forward from Batch 6, since
+      MAX_OPEN_LIVE enforcement needs it to count correctly in the first place - see below).
+      New `account_sync.attribute_live_fill(st, sig, fsym)`: called by execution.py the INSTANT
+      its live engine opens a real position - sets `user_status='taken'` and
+      `st['binance_matched'][key] = sig['id']` immediately and deterministically, instead of
+      waiting for sync()'s next pass to heuristically guess which pending signal on this
+      symbol+side caused it (which could pick the WRONG one if two pending signals share a
+      symbol+side, or transiently leave it in `manual_positions`). Wired via a new `ctx.on_fill`
+      hook, fired from all three places `_execute_entry`/`recover_orphaned_entries` reach
+      `live_status='open'`. `_within_limits` now uses `ctx.open_count_fn` -
+      `account_sync.real_open_count(st)` (taken signals + manual_positions) for live, vs. the
+      bot's own tracked-open count for testnet (unchanged) - this is what actually
+      hard-enforces MAX_OPEN_LIVE against bot+manual combined. New `ctx.skip_if_manual_position`
+      (live only): `_execute_entry` now refuses a symbol already in `manual_positions`.
+      Risk limits, each gating `_within_limits` (daily loss) or checked once per hourly cycle in
+      bot.py (equity/rolling, since they need a live balance() network call and can force the
+      mode itself): `live_daily_loss_blocked()` (no network call, cheap per-entry - sums
+      `live_realized_R` closed today UTC), and `live_risk_check()` (equity vs.
+      `LIVE_START_EQUITY`/`EQUITY_STOP_PCT`, rolling avg R vs. `LIVE_ROLLING_WINDOW_TRADES`/
+      `LIVE_ROLLING_AVG_R_THRESHOLD`) - `force_manual` is applied by bot.py's run_cycle, which
+      only alerts on the MANUAL *transition* edge (not every cycle the condition persists).
+      Forced-MANUAL never touches an open position - it only changes `STATE['mode']`.
+      **Real regression caught and fixed along the way**: `_Ctx.max_open`/`ws_base` were
+      captured once as plain values at module-import time, but the pre-refactor code always read
+      `config.MAX_OPEN_TESTNET`/`BINANCE_TESTNET_WS_BASE` fresh at the point of use - a test (or,
+      in principle, a config reload) changing those wouldn't have been honored. Fixed as
+      properties reading `config` fresh on every access. 17 new tests
+      (`tests/test_live_risk_limits.py`), plus 3 more in `account_sync.attribute_live_fill`'s own
+      tests proving the misattribution scenario above no longer happens.
+- [x] **Batch 6** (mostly done already): `income()` pagination was built in Batch 1
+      (`binance_live_execution.income_paginated`); the account_sync <-> live-execution
+      attribution fix is Batch 5 above. Nothing further identified as missing here.
 - [ ] **Batch 7**: `/panic_live` (two-step confirm, closes only bot-opened live positions +
       cancels only bot orders, then MANUAL).
 - [ ] **Batch 8**: Stats "🤖 حقيقي (بوت)" section.
