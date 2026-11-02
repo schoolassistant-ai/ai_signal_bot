@@ -31,6 +31,7 @@ import pytest
 import account_sync
 import binance
 import binance_execution as be
+import binance_live_execution as live_be
 import bot
 import config
 import execution
@@ -246,6 +247,24 @@ def _patch_fake_exchange(monkeypatch, fake):
         monkeypatch.setattr(be, name, getattr(fake, name))
 
 
+def _patch_fake_live_exchange(monkeypatch, fake):
+    """Same shape as _patch_fake_exchange, but targets binance_live_execution - a SEPARATE
+    FakeExchange instance (its own positions/orders), sharing only the underlying prices dict
+    object with the testnet one (passed the same `prices` dict at construction), so both see the
+    same market data while tracking fully independent bot-vs-live bookkeeping, exactly like the
+    real testnet/live accounts are two separate exchanges."""
+    for name in ('ticker_price', 'position_risk', 'set_margin_type', 'set_leverage',
+                'max_leverage_for_notional', 'symbol_filters', 'position_mode', 'query_order',
+                'query_algo_order', 'open_orders', 'open_algo_orders', 'new_order', 'new_algo_order',
+                'cancel_order', 'cancel_all_open_orders', 'cancel_all_algo_open_orders', 'pnl_since'):
+        monkeypatch.setattr(live_be, name, getattr(fake, name))
+    monkeypatch.setattr(live_be, 'check_live_key_restrictions', lambda: (True, []))
+    # live_risk_check() calls this once per cycle (equity-stop) - without a fake, a real network
+    # call to Binance with the test's fake credentials fires every single cycle (caught and
+    # logged, never fatal, but needless network noise on every tick of a 1500+-cycle run).
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 1000.0, 'unrealized_pnl': 0.0})
+
+
 def _patch_fake_telegram(monkeypatch, fault_rate, rng, log):
     def maybe_fault(where):
         if rng.random() < fault_rate:
@@ -329,17 +348,41 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     monkeypatch.setattr(config, 'MAX_TOTAL_MARGIN', 1_000_000.0)
     monkeypatch.setattr(config, 'ENTRY_PRICE_MOVE_SKIP_R', 100.0)  # never skip on price move here
     monkeypatch.setattr(config, 'MIN_BARS', 10)  # isolate from feature warm-up - Layer 2 covers that
+    # isolate from the performance guard (bot.maybe_check_performance_guard): the fixed-edge fake
+    # generator (_patch_fake_model) has no real predictive skill against REAL historical price
+    # action, so it eventually racks up enough losing closed trades to trip PERF_GUARD_THRESHOLD -
+    # which then pauses EVERY new signal (testnet AND live) for the rest of the run, nobody ever
+    # calling /resume. Harmless to the original invariants (they don't depend on signals still
+    # flowing late in the run) but fatal to batch 9's own ones, which specifically need signals to
+    # keep being sent throughout - including during the later mode-flip windows.
+    monkeypatch.setattr(config, 'PERF_GUARD_THRESHOLD', -999.0)
     monkeypatch.setattr(config, 'HEALTHCHECK_URL', '')
     monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (1000.0, 'env'))
-    execution._blocked['hedge'] = False
+    execution._TESTNET_CTX.blocked['hedge'] = False
+    execution._LIVE_CTX.blocked['hedge'] = False
     bot.STATE['open'], bot.STATE['closed'] = [], []
+    bot.STATE['mode'] = 'MANUAL'
     bot.SHUTDOWN.clear()
+
+    # Phase 3: live execution running alongside testnet, exercising AUTO mode and mode flips
+    # (batch 9's requirement) over the same long, imperfect run.
+    monkeypatch.setattr(config, 'LIVE_TRADING_ENABLED', True)
+    monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_KEY', 'live-k')
+    monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_SECRET', 'live-s')
+    monkeypatch.setattr(config, 'MAX_OPEN_LIVE', 5)
+    monkeypatch.setattr(config, 'DAILY_LOSS_LIMIT_R', 1000.0)   # isolate from the risk-limit logic itself -
+    monkeypatch.setattr(config, 'EQUITY_STOP_PCT', 1000.0)      # test_live_risk_limits.py covers those directly;
+    monkeypatch.setattr(config, 'LIVE_ROLLING_WINDOW_TRADES', 10**9)  # this run is about mode-flip/AUTO mechanics
+    MODE_SCHEDULE = ['MANUAL', 'AUTO', 'CONFIRM']
+    MODE_FLIP_EVERY = 240  # roughly every 10 simulated days
 
     fault_rng = random.Random(777)
     fault_log = []
     prices = {s: float(history[s].close.iloc[0]) for s in SYMBOLS}
     fake = FakeExchange(prices, fault_rate=0.03)
+    live_fake = FakeExchange(prices, fault_rate=0.0, seed=20261102)  # shares `prices`, own positions/orders
     _patch_fake_exchange(monkeypatch, fake)
+    _patch_fake_live_exchange(monkeypatch, live_fake)
     _patch_fake_telegram(monkeypatch, fault_rate=0.03, rng=fault_rng, log=fault_log)
     _patch_fake_model(monkeypatch, SYMBOLS)
     monkeypatch.setattr(account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
@@ -352,6 +395,9 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     save_reload_count = 0
     missing_sl_streak = set()
     prev_tracked_syms_mismatch = set()
+    missing_sl_streak_live = set()
+    prev_tracked_syms_mismatch_live = set()
+    just_restarted = False
 
     for i, t in enumerate(hours[20:]):  # a short warm-up so every symbol already has some history
         window = {s: df[df.time <= t].reset_index(drop=True) for s, df in history.items() if (df.time <= t).any()}
@@ -364,10 +410,23 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         # Without mocking this too, EVERY deadline in this replay (all from months-old historical
         # data) would permanently look "overdue" against the real wall clock, retrying forever.
         monkeypatch.setattr(trades, 'utcnow', lambda _t=t: _t + timedelta(hours=1, minutes=1))
+        prev_sig_ids = {s['id'] for s in bot.STATE['open'] + bot.STATE['closed']}
         for s in SYMBOLS:
             if s in by_time and t in by_time[s].index:
                 row = by_time[s].loc[t]
                 fake.tick(s, float(row['open']), float(row['high']), float(row['low']), float(row['close']))
+                live_fake.tick(s, float(row['open']), float(row['high']), float(row['low']), float(row['close']))
+
+        # invariant: a simulated restart (below) must always come back up in MANUAL, per batch 3's
+        # design, BEFORE this cycle's schedule reasserts whatever mode the schedule calls for -
+        # this is the one point in the run that actually observes the reset, not just trusts it.
+        if just_restarted and bot.STATE.get('mode') != 'MANUAL':
+            violations.append(f'{t}: mode was {bot.STATE.get("mode")!r} right after a simulated '
+                              f'restart, expected MANUAL')
+        just_restarted = False
+        # mode flips (batch 9): cycles MANUAL -> AUTO -> CONFIRM over the run, reasserted every
+        # cycle (not just when it changes) so it survives the restart-reset above unaffected.
+        bot.STATE['mode'] = MODE_SCHEDULE[(i // MODE_FLIP_EVERY) % len(MODE_SCHEDULE)]
 
         try:
             bot.run_cycle()
@@ -424,11 +483,58 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         if len(open_syms_list) != len(set(open_syms_list)):
             violations.append(f'{t}: duplicate exec-open entries for the same symbol: {open_syms_list}')
 
+        # ---- phase 3: the same four invariants, for the LIVE engine (live_status/live_fake) ----
+        live_open_sigs = [o for o in all_sigs if o.get('live_status') == 'open']
+        if len(live_open_sigs) > config.MAX_OPEN_LIVE:
+            violations.append(f'{t}: live_open {len(live_open_sigs)} > MAX_OPEN_LIVE {config.MAX_OPEN_LIVE}')
+
+        still_missing_sl_live = set()
+        for o in live_open_sigs:
+            fsym = o.get('futures') or o['symbol']
+            has_sl = any(a['symbol'] == fsym and a['type'] == 'STOP_MARKET' and a['_open']
+                        for a in live_fake.algo_orders.values())
+            if not has_sl:
+                still_missing_sl_live.add(o['id'])
+                if o['id'] in missing_sl_streak_live:
+                    violations.append(f"{t}: {fsym} ({o['id']}) live_status=open with NO live SL "
+                                      f"algo order for >1 consecutive cycle")
+        missing_sl_streak_live.clear()
+        missing_sl_streak_live.update(still_missing_sl_live)
+
+        tracked_syms_live = {(o.get('futures') or o['symbol']) for o in live_open_sigs}
+        real_syms_live = {s for s, p in live_fake.positions.items() if p['amt'] != 0}
+        if tracked_syms_live != real_syms_live and tracked_syms_live == prev_tracked_syms_mismatch_live:
+            violations.append(f'{t}: tracked live-open symbols {tracked_syms_live} != real live fake '
+                              f'positions {real_syms_live} for >1 consecutive cycle')
+        prev_tracked_syms_mismatch_live = tracked_syms_live if tracked_syms_live != real_syms_live else set()
+
+        open_syms_list_live = [(o.get('futures') or o['symbol']) for o in live_open_sigs]
+        if len(open_syms_list_live) != len(set(open_syms_list_live)):
+            violations.append(f'{t}: duplicate live-open entries for the same symbol: {open_syms_list_live}')
+
+        # invariant: mode flips actually gate live execution - a signal sent THIS cycle only ever
+        # has live_status set at all if the mode was AUTO when it was sent (CONFIRM attaches a
+        # button nobody clicks in this simulation; MANUAL does nothing) - checked on brand-new
+        # signals only, since an old AUTO-sent signal correctly keeps its live_status through
+        # later MANUAL/CONFIRM cycles (the mode only gates NEW signals).
+        new_sigs = [s for s in bot.STATE['open'] if s['id'] not in prev_sig_ids]
+        if bot.STATE.get('mode') != 'AUTO':
+            wrongly_executed = [s['id'] for s in new_sigs if s.get('live_status') is not None]
+            if wrongly_executed:
+                violations.append(f"{t}: mode={bot.STATE.get('mode')} but new signal(s) "
+                                  f"{wrongly_executed} got a live_status anyway")
+
         if i % 72 == 0 and i > 0:  # roughly every 3 simulated days: save, then reload fresh (crash+restart)
             trades.save(bot.STATE)
             bot.STATE.clear()
             bot.STATE.update(trades.load())
+            # bot.py's real module-level startup does `STATE['mode'] = 'MANUAL'` right after
+            # trades.load() - a one-time import side effect that never re-runs on its own within
+            # a single long-lived process, so this simulated restart (same process) has to apply
+            # it explicitly too, exactly like main() would after a REAL restart.
+            bot.STATE['mode'] = 'MANUAL'
             save_reload_count += 1
+            just_restarted = True
 
     # invariant: memory/file sizes don't grow unbounded
     assert len(bot.STATE['closed']) <= 1000
@@ -452,10 +558,18 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     assert len(bot.STATE['closed']) > 0, 'no signals ever closed - the fixed-edge generator or warm-up window is miscalibrated'
     assert fault_log, 'fault injection never actually fired - the harness is not exercising failure paths'
 
+    all_sigs_final = bot.STATE['open'] + bot.STATE['closed']
+    n_live_opened = sum(1 for c in all_sigs_final if c.get('live_status') is not None)
+    n_live_closed = sum(1 for c in all_sigs_final if c.get('live_status') == 'closed')
+    assert n_live_opened > 0, ('no signal ever got a live_status at all - the AUTO windows in the mode '
+                               'schedule never actually exercised the live engine')
+    assert bot.STATE.get('mode') in ('MANUAL', 'AUTO', 'CONFIRM')  # the schedule never produced garbage
+
     n_exec_closed = sum(1 for c in bot.STATE['closed'] if c.get('exec_status') == 'closed')
     print(f'\n--- long-run simulation summary ---')
     print(f'hours simulated: {len(hours) - 20} ({(len(hours) - 20) / 24:.0f} days)')
     print(f'signals closed (bot layer): {len(bot.STATE["closed"])}  (testnet-closed: {n_exec_closed})')
+    print(f'live-execution: {n_live_opened} signals got a live_status, {n_live_closed} closed')
     print(f'save/reload (simulated crash+restart) cycles: {save_reload_count}')
     print(f'fault injections that actually fired: {len(fault_log)}')
     print(f'final state.json size: {os.path.getsize(trades.PATH)} bytes')

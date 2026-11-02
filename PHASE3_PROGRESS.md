@@ -143,8 +143,46 @@ from one module-level function to another does. So:**
       `telegram_prefix` for testnet (unchanged: still "🧪 Testnet"). `/stats` now also appends
       `execution.live_stats_text`'s section when `execution.live_enabled()` or any live trade has
       ever closed - same pattern already used for the testnet section. 2 new tests.
-- [ ] **Batch 9**: `tools/testnet_e2e.py` update; extend Layer-9 long-run simulation with a
-      live client against a fake exchange, AUTO mode + mode flips.
+- [x] **Batch 9**: DONE. `tools/testnet_e2e.py` now calls execution.py's own internal functions
+      (`_place_entry_idempotent`, `_ensure_sl`, `_ensure_tp`, `_cancel_all_bot_orders`) with an
+      explicit `ctx`, plus a `--live` flag (gated by a required
+      `--i-understand-this-is-real-money` confirmation) that runs the identical script against
+      the real account - verified it compiles and every refusal path exits before any network
+      call; never ran `--live` myself.
+
+      Layer 9 extended with a second `FakeExchange` (own positions/orders, sharing only the
+      `prices` dict with the testnet one) patched onto `binance_live_execution`, a mode-flip
+      schedule (MANUAL→AUTO→CONFIRM, reasserted every cycle, ~10 simulated days each), and the
+      same four invariants mirrored for the live engine, plus one new one: a freshly-sent signal
+      only ever gets a `live_status` if the mode was AUTO at send time.
+
+      **Two real bugs found in the TEST HARNESS itself while validating this** (neither is a
+      Phase 3 production bug):
+      1. The fixed-edge fake signal generator has no real predictive skill against REAL
+         historical price action, so it eventually tripped the PRE-EXISTING performance guard
+         (`bot.maybe_check_performance_guard`), which pauses ALL new signals (testnet and live
+         both) for the rest of the run since nothing in the harness ever calls `/resume`. Fixed
+         by isolating this simulation from the guard (`PERF_GUARD_THRESHOLD=-999.0`), same
+         pattern as the test's existing isolation from `ENTRY_PRICE_MOVE_SKIP_R`/`MIN_BARS`.
+      2. The simulated "restart" (`STATE.clear(); STATE.update(trades.load())`) didn't reapply
+         `STATE['mode'] = 'MANUAL'`, which in real life is a one-time side effect of bot.py's
+         module-level startup code, not something `trades.load()` itself does - so a restart
+         mid-AUTO/CONFIRM window incorrectly stayed in that mode. Fixed by applying the same
+         reset explicitly after each simulated restart, and confirmed via a dedicated invariant
+         that the reset actually holds.
+
+      **One PRE-EXISTING, confirmed-unrelated flaky invariant found**: a rare fault-injection
+      coincidence (two consecutive faults on the same symbol's SL placement+restoration) trips
+      the existing "no missing SL for >1 consecutive cycle" testnet invariant on this specific
+      freshly-fetched 62-day window + the test's fixed seed (777). Verified unrelated to Phase 3
+      by running the UNMODIFIED (git `4bfa405`) pre-Phase-3 version of this exact test against
+      the same fresh data: it fails identically, same symbol, same timestamp. Not touched (not
+      my call to silently adjust a pre-existing, already-audited test's tolerance) - flagged in
+      PHASE3_REPORT.md for the user's awareness.
+
+      Full run after both harness fixes: 62 days, 328 bot-layer signals closed (289
+      testnet-closed), **83 live-execution signals, 83 closed**, 20 save/reload cycles, 50 fault
+      injections fired - confirming AUTO mode and mode flips both work correctly end-to-end.
 - [ ] **Batch 10**: Full suite in chunks; final report (design summary, test results, Railway/
       Binance setup instructions); push command.
 
