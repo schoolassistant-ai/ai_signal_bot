@@ -13,7 +13,7 @@ and the phase-3 gap list.
 | 2 — Signal pipeline | Done | 0 (1 real risk found & escalated to Layer 2 batch 1 follow-up, fixed) | `parity_check`/`futures_audit` re-run live, clean. Double-cycle-on-redeploy risk found, escalated by the user ("now, not phase 3" - testnet is live) and fixed with instance lock + graceful SIGTERM + atomic saves + exec-side dup-entry check. |
 | 3 — Trade logic | Done | 1 (MAX_OPEN enforcement gap) | Futures anchoring, SL/TP math, 48h exit, perf guard all clean. MAX_OPEN gap fixed message-only per explicit user decision (not a hard block). |
 | 4 — Account sync | Done | 1 (Hedge Mode position collapse) | Stream reconnect, keepalive, balance fallback all clean. |
-| 5 — Execution crash-safety | Done | 5 (orphaned entry, missing-TP restore, 48h no-retry, -2021 fail-forever, -1021 no-retry) | Plus 1 urgent out-of-band fix (-4014 tick-size bug, found live). |
+| 5 — Execution crash-safety | Done | 6 (orphaned entry, missing-TP restore, 48h no-retry, -2021 fail-forever, -1021 no-retry, no min_notional pre-check) | Plus 1 urgent out-of-band fix (-4014 tick-size bug, found live). min_notional applied on explicit approval after the first report. |
 | 6 — Persistence | Done | 3 (missing-file `.bak` fallback, alert-spam dedup, lock-race on save) | Plus 1 hardening (explicit file close). |
 | 7 — Telegram | Done | 1 (`/account` message over 4096 chars) | Rate limits, edit failures, chat gating, bad args, double-tap all clean. |
 | 8 — Security | Done | 2 (Telegram token leaking into logs on network errors; no live-key read-only startup check) | Write-guard greps and chat-ID gating both re-verified clean. |
@@ -22,7 +22,7 @@ and the phase-3 gap list.
 | 11 — Live checks | Done | 1 (`tools/reconcile.py`'s own candle-cache bug - not production) | `testnet_e2e.py` 3x 13/13 on deployed audit-v3; `futures_audit.py` 36/36 clean; `reconcile.py` 44/44 OK after its own fix. |
 | 12 — Phase-3 readiness | Done | 0 | Gap list finalized (4 items, see §5). |
 
-**Total: 16 real production bugs found and fixed**, each in its own commit with a failing-first
+**Total: 17 real production bugs found and fixed**, each in its own commit with a failing-first
 test, across Layers 3-8, 10, and 11. Layer 9's harness found 3 bugs in itself, not in the bot -
 notable because it means 62 days of real-market replay with random fault injection and 20
 simulated crash/restarts produced zero invariant violations in the actual code.
@@ -64,6 +64,10 @@ simulated crash/restarts produced zero invariant violations in the actual code.
   disk-full would spam a fresh alert on every one of the now-many save calls per cycle (Layer 6)
   - fixed.
 - No startup check that the LIVE Binance key is actually read-only (Layer 8) - fixed.
+- No pre-check against the symbol's real exchange `MIN_NOTIONAL` before placing an entry - a
+  notional that rounds to something >0 but still below the real minimum (e.g. BTCUSDT's $100
+  floor) surfaced only as whatever opaque rejection Binance happens to return (Layer 5, applied
+  on explicit approval after the first version of this report) - fixed.
 - MAX_OPEN only enforced at signal-send time, never at take-time, so `taken_open` could exceed
   the advertised cap across more than one cycle (Layer 3) - fixed message-only, per explicit
   user decision (see §4).
@@ -98,6 +102,7 @@ simulated crash/restarts produced zero invariant violations in the actual code.
 | `be18538` | 6 | `trades.LOCK` held during the two save calls that previously ran unguarded. |
 | `f247207` | 7 | `/account` chunked via `telegram.send_long()`. |
 | `727287d` | 11 | `tools/reconcile.py`'s per-symbol candle cache fixed (order-independent now). |
+| `c703d80` | 5 | Pre-entry MIN_NOTIONAL check (applied on explicit approval after the first report). |
 
 Every fix above has its own commit, its own failing-first test (or, where noted, was verified by
 temporarily reverting the fix and confirming the test fails), and the full suite was re-run in
@@ -106,10 +111,6 @@ exact chunk breakdown each time.
 
 ## 4. Proposed, not applied
 
-- **`execution.py`'s entry path has no pre-check against the symbol's exchange `min_notional`**
-  before placing an order (Layer 5). Not unsafe (fails closed, no crash, no money at risk) - just
-  surfaces as a generic "entry order could not be confirmed" instead of a specific, actionable
-  message. Not applied because it touches when an entry is skipped - arguably a behaviour change.
 - **MAX_OPEN was initially proposed as a hard block on the `take` button** (Layer 3) - the user
   explicitly decided against this (they trade manually on Binance too, and phase-1 sync
   auto-detects those positions, so a rejection wouldn't actually prevent anything real) and asked
@@ -155,23 +156,38 @@ category of guard, re-aimed at the live base URL.
 
 Every batch's changes were re-run in chunks (not the whole suite at once, per the audit's own
 "small batches" rule) immediately after that batch's commits, and confirmed green before moving
-on - see `AUDIT_PROGRESS.md`'s batch log for the exact chunk breakdown each time. A final
-whole-suite re-run was attempted at the end of this audit but was killed by the environment's own
-memory-pressure safeguard while idle (not a test failure - see the note below); given every
-individual batch was already independently confirmed green in chunks immediately after its own
-changes, this is not treated as an open risk.
+on - see `AUDIT_PROGRESS.md`'s batch log for the exact chunk breakdown each time.
+
+**Final full-suite confirmation, after the min_notional fix and the exact-string verification
+(this follow-up round), run in 4 chunks:**
+
+| Chunk | Coverage | Result |
+|---|---|---|
+| 1 | execution, execution_guard, account_sync, account_sync_guard, max_open, atomic_save, persistence, instance_lock, graceful_shutdown | **119 passed** |
+| 2 | binance_account, binance_execution, price_rounding, reconcile, healthcheck, research, cross_sectional, telegram_output, send_long, telegram_secrets | **164 passed** |
+| 3 | robustness, verify2_fixes, production_bugs, section_j_findings, telegram_ux, stats_status_text, failure_injection | **105 passed** |
+| 4 | features_meta, futures_scaling, model, model_version, no_lookahead, signal_levels, sizing, time_boundaries, trades_update, user_layer, xs_reference_population, migrate_predictions_csv | **119 passed** |
+
+**Total: 507 passed, 0 failed**, across the entire default (`-m "not live and not replay"`) suite.
 
 New test files added this audit: `tests/test_instance_lock.py`, `tests/test_graceful_shutdown.py`,
 `tests/test_atomic_save.py`, `tests/test_persistence.py`, `tests/test_max_open.py`,
 `tests/test_send_long.py`, `tests/test_healthcheck.py`, `tests/test_telegram_secrets.py`,
 `tests/test_long_run_simulation.py` (the Layer 9 harness, `-m replay`), plus additions to several
 existing files (`test_account_sync.py`, `test_execution.py`, `test_failure_injection.py`,
-`test_reconcile.py`, `test_telegram_output.py`, `test_telegram_ux.py`, `test_verify2_fixes.py`).
+`test_reconcile.py`, `test_telegram_output.py`, `test_telegram_ux.py`, `test_verify2_fixes.py`,
+`test_max_open.py`).
 
 `pytest -m replay -s tests/test_long_run_simulation.py` (62 real days, ~4.5 min, real network):
 69 signals closed, 63 through the testnet engine, 20 simulated crash+restarts, 14 fault
 injections fired and recovered from, all 7 invariants held, confirmed deterministic across
-repeated runs.
+repeated runs. Unaffected by this follow-up round's changes - not re-run here.
+
+**Follow-up verification this round:** the two MAX_OPEN warning strings (commit `c7adb7b`) were
+checked directly in source and confirmed byte-for-byte/code-point-for-code-point identical to
+spec, in logical order, with no stray bidi control characters - see `tests/test_max_open.py`'s
+`test_new_signal_warning_string_is_exact_and_in_logical_order` and
+`test_take_alert_string_is_exact_and_in_logical_order`.
 
 ## 7. Push command
 
