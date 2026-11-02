@@ -83,6 +83,22 @@ MAX_TOTAL_MARGIN = _f('MAX_TOTAL_MARGIN', 5000.0)             # USDT, testnet to
 ENTRY_PRICE_MOVE_SKIP_R = _f('ENTRY_PRICE_MOVE_SKIP_R', 0.3)  # skip testnet entry if price moved this many R against the signal
 EXECUTION_RECONCILE_INTERVAL_SECONDS = _i('EXECUTION_RECONCILE_INTERVAL_SECONDS', 10)  # debounce for stream-triggered reconcile
 
+# Real-money execution, phase 3 of 3 - Telegram-selectable modes (MANUAL/CONFIRM/AUTO), always
+# MANUAL after a deploy/restart. CONFIRM/AUTO are refused unless LIVE_TRADING_ENABLED=true AND the
+# live trade key passes the startup apiRestrictions check (futures enabled, withdrawals disabled,
+# IP-restricted) - Telegram can never override this env flag. Separate credentials from both the
+# phase-1 read-only key (BINANCE_API_KEY/SECRET) and the phase-2 testnet key - a live trading key
+# issued for mainnet, never interchangeable with either.
+LIVE_TRADING_ENABLED = _b('LIVE_TRADING_ENABLED', False)
+BINANCE_LIVE_TRADE_API_KEY = os.getenv('BINANCE_LIVE_TRADE_API_KEY', '')
+BINANCE_LIVE_TRADE_API_SECRET = os.getenv('BINANCE_LIVE_TRADE_API_SECRET', '')
+MAX_OPEN_LIVE = _i('MAX_OPEN_LIVE', 3)                         # live positions (bot + manual), hard-enforced
+DAILY_LOSS_LIMIT_R = _f('DAILY_LOSS_LIMIT_R', 3.0)             # no new live entries past this much realized R lost, until 00:00 UTC
+EQUITY_STOP_PCT = _f('EQUITY_STOP_PCT', 15.0)                  # force MANUAL if equity drops this % from LIVE_START_EQUITY
+LIVE_START_EQUITY = _f('LIVE_START_EQUITY', 267.0)             # USDT, the baseline EQUITY_STOP_PCT is measured from
+LIVE_ROLLING_WINDOW_TRADES = _i('LIVE_ROLLING_WINDOW_TRADES', 100)   # force MANUAL if avg R over this many closed live trades is too low
+LIVE_ROLLING_AVG_R_THRESHOLD = _f('LIVE_ROLLING_AVG_R_THRESHOLD', -0.10)
+
 # Coins the model is retrained on (validated set). Live signals cover every liquid coin.
 TRAIN_SYMBOLS = os.getenv('TRAIN_SYMBOLS', ','.join([
     'XRP', 'SUI', 'DOGE', 'WLD', 'ENA', 'PEPE', 'ADA', 'PUMP', 'TRX', 'STRK', 'ONDO', 'FET', 'ZRO', 'HBAR', 'FIL', 'ARB', 'XLM',

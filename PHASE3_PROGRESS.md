@@ -4,48 +4,70 @@ Resumable batch log for real-money execution with Telegram-selectable modes. Bra
 `execution-live` from `origin/master` (already includes all of audit-v3). Never push to
 master - user pushes.
 
-## Architecture decision
+## Architecture decision (revised after Batch 1 - see its log entry for why)
 
-**Reuse via dependency injection, not duplication, without touching the existing 507-test
-testnet surface:**
+**Reuse via dependency injection at the engine layer, NOT a shared low-level HTTP client class -
+the existing test suite monkeypatches module globals directly (`be.S`, `be._request`,
+`be._exchange_info_cache`, and in execution.py: `execution._blocked`,
+`execution._place_protective_orders`, etc., called by bare name from OTHER module-level
+functions). A class (`self.x`) would silently stop picking up those monkeypatches, since `self.x`
+resolves via the class/instance, never via the module's global namespace the way a bare-name call
+from one module-level function to another does. So:**
 
-1. `binance_execution.py` (testnet) stays BYTE-FOR-BYTE backward compatible: same free
-   functions, same names, same signatures - every existing test that does
-   `monkeypatch.setattr(be, 'position_risk', ...)` keeps working unchanged. Internally, its
-   functions become thin wrappers around a shared `_FuturesCore` class (request/signing/
-   write-guard logic, parameterized by base URL + keys + the one base URL writes are allowed
-   to target).
-2. New `binance_live_execution.py` exposes the IDENTICAL free-function surface
-   (`balance()`, `position_risk()`, `new_order()`, `symbol_filters()`, ...), also thinly
-   wrapping `_FuturesCore`, but bound to `config.FUTURES_BASE` /
-   `config.BINANCE_LIVE_TRADE_API_KEY` / `config.BINANCE_LIVE_TRADE_API_SECRET`, with its own
-   write-guard: a write to a guarded path is blocked unless base == config.FUTURES_BASE AND
-   config.LIVE_TRADING_ENABLED AND the key in use is the live trade key - re-checked against
-   current config at call time, never just assumed from construction.
-3. `execution.py`'s ~30 functions become methods of a new `ExecutionEngine` class
-   (bodies copied verbatim, `be.` -> `self.be.`, hardcoded `"🧪 Testnet"` ->
-   `self.telegram_prefix`, hardcoded `exec_` sig-field prefix -> `self.field_prefix`,
-   `config.MAX_OPEN_TESTNET` -> `self.max_open`). Existing module-level functions
-   (`on_signal_sent`, `reconcile`, `panic`, `stats_text`, ...) become thin shims over a
-   `_testnet_engine = ExecutionEngine(be=binance_execution, telegram_prefix='🧪 Testnet',
-   field_prefix='exec', max_open=config.MAX_OPEN_TESTNET)` singleton - NO existing call site
-   or test changes. A second `_live_engine = ExecutionEngine(be=binance_live_execution,
-   telegram_prefix='🤖 حقيقي', field_prefix='live', max_open=config.MAX_OPEN_LIVE)` is exposed
-   via new `live_*`-prefixed module functions.
-4. `tools/testnet_e2e.py` is updated to run through `_testnet_engine`/the new class, proving
-   the exact same code the live engine uses.
-5. A signal can be tracked on testnet AND live independently (separate `exec_*`/`live_*`
-   field namespaces on the same `sig` dict) - testnet keeps running unconditionally
+1. `binance_execution.py` (testnet): **completely untouched.**
+2. `binance_live_execution.py`: a new, independent module with the IDENTICAL free-function
+   surface, bound to `config.FUTURES_BASE` / `BINANCE_LIVE_TRADE_API_KEY/SECRET`, its own
+   write-guard (base == FUTURES_BASE **and** `LIVE_TRADING_ENABLED` true, re-checked at call
+   time), plus `api_restrictions()`/`check_live_key_restrictions()` and `income_paginated()`.
+3. `execution.py`'s actual business logic (sizing, entry, protective orders, reconcile, 48h
+   exit, recovery, panic, stats) is where "reuse the same engine" really applies. Every function
+   there gets a trailing `ctx=_TESTNET_CTX` default parameter (a small `_Ctx` object holding
+   `be`, `field_prefix`, `telegram_prefix`, `max_open`, `blocked`, `last_stream_reconcile`,
+   `ws_base`, `scope_cancels_to_signal`) - existing callers (bot.py, tests, testnet_e2e.py) never
+   pass it, so they get testnet behavior byte-for-byte unchanged; EVERY internal call explicitly
+   forwards `ctx` (the one place a mistake would be a real safety bug: a dropped `ctx` silently
+   falls back to the testnet client/fields for what should be a live call). Functions stay
+   plain module-level defs (not methods), so `monkeypatch.setattr(execution, 'X', fake)` keeps
+   working exactly as before - bare-name calls from one function to another still resolve
+   through the module's global namespace. `_blocked`/`_last_stream_reconcile` module attributes
+   become aliases to `_TESTNET_CTX`'s own dicts (same object, so direct test mutation still
+   works). A second `_LIVE_CTX` (be=binance_live_execution, field_prefix='live',
+   telegram_prefix='🤖 حقيقي', max_open=config.MAX_OPEN_LIVE, scope_cancels_to_signal=True) is
+   exposed via new `live_*`-prefixed module functions, running the EXACT SAME function bodies.
+4. **Real bug found along the way**: `_cancel_all_bot_orders` blanket-cancels every open
+   order/algo-order for the symbol - safe on testnet (nothing else is ever there) but on LIVE,
+   where the user may have their own manual orders on the same symbol, that would violate
+   "never touch anything without the bot's client-ID prefix." Fixed via
+   `ctx.scope_cancels_to_signal`: testnet keeps the existing blanket cancel (tests assert on it
+   directly); live instead lists open orders/algo-orders and cancels only the ones whose
+   clientOrderId/clientAlgoId starts with this signal's own id.
+5. `tools/testnet_e2e.py` is updated to run through the same module-level functions with
+   `ctx=_LIVE_CTX` passed explicitly where it wants to exercise the live path - proving it's
+   the exact same code.
+6. A signal can be tracked on testnet AND live independently (separate `exec_*`/`live_*` field
+   namespaces on the same `sig` dict) - testnet keeps running unconditionally
    (`EXECUTION_MODE=testnet`, unrelated to the new mode concept), live only runs when mode is
-   CONFIRM (button-gated) or AUTO, each gated by `LIVE_TRADING_ENABLED` + the live key's
-   startup permission check.
+   CONFIRM (button-gated) or AUTO, each gated by `LIVE_TRADING_ENABLED` + the live key's startup
+   permission check.
 
 ## Batch plan
 
-- [ ] **Batch 1**: `_FuturesCore` extraction in `binance_execution.py` (testnet behavior
-      unchanged, full existing suite green) + new `binance_live_execution.py` wrapping the
-      same core with live base/keys + its own guard + startup permission check
-      (`apiRestrictions`: futures enabled, withdrawals disabled, IP-restricted).
+- [x] **Batch 1**: DONE. Revised the plan on contact with the test suite: `binance_execution.py`
+      is deeply coupled by ~30 direct monkeypatches of its OWN module globals (`be.S`,
+      `be._request`, `be._exchange_info_cache` mutated in place) - a shared `_FuturesCore` class
+      would have silently broken every one of those tests (patching `be.S.request` would no
+      longer affect calls made via a class instance's own session). Left `binance_execution.py`
+      **100% untouched** instead. New `binance_live_execution.py` is an independent module with
+      the identical free-function surface, bound to `config.FUTURES_BASE` +
+      `BINANCE_LIVE_TRADE_API_KEY/SECRET`, with its own guard (write blocked unless base ==
+      FUTURES_BASE **and** `LIVE_TRADING_ENABLED` is true, re-checked at call time) plus
+      `api_restrictions()`/`check_live_key_restrictions()` (futures enabled, withdrawals
+      disabled, IP-restricted - fails closed on any exception) and `income_paginated()` (walks
+      past Binance's 1000-row cap, de-dupes boundary rows, hard-capped iteration count).
+      New config: `LIVE_TRADING_ENABLED`, `BINANCE_LIVE_TRADE_API_KEY/SECRET`, `MAX_OPEN_LIVE`,
+      `DAILY_LOSS_LIMIT_R`, `EQUITY_STOP_PCT`, `LIVE_START_EQUITY`, `LIVE_ROLLING_WINDOW_TRADES`,
+      `LIVE_ROLLING_AVG_R_THRESHOLD`. 37 new tests (`tests/test_binance_live_execution.py`), all
+      passing; zero regression in the existing testnet/account-sync suites.
 - [ ] **Batch 2**: `ExecutionEngine` class extraction in `execution.py` (testnet behavior
       unchanged via `_testnet_engine` shims, full existing suite green) + `_live_engine` +
       new `live_*` module functions.
