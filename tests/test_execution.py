@@ -183,6 +183,48 @@ def test_existing_position_blocks_a_second_entry_and_adopts_it(monkeypatch):
     assert len(algo_calls) == 1  # SL is still placed for the adopted position
 
 
+def test_an_in_flight_entry_order_for_the_same_symbol_blocks_a_second_entry(monkeypatch):
+    """AUDIT v3: second line of defence against an overlapping-process duplicate signal for the
+    same symbol - a different signal id (so a different -E clientOrderId) already has an entry
+    order resting on the exchange for this symbol, even though positionRisk doesn't show a fill
+    yet (the race window right after an entry is placed but before it's reflected there)."""
+    new_order_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: new_order_calls.append(k) or {})
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])  # no fill yet
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [
+        {'symbol': symbol, 'clientOrderId': 'some-other-signal-id-E', 'side': 'BUY', 'type': 'MARKET'}])
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert new_order_calls == []  # no entry was placed at all
+    assert sig['exec_status'] == 'skipped_duplicate_entry_order'
+
+
+def test_an_open_order_that_is_not_a_bot_entry_order_does_not_block_entry(monkeypatch):
+    """Only orders whose clientOrderId ends in '-E' (the bot's own entry naming) count - any
+    other open order on the symbol (e.g. a manual order, or a stale non-bot order) must not
+    block a legitimate entry."""
+    new_order_calls = []
+
+    def fake_new_order(*a, **k):
+        if k.get('new_client_order_id', '').endswith('-E'):
+            new_order_calls.append(k)
+        return {'orderId': 1, 'avgPrice': '100.0', 'executedQty': str(k.get('quantity'))}
+    monkeypatch.setattr(be, 'new_order', fake_new_order)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [
+        {'symbol': symbol, 'clientOrderId': 'some-manual-order', 'side': 'SELL', 'type': 'LIMIT'}])
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert len(new_order_calls) == 1  # the entry went through normally
+    assert sig['exec_status'] == 'open'
+
+
 def test_entry_request_asks_for_result_response_type(monkeypatch):
     captured = {}
 

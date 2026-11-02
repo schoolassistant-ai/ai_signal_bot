@@ -274,6 +274,28 @@ def _execute_entry(st, sig, save_fn=None):
         _place_protective_orders(sig, fsym, opp_side, existing_amt, sl_disp, tp_disp)
         return
 
+    # AUDIT v3: second line of defence against an overlapping-process duplicate signal for the
+    # SAME symbol (e.g. two bot instances briefly overlapping across a redeploy, each generating
+    # its OWN signal id for the same candle - instance_lock.py/bot.py's single-instance lock is
+    # the primary defence, this is the belt-and-suspenders check at the execution boundary
+    # itself). A MARKET entry fills almost instantly, so positionRisk above normally already
+    # catches this - but a concurrent process's entry order could still be in flight in the brief
+    # window before it's reflected there. Any OPEN order on this symbol whose clientOrderId ends
+    # in '-E' (the bot's own entry-order naming, never used for anything else) means someone -
+    # this process or another - is already entering it; skip rather than risk a double entry.
+    try:
+        existing_orders = be.open_orders(fsym)
+    except Exception as e:
+        existing_orders = []
+        log.warning('pre-entry open-orders check failed for %s (%s) - proceeding cautiously', fsym, e)
+    in_flight_entries = [o for o in existing_orders if str(o.get('clientOrderId', '')).endswith('-E')]
+    if in_flight_entries:
+        log.warning('%s already has a bot entry order in flight (%s) - skipping to avoid a duplicate entry',
+                    fsym, [o.get('clientOrderId') for o in in_flight_entries])
+        sig['exec_status'] = 'skipped_duplicate_entry_order'
+        telegram.send(f"🧪 Testnet ⏭️ {fsym}: فيه أمر دخول شغال بالفعل على نفس العملة - اتخطينا لمنع دخول مكرر")
+        return
+
     # 2c: price check - skip if the testnet price has already moved > ENTRY_PRICE_MOVE_SKIP_R
     # against the signal entry.
     try:
