@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python .claude/hooks/block_model_files.py"
+            "command": "python \"C:/Users/ahmed/OneDrive/Desktop/ai_signal_bot/ai_signal_bot/.claude/hooks/block_model_files.py\""
           }
         ]
       },
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python .claude/hooks/block_dangerous_bash.py"
+            "command": "python \"C:/Users/ahmed/OneDrive/Desktop/ai_signal_bot/ai_signal_bot/.claude/hooks/block_dangerous_bash.py\""
           }
         ]
       }
