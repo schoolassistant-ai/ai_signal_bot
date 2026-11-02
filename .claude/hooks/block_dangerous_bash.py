@@ -92,13 +92,25 @@ def check_secrets(command: str, lower_cmd: str, toks) -> str:
         if name == ".env" and any(c in print_cmds for c in toks):
             return "printing .env would expose secrets - not allowed from Claude Code"
 
-    secretish = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(KEY|SECRET|TOKEN)[A-Za-z0-9_]*", re.IGNORECASE)
-    if secretish.search(command):
+    if _looks_like_secret_var(command):
         print_markers = ("echo", "printf", "printenv", "print(", "write-output", "get-content", "env")
         if any(m in lower_cmd for m in print_markers) or re.search(r"\$\{?[A-Za-z_]", command):
             return ("command appears to print an environment variable whose name contains "
                     "KEY, SECRET or TOKEN - not allowed from Claude Code")
     return ""
+
+
+def _looks_like_secret_var(command: str) -> bool:
+    """True iff `command` contains an UPPER_SNAKE_CASE identifier (the real env-var naming
+    convention) with KEY/SECRET/TOKEN as one of its underscore-delimited segments. A substring
+    match alone is unsafe: it would false-positive on everyday words like "monkeypatch" (contains
+    "key"), "secretary" or "tokenize"."""
+    for word in re.findall(r"\b[A-Za-z][A-Za-z0-9_]*\b", command):
+        if not word.isupper():
+            continue
+        if any(seg in ("KEY", "SECRET", "TOKEN") for seg in word.split("_")):
+            return True
+    return False
 
 
 def main() -> int:
