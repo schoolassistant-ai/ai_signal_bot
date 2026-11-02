@@ -333,12 +333,42 @@ Update this file after every batch so the audit can resume after an interruption
       documentation of this exact backward-compat behavior.
 
 ## Layer 7 — Telegram
-- [ ] rate limits
-- [ ] messages over 4096 chars
-- [ ] edit/delete failures
-- [ ] unknown chat ignored
-- [ ] commands with bad/missing args
-- [ ] double-tapped button
+- [x] rate limits: `send()` already retries on 429 using Telegram's own `retry_after` value.
+      `edit_message()` doesn't retry on 429 - intentional, not a gap: bot.py's `_edit_or_retry_
+      later`/`_retry_pending_edits` already provide a deferred, next-cycle retry at a higher
+      level for every edit (tested in test_production_bugs.py), so telegram.py doesn't need its
+      own immediate-retry loop for edits too. No gap found.
+- [x] **messages over 4096 chars: real bug found and fixed.** Every message in this bot except
+      one is built from a small, config-bounded number of lines (signals, /status, /stats, ...).
+      The one exception: `/account` lists `account_sync`'s `manual_positions`, bounded only by
+      however many real positions the user actually has open on Binance right now (they trade
+      manually there too - no config caps that count) - with enough of them, the single-message
+      text genuinely exceeds Telegram's 4096-char limit and the whole command would silently
+      fail (Telegram rejects it outright). Added `telegram.send_long()` (chunks cleanly, only the
+      last chunk keeps `reply_markup`); wired into `/account`, and refactored `/dump`'s pre-
+      existing identical inline chunking to reuse it instead of duplicating the logic. Commit
+      `f247207`, with a test using 100 manual positions that reproduces the over-limit text
+      pre-fix and confirms clean multi-message chunking after. Along the way, fixed a genuine
+      false-positive in the test suite's own `_assert_clean()` helper: its "nan" leak check was a
+      plain substring match, which flags the literal word "Binance" (contains "nan") - switched
+      to `\bword\b`, which still catches a real NaN/None/inf leak.
+- [x] edit/delete failures: covered by the rate-limits bullet above (edit) - this bot never
+      calls Telegram's deleteMessage endpoint at all (confirmed by grep), so "delete failures"
+      doesn't apply here.
+- [x] unknown chat ignored: `handle_callback()` checks the chat id itself; `handle_message()` is
+      only ever invoked by `commands()` after ITS OWN chat-id check - different levels, same
+      effect, both correctly gate on `config.TELEGRAM_CHAT_ID`. No gap found.
+- [x] commands with bad/missing args: sampled `/close` (missing arg, non-numeric price - both
+      explicitly handled with a usage message) and `/stats` (takes no args, ignores anything
+      after the command name safely). No gap found.
+- [x] double-tapped button: `commands()` processes updates sequentially in one thread (no
+      concurrency race even for two callback_query events from one fast double-tap), and every
+      status-gated handler (take/skip/close/exit_tp1/exit_tp2) re-checks `trades.status(sig)`
+      against PERSISTENT state before acting - so a second tap on an already-handled signal is
+      safely rejected, as a side effect of the same state machine that also makes the bot
+      correctly idempotent against Telegram re-delivering an update after a crash/restart (the
+      in-memory `getUpdates` offset resets to 0, but the persisted signal status doesn't). No gap
+      found.
 
 ## Layer 8 — Security
 - [x] grep proof: no write can reach the live URLs. Swept the whole project for `.post(/.put(/
@@ -476,6 +506,18 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 8** (Layer 7, Telegram): one real bug found and fixed - `/account`'s message length is
+  driven entirely by how many real manual positions the user has on Binance (no config cap,
+  unlike every other message this bot sends), so it can genuinely exceed Telegram's 4096-char
+  limit and silently fail outright. Added `telegram.send_long()`, wired into `/account`, and
+  `/dump`'s pre-existing identical inline chunking refactored to reuse it. Fixed a false-positive
+  along the way in the test suite's own `_assert_clean()` ("Binance" contains "nan" as a plain
+  substring - switched to word-boundary). Everything else reviewed clean: rate limits (429
+  already retried in send(), edit retries handled at a higher level), no delete-message
+  functionality exists at all, unknown-chat gating, bad/missing command args, and double-tapped
+  buttons (the persistent-state status gate already makes every handler idempotent against both
+  a double-tap and a post-crash Telegram redelivery). Commit `f247207`. Full suite re-run in
+  chunks, green. Next: Layer 11.
 - **Batch 7** (Layer 6, persistence): 3 real bugs found and fixed. (1) `load()`'s "file missing"
   branch never tried `.bak`, even though `save()`'s own two-step rotation can itself leave
   state.json genuinely missing with a good `.bak` right next to it - unified both paths, with a
