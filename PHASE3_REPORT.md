@@ -24,6 +24,13 @@ steps. All handlers inherit the bot's existing `TELEGRAM_CHAT_ID` gating.
 - **AUTO**: every sent signal is executed on the real account automatically, at send time, the
   same point testnet's own auto-execution already runs.
 
+**You're always told when this reset happens.** If the mode that was persisted before a restart
+was CONFIRM or AUTO, startup sends a Telegram alert naming the previous mode and pointing at
+`/mode` to re-enable it - so a deploy or a crash can silently make you *safer* (MANUAL) but never
+silently leave you *unaware* of it. Best-effort, it also names why the restart happened: a normal
+SIGTERM-driven deploy/restart vs. a crash (an uncaught exception) vs. unknown (most likely a hard
+kill like OOM, where the process has no chance to record anything on the way out).
+
 The mode applies to **new signals only**. A position the live engine already opened stays
 bot-managed (SL/TP/48h/reconcile) regardless of later mode changes - switching to MANUAL, or a
 forced-MANUAL risk trip, never touches an open position.
@@ -95,6 +102,12 @@ branch, in chunks:
 | E | section_j_findings, send_long, signal_levels, sizing, stats_status_text, telegram_output, telegram_secrets, telegram_ux, time_boundaries, trades_update, user_layer, verify2_fixes, xs_reference_population | **164 passed** |
 
 **Total: 593 passed, 0 failed** across every chunk above.
+
+**Since this table was generated**: added the startup mode-reset Telegram alert (12 new tests in
+`test_mode.py`/`test_graceful_shutdown.py` - the alert text/reason logic, and an end-to-end
+`bot.main()` run proving the alert actually sends when the previous mode was CONFIRM/AUTO and
+stays silent when it was already MANUAL) and the `test_state_machine_fuzz.py` fix below. Full
+suite re-run after both: **602 passed, 0 failed** (same `-m "not live and not replay"` filter).
 
 **`tests/test_state_machine_fuzz.py` (outside the chunking above, resolved)**: this hand-rolled
 fuzzer (10,500+ random scenarios) did not finish within ~27 minutes when first run in isolation.
