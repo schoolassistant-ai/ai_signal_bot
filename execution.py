@@ -330,10 +330,24 @@ def _execute_entry(st, sig, save_fn=None):
     sig['exec_balance_source'] = bal_source
     z = trades.sizing(sig, balance=bal)
     qty = round_qty_for_order(fsym, z['qty'], sig.get('step_size'))
-    if qty <= 0:
-        _mark_error(sig, 'rounded quantity is zero')
-        return
     notional = qty * e_disp
+    # AUDIT v3: pre-check against the symbol's REAL exchange min_notional (MIN_NOTIONAL) before
+    # ever placing the order - previously only "qty rounds to 0" was caught, as a generic error,
+    # and a notional that rounds to something >0 but still below the exchange's real minimum
+    # (e.g. BTCUSDT's $100 floor) was never checked at all, surfacing only as whatever opaque
+    # rejection Binance happens to return. symbol_filters() is cached, so this costs nothing extra
+    # in the common case - round_qty_for_order() already paid for the same lookup just above.
+    try:
+        min_notional = be.symbol_filters(fsym).get('min_notional')
+    except Exception as e:
+        log.warning('min_notional lookup failed for %s (%s) - falling back to the signal value', fsym, e)
+        min_notional = None
+    min_notional = min_notional if min_notional is not None else (sig.get('min_notional') or 0.0)
+    if qty <= 0 or (min_notional and notional < min_notional):
+        sig['exec_status'] = 'skipped_min_notional'
+        sig['exec_skip_reason'] = f'qty {qty:g}, notional {notional:.2f}$ < min_notional {min_notional:.2f}$'
+        telegram.send(f"🧪 Testnet ⏭️ {fsym}: الحجم {notional:.2f}$ أقل من الحد الأدنى {min_notional:.2f}$ للعملة - اتخطينا")
+        return
     if notional > config.MAX_NOTIONAL_PER_TRADE:
         sig['exec_status'] = 'skipped_notional_cap'
         telegram.send(f"🧪 Testnet ⏭️ {fsym}: الحجم {notional:.2f}$ أكبر من الحد الأقصى "

@@ -100,6 +100,84 @@ def test_entry_sizing_uses_account_sync_balance_not_the_demo_wallet(monkeypatch)
     assert seen_qty['entry'] == pytest.approx(37.0 * 0.01 / 4.0)
 
 
+# ---------------- min_notional pre-check (AUDIT v3) ----------------
+
+def test_btc_with_the_real_production_balance_skips_entry_below_min_notional(monkeypatch):
+    """With the REAL production account balance ($268, confirmed via a fresh read-only pull of
+    state.json on 2026-11-02) and the default RISK_PCT (0.25%), a BTCUSDT signal's sized position
+    rounds to exactly 0 at BTCUSDT's real LOT_SIZE stepSize - the entry must be skipped with a
+    specific, actionable reason, and the order must never be placed at all."""
+    monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (268.0, 'binance'))
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    monkeypatch.setattr(be, 'ticker_price', lambda symbol: 100000.0)  # same ballpark as entry below
+    monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {
+        'tick_size': 0.1, 'min_price': None, 'max_price': None, 'step_size': 0.001,
+        'min_qty': 0.001, 'max_qty': None, 'min_notional': 100.0,
+        'multiplier_up': None, 'multiplier_down': None})
+    new_order_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: new_order_calls.append(k) or {})
+    # risk_usd = 268 * 0.25% = 0.67$; dist = 2*atr = 3000 -> qty = 0.67/3000 = 0.000223,
+    # which floors to 0 at BTCUSDT's real 0.001 stepSize.
+    sig = _signal(symbol='BTCUSDT', futures='BTCUSDT', entry=100000.0, atr=1500.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert new_order_calls == [], 'no order of any kind must ever be placed for a too-small size'
+    assert sig['exec_status'] == 'skipped_min_notional'
+
+
+def test_nonzero_qty_still_below_min_notional_is_also_skipped(monkeypatch):
+    """The other half of the same check: qty rounds to something >0, but the resulting notional
+    is still below the exchange's real minimum - not just the qty<=0 case."""
+    monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (268.0, 'env'))
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {
+        'tick_size': 0.001, 'min_price': None, 'max_price': None, 'step_size': 0.1,
+        'min_qty': 0.1, 'max_qty': None, 'min_notional': 20.0,
+        'multiplier_up': None, 'multiplier_down': None})
+    new_order_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: new_order_calls.append(k) or {})
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    # risk_usd = 268 * 0.25% = 0.67$; dist = 2*atr = 2 -> qty = 0.335, floors to 0.3 at step 0.1 ->
+    # notional = 0.3 * 50 = 15$, below the 20$ min_notional but NOT zero.
+    sig = _signal(symbol='LOWUSDT', futures='LOWUSDT', entry=50.0, atr=1.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert new_order_calls == []
+    assert sig['exec_status'] == 'skipped_min_notional'
+    assert len(sent) == 1
+    assert 'الحجم' in sent[0] and 'أقل من الحد الأدنى' in sent[0] and 'للعملة' in sent[0]
+    assert '15.00' in sent[0] and '20.00' in sent[0]
+
+
+def test_a_normal_sized_entry_well_above_min_notional_is_not_skipped(monkeypatch):
+    """Control case: a legitimately-sized entry must never be blocked by this check."""
+    monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (10_000.0, 'env'))
+    monkeypatch.setattr(config, 'RISK_PCT', 1.0)
+    monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {
+        'tick_size': 0.01, 'min_price': None, 'max_price': None, 'step_size': 0.01,
+        'min_qty': 0.01, 'max_qty': None, 'min_notional': 5.0,
+        'multiplier_up': None, 'multiplier_down': None})
+    new_order_calls = []
+
+    def fake_new_order(*a, **k):
+        if k.get('new_client_order_id', '').endswith('-E'):
+            new_order_calls.append(k)
+        return {'orderId': 1, 'avgPrice': '100.0', 'executedQty': str(k.get('quantity'))}
+    monkeypatch.setattr(be, 'new_order', fake_new_order)
+    sig = _signal(entry=100.0, atr=2.0)  # risk_usd = 100$, dist = 4 -> qty = 25, notional = 2500$
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert len(new_order_calls) == 1
+    assert sig['exec_status'] == 'open'
+
+
 def test_entry_sizing_falls_back_to_env_balance_when_the_real_account_is_unavailable(monkeypatch):
     """account_sync.get_balance_for_sizing already falls back to ACCOUNT_BALANCE on its own (see
     its own tests) - this just proves execution.py propagates whatever it returns, including the
