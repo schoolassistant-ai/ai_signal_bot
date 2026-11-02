@@ -940,7 +940,10 @@ def handle_message(m):
                       f"عدد الأيام من التدريب: {MODEL.age_days}\n"
                       f"إعادة التدريب الجاية (لو AUTO_RETRAIN شغال): {next_retrain}")
     elif low.startswith('/account'):
-        telegram.send(account_sync.account_text(STATE))
+        # AUDIT v3 / Layer 7: manual_positions is bounded only by however many real positions
+        # the user actually has open on Binance right now, not by any config cap - this is the
+        # one message that can genuinely exceed Telegram's 4096-char limit.
+        telegram.send_long(account_sync.account_text(STATE))
     elif low.startswith('/orders'):
         telegram.send(execution.orders_text(STATE))
     elif low.startswith('/panic'):
@@ -985,9 +988,7 @@ def handle_message(m):
                 lines.append(f"{c.get('futures') or c['symbol']} {c['side']} status={trades.status(c)} "
                             f"sig={c['signal_time'][:16]} entry={c['entry']:.6g} sl={c['sl']:.6g} "
                             f"exit={c.get('exit')} R={c['realized_R']:+.2f} last_checked={c['last_checked'][:16]}")
-        text = '\n'.join(lines)
-        for i in range(0, len(text), 3500):
-            telegram.send(text[i:i + 3500])
+        telegram.send_long('\n'.join(lines))
 
 
 def commands():

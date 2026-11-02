@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+import account_sync
 import bot
 import config
 import research
@@ -21,7 +22,11 @@ BAD_SUBSTRINGS = ('nan', 'None', 'inf', 'NaN', 'Infinity')
 def _assert_clean(text, where):
     assert len(text) <= TELEGRAM_MAX_CHARS, f'{where}: {len(text)} chars > {TELEGRAM_MAX_CHARS}'
     for bad in BAD_SUBSTRINGS:
-        assert bad not in text, f'{where}: contains literal {bad!r}:\n{text}'
+        # word-boundary, not a plain substring check: "Binance" (a real word this bot legitimately
+        # displays, e.g. in /account) contains the literal substring "nan" - \b avoids that false
+        # positive while still catching a genuine NaN/None/inf leak, which always renders as its
+        # own standalone word via Python's str()/f-string formatting.
+        assert not re.search(rf'\b{re.escape(bad)}\b', text), f'{where}: contains literal {bad!r}:\n{text}'
     _assert_balanced_tags(text, where)
 
 
@@ -121,6 +126,38 @@ def test_status_with_20_open_trades_stays_under_4096_chars(monkeypatch):
     assert len(sent) == 1
     _assert_clean(sent[0], '/status[20 open]')
     assert 'صفقات داخلها' in sent[0] and 'منتظرة قرارك' in sent[0]
+
+
+def test_account_with_many_manual_positions_is_chunked_under_4096_chars_each(monkeypatch):
+    """AUDIT v3 / Layer 7: unlike every other message in this bot, /account's manual_positions
+    list is bounded only by however many real positions the user actually has open on Binance
+    right now (they trade manually there too) - nothing in this codebase caps that count, so with
+    enough of them the single-message text genuinely exceeds Telegram's 4096-char limit. Must now
+    split into multiple clean messages instead of one oversized one Telegram would reject."""
+    monkeypatch.setattr(config, 'BINANCE_API_KEY', 'k')
+    monkeypatch.setattr(config, 'BINANCE_API_SECRET', 's')
+    manual = [{'symbol': f'SYM{i}USDT', 'position_side': 'BOTH', 'position_amt': 1.0,
+              'entry_price': 100.0 + i, 'unrealized_pnl': 1.23} for i in range(100)]
+    st = {'open': [], 'manual_positions': manual, 'binance_matched': {}, 'dual_side_position': False}
+    monkeypatch.setattr(account_sync.binance_account, 'balance',
+                        lambda: {'wallet_balance': 1000.0, 'available_balance': 900.0, 'unrealized_pnl': 0.0})
+    full_text = account_sync.account_text(st)
+    assert len(full_text) > TELEGRAM_MAX_CHARS, \
+        'this test is only meaningful if the un-split text actually exceeds the limit'
+
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or len(sent))
+    bot.STATE['open'] = st['open']
+    bot.STATE['manual_positions'] = manual
+    bot.STATE['binance_matched'] = {}
+    bot.STATE['dual_side_position'] = False
+
+    bot.handle_message({'text': '/account'})
+
+    assert len(sent) > 1, 'must have been split into more than one message'
+    for i, chunk in enumerate(sent):
+        _assert_clean(chunk, f'/account chunk {i}')
+    assert 'SYM0USDT' in sent[0] and 'SYM99USDT' in sent[-1]
 
 
 def test_stats_clean_with_mixed_legacy_and_current_model_signals(monkeypatch):

@@ -56,6 +56,30 @@ def send(text, reply_markup=None):
     return None
 
 
+def send_long(text, reply_markup=None, chunk_size=3500):
+    """AUDIT v3 / Layer 7: Telegram rejects any single sendMessage outright (HTTP 400) once its
+    text passes 4096 characters - a limit this codebase has no general guard against, since every
+    other message (signals, /status, /stats, ...) is built from a small, config-bounded number of
+    lines. /account is the one exception: it lists account_sync's manual_positions, which is
+    bounded only by however many positions the user actually has open on real Binance right now
+    (the user trades manually there too - see account_sync.py) - nothing in this codebase caps
+    that count, so it can genuinely exceed 4096 chars with enough real positions. Splits into
+    chunk_size-char pieces (comfortably under 4096, leaving headroom for HTML tag overhead this
+    function doesn't itself account for) and sends each as its own message - only the LAST chunk
+    gets reply_markup, if any. Returns the list of message_ids actually sent (possibly shorter
+    than the chunk count, if one in the middle fails - the rest are still attempted)."""
+    if len(text) <= chunk_size:
+        mid = send(text, reply_markup)
+        return [mid] if mid else []
+    chunks = [text[i:i + chunk_size] for i in range(0, len(text), chunk_size)]
+    ids = []
+    for i, chunk in enumerate(chunks):
+        mid = send(chunk, reply_markup if i == len(chunks) - 1 else None)
+        if mid:
+            ids.append(mid)
+    return ids
+
+
 def edit_message(message_id, text, reply_markup=None):
     """Edits a previously sent message's text/keyboard. reply_markup=None clears any buttons.
     Returns True on success (including the harmless 'message is not modified' case)."""
