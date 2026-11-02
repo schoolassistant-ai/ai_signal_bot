@@ -532,11 +532,21 @@ def run_cycle():
                     sig['message_id'] = mid
                     sig['message_text'] = text
                     STATE['open'].append(sig)
+                    # AUDIT v3: save BEFORE execution.on_signal_sent, not just after - that call
+                    # makes several of its own network requests (sizing, margin type, leverage,
+                    # the entry itself), so without this the already-sent Telegram message could
+                    # sit unsaved for several real seconds. A kill in that window would lose the
+                    # signal entirely (not a resend - a *ghost*: the user has a message with
+                    # take/skip buttons that state.json knows nothing about). This save makes the
+                    # "a message was sent" fact durable with nothing but a few dict assignments
+                    # between telegram.send() returning and the write - as close to atomic with
+                    # the send as this process can get.
+                    _safe_save()
                     try:
                         execution.on_signal_sent(STATE, sig, save_fn=_safe_save)
                     except Exception as e:
                         log.warning('testnet auto-execution failed for %s: %s', r.symbol, e)
-                    _safe_save()  # persist immediately - don't risk losing an already-sent signal
+                    _safe_save()  # catches whatever on_signal_sent changed (entry fill, SL/TP, ...)
                     sent += 1
                     sent_syms.add(r.symbol)
     skipped = len(cand) - sent

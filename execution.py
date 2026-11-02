@@ -271,6 +271,11 @@ def _execute_entry(st, sig, save_fn=None):
         sig['exec_qty'] = existing_amt
         sig['exec_opened_at'] = trades.utcnow().isoformat()
         sig['exec_status'] = 'open'
+        if save_fn:  # AUDIT v3: same as the normal-fill path below - save the adopted fill now
+            try:
+                save_fn()
+            except Exception as e:
+                log.warning('post-adopt save failed for %s (%s) - continuing anyway', fsym, e)
         _place_protective_orders(sig, fsym, opp_side, existing_amt, sl_disp, tp_disp)
         return
 
@@ -395,6 +400,19 @@ def _execute_entry(st, sig, save_fn=None):
     sig['exec_qty'] = filled_qty
     sig['exec_opened_at'] = trades.utcnow().isoformat()
     sig['exec_status'] = 'open'
+    # AUDIT v3: save right here, before placing protective orders - a real position now exists
+    # and this is the fill detail (price/qty/opened_at) a kill right after this point would
+    # otherwise lose, leaving only the earlier 'entering' breadcrumb on disk. It isn't a silent
+    # gap even without this: recover_orphaned_entries() already handles 'entering' + a real
+    # position on restart, and reconcile() already restores a missing SL/TP for ANY 'open'
+    # testnet position on every pass regardless of how it reached that status - but saving here
+    # means that recovery takes the normal, direct reconcile() path instead of the special-cased
+    # orphan-recovery one, and the fill details are never missing even for a few seconds.
+    if save_fn:
+        try:
+            save_fn()
+        except Exception as e:
+            log.warning('post-fill save failed for %s (%s) - continuing anyway', fsym, e)
 
     _place_protective_orders(sig, fsym, opp_side, filled_qty, sl_disp, tp_disp)
     telegram.send(f"🧪 Testnet ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
