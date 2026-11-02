@@ -455,10 +455,35 @@ Update this file after every batch so the audit can resume after an interruption
       separated from the candle-alignment logic, no bug found.
 
 ## Layer 11 — Live checks (read-only on Railway)
-- [ ] python tools/testnet_e2e.py
-- [ ] tools/reconcile.py
-- [ ] tools/futures_audit.py
-- [ ] parity_check
+- [~] **python tools/testnet_e2e.py: needs the user to run it.** It writes real testnet orders
+      (allowed per the rules) using BINANCE_TESTNET_API_KEY/SECRET, which only exist on Railway,
+      not locally - and running it via `railway ssh` would only exercise whatever's currently
+      DEPLOYED (pre-audit-v3), not this branch's fixes, since I never push to master. Same
+      pattern as earlier in this audit: the user ran it themselves after each execution-layer
+      batch. Best done once audit-v3 is deployed, to actually validate Layers 3/5/6's execution-
+      path changes (the duplicate-entry pre-check, atomic saves around a fill, etc.).
+- [x] **tools/reconcile.py: run for real against the live production state.json (pulled read-
+      only via `railway ssh -- sh -c "cat /data/state.json"`) - found and fixed a real bug in
+      the tool itself, not in production.** First run: 44 signals, 39 OK, 5 MISMATCH. Investigated
+      every mismatch by hand - fetched the real Binance candles for each flagged symbol/window
+      directly and manually verified the exact SL-hit math - **production's own bot-layer
+      tracking was correct in every single case**; the bug was in reconcile.py's own per-symbol
+      candle cache. Root cause: `main()`'s signal order is `state['open'] + state['closed']`, so
+      a currently-open (usually more recent) signal on a symbol is processed before an older
+      closed signal on the same symbol - `_candles_after()`'s cache was keyed by symbol alone
+      with no record of how far back it reaches, so once populated by the later signal's
+      narrower start_ms, the earlier signal's lookup silently reused that too-late-starting cache
+      and missed its own real SL/TP-hit candle entirely. Fixed to track and re-fetch when an
+      earlier `after_dt` is needed than what's cached, regardless of processing order. Re-ran
+      after the fix: **44/44 OK, 0 mismatches.** Commit `727287d`, with regression tests
+      reproducing the exact ordering bug (confirmed failing pre-fix, passing after).
+- [x] **tools/futures_audit.py: run for real against live Binance data on this branch's current
+      trades.py.** 36 coins in the current universe audited (0 excluded by the mismatch check),
+      **0 failing the independent re-derivation of the futures-anchored entry/SL/TP** - confirms
+      `trades._futures_anchor()`/`sizing()` exactly match a from-scratch second implementation
+      against real market data, basis range -0.35%..+0.04% across the universe. No gap found.
+- [x] parity_check: already run fresh for Layer 2 (see that section) - re-verified Section D
+      after this branch's cross_sectional() fixes; 0 new code bugs. Not re-run again here.
 
 ## Layer 12 — Phase-3 readiness
 - [ ] gap list (collected as the audit proceeds; finalized in AUDIT_V3_REPORT.md)
@@ -506,6 +531,19 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 9** (Layer 11, live checks): ran `tools/reconcile.py` for real against the live
+  production state.json (pulled read-only via `railway ssh`) - 5 mismatches on the first pass.
+  Rather than assume the tool was right, fetched the real Binance candles for each flagged
+  symbol/window by hand and verified the exact SL math myself: production was correct every
+  time: the bug was in reconcile.py's own per-symbol candle cache (order-dependent, poisoned by
+  processing a newer open signal before an older closed one on the same symbol). Fixed; re-ran
+  against the same snapshot: 44/44 OK, 0 mismatches. Also ran `tools/futures_audit.py` for real
+  against live Binance data on this branch's current trades.py - 36 coins, 0 failures,
+  independently confirms the futures-anchoring math. `tools/testnet_e2e.py` needs the user to
+  run it themselves once audit-v3 is deployed (same reasoning as earlier in this audit - running
+  it via SSH now would only exercise the currently-deployed, pre-audit-v3 code). `parity_check`
+  already covered in Layer 2, not re-run. Commit `727287d`. Full suite re-run in chunks, green.
+  Next: Layer 12.
 - **Batch 8** (Layer 7, Telegram): one real bug found and fixed - `/account`'s message length is
   driven entirely by how many real manual positions the user has on Binance (no config cap,
   unlike every other message this bot sends), so it can genuinely exceed Telegram's 4096-char
