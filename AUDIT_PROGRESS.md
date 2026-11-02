@@ -137,15 +137,66 @@ Update this file after every batch so the audit can resume after an interruption
       orders ordering directly.
 
 ## Layer 3 — Trade logic
-- [ ] levels / futures anchoring / 1000x/1M scaling review
-- [ ] SL-first ordering in trades.update()
-- [ ] TP2/TP3 split math
-- [ ] 48h exit
-- [ ] R and USD stats recomputed independently from raw records (cross-check)
-- [ ] perf guard
-- [ ] MAX_OPEN / MAX_PENDING
-- [ ] ENTRY_WINDOW expiry
-- [ ] buttons (take/skip/close/exit_tp1/hold/exit_tp2)
+- [x] levels / futures anchoring / 1000x/1M scaling review: `_futures_anchor()`'s basis-preserving
+      scaling (already heavily audited via the -4014 fix and earlier price-scale work) re-read in
+      full - correct. One theoretical-only edge case noted, not fixed: `anchor()` divides by
+      `sig['entry']`, which would raise `ZeroDivisionError` for an exactly-zero entry price - not
+      realistically reachable (MIN_VOLUME_USD and the exchange's own listing requirements already
+      rule out a worthless/delisted coin being scanned at all).
+- [x] SL-first ordering in trades.update(): confirmed intentional and correct per its own comment
+      ("stop first (conservative when SL and TP are inside the same candle)") - a candle that
+      contains both levels is always resolved as the SL, never the more optimistic TP. The `while
+      sig['hits'] < 3` loop also correctly cascades multiple TP hits within one single candle
+      (e.g. a huge move through TP1+TP2+TP3 in one bar). No gap found.
+- [x] TP2/TP3 split math: TP1 is a notification only (no remaining/realized_R change); TP2 banks
+      `0.5 * 2` and sets `remaining=0.5`; TP3 banks `0.5 * 3` against the remaining half. Full
+      run-through totals a blended +2.5R, which is the scale-out strategy's intended economics,
+      not a miscalculation. `user_close_r()`'s manual-close math correctly mirrors the same TP2
+      split (fixed +2R for the first half once hits>=2, current-price R for the rest). No gap
+      found.
+- [x] 48h exit: `bars` counts every processed candle since entry (the loop processes
+      `df[df.time > last]`, and `last` starts at the signal's OWN creation time, so the first
+      processed row is the entry candle) and triggers at `bars >= MAX_HOLD` (48) - the same anchor
+      point (`entry_time`) `signal_message()` displays as the 48h deadline. No gap found.
+- [x] R/USD stats cross-check: `stats_text`'s USD conversion explicitly uses the CURRENT
+      `config.ACCOUNT_BALANCE`/`RISK_PCT` to back-convert historical R-sums (not what was actually
+      risked at the time) - but this is clearly caveated in the UI text itself ("≈" + "بإعداداتك" =
+      "with your [current] settings"), an intentional approximation, not a bug.
+      `daily_report_text`'s "signals sent today" and "trades closed today" sections are
+      independently filtered (by `signal_time` vs `user_closed_at`/`last_checked`) and reported as
+      separate sections, never summed together - no double-counting risk. No gap found.
+- [x] perf guard: `performance_guard_check` correctly uses the BOT LAYER's own `realized_R`
+      (price-based), not the user's actual `user_R` - matches its own docstring ("Bot-layer
+      performance guard") and the existing design split between layer A/B. Already extensively
+      tested (`test_telegram_ux.py`). No gap found.
+- [~] **MAX_OPEN / MAX_PENDING: real gap found - proposed, not applied (changes what a button
+      press is allowed to do, so per the audit's own rule this is a behaviour change to propose,
+      not a bug to silently fix).** `MAX_OPEN` is only consulted when deciding how many NEW
+      signals to send each cycle (`slots = min(MAX_OPEN - taken_open, MAX_PENDING - pending_open)`)
+      - it is never checked when the user presses "✅ دخلت" (take) on an existing pending signal.
+      Worked through concretely: cycle 1 sends up to `MAX_PENDING` pendings while `taken_open=0`;
+      if the user takes only SOME of them before cycle 2 (so `taken_open>0` but `pending_open>0`
+      too), cycle 2's slot formula can still send MORE new pendings (bounded by the *smaller* of
+      the two remaining-room numbers, not by `MAX_OPEN - (taken_open + pending_open)`), and the
+      user can then take all of those too - `taken_open` can end up exceeding `MAX_OPEN`, despite
+      the startup message's own claim ("أقصى صفقات داخلها {MAX_OPEN}" - "max trades entered: N").
+      Does NOT affect testnet execution (phase 2) - `execution.py`'s own `MAX_OPEN_TESTNET` is
+      enforced independently via `_within_limits()` at signal-SEND time, not gated on the user's
+      button press at all, so testnet position count is unaffected by this gap. Proposed fix (not
+      applied): reject the `take` callback with a clear message if `taken_open >= MAX_OPEN` at
+      press time, the same way `status != 'pending'` is already checked.
+- [x] ENTRY_WINDOW expiry: `expire_pending()`'s deadline math (`entry_time + ENTRY_WINDOW_HOURS`)
+      matches `new_signal()`'s own `entry_deadline` computation exactly - re-verified, no drift
+      between where the deadline is set and where it's checked. No gap found.
+- [x] buttons (take/skip/close/exit_tp1/hold/exit_tp2): re-read every handler. Findings J-1
+      (`binance.price()` querying spot for a futures-anchored symbol) and J-3 (a stale TP1 button
+      overwriting TP2's real result) were already fixed before this audit session started -
+      confirmed directly in the code (`_position_price()`'s futures-first lookup; the `hits >= 2`
+      guard in `exit_tp1`/`hold`), not just assumed from history. Noted one purely cosmetic
+      (never exploitable) leftover: a TP2 message's own button can remain visually live after TP3
+      auto-closes the trade, but `exit_tp2`'s own `status != 'taken'` check already rejects a
+      press on it safely - same severity class J-3 fixed, but this one was never actually
+      reachable as a live bug since the guard was already there. Not fixed (nothing to fix).
 
 ## Layer 4 — Account sync (phase 1)
 - [x] user-data stream disconnect/reconnect: `_user_stream_loop` gets a brand new listenKey and
@@ -354,6 +405,12 @@ Update this file after every batch so the audit can resume after an interruption
     the wrong exchangeInfo source silently producing a rejected order). There must be a test
     proving the live order-placing client never falls back to or mixes in testnet filters -
     added when phase 3 is built, not before (no live write client exists yet to test this on).
+  - **MAX_OPEN is not enforced when the user presses "take" on a pending signal** - only at
+    signal-send time, and the send-time slot formula doesn't actually bound
+    `taken_open + pending_open` by MAX_OPEN (see Layer 3). `taken_open` can end up exceeding the
+    advertised MAX_OPEN if the user takes signals across more than one cycle while others are
+    still pending. Proposed fix: reject `take` if `taken_open >= MAX_OPEN` at press time. Does
+    not affect testnet (phase 2), which enforces its own MAX_OPEN_TESTNET independently.
   - **binance_account.pnl_since() makes a single income() call, capped at 1000 rows, no
     pagination.** Only a practical risk for a real position held open ~300+ days straight
     (funding fires 3x/day) - not realistic under the bot's own 48h exit, but a real position the
@@ -386,6 +443,17 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 6** (Layer 3, trade logic): reviewed futures anchoring/scaling, SL-first ordering,
+  TP2/TP3 split math, the 48h exit, R/USD stats cross-checks, the perf guard, ENTRY_WINDOW
+  expiry, and every button handler - all clean (and confirmed J-1/J-3 were already fixed before
+  this audit, not just assumed). One real gap found and documented as PROPOSED (not applied - a
+  limit/behaviour change, not a bug fix): MAX_OPEN is only checked when deciding whether to send
+  a NEW signal, never when the user presses "take" on an existing pending one, and the send-time
+  slot formula doesn't actually bound `taken_open + pending_open` by MAX_OPEN - so taken_open can
+  end up exceeding the advertised cap across more than one cycle. Doesn't affect testnet (its own
+  MAX_OPEN_TESTNET is enforced independently, not gated on the take button at all). Added to the
+  phase-3 gap list. No code changes this batch (review-only - nothing else rose to a fixable
+  "clear bug"). Next: Layer 6, per the user's reordering.
 - **Batch 5 follow-up 2** (user caught a real gap in the graceful-shutdown premise):
   `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` defaults to 0 - SIGKILL would otherwise follow SIGTERM
   immediately, giving the graceful handler no time at all; the user raised it to 120 on Railway's
