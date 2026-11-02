@@ -403,15 +403,40 @@ Update this file after every batch so the audit can resume after an interruption
       single-choke-point design, verified by reading every branch of both functions.
 
 ## Layer 9 — Long-run simulation
-- [ ] 8+ weeks of historical 1H data replayed through the WHOLE bot (fake clock/Binance incl.
-      execution/fake Telegram) with random fault injection
-- [ ] invariant: open positions <= limits
-- [ ] invariant: no exchange position without an SL for >1 cycle
-- [ ] invariant: no duplicate entries
-- [ ] invariant: every bot-opened position accounted for
-- [ ] invariant: stats == recomputed stats
-- [ ] invariant: no unhandled exceptions
-- [ ] invariant: memory/file sizes don't grow unbounded
+- [x] Built `tests/test_long_run_simulation.py` (`pytest -m replay -s`): 62 real days of 1H
+      Binance data (7 coins + BTC, fetched once and cached) replayed through the WHOLE bot - real
+      `run_cycle()`, real `trades.py` bookkeeping, real `execution.py` testnet engine - against a
+      stateful fake exchange (fills MARKET orders instantly, resolves resting SL/TP orders
+      against each candle's real high/low, gap-aware exactly like `trades.update()`) and fake
+      Telegram, with random fault injection (~3% of exchange/Telegram calls raise transient
+      errors, seeded) and 20 full `save()`/`load()` round-trips (simulated crash+restart) along
+      the way. The model/feature pipeline is isolated with a deterministic fixed-edge generator -
+      real model/feature correctness is already covered by Layer 2's `parity_check` and the
+      existing `test_replay.py` (a hand-rolled, execution/persistence/fault-free mechanics check);
+      this harness is free to focus on what Layer 9 actually asks: whether the bot's own
+      bookkeeping holds up over a long, imperfect run. Commit `534a794`.
+- [x] All 7 invariants checked every cycle, all held - **no production code changes needed**:
+  - open positions <= limits
+  - no exchange position without an SL for >1 consecutive cycle (the audit plan's own wording
+    explicitly allows a 1-cycle grace period - a fault-injected `position_risk`/`open_algo_orders`
+    call can transiently delay a reconcile check by exactly one pass; only a *sustained* gap
+    counts as a violation)
+  - no duplicate entries (at most one `exec_status='open'` signal per symbol, every cycle)
+  - every bot-opened position accounted for against the fake exchange's own books (same 1-cycle
+    grace, for the same reason)
+  - stats recomputed independently from the raw closed records
+  - no unhandled exceptions escaping `run_cycle()` across 1495 simulated hours
+  - state.json size stays bounded (closed list capped at 1000, final size ~240KB)
+  - Result: 69 signals closed (63 through the testnet engine), 20 crash+restart cycles survived,
+    14 fault injections fired and recovered from, confirmed deterministic across repeated runs.
+  - Found and fixed 3 real bugs along the way - all in the **test harness itself**, not
+    production code (confirmed: this batch's commit touches no bot.py/trades.py/execution.py):
+    trades.utcnow() needed mocking too (not just bot._now()) or every historical deadline looked
+    permanently overdue; the fake exchange needed each candle's real high/low, not just its close,
+    to match the bot layer's own intra-candle SL/TP detection; and the invariant checks needed to
+    scan `STATE['closed']` too, matching execution.py's own `_tracked_open()` (which deliberately
+    does this, since the bot layer's candle-based exit and the testnet position's real close can
+    resolve on different cycles by design).
 
 ## Layer 10 — Ops
 - [x] process death: handled by Railway's `restartPolicyType: ALWAYS` (railway.json).
@@ -550,6 +575,18 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 11** (Layer 9, long-run simulation - last layer before the final report): built a new
+  harness replaying 62 real days of 1H Binance data through the REAL run_cycle()/trades.py/
+  execution.py against a stateful fake exchange+Telegram, with fault injection and 20 simulated
+  crash+restarts. All 7 planned invariants held throughout - no production code changes needed.
+  3 real bugs found and fixed, all in the test harness itself (not production): trades.utcnow()
+  needed mocking alongside bot._now() (execution.py/account_sync.py call it directly for their
+  own deadline checks); the fake exchange needed real candle high/low, not just close, to match
+  the bot layer's own intra-candle SL/TP detection; and the invariant checks needed to scan
+  STATE['closed'] too, matching execution.py's own _tracked_open() (which deliberately does this
+  by design). Also fixed the harness's own non-determinism (Python's randomized hash() was used
+  for the signal generator's per-symbol phase - swapped for a stable one). Commit `534a794`.
+  Next: AUDIT_V3_REPORT.md (all 12 layers done).
 - **Batch 10** (Layer 11 wrap-up + Layer 12): recorded the user's 3x 13/13 `testnet_e2e.py` run
   on the deployed audit-v3 code (validates Layers 3/5/6's execution-path changes for real on
   testnet). Finalized the Layer 12 gap list: reviewed execution.py/binance_execution.py's hard
