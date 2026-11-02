@@ -73,9 +73,12 @@ is literally true now, not just structurally similar.
 - **Risk limits**, each alerting via Telegram:
   - `DAILY_LOSS_LIMIT_R` (default 3): blocks new live entries once today's (UTC) realized R from
     closed live trades crosses it; resets at 00:00 UTC.
-  - `EQUITY_STOP_PCT` (default 15) from `LIVE_START_EQUITY` (default 267): forces mode to MANUAL
-    if current equity (wallet + unrealized PnL) drops below the floor. Checked once per hourly
-    cycle (needs a live balance fetch).
+  - `EQUITY_STOP_PCT` (default 15) from a baseline: forces mode to MANUAL if current equity
+    (wallet + unrealized PnL) drops below the floor. Checked once per hourly cycle (needs a live
+    balance fetch). The baseline is auto-snapshotted from the real account balance the first
+    time CONFIRM/AUTO is switched on (shown in `/mode`, re-snapshottable with `/reset_baseline`)
+    and kept from being distorted by wallet deposits/withdrawals - `LIVE_START_EQUITY` is an
+    optional manual override that bypasses all of this if set. See §3 below.
   - Rolling average: forces MANUAL if the average realized R over the last
     `LIVE_ROLLING_WINDOW_TRADES` (default 100) closed live trades drops below
     `LIVE_ROLLING_AVG_R_THRESHOLD` (default -0.10).
@@ -188,8 +191,8 @@ section), plus extensions to `tests/test_long_run_simulation.py` and `tools/test
 | `BINANCE_LIVE_TRADE_API_SECRET` | **yes** | Its secret. |
 | `MAX_OPEN_LIVE` | no (default 3) | Hard cap, bot + manual combined. |
 | `DAILY_LOSS_LIMIT_R` | no (default 3.0) | New live entries pause for the rest of the UTC day past this. |
-| `EQUITY_STOP_PCT` | no (default 15) | Forces MANUAL if equity drops this % from `LIVE_START_EQUITY`. |
-| `LIVE_START_EQUITY` | **recommended** | Set to your actual starting balance (default 267 - a placeholder from testing, update it). |
+| `EQUITY_STOP_PCT` | no (default 15) | Forces MANUAL if equity drops this % from the baseline (see below). |
+| `LIVE_START_EQUITY` | no, leave unset | **You no longer need to set this.** Unset (the normal case): the baseline is snapshotted automatically from your real balance the first time you switch to CONFIRM/AUTO - check `/mode` to see it, `/reset_baseline` to re-snapshot it manually. Set it only to force a fixed baseline instead. |
 | `LIVE_ROLLING_WINDOW_TRADES` | no (default 100) | Rolling-average window size. |
 | `LIVE_ROLLING_AVG_R_THRESHOLD` | no (default -0.10) | Forces MANUAL below this average. |
 
@@ -200,9 +203,15 @@ live - no new variables needed for those.
 
 1. Confirm `/mode` shows MANUAL (always true after a fresh deploy) and that it does **not** show
    a "متقفل" (locked) warning - if it does, the message tells you exactly which check failed.
-2. When ready, use `/mode` → CONFIRM or AUTO → confirm the second step. Start with CONFIRM to
-   watch it behave on a few real signals before trusting AUTO.
-3. `/panic_live` is always available as a kill switch - two-step confirm, closes only the bot's
+2. When ready, use `/mode` → CONFIRM or AUTO → confirm the second step. This also snapshots the
+   equity-stop baseline from your real balance at that moment (shown in the confirmation message
+   and afterwards in `/mode`) - it only happens once, the first time; a later switch reuses it.
+   Start with CONFIRM to watch it behave on a few real signals before trusting AUTO.
+3. If you deposit or withdraw from the futures wallet, the baseline adjusts automatically (a
+   deposit raises it, a withdrawal lowers it, so neither is ever mistaken for trading profit or
+   loss) - no action needed. `/reset_baseline` (two-step confirm) re-snapshots it manually if you
+   ever want to.
+4. `/panic_live` is always available as a kill switch - two-step confirm, closes only the bot's
    own live positions, forces MANUAL.
 
 ## 4. Push command
