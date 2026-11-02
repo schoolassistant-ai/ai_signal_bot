@@ -413,7 +413,14 @@ def run_cycle():
     # signal loop below, even though sync() already guards itself too.
     try:
         account_sync.sync(STATE)
-        _safe_save()
+        # AUDIT v3 / Layer 6: sync() already acquires+releases trades.LOCK internally for its own
+        # mutations, but this save call itself used to run AFTER that release, unguarded - the
+        # Telegram command thread could be mid-mutation (holding the lock for its own button
+        # handling) at the exact moment this save serializes STATE, racing the two. Wrapping just
+        # the save in its own lock acquisition closes that window; it's a separate, later
+        # acquisition, not nested inside sync()'s own, so there's no deadlock risk.
+        with trades.LOCK:
+            _safe_save()
     except Exception as e:
         log.warning('account sync failed: %s', e)
 
@@ -422,7 +429,8 @@ def run_cycle():
     # allowed to affect the signal loop, even though reconcile() already guards itself too.
     try:
         execution.reconcile(STATE)
-        _safe_save()
+        with trades.LOCK:  # AUDIT v3 / Layer 6: same reasoning as the account-sync save above
+            _safe_save()
     except Exception as e:
         log.warning('testnet execution reconcile failed: %s', e)
 
@@ -1037,7 +1045,8 @@ def main():
     try:
         execution.startup_check()
         execution.recover_orphaned_entries(STATE)  # fast SL/TP recovery after a crash - don't wait for the next hourly cycle
-        _safe_save()
+        with trades.LOCK:  # AUDIT v3 / Layer 6: the Telegram command thread is already running by
+            _safe_save()   # this point (started a few lines above) - same race as Layer 6's others
         execution.start_user_stream(STATE)
     except Exception as e:
         log.exception('starting testnet execution engine failed: %s', e)
