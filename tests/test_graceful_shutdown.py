@@ -33,6 +33,45 @@ def test_handle_sigterm_still_sets_shutdown_even_if_the_liquidation_flush_fails(
     assert bot.SHUTDOWN.is_set()
 
 
+def test_handle_sigterm_marks_sigterm_received_for_the_next_startups_reason_marker(monkeypatch):
+    """_shutdown_cleanup reads this flag to decide whether to tell the NEXT startup this was a
+    normal deploy (SIGTERM-driven) rather than a crash."""
+    monkeypatch.setattr(research, '_persist_liq_agg', lambda force=False: None)
+    assert bot._SIGTERM_RECEIVED['v'] is False
+
+    bot._handle_sigterm(15, None)
+
+    assert bot._SIGTERM_RECEIVED['v'] is True
+
+
+def test_shutdown_cleanup_tags_the_restart_reason_as_deploy_when_sigterm_was_received(monkeypatch):
+    bot._SIGTERM_RECEIVED['v'] = True
+    monkeypatch.setattr(bot.instance_lock, 'release', lambda h: None)
+
+    bot._shutdown_cleanup('fake-lock-handle')
+
+    assert bot.STATE['_last_shutdown_reason'] == 'deploy'
+
+
+def test_shutdown_cleanup_tags_the_restart_reason_as_crash_when_sigterm_was_never_received(monkeypatch):
+    bot._SIGTERM_RECEIVED['v'] = False
+    monkeypatch.setattr(bot.instance_lock, 'release', lambda h: None)
+
+    bot._shutdown_cleanup('fake-lock-handle')
+
+    assert bot.STATE['_last_shutdown_reason'] == 'crash'
+
+
+def test_shutdown_cleanup_always_releases_the_instance_lock_even_if_save_fails(monkeypatch):
+    released = []
+    monkeypatch.setattr(bot.instance_lock, 'release', lambda h: released.append(h))
+    monkeypatch.setattr(bot.trades, 'save', lambda st: (_ for _ in ()).throw(OSError('disk full')))
+
+    bot._shutdown_cleanup('fake-lock-handle')  # must not raise
+
+    assert released == ['fake-lock-handle']
+
+
 def test_interruptible_sleep_returns_promptly_once_shutdown_is_set_mid_sleep():
     """The real bug this guards against: time.sleep() auto-retries through an interrupting signal
     (PEP 475), so a single long sleep() call would NOT wake up early just because a signal

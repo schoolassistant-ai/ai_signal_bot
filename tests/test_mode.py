@@ -195,3 +195,83 @@ def test_panic_live_cancel_leaves_mode_and_positions_untouched(monkeypatch):
     bot.handle_callback(cq('no', 'panic_live_confirm'))
     assert bot.STATE['mode'] == 'AUTO'
     assert calls == []
+
+
+# ---------------- startup mode-reset alert: never silently come back CONFIRM/AUTO ----------------
+
+def test_pop_startup_mode_reset_returns_none_when_previous_mode_was_manual():
+    assert bot._pop_startup_mode_reset({'mode': 'MANUAL'}) is None
+
+
+def test_pop_startup_mode_reset_returns_none_for_a_fresh_state_with_no_mode_key_at_all():
+    assert bot._pop_startup_mode_reset({'open': [], 'closed': []}) is None
+
+
+def test_pop_startup_mode_reset_captures_auto_and_consumes_a_known_deploy_reason():
+    state = {'mode': 'AUTO', '_last_shutdown_reason': 'deploy'}
+    assert bot._pop_startup_mode_reset(state) == ('AUTO', 'deploy')
+    assert '_last_shutdown_reason' not in state  # one-shot: must not leak into a later restart
+
+
+def test_pop_startup_mode_reset_captures_confirm_with_no_reason_known():
+    state = {'mode': 'CONFIRM'}
+    assert bot._pop_startup_mode_reset(state) == ('CONFIRM', None)
+
+
+def test_startup_mode_reset_text_mentions_previous_mode_reason_and_the_mode_command():
+    text = bot._startup_mode_reset_text('AUTO', 'deploy')
+    assert bot.MODE_LABELS['AUTO'] in text
+    assert 'deploy' in text
+    assert '/mode' in text
+
+
+def test_startup_mode_reset_text_treats_an_unknown_reason_the_same_as_a_crash():
+    crash_text = bot._startup_mode_reset_text('CONFIRM', 'crash')
+    unknown_text = bot._startup_mode_reset_text('CONFIRM', None)
+    assert 'crash' in crash_text and 'crash' in unknown_text
+    assert bot.MODE_LABELS['CONFIRM'] in unknown_text
+
+
+def _mock_main_startup(monkeypatch):
+    """Everything test_graceful_shutdown.py's main()-skips-the-loop test mocks, reused here so
+    bot.main() can run to completion (with SHUTDOWN already set) without touching the network."""
+    class _NoOpThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(bot.threading, 'Thread', _NoOpThread)
+    monkeypatch.setattr(bot, 'refresh_universe', lambda force=False: [])
+    monkeypatch.setattr(bot.research, 'start_liquidation_stream', lambda: None)
+    monkeypatch.setattr(bot.account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
+    monkeypatch.setattr(bot.account_sync, 'start_user_stream', lambda st: None)
+    monkeypatch.setattr(bot.execution, 'startup_check', lambda: None)
+    monkeypatch.setattr(bot.execution, 'recover_orphaned_entries', lambda st: None)
+    monkeypatch.setattr(bot.execution, 'start_user_stream', lambda st: None)
+    monkeypatch.delenv('RUN_NOW', raising=False)
+
+
+def test_main_sends_the_mode_reset_alert_on_startup_when_the_previous_mode_was_auto(monkeypatch):
+    _mock_main_startup(monkeypatch)
+    sent, _, _ = _capture_telegram(monkeypatch)
+    monkeypatch.setattr(bot, '_STARTUP_MODE_RESET', ('AUTO', 'deploy'))
+    bot.SHUTDOWN.set()
+
+    bot.main()
+
+    texts = [t for t, _ in sent]
+    assert any(bot.MODE_LABELS['AUTO'] in t and '/mode' in t and 'deploy' in t for t in texts)
+
+
+def test_main_sends_no_mode_reset_alert_when_the_previous_mode_was_already_manual(monkeypatch):
+    _mock_main_startup(monkeypatch)
+    sent, _, _ = _capture_telegram(monkeypatch)
+    monkeypatch.setattr(bot, '_STARTUP_MODE_RESET', None)
+    bot.SHUTDOWN.set()
+
+    bot.main()
+
+    texts = [t for t, _ in sent]
+    assert not any('رجع يدوي' in t for t in texts)

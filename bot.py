@@ -30,15 +30,43 @@ from model import Model
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s', stream=sys.stdout)
 log = logging.getLogger('bot')
 
+
+def _pop_startup_mode_reset(state):
+    """Called once, right after trades.load() returns the raw persisted state - BEFORE mode gets
+    forced back to MANUAL below. Captures what the mode was last set to (so main(), once Telegram
+    is up, can warn that it silently came back MANUAL) and consumes the one-shot shutdown-reason
+    marker __main__'s `finally` block writes on its way out (so it describes only THIS restart,
+    never leaking into a later one). Returns (prev_mode, reason) if the previous mode was CONFIRM
+    or AUTO - the only cases worth alerting on - else None."""
+    prev_mode = state.get('mode', 'MANUAL')
+    reason = state.pop('_last_shutdown_reason', None)
+    if prev_mode in ('CONFIRM', 'AUTO'):
+        return (prev_mode, reason)
+    return None
+
+
+def _startup_mode_reset_text(prev_mode, reason):
+    reason_line = {
+        'deploy': 'السبب: تم عمل deploy/إعادة تشغيل عادية.',
+        'crash': 'السبب: البوت حصل له crash (exception) قبل الـ restart - شيك على اللوجز.',
+    }.get(reason, 'السبب: مش معروف (احتمال كبير crash مفاجئ زي OOM) - شيك على اللوجز.')
+    label = MODE_LABELS.get(prev_mode, prev_mode)
+    return (f"⚠️ البوت اتعمله restart والوضع رجع يدوي (كان: {label}).\n"
+            f"{reason_line}\nاستخدم /mode لو عايز ترجّعه.")
+
+
 MODEL = Model()
 STATE = trades.load()
+_STARTUP_MODE_RESET = _pop_startup_mode_reset(STATE)
 # Phase 3: the live-execution mode is NEVER sticky across a deploy/restart - always starts
 # MANUAL regardless of whatever was persisted, so a crash/redeploy can never silently come back
-# up in CONFIRM/AUTO.
+# up in CONFIRM/AUTO. _STARTUP_MODE_RESET (captured just above, before this reset) is what lets
+# main() warn about it once Telegram is up - see _startup_mode_reset_text.
 STATE['mode'] = 'MANUAL'
 UNIVERSE = {'rows': [], 'ts': 0}
 RETRAIN = {'running': False}
 SHUTDOWN = threading.Event()  # set by _handle_sigterm; main()'s loop checks it between cycles
+_SIGTERM_RECEIVED = {'v': False}  # read by __main__'s finally block to tag the shutdown reason
 
 BOT_EXIT_REASON = {'sl': 'bot_sl', 'tp3': 'bot_tp3', 'time': 'bot_time'}
 NO_DATA_CYCLES = 6  # consecutive missed cycles before a symbol's open signal is force-closed
@@ -56,6 +84,7 @@ def _handle_sigterm(signum, frame):
     saves incrementally and is crash-safe on its own) finishes naturally instead of being aborted
     partway through."""
     log.info('SIGTERM received - finishing the current step, then shutting down cleanly')
+    _SIGTERM_RECEIVED['v'] = True  # read by __main__'s finally block to tag this as a deploy
     try:
         research._persist_liq_agg(force=True)
     except Exception as e:
@@ -1295,6 +1324,14 @@ def main():
         except Exception as e:
             log.exception('sending state.json recovery warning failed: %s', e)
 
+    if _STARTUP_MODE_RESET:
+        # Same reasoning as LOAD_WARNING above: _pop_startup_mode_reset ran at module-import
+        # time, too early for Telegram - send the "mode silently came back MANUAL" alert now.
+        try:
+            telegram.send(_startup_mode_reset_text(*_STARTUP_MODE_RESET))
+        except Exception as e:
+            log.exception('sending startup mode-reset warning failed: %s', e)
+
     try:
         paused_note = _pause_status_text()
         telegram.send(f"🤖 <b>بوت الإشارات اشتغل</b>\n"
@@ -1330,6 +1367,23 @@ def main():
     log.info('SHUTDOWN set - leaving main() to save state and release the instance lock')
 
 
+def _shutdown_cleanup(lock_handle):
+    """The real cleanup __main__'s `finally` runs on the way out - pulled into its own function
+    (rather than living as bare code under `if __name__ == '__main__':`) so tests can exercise it
+    directly. Writes a one-shot marker for the NEXT startup's _pop_startup_mode_reset: SIGTERM
+    means a normal Railway deploy/restart; reaching here any other way (an exception that
+    propagated all the way out of main()) means something crashed. A hard kill (OOM, SIGKILL)
+    skips this function entirely, so the marker is correctly absent on the next startup -
+    _startup_mode_reset_text treats a missing reason the same as 'crash'."""
+    try:
+        with trades.LOCK:
+            STATE['_last_shutdown_reason'] = 'deploy' if _SIGTERM_RECEIVED['v'] else 'crash'
+            _safe_save()
+    except Exception as e:
+        log.exception('final state save on shutdown failed: %s', e)
+    instance_lock.release(lock_handle)
+
+
 if __name__ == '__main__':
     # AUDIT v3: at most one instance may ever run cycles/send Telegram/hold streams/write state -
     # see instance_lock.py for why. Must happen before ANYTHING else (including main()'s own
@@ -1343,9 +1397,4 @@ if __name__ == '__main__':
     try:
         main()
     finally:
-        try:
-            with trades.LOCK:
-                _safe_save()
-        except Exception as e:
-            log.exception('final state save on shutdown failed: %s', e)
-        instance_lock.release(_lock_handle)
+        _shutdown_cleanup(_lock_handle)
