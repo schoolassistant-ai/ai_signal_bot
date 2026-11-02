@@ -3,7 +3,9 @@ state/
 *.pyc
 .env
 .venv/
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/hooks
 *.log
 
 # verify-2 audit scratch artifacts - reproducible via tools/*.py + the documented railway ssh commands
