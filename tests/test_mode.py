@@ -7,11 +7,16 @@ import binance_live_execution as live_be
 from test_production_bugs import cq
 
 
-def _enable_live_gate(monkeypatch, ok=True, reasons=None):
+def _enable_live_gate(monkeypatch, ok=True, reasons=None, balance=None):
     monkeypatch.setattr(config, 'LIVE_TRADING_ENABLED', True)
     monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_KEY', 'live-key')
     monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_SECRET', 'live-secret')
     monkeypatch.setattr(live_be, 'check_live_key_restrictions', lambda: (ok, reasons or []))
+    # The mode_confirm step auto-snapshots the equity baseline (a real balance() call) the first
+    # time CONFIRM/AUTO is switched on - give it a default so tests that don't care about the
+    # baseline itself don't need to mock this separately just to get past that step.
+    bal = balance or {'wallet_balance': 1000.0, 'unrealized_pnl': 0.0}
+    monkeypatch.setattr(live_be, 'balance', lambda: bal)
 
 
 def _capture_telegram(monkeypatch):

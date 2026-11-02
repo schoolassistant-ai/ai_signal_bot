@@ -11,13 +11,28 @@ import bot
 import config
 import execution
 import trades
-from test_production_bugs import _ohlc_series, _patch_universe_and_model
+from test_mode import _capture_telegram, _enable_live_gate
+from test_production_bugs import _ohlc_series, _patch_universe_and_model, cq
 
 
 def _signal(symbol='PEPEUSDT', entry=100.0):
     t0 = trades.utcnow() - timedelta(minutes=30)
     sig = trades.new_signal(symbol, symbol[:-4], 0.01, 'LONG', t0, entry, 2.0, 0.5, symbol)
     return sig
+
+
+def _advancing_clock(monkeypatch):
+    """A fake trades.utcnow() that ticks forward by 1s on every call - needed wherever a test
+    exercises live_adjust_baseline_for_transfers more than once, since the real clock can easily
+    return the same millisecond twice in a row at test speed, which its 'no forward progress'
+    guard (correctly) treats as nothing to do."""
+    state = {'t': trades.utcnow()}
+
+    def _now():
+        state['t'] = state['t'] + timedelta(seconds=1)
+        return state['t']
+
+    monkeypatch.setattr(trades, 'utcnow', _now)
 
 
 # ---------------- account_sync.attribute_live_fill ----------------
@@ -201,6 +216,286 @@ def test_rolling_avg_r_is_none_with_too_few_trades(monkeypatch):
     monkeypatch.setattr(config, 'LIVE_ROLLING_WINDOW_TRADES', 100)
     st = {'open': [], 'closed': [_closed_live_trade('A', -1.0)]}
     assert execution.live_rolling_avg_R(st) is None
+
+
+# ---------------- equity baseline: auto-snapshot, env override, transfer adjustment ----------------
+
+def test_live_equity_baseline_is_none_when_nothing_has_been_snapshotted_yet(monkeypatch):
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', None)
+    st = {'open': [], 'closed': []}
+    assert execution.live_equity_baseline(st) is None
+
+
+def test_live_risk_check_skips_the_equity_stop_entirely_when_no_baseline_exists(monkeypatch):
+    """Rather than measuring against a meaningless placeholder, the equity-stop check is simply
+    skipped until a baseline exists (env override or the first CONFIRM/AUTO auto-snapshot) - a
+    near-zero balance must NOT force MANUAL in that state."""
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', None)
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 0.01, 'unrealized_pnl': 0.0})
+    st = {'open': [], 'closed': []}
+    risk = execution.live_risk_check(st)
+    assert risk['force_manual'] is False
+
+
+def test_env_override_always_wins_over_any_stored_auto_snapshot(monkeypatch):
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', 500.0)
+    st = {'open': [], 'closed': [], 'live_equity_baseline': 999.0}  # must be ignored
+    assert execution.live_equity_baseline(st) == 500.0
+
+
+def test_live_snapshot_equity_baseline_fetches_real_balance_and_records_source(monkeypatch):
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 5.0})
+    st = {'open': [], 'closed': []}
+    baseline = execution.live_snapshot_equity_baseline(st, source='auto')
+    assert baseline == 305.0
+    assert st['live_equity_baseline'] == 305.0
+    assert st['live_equity_baseline_source'] == 'auto'
+    assert isinstance(st['live_equity_baseline_set_at_ms'], int)
+
+
+def test_live_snapshot_equity_baseline_propagates_a_balance_fetch_failure(monkeypatch):
+    monkeypatch.setattr(live_be, 'balance', lambda: (_ for _ in ()).throw(RuntimeError('network down')))
+    st = {'open': [], 'closed': []}
+    with pytest.raises(RuntimeError):
+        execution.live_snapshot_equity_baseline(st)
+    assert 'live_equity_baseline' not in st  # must not leave a half-set baseline behind
+
+
+def test_live_equity_baseline_uses_the_auto_snapshot_once_taken(monkeypatch):
+    _advancing_clock(monkeypatch)
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', None)
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    monkeypatch.setattr(live_be, 'income_paginated', lambda **k: [])
+    st = {'open': [], 'closed': []}
+    execution.live_snapshot_equity_baseline(st, source='auto')
+    assert execution.live_equity_baseline(st) == st['live_equity_baseline']
+
+
+def test_a_deposit_transfer_raises_the_baseline_so_it_is_not_counted_as_profit(monkeypatch):
+    """A $100 deposit into the futures wallet raises both current equity AND the baseline by
+    $100 - net zero effect on the equity-stop check, exactly as it should be (depositing more
+    money is not trading profit)."""
+    _advancing_clock(monkeypatch)
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', None)
+    monkeypatch.setattr(config, 'EQUITY_STOP_PCT', 15.0)
+    st = {'open': [], 'closed': []}
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    execution.live_snapshot_equity_baseline(st, source='auto')
+    assert st['live_equity_baseline'] == 300.0
+
+    # A $100 deposit happens, taking real equity to 400 - and Binance records it as a +100
+    # TRANSFER income row.
+    monkeypatch.setattr(live_be, 'income_paginated',
+                        lambda **k: [{'incomeType': 'TRANSFER', 'income': '100.0', 'time': 1, 'tranId': 1}])
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 400.0, 'unrealized_pnl': 0.0})
+
+    risk = execution.live_risk_check(st)
+    assert risk['force_manual'] is False  # must NOT look like it crossed the stop
+    assert st['live_equity_baseline'] == 400.0  # baseline moved with the deposit
+
+
+def test_a_withdrawal_transfer_lowers_the_baseline_so_it_is_not_counted_as_a_loss(monkeypatch):
+    """A $100 withdrawal out of the futures wallet lowers both current equity AND the baseline
+    by $100 - net zero effect on the equity-stop check (withdrawing your own money is not a
+    trading loss), unlike a genuine drawdown of the same size."""
+    _advancing_clock(monkeypatch)
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', None)
+    monkeypatch.setattr(config, 'EQUITY_STOP_PCT', 15.0)
+    st = {'open': [], 'closed': []}
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    execution.live_snapshot_equity_baseline(st, source='auto')
+
+    # A $100 withdrawal happens, taking real equity to 200 - recorded as a -100 TRANSFER row.
+    monkeypatch.setattr(live_be, 'income_paginated',
+                        lambda **k: [{'incomeType': 'TRANSFER', 'income': '-100.0', 'time': 1, 'tranId': 1}])
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 200.0, 'unrealized_pnl': 0.0})
+
+    risk = execution.live_risk_check(st)
+    assert risk['force_manual'] is False  # must NOT look like a $100 trading loss
+    assert st['live_equity_baseline'] == 200.0  # baseline moved down with the withdrawal
+
+
+def test_a_genuine_drawdown_still_forces_manual_after_a_baseline_adjusting_deposit(monkeypatch):
+    """Make sure the transfer adjustment doesn't accidentally defeat the equity-stop check
+    altogether: a deposit shifts the baseline, but a REAL subsequent loss past the (now higher)
+    floor must still force MANUAL."""
+    _advancing_clock(monkeypatch)
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', None)
+    monkeypatch.setattr(config, 'EQUITY_STOP_PCT', 15.0)
+    st = {'open': [], 'closed': []}
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    execution.live_snapshot_equity_baseline(st, source='auto')  # baseline = 300, floor = 255
+
+    monkeypatch.setattr(live_be, 'income_paginated',
+                        lambda **k: [{'incomeType': 'TRANSFER', 'income': '100.0', 'time': 1, 'tranId': 1}])
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 400.0, 'unrealized_pnl': 0.0})
+    execution.live_risk_check(st)  # folds in the deposit: baseline now 400, floor 340
+
+    # Now a real trading loss, no further transfers.
+    monkeypatch.setattr(live_be, 'income_paginated', lambda **k: [])
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    risk = execution.live_risk_check(st)
+    assert risk['force_manual'] is True
+    assert st['live_equity_baseline'] == 400.0  # unaffected by this second, transfer-less check
+
+
+def test_transfer_adjustment_is_idempotent_within_the_same_cycle(monkeypatch):
+    """Calling live_equity_baseline twice (e.g. once from /mode, once from live_risk_check in the
+    same instant) must not fold the same TRANSFER row in twice - the cursor only advances past
+    rows it has already applied."""
+    _advancing_clock(monkeypatch)
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', None)
+    st = {'open': [], 'closed': []}
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    execution.live_snapshot_equity_baseline(st, source='auto')
+
+    calls = []
+
+    def fake_income(**k):
+        calls.append(k)
+        return [{'incomeType': 'TRANSFER', 'income': '50.0', 'time': 1, 'tranId': 1}] if len(calls) == 1 else []
+
+    monkeypatch.setattr(live_be, 'income_paginated', fake_income)
+    execution.live_equity_baseline(st)
+    execution.live_equity_baseline(st)
+    assert st['live_equity_baseline'] == 350.0  # the +50 row applied exactly once
+
+
+def test_transfer_adjustment_ignores_non_transfer_income_rows(monkeypatch):
+    """REALIZED_PNL/COMMISSION/FUNDING_FEE rows are trading P&L, not wallet transfers - they must
+    never move the baseline (that would double-count them against the equity-stop math, which
+    already measures raw wallet+unrealized-pnl equity against this baseline)."""
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', None)
+    st = {'open': [], 'closed': []}
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    execution.live_snapshot_equity_baseline(st, source='auto')
+    monkeypatch.setattr(live_be, 'income_paginated',
+                        lambda **k: [{'incomeType': 'REALIZED_PNL', 'income': '-20.0', 'time': 1, 'tranId': 1}])
+    execution.live_equity_baseline(st)
+    assert st['live_equity_baseline'] == 300.0
+
+
+def test_transfer_adjustment_is_a_no_op_before_any_baseline_exists(monkeypatch):
+    st = {'open': [], 'closed': []}
+    assert execution.live_adjust_baseline_for_transfers(st) == 0.0
+    assert 'live_equity_baseline' not in st
+
+
+# ---------------- /mode and /reset_baseline: auto-snapshot + manual re-snapshot ----------------
+
+def test_mode_text_shows_baseline_is_not_set_yet_before_the_first_switch():
+    assert 'لسه متحددتش' in bot._mode_status_text()
+
+
+def test_switching_to_auto_for_the_first_time_auto_snapshots_the_baseline(monkeypatch):
+    _enable_live_gate(monkeypatch, balance={'wallet_balance': 321.0, 'unrealized_pnl': 4.0})
+    bot.STATE['mode'] = 'MANUAL'
+    _, edited, _ = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_confirm'))
+    assert bot.STATE['mode'] == 'AUTO'
+    assert bot.STATE['live_equity_baseline'] == 325.0
+    assert bot.STATE['live_equity_baseline_source'] == 'auto'
+    assert '325.00' in edited[-1][0]
+
+
+def test_a_second_switch_does_not_re_snapshot_an_existing_baseline(monkeypatch):
+    _enable_live_gate(monkeypatch, balance={'wallet_balance': 100.0, 'unrealized_pnl': 0.0})
+    bot.STATE['mode'] = 'MANUAL'
+    _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_confirm'))
+    assert bot.STATE['live_equity_baseline'] == 100.0
+
+    bot.STATE['mode'] = 'MANUAL'
+    # The balance changed since - if this switch re-snapshotted, the baseline would become 999.
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 999.0, 'unrealized_pnl': 0.0})
+    bot.handle_callback(cq('CONFIRM', 'mode_confirm'))
+    assert bot.STATE['mode'] == 'CONFIRM'
+    assert bot.STATE['live_equity_baseline'] == 100.0  # untouched
+
+
+def test_first_switch_is_blocked_if_the_baseline_snapshot_fails(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    monkeypatch.setattr(live_be, 'balance', lambda: (_ for _ in ()).throw(RuntimeError('network down')))
+    bot.STATE['mode'] = 'MANUAL'
+    _, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_confirm'))
+    assert bot.STATE['mode'] == 'MANUAL'  # the switch itself must not go through either
+    assert 'live_equity_baseline' not in bot.STATE
+    assert any(t is True for _, t in answered)  # show_alert=True toast
+
+
+def test_first_switch_skips_the_auto_snapshot_when_live_start_equity_is_set(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', 500.0)
+    calls = []
+    monkeypatch.setattr(live_be, 'balance', lambda: calls.append(1) or {'wallet_balance': 1.0, 'unrealized_pnl': 0.0})
+    bot.STATE['mode'] = 'MANUAL'
+    _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_confirm'))
+    assert bot.STATE['mode'] == 'AUTO'
+    assert calls == []  # never snapshotted - the env override is used as-is
+    assert 'live_equity_baseline' not in bot.STATE
+
+
+def test_mode_text_shows_the_resolved_baseline_and_floor(monkeypatch):
+    _enable_live_gate(monkeypatch, balance={'wallet_balance': 200.0, 'unrealized_pnl': 0.0})
+    monkeypatch.setattr(config, 'EQUITY_STOP_PCT', 15.0)
+    bot.STATE['mode'] = 'MANUAL'
+    _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_confirm'))
+    text = bot._mode_status_text()
+    assert '200.00' in text
+    assert '170.00' in text  # 200 * (1 - 0.15)
+    assert 'تلقائي من الحساب' in text
+
+
+def test_reset_baseline_refused_when_live_trading_disabled(monkeypatch):
+    monkeypatch.setattr(config, 'LIVE_TRADING_ENABLED', False)
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/reset_baseline', 'chat': {'id': '555'}})
+    assert len(sent) == 1 and 'متوقف' in sent[0][0]
+
+
+def test_reset_baseline_refused_when_env_override_is_set(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', 500.0)
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/reset_baseline', 'chat': {'id': '555'}})
+    assert len(sent) == 1 and 'LIVE_START_EQUITY' in sent[0][0]
+
+
+def test_reset_baseline_two_step_confirm_resnapshots(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['live_equity_baseline'] = 100.0
+    bot.STATE['live_equity_baseline_source'] = 'auto'
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 250.0, 'unrealized_pnl': 0.0})
+    sent, edited, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/reset_baseline', 'chat': {'id': '555'}})
+    assert len(sent) == 1
+    bot.handle_callback(cq('yes', 'reset_baseline_confirm'))
+    assert bot.STATE['live_equity_baseline'] == 250.0
+    assert bot.STATE['live_equity_baseline_source'] == 'manual_reset'
+    assert '250.00' in edited[-1][0]
+
+
+def test_reset_baseline_cancel_leaves_baseline_untouched(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['live_equity_baseline'] = 100.0
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 999.0, 'unrealized_pnl': 0.0})
+    _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/reset_baseline', 'chat': {'id': '555'}})
+    bot.handle_callback(cq('no', 'reset_baseline_confirm'))
+    assert bot.STATE['live_equity_baseline'] == 100.0
+
+
+def test_reset_baseline_confirm_reports_failure_without_crashing(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['live_equity_baseline'] = 100.0
+    monkeypatch.setattr(live_be, 'balance', lambda: (_ for _ in ()).throw(RuntimeError('network down')))
+    _, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('yes', 'reset_baseline_confirm'))
+    assert bot.STATE['live_equity_baseline'] == 100.0  # unchanged on failure
+    assert any(t is True for _, t in answered)
 
 
 # ---------------- bot.py wiring: force MANUAL only on the transition edge ----------------

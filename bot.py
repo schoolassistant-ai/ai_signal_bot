@@ -776,6 +776,23 @@ def handle_callback(cq):
             telegram.edit_message(mid, 'تم الإلغاء - صفقات البوت الحقيقية لسه مفتوحة.', reply_markup=None)
         return
 
+    if action == 'reset_baseline_confirm':
+        if sid == 'yes':
+            try:
+                with trades.LOCK:
+                    baseline = execution.live_snapshot_equity_baseline(STATE, source='manual_reset')
+                    _safe_save()
+                telegram.answer_callback(cq_id, 'تم ✅')
+                telegram.edit_message(mid, f'✅ نقطة بداية رأس المال اتعدلت: {baseline:.2f}$', reply_markup=None)
+            except Exception as e:
+                log.exception('reset_baseline failed: %s', e)
+                telegram.answer_callback(cq_id, 'فشل', show_alert=True)
+                telegram.edit_message(mid, f'⚠️ فشل تحديد الرصيد الحقيقي: {str(e)[:200]}', reply_markup=None)
+        else:
+            telegram.answer_callback(cq_id, 'إلغاء')
+            telegram.edit_message(mid, 'تم الإلغاء - نقطة البداية لسه زي ما هي.', reply_markup=None)
+        return
+
     if action == 'mode_select':
         target = sid
         if target not in MODES:
@@ -825,11 +842,28 @@ def handle_callback(cq):
             telegram.answer_callback(cq_id, 'متقفل', show_alert=True)
             telegram.edit_message(mid, f'⚠️ معرفناش نحول لـ {MODE_LABELS[target]}: {gate_reason}', reply_markup=None)
             return
+        baseline = None
+        if config.LIVE_START_EQUITY is None and STATE.get('live_equity_baseline') is None:
+            # First-ever switch to CONFIRM/AUTO with no manual override set: snapshot the real
+            # account balance as the equity-stop baseline now, rather than leaving it undefined
+            # (or relying on a stale hardcoded placeholder). A failed snapshot blocks the switch -
+            # same fail-closed stance as the key-permission gate above, since EQUITY_STOP_PCT
+            # would otherwise silently never apply.
+            try:
+                baseline = execution.live_snapshot_equity_baseline(STATE, source='auto')
+            except Exception as e:
+                log.exception('auto equity-baseline snapshot failed: %s', e)
+                telegram.answer_callback(cq_id, 'متقفل', show_alert=True)
+                telegram.edit_message(mid, f'⚠️ معرفناش نحول لـ {MODE_LABELS[target]}: فشل تحديد نقطة بداية رأس '
+                                      f'المال من الحساب الحقيقي ({str(e)[:150]}) - جرب تاني.', reply_markup=None)
+                return
         STATE['mode'] = target
         with trades.LOCK:
             _safe_save()
         telegram.answer_callback(cq_id, 'تم ✅')
-        telegram.edit_message(mid, f'✅ الوضع دلوقتي: {MODE_LABELS[target]}\n{MODE_DESC[target]}', reply_markup=None)
+        baseline_note = f'\n💰 نقطة بداية رأس المال: {baseline:.2f}$' if baseline is not None else ''
+        telegram.edit_message(mid, f'✅ الوضع دلوقتي: {MODE_LABELS[target]}\n{MODE_DESC[target]}{baseline_note}',
+                              reply_markup=None)
         return
 
     if action == 'live_execute':
@@ -1029,15 +1063,34 @@ def _live_gate_check():
     return True, None
 
 
+def _equity_baseline_status_line():
+    """'نقطة البداية: X$ — الحد: Y$' - resolved via execution.live_equity_baseline (config
+    override, else the auto-snapshotted baseline kept current against wallet transfers), or a
+    note that it hasn't been set yet (it's auto-snapshotted the first time CONFIRM/AUTO is
+    switched on - see /mode's mode_confirm handler)."""
+    baseline = execution.live_equity_baseline(STATE)
+    if baseline is None:
+        return 'نقطة بداية رأس المال: لسه متحددتش (هتتحدد تلقائي أول ما تفعّل CONFIRM/AUTO)'
+    floor = baseline * (1 - config.EQUITY_STOP_PCT / 100)
+    if config.LIVE_START_EQUITY is not None:
+        source = '(من LIVE_START_EQUITY)'
+    elif STATE.get('live_equity_baseline_source') == 'manual_reset':
+        source = '(إعادة ضبط يدوي)'
+    else:
+        source = '(تلقائي من الحساب)'
+    return f'نقطة البداية: {baseline:.2f}$ {source} — الحد: {floor:.2f}$ ({config.EQUITY_STOP_PCT:.0f}%)'
+
+
 def _mode_status_text():
     mode = STATE.get('mode', 'MANUAL')
     live_open = execution.live_open_count(STATE)
     lines = [f'⚙️ <b>وضع التنفيذ الحقيقي: {MODE_LABELS.get(mode, mode)}</b>',
              MODE_DESC.get(mode, ''), '',
+             _equity_baseline_status_line(),
              f'الحد الأقصى للصفقات المفتوحة (بوت+يدوي): {config.MAX_OPEN_LIVE}',
              f'صفقات البوت المفتوحة دلوقتي: {live_open}',
              f'أقصى حجم للصفقة: {config.MAX_NOTIONAL_PER_TRADE:.0f}$ | أقصى هامش كلي: {config.MAX_TOTAL_MARGIN:.0f}$',
-             f'حد الخسارة اليومي: {config.DAILY_LOSS_LIMIT_R:.1f}R | حد توقف الرأس مال: {config.EQUITY_STOP_PCT:.0f}%']
+             f'حد الخسارة اليومي: {config.DAILY_LOSS_LIMIT_R:.1f}R']
     gate_ok, gate_reason = _live_gate_check()
     if not gate_ok:
         lines.append(f'\n⚠️ وضع CONFIRM/AUTO متقفل دلوقتي: {gate_reason}')
@@ -1196,6 +1249,20 @@ def handle_message(m):
         telegram.send(execution.orders_text(STATE))
     elif low.startswith('/mode'):
         telegram.send(_mode_status_text(), reply_markup=_mode_buttons())
+    elif low.startswith('/reset_baseline'):
+        if not execution.live_enabled():
+            telegram.send('🤖 التنفيذ الحقيقي متوقف (LIVE_TRADING_ENABLED/المفاتيح) - مفيش نقطة بداية تتعاد ضبطها.')
+            return
+        if config.LIVE_START_EQUITY is not None:
+            telegram.send('⚠️ LIVE_START_EQUITY متظبط صريح في إعدادات Railway - هو اللي بيتحكم في نقطة البداية. '
+                          'لو عايز تغيرها لازم تغير أو تمسح الـ env variable ده.')
+            return
+        current = STATE.get('live_equity_baseline')
+        current_txt = f'{current:.2f}$' if current is not None else 'غير محدد لسه'
+        telegram.send(f'🔄 هتعيد ضبط نقطة بداية رأس المال من {current_txt} لرصيدك الحقيقي دلوقتي. مؤكد؟',
+                      reply_markup={'inline_keyboard': [[
+                          {'text': '✅ تأكيد', 'callback_data': 'reset_baseline_confirm:yes'},
+                          {'text': '❌ إلغاء', 'callback_data': 'reset_baseline_confirm:no'}]]})
     elif low.startswith('/panic_live'):
         if not execution.live_enabled():
             telegram.send('🤖 التنفيذ الحقيقي متوقف (LIVE_TRADING_ENABLED/المفاتيح) - مفيش حاجة تقفلها.')

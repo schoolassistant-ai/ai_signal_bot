@@ -1211,6 +1211,68 @@ def live_daily_loss_blocked(st):
     return False, None
 
 
+def _to_ms(dt):
+    return int(dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def live_snapshot_equity_baseline(st, source='auto'):
+    """Fetches the real USDⓈ-M wallet balance right now and sets it as the equity-stop baseline -
+    called on the first switch to CONFIRM/AUTO (source='auto') and by /reset_baseline
+    (source='manual_reset'). Raises on a balance-fetch failure (the caller decides whether that
+    should block whatever it was part of) rather than silently leaving a stale/missing baseline.
+    live_equity_baseline_set_at_ms is the cursor live_adjust_baseline_for_transfers advances from
+    - set to NOW so no transfer before this snapshot is ever folded in twice."""
+    bal = live_be.balance()
+    equity = bal['wallet_balance'] + bal['unrealized_pnl']
+    st['live_equity_baseline'] = equity
+    st['live_equity_baseline_set_at_ms'] = _to_ms(trades.utcnow())
+    st['live_equity_baseline_source'] = source
+    return equity
+
+
+def live_adjust_baseline_for_transfers(st):
+    """Keeps the auto-snapshotted baseline from being distorted by wallet transfers: a deposit
+    into the futures wallet raises the baseline by the same amount it raises current equity (so
+    it's never counted as profit), and a withdrawal lowers the baseline by the same amount it
+    lowers current equity (so it's never counted as a loss). Only applies to the auto-snapshotted
+    baseline - config.LIVE_START_EQUITY (a manual override) is never adjusted; see
+    live_equity_baseline. Idempotent: the cursor only ever advances past rows already folded in,
+    so a repeated call in the same cycle (or a retry after a transient failure) can't double-count
+    a transfer. No-op if no baseline has ever been snapshotted yet. Returns the net delta applied
+    (0.0 if none)."""
+    cursor = st.get('live_equity_baseline_set_at_ms')
+    if cursor is None:
+        return 0.0
+    now_ms = _to_ms(trades.utcnow())
+    if now_ms <= cursor:
+        return 0.0
+    rows = live_be.income_paginated(start_ms=cursor + 1, end_ms=now_ms)
+    delta = sum(float(r['income']) for r in rows if r.get('incomeType') == 'TRANSFER')
+    if delta:
+        st['live_equity_baseline'] = st.get('live_equity_baseline', 0.0) + delta
+    st['live_equity_baseline_set_at_ms'] = now_ms
+    return delta
+
+
+def live_equity_baseline(st):
+    """Resolves the baseline EQUITY_STOP_PCT is measured against. config.LIVE_START_EQUITY, if
+    the operator explicitly set it in the environment, always wins (a fixed manual override/
+    fallback - bypasses the auto-snapshot and transfer-adjustment machinery entirely). Otherwise
+    it's whatever was auto-snapshotted on the first switch to CONFIRM/AUTO (or by
+    /reset_baseline), kept current against wallet transfers on every call. Returns None if
+    neither exists yet - the equity-stop check is then skipped (see live_risk_check) rather than
+    measuring against a meaningless placeholder."""
+    if config.LIVE_START_EQUITY is not None:
+        return config.LIVE_START_EQUITY
+    if st.get('live_equity_baseline') is None:
+        return None
+    try:
+        live_adjust_baseline_for_transfers(st)
+    except Exception as e:
+        log.warning('live_equity_baseline: transfer adjustment failed: %s', e)
+    return st.get('live_equity_baseline')
+
+
 def live_risk_check(st):
     """Called once per hourly cycle. Never raises. This module has no access to bot.py's
     STATE['mode'], so APPLYING force_manual (actually setting the mode, and alerting on the
@@ -1229,13 +1291,14 @@ def live_risk_check(st):
     except Exception as e:
         equity = None
         log.warning('live_risk_check: balance fetch failed: %s', e)
-    if equity is not None:
-        floor = config.LIVE_START_EQUITY * (1 - config.EQUITY_STOP_PCT / 100)
+    baseline = live_equity_baseline(st)
+    if equity is not None and baseline is not None:
+        floor = baseline * (1 - config.EQUITY_STOP_PCT / 100)
         if equity < floor:
             out['force_manual'] = True
             out['force_manual_reason'] = (f'الرأس مال الحالي {equity:.2f}$ نزل تحت حد التوقف '
                                           f'({floor:.2f}$ = {config.EQUITY_STOP_PCT:.0f}% من '
-                                          f'{config.LIVE_START_EQUITY:.2f}$)')
+                                          f'{baseline:.2f}$)')
 
     avg_R = live_rolling_avg_R(st)
     if avg_R is not None and avg_R < config.LIVE_ROLLING_AVG_R_THRESHOLD:

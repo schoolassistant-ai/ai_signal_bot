@@ -94,8 +94,13 @@ BINANCE_LIVE_TRADE_API_KEY = os.getenv('BINANCE_LIVE_TRADE_API_KEY', '')
 BINANCE_LIVE_TRADE_API_SECRET = os.getenv('BINANCE_LIVE_TRADE_API_SECRET', '')
 MAX_OPEN_LIVE = _i('MAX_OPEN_LIVE', 3)                         # live positions (bot + manual), hard-enforced
 DAILY_LOSS_LIMIT_R = _f('DAILY_LOSS_LIMIT_R', 3.0)             # no new live entries past this much realized R lost, until 00:00 UTC
-EQUITY_STOP_PCT = _f('EQUITY_STOP_PCT', 15.0)                  # force MANUAL if equity drops this % from LIVE_START_EQUITY
-LIVE_START_EQUITY = _f('LIVE_START_EQUITY', 267.0)             # USDT, the baseline EQUITY_STOP_PCT is measured from
+EQUITY_STOP_PCT = _f('EQUITY_STOP_PCT', 15.0)                  # force MANUAL if equity drops this % from the baseline
+# LIVE_START_EQUITY: a manual override/fallback for the equity-stop baseline. None (unset) is the
+# normal case - the baseline is then snapshotted automatically from the real account balance on
+# the first switch to CONFIRM/AUTO (see execution.live_equity_baseline) and kept up to date across
+# wallet transfers. Set this only to force a fixed baseline regardless of the real account history.
+_live_start_equity_env = os.getenv('LIVE_START_EQUITY')
+LIVE_START_EQUITY = float(_live_start_equity_env) if _live_start_equity_env not in (None, '') else None
 LIVE_ROLLING_WINDOW_TRADES = _i('LIVE_ROLLING_WINDOW_TRADES', 100)   # force MANUAL if avg R over this many closed live trades is too low
 LIVE_ROLLING_AVG_R_THRESHOLD = _f('LIVE_ROLLING_AVG_R_THRESHOLD', -0.10)
 
