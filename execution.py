@@ -1,23 +1,38 @@
-"""Order-execution engine, phase 2 of 3 - TESTNET ONLY (EXECUTION_MODE='testnet'). Auto-executes
-every signal the bot SENDS on Binance Futures Demo Trading: MARKET entry sized with the same risk
-logic as the signal message (trades.sizing/_futures_anchor - untouched, only read), protective SL
-(Algo Order STOP_MARKET closePosition) and TP2/TP3 (reduceOnly LIMIT) orders, 48h forced exit, and
-hourly + stream-triggered reconciliation (restores a missing SL, cleans up orphan orders, never
-touches a position the bot didn't open).
+"""Order-execution engine - testnet (phase 2) AND live (phase 3), the SAME engine logic reused
+via a `ctx` object injected into every function, defaulting to the testnet context so every
+pre-existing call site (bot.py, tests, tools/testnet_e2e.py) is unaffected and behaves exactly as
+before. Auto-executes a signal on the exchange `ctx.be` points to: MARKET entry sized with the
+same risk logic as the signal message (trades.sizing/_futures_anchor - untouched, only read),
+protective SL (Algo Order STOP_MARKET closePosition) and TP2/TP3 (reduceOnly LIMIT) orders, 48h
+forced exit, and hourly + stream-triggered reconciliation (restores a missing SL, cleans up orphan
+orders, never touches a position the bot didn't open).
 
-This is a THIRD, fully independent bookkeeping layer (sig['exec_*'] fields) - it never reads or
-writes trades.py's bot layer (layer A: SL/TP/48h math, untouched) or its user layer (layer B:
-user_status/user_R/...), and never touches account_sync.py's phase-1 fields (real_*,
-binance_matched, manual_positions) or its LIVE keys. The phase-1 read-only sync keeps running
-exactly as before, against the live account, regardless of this module's state.
+This is a THIRD, fully independent bookkeeping layer (sig['exec_*']/sig['live_*'] fields,
+depending on ctx.field_prefix) - it never reads or writes trades.py's bot layer (layer A: SL/TP/
+48h math, untouched) or its user layer (layer B: user_status/user_R/...), and never touches
+account_sync.py's phase-1 fields (real_*, binance_matched, manual_positions) or its LIVE
+READ-ONLY keys. The phase-1 read-only sync keeps running exactly as before, against the live
+account, regardless of this module's state.
+
+Why `ctx` threading instead of a class: the existing test suite monkeypatches this module's OWN
+globals directly (execution._blocked, execution._place_protective_orders, ...) and relies on one
+module-level function calling another BY BARE NAME so the monkeypatch takes effect (normal Python
+module-global semantics). A class's `self.method()` call does NOT go through the module's global
+namespace, so it would silently stop honoring those monkeypatches. Keeping every function at
+module level, each taking a trailing `ctx=_TESTNET_CTX` default, preserves both: existing callers
+need no changes, and the engine logic genuinely is the same code for live (see PHASE3_PROGRESS.md
+batch 1/2 for the full rationale and the real bug this caught - _cancel_all_bot_orders' blanket
+cancel, safe on testnet, unsafe on live where manual orders can coexist on the same symbol).
 
 Hooks (called from bot.py, each independently wrapped in try/except so a failure here can never
 affect the signal loop, the bot-layer SL/TP/48h tracking, or phase-1's live sync):
-  on_signal_sent(st, sig)   right after a new signal is sent and appended to st['open']
-  on_bot_event(st, sig, ev) for each bot-layer event (sl/tp1/tp2/tp3/time) from trades.update()
-  reconcile(st)             once per hourly cycle, and (debounced) on every user-data-stream event
-  startup_check(), start_user_stream(st)   called once from bot.main()
-  orders_text(st), stats_text(st, days=None), panic(st)   for /orders, /stats, /panic
+  on_signal_sent(st, sig, save_fn=None, ctx=...)   right after a new signal is sent
+  on_bot_event(st, sig, ev, ctx=...)               for each bot-layer event (sl/tp1/tp2/tp3/time)
+  reconcile(st, ctx=...)             once per hourly cycle, and (debounced) on every stream event
+  startup_check(ctx=...), start_user_stream(st, ctx=...)   called once from bot.main()
+  orders_text(st, ctx=...), stats_text(st, days=None, ctx=...), panic(st, ctx=...)
+Each has a live_* counterpart below (live_on_signal_sent, live_reconcile, ...) that simply calls
+the same function with ctx=_LIVE_CTX.
 """
 import json
 import logging
@@ -28,6 +43,7 @@ from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 import account_sync
 import binance_execution as be
+import binance_live_execution as live_be
 import config
 import telegram
 import trades
@@ -37,32 +53,58 @@ log = logging.getLogger('execution')
 RECONNECT_DELAY_SECONDS = 5
 MAX_TP_RESTORE_ATTEMPTS = 3  # give up restoring a missing TP after this many failed attempts, alert once, keep the SL untouched
 
-_blocked = {'hedge': False}
-_last_stream_reconcile = {'t': 0.0}
+
+class _Ctx:
+    """Everything that differs between the testnet and live engines. Two long-lived instances
+    below (_TESTNET_CTX, _LIVE_CTX) - never construct another one; functions compare `ctx is
+    _TESTNET_CTX`-style identity nowhere, only read its fields, so this is just a parameter
+    bundle, not a polymorphism point."""
+
+    def __init__(self, *, be, field_prefix, telegram_prefix, max_open, ws_base, scope_cancels_to_signal):
+        self.be = be
+        self.field_prefix = field_prefix
+        self.telegram_prefix = telegram_prefix
+        self.max_open = max_open
+        self.ws_base = ws_base
+        self.scope_cancels_to_signal = scope_cancels_to_signal
+        self.blocked = {'hedge': False}
+        self.last_stream_reconcile = {'t': 0.0}
 
 
-def enabled():
-    return be.enabled()
+_TESTNET_CTX = _Ctx(be=be, field_prefix='exec', telegram_prefix='🧪 Testnet',
+                    max_open=config.MAX_OPEN_TESTNET, ws_base=config.BINANCE_TESTNET_WS_BASE,
+                    scope_cancels_to_signal=False)
+_LIVE_CTX = _Ctx(be=live_be, field_prefix='live', telegram_prefix='🤖 حقيقي',
+                 max_open=config.MAX_OPEN_LIVE, ws_base=config.BINANCE_FUTURES_WS_BASE,
+                 scope_cancels_to_signal=True)
+
+# Backward-compat aliases: these are the SAME dict objects _TESTNET_CTX holds, not copies, so
+# existing tests that do `execution._blocked['hedge'] = ...` keep working unchanged.
+_blocked = _TESTNET_CTX.blocked
+_last_stream_reconcile = _TESTNET_CTX.last_stream_reconcile
+
+
+def enabled(ctx=_TESTNET_CTX):
+    return ctx.be.enabled()
 
 
 # ---- startup (2a) ----
 
-def startup_check():
-    """Verifies One-way mode on testnet; refuses to trade (globally, via _blocked['hedge']) if
-    Hedge. Never raises - any failure to verify is treated as 'refuse to trade' (the safer
-    default)."""
-    if not be.enabled():
+def startup_check(ctx=_TESTNET_CTX):
+    """Verifies One-way mode; refuses to trade (globally, via ctx.blocked) if Hedge. Never
+    raises - any failure to verify is treated as 'refuse to trade' (the safer default)."""
+    if not ctx.be.enabled():
         return
     try:
-        if be.position_mode():
-            _blocked['hedge'] = True
-            log.error('testnet account is in HEDGE mode - execution engine will refuse all trades')
-            telegram.send('🧪 Testnet ⚠️ الحساب في Hedge Mode - محرك التنفيذ متوقف لحد ما يتغير لـ One-way.')
+        if ctx.be.position_mode():
+            ctx.blocked['hedge'] = True
+            log.error('%s account is in HEDGE mode - execution engine will refuse all trades', ctx.field_prefix)
+            telegram.send(f'{ctx.telegram_prefix} ⚠️ الحساب في Hedge Mode - محرك التنفيذ متوقف لحد ما يتغير لـ One-way.')
         else:
-            _blocked['hedge'] = False
+            ctx.blocked['hedge'] = False
     except Exception as e:
-        _blocked['hedge'] = True
-        log.warning('could not verify testnet position mode - refusing to trade: %s', e)
+        ctx.blocked['hedge'] = True
+        log.warning('could not verify %s position mode - refusing to trade: %s', ctx.field_prefix, e)
 
 
 # ---- helpers ----
@@ -105,16 +147,16 @@ def _clamp_price(price, min_price, max_price):
     return price
 
 
-def _check_percent_price(fsym, price):
+def _check_percent_price(fsym, price, ctx=_TESTNET_CTX):
     """Best-effort PERCENT_PRICE awareness: logs a warning (never blocks - Binance enforces this
     server-side regardless of anything checked here) if a computed price looks like it would
     fall outside the symbol's allowed band around the current mark price."""
     try:
-        f = be.symbol_filters(fsym)
+        f = ctx.be.symbol_filters(fsym)
         up, down = f.get('multiplier_up'), f.get('multiplier_down')
         if up is None or down is None:
             return
-        mark = be.ticker_price(fsym)
+        mark = ctx.be.ticker_price(fsym)
         if price > mark * up or price < mark * down:
             log.warning('%s: price %.6g looks outside the PERCENT_PRICE band (%.4g-%.4gx mark '
                         '%.6g) - Binance may reject it', fsym, price, down, up, mark)
@@ -122,15 +164,15 @@ def _check_percent_price(fsym, price):
         pass  # best-effort only - never blocks placing the real order
 
 
-def resolve_price_filters(fsym, fallback_tick=None):
-    """(tick, min_price, max_price) for fsym, from THIS testnet instance's own exchangeInfo -
-    NEVER the signal's sig['tick'] (that's the SPOT tick, used only for display formatting in
-    trades.py's signal message - the real incident above happened because the futures contract's
-    own tick can be coarser than the spot tick, which is what sig['tick'] actually holds). Falls
-    back to fallback_tick (sig['tick']) with no price bounds if the live lookup fails, so a
-    transient exchangeInfo outage degrades gracefully instead of blocking every order."""
+def resolve_price_filters(fsym, fallback_tick=None, ctx=_TESTNET_CTX):
+    """(tick, min_price, max_price) for fsym, from THIS instance's own exchangeInfo - NEVER the
+    signal's sig['tick'] (that's the SPOT tick, used only for display formatting in trades.py's
+    signal message - the real incident above happened because the futures contract's own tick
+    can be coarser than the spot tick, which is what sig['tick'] actually holds). Falls back to
+    fallback_tick (sig['tick']) with no price bounds if the live lookup fails, so a transient
+    exchangeInfo outage degrades gracefully instead of blocking every order."""
     try:
-        f = be.symbol_filters(fsym)
+        f = ctx.be.symbol_filters(fsym)
         tick = f.get('tick_size') or fallback_tick
         return tick, f.get('min_price'), f.get('max_price')
     except Exception as e:
@@ -138,26 +180,26 @@ def resolve_price_filters(fsym, fallback_tick=None):
         return fallback_tick, None, None
 
 
-def round_price_for_order(fsym, price, entry, fallback_tick=None):
+def round_price_for_order(fsym, price, entry, fallback_tick=None, ctx=_TESTNET_CTX):
     """THE single shared helper for every price this module (or tools/testnet_e2e.py) ever sends
     to Binance: SL trigger, TP2/TP3, and any restored order - the -2021 immediate-close path uses
     a MARKET order, which carries no price field at all. Rounds to the symbol's REAL futures tick
     size, toward entry, Decimal-exact, then clamps to [min_price, max_price] and best-effort
     checks PERCENT_PRICE."""
-    tick, min_price, max_price = resolve_price_filters(fsym, fallback_tick)
+    tick, min_price, max_price = resolve_price_filters(fsym, fallback_tick, ctx)
     rounded = _round_price_toward_entry(price, tick, entry)
     clamped = _clamp_price(rounded, min_price, max_price)
-    _check_percent_price(fsym, clamped)
+    _check_percent_price(fsym, clamped, ctx)
     return clamped
 
 
-def round_qty_for_order(fsym, qty, fallback_step=None):
+def round_qty_for_order(fsym, qty, fallback_step=None, ctx=_TESTNET_CTX):
     """THE single shared helper for every quantity this module sends to Binance. Rounds DOWN to
     the symbol's real futures LOT_SIZE stepSize (sig['step_size'] is already correctly
     futures-sourced - see binance.futures_bases - this mainly adds Decimal-exact math plus a
     live cross-check; fallback_step is used if the live lookup fails)."""
     try:
-        f = be.symbol_filters(fsym)
+        f = ctx.be.symbol_filters(fsym)
         step = f.get('step_size') or fallback_step
     except Exception as e:
         log.warning('step size lookup failed for %s (%s) - falling back to the signal step_size', fsym, e)
@@ -165,93 +207,129 @@ def round_qty_for_order(fsym, qty, fallback_step=None):
     return _round_step(qty, step)
 
 
-def _mark_error(sig, msg):
-    sig['exec_status'] = 'error'
-    sig['exec_skip_reason'] = msg
-    log.error('testnet execution error for %s: %s', sig.get('symbol'), msg)
+def _mark_error(sig, msg, ctx=_TESTNET_CTX):
+    sig[f'{ctx.field_prefix}_status'] = 'error'
+    sig[f'{ctx.field_prefix}_skip_reason'] = msg
+    log.error('%s execution error for %s: %s', ctx.field_prefix, sig.get('symbol'), msg)
     try:
-        telegram.send(f"🧪 Testnet ⚠️ {sig.get('futures') or sig['symbol']}: فشل التنفيذ - {str(msg)[:200]}")
+        telegram.send(f"{ctx.telegram_prefix} ⚠️ {sig.get('futures') or sig['symbol']}: فشل التنفيذ - {str(msg)[:200]}")
     except Exception:
         pass
 
 
-def _tracked_open(st):
-    """Every signal this module has an open testnet position for, regardless of whether the bot
-    layer (layer A) has already moved it from st['open'] into st['closed'] - the two can close at
-    different times, since the bot layer's own SL/TP3/48h is candle-based while the testnet
-    position's real close is reconciled independently."""
-    return [s for s in st['open'] + st['closed'] if s.get('exec_status') == 'open']
+def _tracked_open(st, ctx=_TESTNET_CTX):
+    """Every signal this module has an open position for (on whichever exchange ctx.be points
+    to), regardless of whether the bot layer (layer A) has already moved it from st['open'] into
+    st['closed'] - the two can close at different times, since the bot layer's own SL/TP3/48h is
+    candle-based while the real position's real close is reconciled independently."""
+    field = f'{ctx.field_prefix}_status'
+    return [s for s in st['open'] + st['closed'] if s.get(field) == 'open']
 
 
-def _current_total_margin(st):
+def _current_total_margin(st, ctx=_TESTNET_CTX):
     total = 0.0
-    for s in _tracked_open(st):
-        if not s.get('exec_qty'):
+    for s in _tracked_open(st, ctx):
+        if not s.get(f'{ctx.field_prefix}_qty'):
             continue
         e_disp, _, _ = trades._futures_anchor(s)
-        total += s['exec_qty'] * e_disp / (s.get('exec_leverage') or config.LEVERAGE)
+        total += s[f'{ctx.field_prefix}_qty'] * e_disp / (s.get(f'{ctx.field_prefix}_leverage') or config.LEVERAGE)
     return total
 
 
-def _safe_leverage(fsym, max_lev_from_sizing):
+def _safe_leverage(fsym, max_lev_from_sizing, ctx=_TESTNET_CTX):
     """2b: leverage = config.LEVERAGE, lowered automatically if the liquidation would be within
     the SL (max_lev_from_sizing, the exact same cap trades.sizing() already computes and shows in
     the signal message), and capped by the symbol's leverage brackets."""
     lev = min(config.LEVERAGE, max_lev_from_sizing)
     try:
-        bracket_cap = be.max_leverage_for_notional(fsym, 0)
+        bracket_cap = ctx.be.max_leverage_for_notional(fsym, 0)
         lev = min(lev, bracket_cap)
     except Exception as e:
         log.warning('leverage bracket lookup failed for %s (%s) - using the SL-safe cap only', fsym, e)
     return max(1, int(lev))
 
 
-def _cancel_all_bot_orders(sig, fsym):
+def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
+    """Testnet (ctx.scope_cancels_to_signal=False): a blanket per-symbol cancel - the account
+    never carries anything but this bot's own orders, so this is safe and simpler (and the
+    existing test suite asserts on exactly this call). Live (scope_cancels_to_signal=True): the
+    account may ALSO carry the user's own manual orders on the same symbol - cancels ONLY orders
+    whose clientOrderId/clientAlgoId starts with this signal's own id, per the design requirement
+    that nothing without the bot's client-ID prefix is ever touched."""
+    if not ctx.scope_cancels_to_signal:
+        try:
+            ctx.be.cancel_all_algo_open_orders(fsym)
+        except Exception as e:
+            log.warning('cancel_all_algo_open_orders failed for %s: %s', fsym, e)
+        try:
+            ctx.be.cancel_all_open_orders(fsym)
+        except Exception as e:
+            log.warning('cancel_all_open_orders failed for %s: %s', fsym, e)
+        return
+    prefix = sig['id']
     try:
-        be.cancel_all_algo_open_orders(fsym)
+        algos = ctx.be.open_algo_orders(fsym)
     except Exception as e:
-        log.warning('cancel_all_algo_open_orders failed for %s: %s', fsym, e)
+        log.warning('open_algo_orders failed for %s: %s', fsym, e)
+        algos = []
+    for a in algos or []:
+        cid = a.get('clientAlgoId') or ''
+        if cid.startswith(prefix):
+            try:
+                ctx.be.cancel_algo_order(cid)
+            except Exception as e:
+                log.warning('cancel_algo_order failed for %s/%s: %s', fsym, cid, e)
     try:
-        be.cancel_all_open_orders(fsym)
+        opens = ctx.be.open_orders(fsym)
     except Exception as e:
-        log.warning('cancel_all_open_orders failed for %s: %s', fsym, e)
+        log.warning('open_orders failed for %s: %s', fsym, e)
+        opens = []
+    for o in opens or []:
+        cid = o.get('clientOrderId') or ''
+        if cid.startswith(prefix):
+            try:
+                ctx.be.cancel_order(fsym, cid)
+            except Exception as e:
+                log.warning('cancel_order failed for %s/%s: %s', fsym, cid, e)
 
 
 # ---- entry (2a-2e) ----
 
-def _within_limits(st, sig):
-    open_testnet = len(_tracked_open(st))
-    if open_testnet >= config.MAX_OPEN_TESTNET:
-        sig['exec_status'] = 'skipped_limit'
-        log.info('testnet MAX_OPEN_TESTNET reached (%d) - skipping %s', config.MAX_OPEN_TESTNET, sig['symbol'])
+def _within_limits(st, sig, ctx=_TESTNET_CTX):
+    open_count = len(_tracked_open(st, ctx))
+    if open_count >= ctx.max_open:
+        sig[f'{ctx.field_prefix}_status'] = 'skipped_limit'
+        log.info('%s max-open reached (%d) - skipping %s', ctx.field_prefix, ctx.max_open, sig['symbol'])
         return False
     return True
 
 
-def on_signal_sent(st, sig, save_fn=None):
-    """2a-2e: auto-executes a freshly-sent signal on testnet. Never raises - the caller (bot.py)
-    also wraps this, belt-and-suspenders, since a failure here must never affect the signal loop.
+def on_signal_sent(st, sig, save_fn=None, ctx=_TESTNET_CTX):
+    """2a-2e: auto-executes a freshly-sent signal. Never raises - the caller (bot.py) also wraps
+    this, belt-and-suspenders, since a failure here must never affect the signal loop.
     save_fn: called right before the entry's real network call (see _execute_entry) so the
     'entering' breadcrumb is on disk before the riskiest step - if the process crashes during or
     right after that call, recover_orphaned_entries() can find and protect the real position
     (or, if it never actually filled, mark it failed instead of silently losing track of it)."""
-    if not be.enabled() or _blocked['hedge']:
-        if _blocked['hedge']:
-            sig['exec_status'] = 'blocked_hedge'
+    if not ctx.be.enabled() or ctx.blocked['hedge']:
+        if ctx.blocked['hedge']:
+            sig[f'{ctx.field_prefix}_status'] = 'blocked_hedge'
         return
-    if not _within_limits(st, sig):
+    if not _within_limits(st, sig, ctx):
         return
-    _execute_entry(st, sig, save_fn)
+    _execute_entry(st, sig, save_fn, ctx)
 
 
-def _execute_entry(st, sig, save_fn=None):
+def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
+    be = ctx.be
+    p = ctx.field_prefix
     fsym = sig.get('futures') or sig['symbol']
     side = 'BUY' if sig['side'] == 'LONG' else 'SELL'
     opp_side = 'SELL' if side == 'BUY' else 'BUY'
     try:
         e_disp, sl_disp, tp_disp = trades._futures_anchor(sig)
     except Exception as e:
-        _mark_error(sig, f'futures_anchor failed: {e}')
+        _mark_error(sig, f'futures_anchor failed: {e}', ctx)
         return
 
     # Never send a second entry when a REAL position already exists for this symbol (e.g. a
@@ -267,16 +345,16 @@ def _execute_entry(st, sig, save_fn=None):
     if existing_amt > 0:
         log.warning('%s already has an open position (%.6g) - adopting it instead of entering again',
                     fsym, existing_amt)
-        sig['exec_entry_price'] = existing_positions[0].get('entry_price') or e_disp
-        sig['exec_qty'] = existing_amt
-        sig['exec_opened_at'] = trades.utcnow().isoformat()
-        sig['exec_status'] = 'open'
+        sig[f'{p}_entry_price'] = existing_positions[0].get('entry_price') or e_disp
+        sig[f'{p}_qty'] = existing_amt
+        sig[f'{p}_opened_at'] = trades.utcnow().isoformat()
+        sig[f'{p}_status'] = 'open'
         if save_fn:  # AUDIT v3: same as the normal-fill path below - save the adopted fill now
             try:
                 save_fn()
             except Exception as e:
                 log.warning('post-adopt save failed for %s (%s) - continuing anyway', fsym, e)
-        _place_protective_orders(sig, fsym, opp_side, existing_amt, sl_disp, tp_disp)
+        _place_protective_orders(sig, fsym, opp_side, existing_amt, sl_disp, tp_disp, ctx)
         return
 
     # AUDIT v3: second line of defence against an overlapping-process duplicate signal for the
@@ -297,39 +375,40 @@ def _execute_entry(st, sig, save_fn=None):
     if in_flight_entries:
         log.warning('%s already has a bot entry order in flight (%s) - skipping to avoid a duplicate entry',
                     fsym, [o.get('clientOrderId') for o in in_flight_entries])
-        sig['exec_status'] = 'skipped_duplicate_entry_order'
-        telegram.send(f"🧪 Testnet ⏭️ {fsym}: فيه أمر دخول شغال بالفعل على نفس العملة - اتخطينا لمنع دخول مكرر")
+        sig[f'{p}_status'] = 'skipped_duplicate_entry_order'
+        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه أمر دخول شغال بالفعل على نفس العملة - اتخطينا لمنع دخول مكرر")
         return
 
-    # 2c: price check - skip if the testnet price has already moved > ENTRY_PRICE_MOVE_SKIP_R
-    # against the signal entry.
+    # 2c: price check - skip if the price has already moved > ENTRY_PRICE_MOVE_SKIP_R against the
+    # signal entry.
     try:
         price_now = be.ticker_price(fsym)
     except Exception as e:
-        _mark_error(sig, f'price check failed: {e}')
+        _mark_error(sig, f'price check failed: {e}', ctx)
         return
     risk_disp = abs(e_disp - sl_disp)
     s = 1 if sig['side'] == 'LONG' else -1
     moved_r = s * (price_now - e_disp) / risk_disp if risk_disp else 0.0
     if moved_r < -config.ENTRY_PRICE_MOVE_SKIP_R:
-        sig['exec_status'] = 'skipped_price_move'
-        sig['exec_skip_reason'] = f'price moved {moved_r:.2f}R against entry'
-        telegram.send(f"🧪 Testnet ⏭️ {fsym}: السعر تحرك {moved_r:.2f}R ضد الدخول - اتخطينا الصفقة")
+        sig[f'{p}_status'] = 'skipped_price_move'
+        sig[f'{p}_skip_reason'] = f'price moved {moved_r:.2f}R against entry'
+        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: السعر تحرك {moved_r:.2f}R ضد الدخول - اتخطينا الصفقة")
         return
 
     # Sizing uses the SAME balance resolution as the real account (phase 1's
     # account_sync.get_balance_for_sizing: the live Binance wallet balance, falling back to the
-    # env ACCOUNT_BALANCE) - NOT the testnet demo wallet (which is typically a large fake
-    # balance). This makes testnet size exactly like the real account would, so it also surfaces
-    # real-world min-notional/step-size skips instead of masking them behind demo-sized orders.
+    # env ACCOUNT_BALANCE) for BOTH testnet and live - not the testnet demo wallet (which is
+    # typically a large fake balance). This makes testnet size exactly like the real account
+    # would, so it also surfaces real-world min-notional/step-size skips instead of masking them
+    # behind demo-sized orders; for live it's simply the correct balance to size from.
     try:
         bal, bal_source = account_sync.get_balance_for_sizing()
     except Exception as e:
-        _mark_error(sig, f'balance fetch failed: {e}')
+        _mark_error(sig, f'balance fetch failed: {e}', ctx)
         return
-    sig['exec_balance_source'] = bal_source
+    sig[f'{p}_balance_source'] = bal_source
     z = trades.sizing(sig, balance=bal)
-    qty = round_qty_for_order(fsym, z['qty'], sig.get('step_size'))
+    qty = round_qty_for_order(fsym, z['qty'], sig.get('step_size'), ctx)
     notional = qty * e_disp
     # AUDIT v3: pre-check against the symbol's REAL exchange min_notional (MIN_NOTIONAL) before
     # ever placing the order - previously only "qty rounds to 0" was caught, as a generic error,
@@ -344,51 +423,51 @@ def _execute_entry(st, sig, save_fn=None):
         min_notional = None
     min_notional = min_notional if min_notional is not None else (sig.get('min_notional') or 0.0)
     if qty <= 0 or (min_notional and notional < min_notional):
-        sig['exec_status'] = 'skipped_min_notional'
-        sig['exec_skip_reason'] = f'qty {qty:g}, notional {notional:.2f}$ < min_notional {min_notional:.2f}$'
-        telegram.send(f"🧪 Testnet ⏭️ {fsym}: الحجم {notional:.2f}$ أقل من الحد الأدنى {min_notional:.2f}$ للعملة - اتخطينا")
+        sig[f'{p}_status'] = 'skipped_min_notional'
+        sig[f'{p}_skip_reason'] = f'qty {qty:g}, notional {notional:.2f}$ < min_notional {min_notional:.2f}$'
+        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: الحجم {notional:.2f}$ أقل من الحد الأدنى {min_notional:.2f}$ للعملة - اتخطينا")
         return
     if notional > config.MAX_NOTIONAL_PER_TRADE:
-        sig['exec_status'] = 'skipped_notional_cap'
-        telegram.send(f"🧪 Testnet ⏭️ {fsym}: الحجم {notional:.2f}$ أكبر من الحد الأقصى "
+        sig[f'{p}_status'] = 'skipped_notional_cap'
+        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: الحجم {notional:.2f}$ أكبر من الحد الأقصى "
                       f"{config.MAX_NOTIONAL_PER_TRADE:.2f}$ - اتخطينا")
         return
     try:
-        in_use = _current_total_margin(st)
+        in_use = _current_total_margin(st, ctx)
     except Exception as e:
         log.warning('margin-in-use check failed (%s) - proceeding without the cap this time', e)
         in_use = 0.0
     margin_needed = notional / config.LEVERAGE
     if in_use + margin_needed > config.MAX_TOTAL_MARGIN:
-        sig['exec_status'] = 'skipped_margin_cap'
-        telegram.send(f"🧪 Testnet ⏭️ {fsym}: الهامش الكلي هيتعدى الحد ({config.MAX_TOTAL_MARGIN:.2f}$) - اتخطينا")
+        sig[f'{p}_status'] = 'skipped_margin_cap'
+        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: الهامش الكلي هيتعدى الحد ({config.MAX_TOTAL_MARGIN:.2f}$) - اتخطينا")
         return
 
     try:
         be.set_margin_type(fsym, 'ISOLATED')
     except Exception as e:
-        _mark_error(sig, f'set_margin_type failed: {e}')
+        _mark_error(sig, f'set_margin_type failed: {e}', ctx)
         return
-    lev = _safe_leverage(fsym, z['max_lev'])
+    lev = _safe_leverage(fsym, z['max_lev'], ctx)
     try:
         be.set_leverage(fsym, lev)
     except Exception as e:
-        _mark_error(sig, f'set_leverage failed: {e}')
+        _mark_error(sig, f'set_leverage failed: {e}', ctx)
         return
-    sig['exec_leverage'] = lev
-    sig['exec_risk_usd'] = z['risk_usd']
+    sig[f'{p}_leverage'] = lev
+    sig[f'{p}_risk_usd'] = z['risk_usd']
 
     client_id = f"{sig['id']}-E"
-    sig['exec_client_id'] = client_id
-    sig['exec_status'] = 'entering'
+    sig[f'{p}_client_id'] = client_id
+    sig[f'{p}_status'] = 'entering'
     if save_fn:
         try:
             save_fn()
         except Exception as e:
             log.warning('pre-entry breadcrumb save failed for %s (%s) - continuing anyway', fsym, e)
-    order = _place_entry_idempotent(fsym, side, qty, client_id)
+    order = _place_entry_idempotent(fsym, side, qty, client_id, ctx)
     if order is None:
-        _mark_error(sig, 'entry order could not be confirmed')
+        _mark_error(sig, 'entry order could not be confirmed', ctx)
         return
     fill_price = float(order.get('avgPrice') or 0) or e_disp
     filled_qty = float(order.get('executedQty') or 0)
@@ -408,19 +487,19 @@ def _execute_entry(st, sig, save_fn=None):
             log.warning('%s: entry response reported zero fill - using positionRisk as the '
                         'source of truth (qty=%.6g)', fsym, filled_qty)
         else:
-            _mark_error(sig, 'entry order reported zero fill and no position was found')
+            _mark_error(sig, 'entry order reported zero fill and no position was found', ctx)
             return
-    sig['exec_entry_price'] = fill_price
-    sig['exec_qty'] = filled_qty
-    sig['exec_opened_at'] = trades.utcnow().isoformat()
-    sig['exec_status'] = 'open'
+    sig[f'{p}_entry_price'] = fill_price
+    sig[f'{p}_qty'] = filled_qty
+    sig[f'{p}_opened_at'] = trades.utcnow().isoformat()
+    sig[f'{p}_status'] = 'open'
     # AUDIT v3: save right here, before placing protective orders - a real position now exists
     # and this is the fill detail (price/qty/opened_at) a kill right after this point would
     # otherwise lose, leaving only the earlier 'entering' breadcrumb on disk. It isn't a silent
     # gap even without this: recover_orphaned_entries() already handles 'entering' + a real
     # position on restart, and reconcile() already restores a missing SL/TP for ANY 'open'
-    # testnet position on every pass regardless of how it reached that status - but saving here
-    # means that recovery takes the normal, direct reconcile() path instead of the special-cased
+    # position on every pass regardless of how it reached that status - but saving here means
+    # that recovery takes the normal, direct reconcile() path instead of the special-cased
     # orphan-recovery one, and the fill details are never missing even for a few seconds.
     if save_fn:
         try:
@@ -428,34 +507,34 @@ def _execute_entry(st, sig, save_fn=None):
         except Exception as e:
             log.warning('post-fill save failed for %s (%s) - continuing anyway', fsym, e)
 
-    _place_protective_orders(sig, fsym, opp_side, filled_qty, sl_disp, tp_disp)
-    telegram.send(f"🧪 Testnet ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
+    _place_protective_orders(sig, fsym, opp_side, filled_qty, sl_disp, tp_disp, ctx)
+    telegram.send(f"{ctx.telegram_prefix} ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
 
 
-def _place_entry_idempotent(symbol, side, qty, client_id):
+def _place_entry_idempotent(symbol, side, qty, client_id, ctx=_TESTNET_CTX):
     """2d: MARKET entry with newClientOrderId=client_id. On a timeout or an unknown status,
     queries by clientOrderId BEFORE retrying - never double-enters."""
     try:
-        existing = be.query_order(symbol, client_id)
+        existing = ctx.be.query_order(symbol, client_id)
     except Exception as e:
         log.warning('pre-entry idempotency check failed for %s (%s) - proceeding to place', client_id, e)
         existing = None
     if existing is not None:
         return existing
     try:
-        return be.new_order(symbol, side, 'MARKET', quantity=qty, new_client_order_id=client_id,
-                            new_order_resp_type='RESULT')
+        return ctx.be.new_order(symbol, side, 'MARKET', quantity=qty, new_client_order_id=client_id,
+                                 new_order_resp_type='RESULT')
     except Exception as e:
         log.warning('entry order call failed/timed out for %s (%s) - checking by clientOrderId '
                     'before any retry', client_id, e)
         try:
-            return be.query_order(symbol, client_id)
+            return ctx.be.query_order(symbol, client_id)
         except Exception as e2:
             log.warning('post-failure order lookup also failed for %s: %s', client_id, e2)
             return None
 
 
-def _ensure_sl(sig, fsym, opp_side, sl_disp):
+def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
     """Idempotent: a no-op if the SL already exists (checked by clientAlgoId), so this is safe to
     call again from reconcile()/recovery without ever double-placing (and, since reconcile calls
     this on EVERY pass until it succeeds, retried indefinitely on its own - there is no attempt
@@ -465,22 +544,24 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp):
     price had already been passed - -2021 - so the position was closed directly instead, which
     also counts as 'protected'), or 'failed'. Never sends Telegram itself - callers decide
     alerting, and whether to de-duplicate repeated alerts across retries of the same failure."""
-    sl_client_id = sig.get('exec_sl_client_algo_id') or f"{sig['id']}-SL"
-    sig['exec_sl_client_algo_id'] = sl_client_id
+    be = ctx.be
+    p = ctx.field_prefix
+    sl_client_id = sig.get(f'{p}_sl_client_algo_id') or f"{sig['id']}-SL"
+    sig[f'{p}_sl_client_algo_id'] = sl_client_id
     try:
         existing = be.query_algo_order(sl_client_id)
     except Exception as e:
         log.warning('SL existence check failed for %s (%s) - attempting to place anyway', fsym, e)
         existing = None
     if existing is not None:
-        sig['exec_sl_missing'] = False
+        sig[f'{p}_sl_missing'] = False
         return 'exists'
-    entry = sig.get('exec_entry_price') or sig['entry']
-    trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'))
+    entry = sig.get(f'{p}_entry_price') or sig['entry']
+    trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'), ctx)
     try:
         be.new_algo_order(fsym, opp_side, 'STOP_MARKET', trigger_price=trigger_price,
                           close_position=True, working_type='CONTRACT_PRICE', client_algo_id=sl_client_id)
-        sig['exec_sl_missing'] = False
+        sig[f'{p}_sl_missing'] = False
         return 'exists'
     except be.BinanceAPIError as e:
         if e.code == be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER:
@@ -492,23 +573,24 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp):
             # a missing TP the way it is from a missing SL).
             log.error('%s: SL trigger %.6g already passed before it could be placed - closing at '
                       'market immediately instead', fsym, sl_disp)
-            if _market_close_now(sig, fsym, opp_side, f"{sig['id']}-SLNOW"):
-                sig['exec_sl_missing'] = False
+            if _market_close_now(sig, fsym, opp_side, f"{sig['id']}-SLNOW", ctx):
+                sig[f'{p}_sl_missing'] = False
                 return 'closed_at_market'
-            sig['exec_sl_missing'] = True
+            sig[f'{p}_sl_missing'] = True
             return 'failed'
         log.error('SL placement FAILED for %s: %s', fsym, e)
-        sig['exec_sl_missing'] = True
+        sig[f'{p}_sl_missing'] = True
         return 'failed'
     except Exception as e:
         log.error('SL placement FAILED for %s: %s', fsym, e)
-        sig['exec_sl_missing'] = True
+        sig[f'{p}_sl_missing'] = True
         return 'failed'
 
 
-def _market_close_now(sig, fsym, opp_side, client_id):
+def _market_close_now(sig, fsym, opp_side, client_id, ctx=_TESTNET_CTX):
     """Closes the entire current position at market, right now - used when the SL's own trigger
     price has already been passed, so there is nothing left for a conditional stop to do."""
+    be = ctx.be
     try:
         positions = be.position_risk(fsym)
     except Exception as e:
@@ -526,7 +608,7 @@ def _market_close_now(sig, fsym, opp_side, client_id):
         return False
 
 
-def _ensure_tp(sig, fsym, opp_side, label, qty, px):
+def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
     """Idempotent: a no-op if this TP already exists (checked by clientOrderId). qty <= 0 (e.g. a
     tiny fill that rounds to zero at this symbol's step size) is logged and skipped, never sent -
     Binance rejects a zero-quantity order with -4003.
@@ -534,8 +616,10 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px):
     skipped for zero qty, or already reported as 'would trigger immediately'), False only for a
     real placement failure - the caller (_ensure_protective_orders_present) uses this to cap
     retries instead of hammering the same rejected order forever."""
-    client_id = sig.get(f'exec_{label}_client_id') or f"{sig['id']}-{label.upper()}"
-    sig[f'exec_{label}_client_id'] = client_id
+    be = ctx.be
+    p = ctx.field_prefix
+    client_id = sig.get(f'{p}_{label}_client_id') or f"{sig['id']}-{label.upper()}"
+    sig[f'{p}_{label}_client_id'] = client_id
     if qty <= 0:
         log.warning('%s %s: computed quantity rounds to zero (qty=%.6g) - skipping this TP',
                     fsym, label, qty)
@@ -547,8 +631,8 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px):
         existing = None
     if existing is not None:
         return True
-    entry = sig.get('exec_entry_price') or sig['entry']
-    px_rounded = round_price_for_order(fsym, px, entry, sig.get('tick'))
+    entry = sig.get(f'{p}_entry_price') or sig['entry']
+    px_rounded = round_price_for_order(fsym, px, entry, sig.get('tick'), ctx)
     try:
         be.new_order(fsym, opp_side, 'LIMIT', quantity=qty, price=px_rounded, reduce_only=True,
                     time_in_force='GTC', new_client_order_id=client_id)
@@ -558,7 +642,7 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px):
             # 2e: a TP limit would execute immediately (price already beyond it) - report it
             # instead of silently failing or retrying as a market order.
             log.warning('%s %s would trigger immediately (price past level): %s', fsym, label, e)
-            telegram.send(f"🧪 Testnet ⚠️ {fsym} {label.upper()}: السعر فات المستوى بالفعل - "
+            telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym} {label.upper()}: السعر فات المستوى بالفعل - "
                           f"الأمر مش هيتنفذ كـ limit عادي، راجعها يدوي")
             return True
         log.error('%s %s placement failed: %s', fsym, label, e)
@@ -568,40 +652,42 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px):
         return False
 
 
-def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp):
+def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp, ctx=_TESTNET_CTX):
     """2e: SL via the Algo Order API (STOP_MARKET closePosition - conditional types were migrated
     off the plain order endpoint on 2025-12-09); TP2/TP3 as plain reduceOnly LIMIT orders. Safe to
     call more than once for the same signal (recovery, reconcile) - every order below is placed
     idempotently."""
-    sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp)
+    sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp, ctx)
     if sl_result == 'closed_at_market':
-        telegram.send(f"🧪 Testnet 🚨 {fsym}: السعر فات مستوى الـ SL قبل ما نضيفه - قفلنا الصفقة فوراً بالسعر الحالي")
+        telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL قبل ما نضيفه - قفلنا الصفقة فوراً بالسعر الحالي")
     elif sl_result == 'failed':
-        telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} فشلنا نحمي الصفقة بـ Stop Loss - تدخل يدوي فوري! "
+        telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} فشلنا نحمي الصفقة بـ Stop Loss - تدخل يدوي فوري! "
                       f"(هيتعاد المحاولة تلقائياً كل reconcile)")
-    half_qty = round_qty_for_order(fsym, qty / 2, sig.get('step_size'))
-    rest_qty = round_qty_for_order(fsym, qty - half_qty, sig.get('step_size'))
-    _ensure_tp(sig, fsym, opp_side, 'tp2', half_qty, tp_disp[1])
-    _ensure_tp(sig, fsym, opp_side, 'tp3', rest_qty, tp_disp[2])
+    half_qty = round_qty_for_order(fsym, qty / 2, sig.get('step_size'), ctx)
+    rest_qty = round_qty_for_order(fsym, qty - half_qty, sig.get('step_size'), ctx)
+    _ensure_tp(sig, fsym, opp_side, 'tp2', half_qty, tp_disp[1], ctx)
+    _ensure_tp(sig, fsym, opp_side, 'tp3', rest_qty, tp_disp[2], ctx)
 
 
 # ---- bot-layer event hooks (2f, 2g) ----
 
-def on_bot_event(st, sig, ev):
+def on_bot_event(st, sig, ev, ctx=_TESTNET_CTX):
     """Hooks into the bot layer's own SL/TP/48h detection (price-based, from closed candles) -
     used ONLY to trigger order cleanup/forced exit. The actual close/PnL of record always comes
     from reconcile()'s real order/position/income data, never from this synthetic event."""
-    if sig.get('exec_status') != 'open':
+    if sig.get(f'{ctx.field_prefix}_status') != 'open':
         return
     kind = ev['kind']
     fsym = sig.get('futures') or sig['symbol']
     if kind in ('sl', 'tp3'):
-        _cancel_all_bot_orders(sig, fsym)
+        _cancel_all_bot_orders(sig, fsym, ctx)
     elif kind == 'time':
-        _exit_at_48h(sig, fsym)
+        _exit_at_48h(sig, fsym, ctx)
 
 
-def _exit_at_48h(sig, fsym):
+def _exit_at_48h(sig, fsym, ctx=_TESTNET_CTX):
+    be = ctx.be
+    p = ctx.field_prefix
     close_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
     try:
         positions = be.position_risk(fsym)
@@ -615,53 +701,55 @@ def _exit_at_48h(sig, fsym):
                         new_client_order_id=f"{sig['id']}-T48")
         except Exception as e:
             log.error('48h reduceOnly close failed for %s: %s', fsym, e)
-    _cancel_all_bot_orders(sig, fsym)
-    sig['exec_close_reason'] = sig.get('exec_close_reason') or 'time'
-    telegram.send(f"🧪 Testnet ⌛ {fsym}: قفلنا الباقي بعد 48 ساعة")
+    _cancel_all_bot_orders(sig, fsym, ctx)
+    sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'time'
+    telegram.send(f"{ctx.telegram_prefix} ⌛ {fsym}: قفلنا الباقي بعد 48 ساعة")
 
 
 # ---- reconciliation (2h) ----
 
-def reconcile(st):
+def reconcile(st, ctx=_TESTNET_CTX):
     """Once per hourly cycle, plus (debounced) on every user-data-stream event. Never raises."""
-    if not be.enabled():
+    if not ctx.be.enabled():
         return
     try:
-        recover_orphaned_entries(st)
+        recover_orphaned_entries(st, ctx)
     except Exception as e:
         log.warning('recover_orphaned_entries failed: %s', e)
-    for sig in _tracked_open(st):
+    for sig in _tracked_open(st, ctx):
         fsym = sig.get('futures') or sig['symbol']
         try:
-            _reconcile_one(sig, fsym)
+            _reconcile_one(sig, fsym, ctx)
         except Exception as e:
             log.warning('reconcile failed for %s: %s', fsym, e)
 
 
-def _reconcile_one(sig, fsym):
+def _reconcile_one(sig, fsym, ctx=_TESTNET_CTX):
     try:
-        positions = be.position_risk(fsym)
+        positions = ctx.be.position_risk(fsym)
     except Exception as e:
         log.warning('reconcile: position_risk failed for %s: %s', fsym, e)
         return
     amt = abs(positions[0]['position_amt']) if positions else 0.0
     if amt <= 0:
-        _finalize_close(sig, fsym)
+        _finalize_close(sig, fsym, ctx)
         return
-    _ensure_protective_orders_present(sig, fsym)
-    _maybe_retry_overdue_48h_exit(sig, fsym, amt)
+    _ensure_protective_orders_present(sig, fsym, ctx)
+    _maybe_retry_overdue_48h_exit(sig, fsym, amt, ctx)
 
 
-def _ensure_protective_orders_present(sig, fsym):
+def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX):
     """Crash-safety for 'after entry, before SL' AND 'after SL, before TPs': checks the SL and
     BOTH TP orders independently (any subset may be missing, depending on exactly when a crash
     happened) and restores whichever is missing, idempotently. Also covers the original 2h spec
     ('a bot position has NO SL: place it immediately and send an URGENT alert')."""
+    be = ctx.be
+    p = ctx.field_prefix
     try:
         opp_side_and_levels = trades._futures_anchor(sig)
     except Exception as e:
         log.error('cannot verify protective orders for %s - futures_anchor failed: %s', fsym, e)
-        telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} مش قادرين نتأكد من مستويات الحماية - تدخل يدوي فوري! ({e})")
+        telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} مش قادرين نتأكد من مستويات الحماية - تدخل يدوي فوري! ({e})")
         return
     _, sl_disp, tp_disp = opp_side_and_levels
     opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
@@ -672,25 +760,25 @@ def _ensure_protective_orders_present(sig, fsym):
         log.warning('reconcile: open_algo_orders failed for %s: %s', fsym, e)
         algos = None
     if algos is not None:
-        has_sl = any(a.get('clientAlgoId') == sig.get('exec_sl_client_algo_id') for a in algos)
+        has_sl = any(a.get('clientAlgoId') == sig.get(f'{p}_sl_client_algo_id') for a in algos)
         if not has_sl:
             log.error('%s: bot position has NO stop-loss order - restoring immediately', fsym)
-            sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp)
+            sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp, ctx)
             if sl_result == 'exists':
-                sig['exec_sl_restore_alerted'] = False
-                telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} كان بدون Stop Loss - رجعناه تلقائياً عند {sl_disp:g}")
+                sig[f'{p}_sl_restore_alerted'] = False
+                telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} كان بدون Stop Loss - رجعناه تلقائياً عند {sl_disp:g}")
             elif sl_result == 'closed_at_market':
-                sig['exec_sl_restore_alerted'] = False
-                telegram.send(f"🧪 Testnet 🚨 {fsym}: السعر فات مستوى الـ SL - قفلنا الصفقة فوراً بالسعر الحالي")
+                sig[f'{p}_sl_restore_alerted'] = False
+                telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL - قفلنا الصفقة فوراً بالسعر الحالي")
             else:
                 # Retried every reconcile pass regardless (the SL has no attempt cap - it's the
                 # one thing that must never be left simply missing) - but only ALERTED once per
                 # failure streak, so a stuck condition doesn't spam Telegram every pass/stream
                 # event. The flag resets above the moment it succeeds, so a LATER failure (after
                 # a success) alerts again correctly.
-                if not sig.get('exec_sl_restore_alerted'):
-                    sig['exec_sl_restore_alerted'] = True
-                    telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
+                if not sig.get(f'{p}_sl_restore_alerted'):
+                    sig[f'{p}_sl_restore_alerted'] = True
+                    telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
                                   f"فوري! (هيتعاد المحاولة تلقائياً كل reconcile، التنبيه ده مرة واحدة بس)")
 
     try:
@@ -699,19 +787,19 @@ def _ensure_protective_orders_present(sig, fsym):
         log.warning('reconcile: open_orders failed for %s: %s', fsym, e)
         return
     open_ids = {o.get('clientOrderId') for o in opens}
-    qty = sig.get('exec_qty') or 0
-    half_qty = round_qty_for_order(fsym, qty / 2, sig.get('step_size'))
-    rest_qty = round_qty_for_order(fsym, qty - half_qty, sig.get('step_size'))
+    qty = sig.get(f'{p}_qty') or 0
+    half_qty = round_qty_for_order(fsym, qty / 2, sig.get('step_size'), ctx)
+    rest_qty = round_qty_for_order(fsym, qty - half_qty, sig.get('step_size'), ctx)
     for label, q, px in (('tp2', half_qty, tp_disp[1]), ('tp3', rest_qty, tp_disp[2])):
-        cid = sig.get(f'exec_{label}_client_id')
+        cid = sig.get(f'{p}_{label}_client_id')
         if not cid or cid in open_ids:
             continue
-        fail_key = f'exec_{label}_restore_failures'
+        fail_key = f'{p}_{label}_restore_failures'
         if sig.get(fail_key, 0) >= MAX_TP_RESTORE_ATTEMPTS:
             continue  # already gave up on this one and alerted once - SL stays untouched either way
         log.warning('%s: %s order missing - restoring (attempt %d/%d)', fsym, label.upper(),
                     sig.get(fail_key, 0) + 1, MAX_TP_RESTORE_ATTEMPTS)
-        ok = _ensure_tp(sig, fsym, opp_side, label, q, px)
+        ok = _ensure_tp(sig, fsym, opp_side, label, q, px, ctx)
         if ok:
             sig[fail_key] = 0
             continue
@@ -719,17 +807,18 @@ def _ensure_protective_orders_present(sig, fsym):
         if sig[fail_key] >= MAX_TP_RESTORE_ATTEMPTS:
             log.error('%s: giving up restoring %s after %d failed attempts - SL stays untouched, '
                       'manual follow-up needed', fsym, label.upper(), MAX_TP_RESTORE_ATTEMPTS)
-            telegram.send(f"🧪 Testnet 🚨 {fsym}: فشلنا نرجع {label.upper()} بعد {MAX_TP_RESTORE_ATTEMPTS} "
+            telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع {label.upper()} بعد {MAX_TP_RESTORE_ATTEMPTS} "
                           f"محاولات - وقفنا المحاولة. الـ SL لسه شغال، لازم تتابعها يدوي.")
 
 
-def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt):
+def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt, ctx=_TESTNET_CTX):
     """Crash-safety for 'during the 48h exit': the 48h exit is normally triggered exactly once,
-    synchronously, by the bot layer's own 'time' event (on_bot_event -> _exit_at_48h) - there is
-    no other trigger for it. If that one attempt crashed or the close order itself failed before
-    the real position actually closed, reconcile() retries it here on every pass, for as long as
-    the deadline has passed and the position is still open - idempotent via the same
-    deterministic clientOrderId."""
+    synchronously, by the bot layer's own 'time' event (on_bot_event -> _exit_at_48h). If that one
+    attempt crashed or the close order itself failed before the real position actually closed,
+    reconcile() retries it here on every pass, for as long as the deadline has passed and the
+    position is still open - idempotent via the same deterministic clientOrderId."""
+    be = ctx.be
+    p = ctx.field_prefix
     try:
         deadline = datetime.fromisoformat(sig['entry_time']) + timedelta(hours=trades.MAX_HOLD)
     except Exception:
@@ -743,30 +832,32 @@ def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt):
         log.warning('%s: 48h deadline passed and position still open - retried the reduceOnly close', fsym)
     except Exception as e:
         log.error('%s: 48h overdue close retry failed: %s', fsym, e)
-    sig['exec_close_reason'] = sig.get('exec_close_reason') or 'time'
+    sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'time'
 
 
-def recover_orphaned_entries(st):
+def recover_orphaned_entries(st, ctx=_TESTNET_CTX):
     """Crash-safety for 'after entry, before SL': if the process died during or right after the
-    entry's real network call (see on_signal_sent's save_fn, which persists exec_status=
-    'entering' + exec_client_id BEFORE that call), a real position may now exist on testnet with
-    nothing protecting it, and no signal marked 'open' to tell reconcile() to look at it. Called
-    once at bot startup and again at the start of every reconcile() pass. Idempotent: a signal
-    already resolved to 'open'/'closed'/'error' is never revisited here."""
+    entry's real network call (see on_signal_sent's save_fn, which persists {p}_status=
+    'entering' + {p}_client_id BEFORE that call), a real position may now exist with nothing
+    protecting it, and no signal marked 'open' to tell reconcile() to look at it. Called once at
+    bot startup and again at the start of every reconcile() pass. Idempotent: a signal already
+    resolved to 'open'/'closed'/'error' is never revisited here."""
+    be = ctx.be
+    p = ctx.field_prefix
     if not be.enabled():
         return
     for sig in st['open'] + st['closed']:
-        if sig.get('exec_status') != 'entering':
+        if sig.get(f'{p}_status') != 'entering':
             continue
-        # Defense in depth: exec_status='entering' and exec_client_id are always set together,
-        # in the same two lines, right before the risky entry call (see _execute_entry) - so this
+        # Defense in depth: {p}_status='entering' and {p}_client_id are always set together, in
+        # the same two lines, right before the risky entry call (see _execute_entry) - so this
         # should never actually differ in practice. Requiring BOTH explicitly means a signal can
         # only ever be adopted here if it carries the bot's OWN entry clientOrderId breadcrumb,
         # never just because its status happens to read 'entering'.
-        if sig.get('exec_client_id') != f"{sig['id']}-E":
-            log.warning('%s: exec_status is "entering" but exec_client_id is missing/unexpected '
+        if sig.get(f'{p}_client_id') != f"{sig['id']}-E":
+            log.warning('%s: %s_status is "entering" but %s_client_id is missing/unexpected '
                         '(%r) - skipping recovery for this signal defensively',
-                        sig.get('symbol'), sig.get('exec_client_id'))
+                        sig.get('symbol'), p, p, sig.get(f'{p}_client_id'))
             continue
         fsym = sig.get('futures') or sig['symbol']
         try:
@@ -776,8 +867,8 @@ def recover_orphaned_entries(st):
             continue
         amt = abs(positions[0]['position_amt']) if positions else 0.0
         if amt <= 0:
-            sig['exec_status'] = 'error'
-            sig['exec_skip_reason'] = 'recovered after a restart: entry never confirmed on the exchange - not retried'
+            sig[f'{p}_status'] = 'error'
+            sig[f'{p}_skip_reason'] = 'recovered after a restart: entry never confirmed on the exchange - not retried'
             log.error('%s: entry left in "entering" state with no real position after a restart '
                       '- marking as failed, not retrying', fsym)
             continue
@@ -786,49 +877,54 @@ def recover_orphaned_entries(st):
             _, sl_disp, tp_disp = trades._futures_anchor(sig)
         except Exception as e:
             log.error('cannot protect recovered position %s - futures_anchor failed: %s', fsym, e)
-            telegram.send(f"🧪 Testnet 🚨 URGENT: {fsym} عنده صفقة حقيقية بعد إعادة التشغيل بس مقدرناش "
+            telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} عنده صفقة حقيقية بعد إعادة التشغيل بس مقدرناش "
                           f"نحسب مستوياتها - تدخل يدوي فوري! ({e})")
             continue
         opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
-        sig['exec_entry_price'] = positions[0].get('entry_price') or sig.get('exec_entry_price')
-        sig['exec_qty'] = amt
-        sig['exec_opened_at'] = sig.get('exec_opened_at') or trades.utcnow().isoformat()
-        sig['exec_status'] = 'open'
-        _place_protective_orders(sig, fsym, opp_side, amt, sl_disp, tp_disp)
-        telegram.send(f"🧪 Testnet ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
+        sig[f'{p}_entry_price'] = positions[0].get('entry_price') or sig.get(f'{p}_entry_price')
+        sig[f'{p}_qty'] = amt
+        sig[f'{p}_opened_at'] = sig.get(f'{p}_opened_at') or trades.utcnow().isoformat()
+        sig[f'{p}_status'] = 'open'
+        _place_protective_orders(sig, fsym, opp_side, amt, sl_disp, tp_disp, ctx)
+        telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
 
 
-def _finalize_close(sig, fsym):
+def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     """The position is gone (amt==0): cancel any stragglers, pull real income since the real
-    entry, and finalize this signal's testnet-layer result. Idempotent."""
-    if sig.get('exec_status') == 'closed':
+    entry, and finalize this signal's execution-layer result. Idempotent."""
+    be = ctx.be
+    p = ctx.field_prefix
+    if sig.get(f'{p}_status') == 'closed':
         return
-    _cancel_all_bot_orders(sig, fsym)
+    _cancel_all_bot_orders(sig, fsym, ctx)
     try:
-        start_ms = int(datetime.fromisoformat(sig['exec_opened_at']).replace(tzinfo=timezone.utc).timestamp() * 1000)
+        start_ms = int(datetime.fromisoformat(sig[f'{p}_opened_at']).replace(tzinfo=timezone.utc).timestamp() * 1000)
         real_pnl = be.pnl_since(fsym, start_ms)
     except Exception as e:
-        log.warning('income fetch failed for %s - closing testnet layer without a real USDT figure: %s', fsym, e)
+        log.warning('income fetch failed for %s - closing the %s layer without a real USDT figure: %s', fsym, p, e)
         real_pnl = None
-    risk_usd = sig.get('exec_risk_usd') or (config.ACCOUNT_BALANCE * config.RISK_PCT / 100)
+    risk_usd = sig.get(f'{p}_risk_usd') or (config.ACCOUNT_BALANCE * config.RISK_PCT / 100)
     real_r = (real_pnl / risk_usd) if (real_pnl is not None and risk_usd) else None
-    sig['exec_status'] = 'closed'
-    sig['exec_closed_at'] = trades.utcnow().isoformat()
-    sig['exec_close_reason'] = sig.get('exec_close_reason') or 'closed'
-    sig['exec_realized_pnl_usdt'] = real_pnl
-    sig['exec_realized_R'] = real_r
+    sig[f'{p}_status'] = 'closed'
+    sig[f'{p}_closed_at'] = trades.utcnow().isoformat()
+    sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'closed'
+    sig[f'{p}_realized_pnl_usdt'] = real_pnl
+    sig[f'{p}_realized_R'] = real_r
     pnl_txt = f"{real_pnl:+.2f}$" if real_pnl is not None else 'غير معروف'
     r_txt = f"{real_r:+.2f}R" if real_r is not None else 'غير معروف'
-    telegram.send(f"🧪 Testnet 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}")
+    telegram.send(f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}")
 
 
 # ---- /panic ----
 
-def panic(st):
-    """Closes every bot testnet position (reduceOnly MARKET) and cancels every bot testnet order.
-    Only ever touches signals this module itself opened - never a manual testnet position."""
+def panic(st, ctx=_TESTNET_CTX):
+    """Closes every bot-opened position (reduceOnly MARKET) and cancels every bot order. Only
+    ever touches signals this module itself opened - never a manual position (see
+    _cancel_all_bot_orders' ctx.scope_cancels_to_signal for how live enforces this)."""
+    be = ctx.be
+    p = ctx.field_prefix
     closed_syms = []
-    for sig in _tracked_open(st):
+    for sig in _tracked_open(st, ctx):
         fsym = sig.get('futures') or sig['symbol']
         close_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
         try:
@@ -843,11 +939,11 @@ def panic(st):
                             new_client_order_id=f"{sig['id']}-PANIC")
             except Exception as e:
                 log.error('panic close failed for %s: %s', fsym, e)
-        _cancel_all_bot_orders(sig, fsym)
-        sig['exec_close_reason'] = 'panic'
+        _cancel_all_bot_orders(sig, fsym, ctx)
+        sig[f'{p}_close_reason'] = 'panic'
         closed_syms.append(fsym)
     try:
-        reconcile(st)
+        reconcile(st, ctx)
     except Exception as e:
         log.warning('post-panic reconcile failed: %s', e)
     return closed_syms
@@ -855,42 +951,44 @@ def panic(st):
 
 # ---- /orders, /stats text ----
 
-def orders_text(st):
-    if not be.enabled():
-        return '🧪 Testnet\nمحرك التنفيذ متوقف (EXECUTION_MODE != testnet).'
-    tracked = _tracked_open(st)
+def orders_text(st, ctx=_TESTNET_CTX):
+    p = ctx.field_prefix
+    if not ctx.be.enabled():
+        return f'{ctx.telegram_prefix}\nمحرك التنفيذ متوقف.'
+    tracked = _tracked_open(st, ctx)
     if not tracked:
-        return '🧪 Testnet\nمفيش صفقات تستنت مفتوحة دلوقتي.'
-    lines = [f'🧪 <b>Testnet - صفقات مفتوحة</b> ({len(tracked)})']
+        return f'{ctx.telegram_prefix}\nمفيش صفقات مفتوحة دلوقتي.'
+    lines = [f'{ctx.telegram_prefix} <b>- صفقات مفتوحة</b> ({len(tracked)})']
     for sig in tracked:
         fsym = sig.get('futures') or sig['symbol']
-        lines.append(f"• {fsym} {sig['side']} | دخول {sig.get('exec_entry_price', 0):.6g} | "
-                     f"كمية {sig.get('exec_qty', 0):.6g} | رافعة {sig.get('exec_leverage', 0)}x")
+        lines.append(f"• {fsym} {sig['side']} | دخول {sig.get(f'{p}_entry_price', 0):.6g} | "
+                     f"كمية {sig.get(f'{p}_qty', 0):.6g} | رافعة {sig.get(f'{p}_leverage', 0)}x")
     return '\n'.join(lines)
 
 
-def stats_text(st, days=None):
-    """A separate 'Testnet' stats block from real fills/income (exec_* fields) only - never mixed
-    with trades.py's layer A/B stats or account_sync's phase-1 (live) real_* fields."""
+def stats_text(st, days=None, ctx=_TESTNET_CTX):
+    """A separate stats block from real fills/income ({p}_* fields) only - never mixed with
+    trades.py's layer A/B stats or account_sync's phase-1 (live-read-only) real_* fields."""
+    p = ctx.field_prefix
     closed = [c for c in st['closed'] + st['open']
-             if c.get('exec_status') == 'closed' and c.get('exec_realized_R') is not None]
+             if c.get(f'{p}_status') == 'closed' and c.get(f'{p}_realized_R') is not None]
     if days:
         cut = trades.utcnow() - timedelta(days=days)
-        closed = [c for c in closed if datetime.fromisoformat(c['exec_closed_at']) >= cut]
+        closed = [c for c in closed if datetime.fromisoformat(c[f'{p}_closed_at']) >= cut]
     label = f'(آخر {days} يوم)' if days else '(من الأول)'
     if not closed:
-        return f'🧪 <b>Testnet {label}</b>\nلسه مفيش صفقات تستنت اتقفلت.'
-    R = [c['exec_realized_R'] for c in closed]
-    usd = sum(c['exec_realized_pnl_usdt'] for c in closed if c.get('exec_realized_pnl_usdt') is not None)
+        return f'{ctx.telegram_prefix} <b>{label}</b>\nلسه مفيش صفقات اتقفلت.'
+    R = [c[f'{p}_realized_R'] for c in closed]
+    usd = sum(c[f'{p}_realized_pnl_usdt'] for c in closed if c.get(f'{p}_realized_pnl_usdt') is not None)
     wins = sum(r > 0 for r in R)
-    return (f"🧪 <b>Testnet {label}</b>\n"
+    return (f"{ctx.telegram_prefix} <b>{label}</b>\n"
             f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ حقيقي)")
 
 
 # ---- real-time user-data stream ----
 
-def handle_user_stream_event(st, msg):
+def handle_user_stream_event(st, msg, ctx=_TESTNET_CTX):
     """One raw user-data-stream websocket text message. Never raises - triggers a debounced
     out-of-cycle reconcile() (the authoritative hourly reconcile() always catches up regardless)."""
     try:
@@ -900,21 +998,21 @@ def handle_user_stream_event(st, msg):
     if d.get('e') not in ('ACCOUNT_UPDATE', 'ORDER_TRADE_UPDATE'):
         return
     now = time.time()
-    if now - _last_stream_reconcile['t'] < config.EXECUTION_RECONCILE_INTERVAL_SECONDS:
+    if now - ctx.last_stream_reconcile['t'] < config.EXECUTION_RECONCILE_INTERVAL_SECONDS:
         return
-    _last_stream_reconcile['t'] = now
+    ctx.last_stream_reconcile['t'] = now
     try:
-        reconcile(st)
+        reconcile(st, ctx)
     except Exception as e:
         log.warning('stream-triggered reconcile failed: %s', e)
 
 
-def _user_stream_loop(st):
+def _user_stream_loop(st, ctx=_TESTNET_CTX):
     while True:
         try:
-            key = be.listen_key_start()
+            key = ctx.be.listen_key_start()
         except Exception as e:
-            log.warning('could not start testnet user data stream listenKey: %s', e)
+            log.warning('could not start %s user data stream listenKey: %s', ctx.field_prefix, e)
             time.sleep(RECONNECT_DELAY_SECONDS * 6)
             continue
         stop = threading.Event()
@@ -922,31 +1020,84 @@ def _user_stream_loop(st):
         def keepalive_loop():
             while not stop.wait(config.USER_STREAM_KEEPALIVE_MINUTES * 60):
                 try:
-                    be.listen_key_keepalive()
+                    ctx.be.listen_key_keepalive()
                 except Exception as e:
-                    log.warning('testnet listenKey keepalive failed: %s', e)
+                    log.warning('%s listenKey keepalive failed: %s', ctx.field_prefix, e)
         threading.Thread(target=keepalive_loop, daemon=True).start()
         try:
             import websocket
-            url = (f'{config.BINANCE_TESTNET_WS_BASE}/private/ws?listenKey={key}'
+            url = (f'{ctx.ws_base}/private/ws?listenKey={key}'
                   f'&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE')
             ws = websocket.WebSocketApp(
                 url,
-                on_message=lambda ws, msg: handle_user_stream_event(st, msg),
-                on_error=lambda ws, err: log.warning('testnet user data stream error: %s', err),
-                on_open=lambda ws: log.info('testnet user data stream connected'))
+                on_message=lambda ws, msg: handle_user_stream_event(st, msg, ctx),
+                on_error=lambda ws, err: log.warning('%s user data stream error: %s', ctx.field_prefix, err),
+                on_open=lambda ws: log.info('%s user data stream connected', ctx.field_prefix))
             ws.run_forever(ping_interval=180, ping_timeout=10)
         except Exception as e:
-            log.warning('testnet user data stream loop failed: %s', e)
+            log.warning('%s user data stream loop failed: %s', ctx.field_prefix, e)
         finally:
             stop.set()
         time.sleep(RECONNECT_DELAY_SECONDS)
 
 
-def start_user_stream(st):
-    if not be.enabled():
+def start_user_stream(st, ctx=_TESTNET_CTX):
+    if not ctx.be.enabled():
         return
     try:
-        threading.Thread(target=_user_stream_loop, args=(st,), daemon=True).start()
+        threading.Thread(target=_user_stream_loop, args=(st, ctx), daemon=True).start()
     except Exception as e:
-        log.warning('could not start testnet user data stream thread: %s', e)
+        log.warning('could not start %s user data stream thread: %s', ctx.field_prefix, e)
+
+
+# ---- live_* wrappers - same functions, ctx=_LIVE_CTX, nothing else differs ----
+
+def live_enabled():
+    return enabled(_LIVE_CTX)
+
+
+def live_startup_check():
+    return startup_check(_LIVE_CTX)
+
+
+def live_on_signal_sent(st, sig, save_fn=None):
+    return on_signal_sent(st, sig, save_fn, _LIVE_CTX)
+
+
+def live_on_bot_event(st, sig, ev):
+    return on_bot_event(st, sig, ev, _LIVE_CTX)
+
+
+def live_reconcile(st):
+    return reconcile(st, _LIVE_CTX)
+
+
+def live_recover_orphaned_entries(st):
+    return recover_orphaned_entries(st, _LIVE_CTX)
+
+
+def live_panic(st):
+    return panic(st, _LIVE_CTX)
+
+
+def live_orders_text(st):
+    return orders_text(st, _LIVE_CTX)
+
+
+def live_stats_text(st, days=None):
+    return stats_text(st, days, _LIVE_CTX)
+
+
+def live_handle_user_stream_event(st, msg):
+    return handle_user_stream_event(st, msg, _LIVE_CTX)
+
+
+def live_start_user_stream(st):
+    return start_user_stream(st, _LIVE_CTX)
+
+
+def live_open_count(st):
+    """Number of signals this module currently tracks as an OPEN live position - the bot's own
+    side of the live MAX_OPEN count (see account_sync.real_open_count for the full bot+manual
+    count used to hard-enforce MAX_OPEN_LIVE)."""
+    return len(_tracked_open(st, _LIVE_CTX))

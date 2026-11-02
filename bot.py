@@ -16,6 +16,7 @@ import pandas as pd
 
 import account_sync
 import binance
+import binance_live_execution as live_be
 import config
 import execution
 import features as F
@@ -31,6 +32,10 @@ log = logging.getLogger('bot')
 
 MODEL = Model()
 STATE = trades.load()
+# Phase 3: the live-execution mode is NEVER sticky across a deploy/restart - always starts
+# MANUAL regardless of whatever was persisted, so a crash/redeploy can never silently come back
+# up in CONFIRM/AUTO.
+STATE['mode'] = 'MANUAL'
 UNIVERSE = {'rows': [], 'ts': 0}
 RETRAIN = {'running': False}
 SHUTDOWN = threading.Event()  # set by _handle_sigterm; main()'s loop checks it between cycles
@@ -553,7 +558,7 @@ def run_cycle():
                     log.warning('building signal for %s failed: %s', r.symbol, e)
                     continue
                 try:
-                    mid = telegram.send(text, reply_markup=trades.entry_keyboard(sig['id']))
+                    mid = telegram.send(text, reply_markup=_entry_keyboard_for_mode(sig))
                 except Exception as e:
                     log.warning('sending signal for %s failed: %s', r.symbol, e)
                     continue
@@ -575,6 +580,15 @@ def run_cycle():
                         execution.on_signal_sent(STATE, sig, save_fn=_safe_save)
                     except Exception as e:
                         log.warning('testnet auto-execution failed for %s: %s', r.symbol, e)
+                    # Phase 3: the mode applies to NEW signals only - AUTO executes every one of
+                    # them on the real account right here, at send time, same as testnet above.
+                    # CONFIRM mode does NOT execute here - it only attaches the "✅ نفّذ" button
+                    # (see _entry_keyboard_for_mode); MANUAL does nothing at all.
+                    if STATE.get('mode') == 'AUTO':
+                        try:
+                            execution.live_on_signal_sent(STATE, sig, save_fn=_safe_save)
+                        except Exception as e:
+                            log.warning('live auto-execution failed for %s: %s', r.symbol, e)
                     _safe_save()  # catches whatever on_signal_sent changed (entry fill, SL/TP, ...)
                     sent += 1
                     sent_syms.add(r.symbol)
@@ -696,6 +710,127 @@ def handle_callback(cq):
         else:
             telegram.answer_callback(cq_id, 'إلغاء')
             telegram.edit_message(mid, 'تم الإلغاء - صفقات التستنت لسه مفتوحة.', reply_markup=None)
+        return
+
+    if action == 'panic_live_confirm':
+        if sid == 'yes':
+            telegram.answer_callback(cq_id, 'تم')
+            try:
+                with trades.LOCK:
+                    closed = execution.live_panic(STATE)
+                    STATE['mode'] = 'MANUAL'
+                    _safe_save()
+                text = (f"🤖 🛑 قفلنا {len(closed)} صفقة حقيقية وألغينا أوامر البوت بس: {', '.join(closed)} - "
+                        f"الوضع رجع MANUAL" if closed else '🤖 🛑 مفيش صفقات بوت حقيقية مفتوحة أصلاً - الوضع رجع MANUAL.')
+            except Exception as e:
+                log.exception('panic_live failed: %s', e)
+                text = f'⚠️ فشل /panic_live: {str(e)[:200]}'
+            telegram.edit_message(mid, text, reply_markup=None)
+        else:
+            telegram.answer_callback(cq_id, 'إلغاء')
+            telegram.edit_message(mid, 'تم الإلغاء - صفقات البوت الحقيقية لسه مفتوحة.', reply_markup=None)
+        return
+
+    if action == 'mode_select':
+        target = sid
+        if target not in MODES:
+            telegram.answer_callback(cq_id, 'وضع غير معروف')
+            return
+        current = STATE.get('mode', 'MANUAL')
+        if target == current:
+            telegram.answer_callback(cq_id, 'أنت فعلاً في الوضع ده')
+            return
+        if target == 'MANUAL':
+            # Switching DOWN to MANUAL never needs confirmation - it only ever makes things
+            # safer, and never closes an already-open position (see execution.py's _place_*
+            # functions - nothing here touches open positions, just stops NEW ones from using
+            # the live engine).
+            STATE['mode'] = 'MANUAL'
+            with trades.LOCK:
+                _safe_save()
+            telegram.answer_callback(cq_id, 'تم')
+            telegram.edit_message(mid, _mode_status_text(), reply_markup=_mode_buttons())
+            return
+        gate_ok, gate_reason = _live_gate_check()
+        if not gate_ok:
+            telegram.answer_callback(cq_id, 'متقفل', show_alert=True)
+            telegram.send(f'⚠️ معرفناش نحول لـ {MODE_LABELS[target]}: {gate_reason}')
+            return
+        telegram.answer_callback(cq_id, 'تأكيد؟')
+        telegram.edit_message(mid, f'⚠️ مؤكد تحويل وضع التنفيذ الحقيقي لـ {MODE_LABELS[target]}؟\n'
+                              f'{MODE_DESC[target]}',
+                              reply_markup={'inline_keyboard': [[
+                                  {'text': '✅ تأكيد', 'callback_data': f'mode_confirm:{target}'},
+                                  {'text': '❌ إلغاء', 'callback_data': 'mode_confirm:cancel'}]]})
+        return
+
+    if action == 'mode_confirm':
+        if sid == 'cancel':
+            telegram.answer_callback(cq_id, 'إلغاء')
+            telegram.edit_message(mid, _mode_status_text(), reply_markup=_mode_buttons())
+            return
+        target = sid
+        if target not in ('CONFIRM', 'AUTO'):
+            telegram.answer_callback(cq_id, 'وضع غير معروف')
+            return
+        # Re-checked here too (not just at the first step) - defense in depth against the env/key
+        # changing in the window between the two button presses.
+        gate_ok, gate_reason = _live_gate_check()
+        if not gate_ok:
+            telegram.answer_callback(cq_id, 'متقفل', show_alert=True)
+            telegram.edit_message(mid, f'⚠️ معرفناش نحول لـ {MODE_LABELS[target]}: {gate_reason}', reply_markup=None)
+            return
+        STATE['mode'] = target
+        with trades.LOCK:
+            _safe_save()
+        telegram.answer_callback(cq_id, 'تم ✅')
+        telegram.edit_message(mid, f'✅ الوضع دلوقتي: {MODE_LABELS[target]}\n{MODE_DESC[target]}', reply_markup=None)
+        return
+
+    if action == 'live_execute':
+        with trades.LOCK:
+            sig = next((s for s in STATE['open'] if s['id'] == sid), None)
+            if sig is None:
+                telegram.answer_callback(cq_id, 'الإشارة دي خلصت')
+                return
+            if STATE.get('mode') != 'CONFIRM':
+                telegram.answer_callback(cq_id, 'وضع CONFIRM مش شغال دلوقتي', show_alert=True)
+                return
+            if sig.get('live_status'):
+                telegram.answer_callback(cq_id, 'تم التعامل مع هذه الإشارة بالفعل', show_alert=True)
+                return
+            try:
+                deadline = datetime.fromisoformat(sig['entry_deadline'])
+            except Exception:
+                deadline = None
+            if deadline is not None and trades.utcnow() >= deadline:
+                telegram.answer_callback(cq_id, 'انتهت نافذة الدخول لهذه الإشارة (ENTRY_WINDOW)', show_alert=True)
+                return
+            gate_ok, gate_reason = _live_gate_check()
+            if not gate_ok:
+                telegram.answer_callback(cq_id, f'متقفل: {gate_reason}', show_alert=True)
+                return
+            try:
+                execution.live_on_signal_sent(STATE, sig, save_fn=_safe_save)
+            except Exception as e:
+                log.exception('live_execute failed for %s: %s', sid, e)
+                telegram.answer_callback(cq_id, f'فشل التنفيذ: {str(e)[:150]}', show_alert=True)
+                return
+            _safe_save()
+            status = sig.get('live_status')
+            base = sig.get('message_text') or ''
+        if status == 'open':
+            telegram.answer_callback(cq_id, 'تم التنفيذ ✅')
+            # Plain take/skip only - the "✅ نفّذ" button is gone now that this signal is already
+            # live-executed (sig['live_status'] above guards against a stale re-click anyway).
+            telegram.edit_message(mid, base + f"\n\n🤖 نُفذت عند {sig.get('live_entry_price', 0):g} "
+                                  f"(qty {sig.get('live_qty', 0):g})", reply_markup=trades.entry_keyboard(sid))
+        else:
+            # Covers the ENTRY_PRICE_MOVE_SKIP_R check (and every other skip/error reason
+            # _execute_entry can set) - the single source of truth for that threshold stays in
+            # execution.py, this just surfaces whatever reason it recorded.
+            reason = sig.get('live_skip_reason') or 'فشل التنفيذ لسبب غير معروف'
+            telegram.answer_callback(cq_id, f'مش هيتنفذ: {reason}', show_alert=True)
         return
 
     with trades.LOCK:
@@ -820,6 +955,67 @@ def _liq_status_line():
     return f'📈 liquidations: آخر رسالة من {mins:.0f} دقيقة'
 
 
+MODES = ('MANUAL', 'CONFIRM', 'AUTO')
+MODE_LABELS = {'MANUAL': '📝 يدوي (MANUAL)', 'CONFIRM': '✅ تأكيد بزر (CONFIRM)', 'AUTO': '🤖 تلقائي كامل (AUTO)'}
+MODE_DESC = {
+    'MANUAL': 'السلوك الحالي بس: إشارات + مزامنة الحساب. مفيش تنفيذ حقيقي أوتوماتيك.',
+    'CONFIRM': 'كل إشارة بتتبعت بيظهر فيها زر "✅ نفّذ" - بيتنفذ بس لو ضغطته جوه نافذة الدخول.',
+    'AUTO': 'كل إشارة بتتبعت بتتنفذ تلقائي على الحساب الحقيقي - بدون أي زر.',
+}
+
+
+def _live_gate_check():
+    """(ok: bool, reason: str|None) - the hard gate for CONFIRM/AUTO: env LIVE_TRADING_ENABLED
+    must be true AND the live trade key must pass its startup apiRestrictions check (futures
+    enabled, withdrawals disabled, IP-restricted). Checked fresh every time a switch to CONFIRM/
+    AUTO is attempted (both the first step and the confirm step) - Telegram can never override
+    this env-controlled gate, and a key whose permissions changed since the last check is caught
+    immediately rather than only at the next restart."""
+    if not config.LIVE_TRADING_ENABLED:
+        return False, 'LIVE_TRADING_ENABLED مش مفعّل في إعدادات Railway.'
+    if not (config.BINANCE_LIVE_TRADE_API_KEY and config.BINANCE_LIVE_TRADE_API_SECRET):
+        return False, 'مفيش مفتاح تداول حقيقي متظبط (BINANCE_LIVE_TRADE_API_KEY/SECRET).'
+    try:
+        ok, reasons = live_be.check_live_key_restrictions()
+    except Exception as e:
+        return False, f'فشل التحقق من صلاحيات المفتاح الحقيقي: {str(e)[:150]}'
+    if not ok:
+        return False, 'المفتاح الحقيقي مرفوض: ' + '؛ '.join(reasons)
+    return True, None
+
+
+def _mode_status_text():
+    mode = STATE.get('mode', 'MANUAL')
+    live_open = execution.live_open_count(STATE)
+    lines = [f'⚙️ <b>وضع التنفيذ الحقيقي: {MODE_LABELS.get(mode, mode)}</b>',
+             MODE_DESC.get(mode, ''), '',
+             f'الحد الأقصى للصفقات المفتوحة (بوت+يدوي): {config.MAX_OPEN_LIVE}',
+             f'صفقات البوت المفتوحة دلوقتي: {live_open}',
+             f'أقصى حجم للصفقة: {config.MAX_NOTIONAL_PER_TRADE:.0f}$ | أقصى هامش كلي: {config.MAX_TOTAL_MARGIN:.0f}$',
+             f'حد الخسارة اليومي: {config.DAILY_LOSS_LIMIT_R:.1f}R | حد توقف الرأس مال: {config.EQUITY_STOP_PCT:.0f}%']
+    gate_ok, gate_reason = _live_gate_check()
+    if not gate_ok:
+        lines.append(f'\n⚠️ وضع CONFIRM/AUTO متقفل دلوقتي: {gate_reason}')
+    return '\n'.join(lines)
+
+
+def _mode_buttons():
+    mode = STATE.get('mode', 'MANUAL')
+    return {'inline_keyboard': [
+        [{'text': ('✅ ' if m == mode else '') + MODE_LABELS[m], 'callback_data': f'mode_select:{m}'}]
+        for m in MODES]}
+
+
+def _entry_keyboard_for_mode(sig):
+    """The existing take/skip row, plus a "✅ نفّذ" row when (and only when) the live mode is
+    CONFIRM - AUTO executes automatically at send time (see the caller) and needs no button;
+    MANUAL has no live-execution path at all."""
+    kb = trades.entry_keyboard(sig['id'])
+    if STATE.get('mode') == 'CONFIRM':
+        kb['inline_keyboard'].append([{'text': '✅ نفّذ', 'callback_data': f"live_execute:{sig['id']}"}])
+    return kb
+
+
 def handle_message(m):
     txt = (m.get('text') or '').strip()
     low = txt.lower()
@@ -828,7 +1024,10 @@ def handle_message(m):
             taken = [o for o in STATE['open'] if trades.status(o) == 'taken']
             pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
             paused_note = _pause_status_text()
-        lines = [paused_note] if paused_note else []
+            mode = STATE.get('mode', 'MANUAL')
+        lines = [f'⚙️ وضع التنفيذ الحقيقي: {MODE_LABELS.get(mode, mode)}']
+        if paused_note:
+            lines.append(paused_note)
         lines.append(_liq_status_line())
         if not taken and not pending:
             lines.append('مفيش صفقات مفتوحة دلوقتي.')
@@ -946,6 +1145,17 @@ def handle_message(m):
         telegram.send_long(account_sync.account_text(STATE))
     elif low.startswith('/orders'):
         telegram.send(execution.orders_text(STATE))
+    elif low.startswith('/mode'):
+        telegram.send(_mode_status_text(), reply_markup=_mode_buttons())
+    elif low.startswith('/panic_live'):
+        if not execution.live_enabled():
+            telegram.send('🤖 التنفيذ الحقيقي متوقف (LIVE_TRADING_ENABLED/المفاتيح) - مفيش حاجة تقفلها.')
+            return
+        telegram.send('🤖 ⚠️ هتقفل كل صفقات البوت الحقيقية المفتوحة وتلغي أوامره بس (مش أي صفقة يدوية)، '
+                      'وهيرجع الوضع MANUAL. مؤكد؟',
+                      reply_markup={'inline_keyboard': [[
+                          {'text': '✅ قفل الكل', 'callback_data': 'panic_live_confirm:yes'},
+                          {'text': '❌ إلغاء', 'callback_data': 'panic_live_confirm:no'}]]})
     elif low.startswith('/panic'):
         if not execution.enabled():
             telegram.send('🧪 Testnet متوقف (EXECUTION_MODE != testnet) - مفيش حاجة تقفلها.')

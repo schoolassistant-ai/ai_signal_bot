@@ -1,0 +1,197 @@
+"""Phase 3: the live-execution mode state machine (MANUAL/CONFIRM/AUTO), /mode, /status, the
+two-step confirm for switching to CONFIRM/AUTO, the hard gate (LIVE_TRADING_ENABLED + the live
+key's startup permission check), and /panic_live."""
+import config
+import bot
+import binance_live_execution as live_be
+from test_production_bugs import cq
+
+
+def _enable_live_gate(monkeypatch, ok=True, reasons=None):
+    monkeypatch.setattr(config, 'LIVE_TRADING_ENABLED', True)
+    monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_KEY', 'live-key')
+    monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_SECRET', 'live-secret')
+    monkeypatch.setattr(live_be, 'check_live_key_restrictions', lambda: (ok, reasons or []))
+
+
+def _capture_telegram(monkeypatch):
+    sent, edited, answered = [], [], []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append((text, reply_markup)) or 1)
+    monkeypatch.setattr(bot.telegram, 'edit_message',
+                        lambda mid, text, reply_markup=None: edited.append((text, reply_markup)))
+    monkeypatch.setattr(bot.telegram, 'answer_callback',
+                        lambda cid, text=None, show_alert=False: answered.append((text, show_alert)))
+    return sent, edited, answered
+
+
+# ---------------- default mode ----------------
+
+def test_mode_defaults_to_manual():
+    assert bot.STATE.get('mode') == 'MANUAL'
+
+
+# ---------------- /mode command ----------------
+
+def test_mode_command_shows_current_mode_and_three_buttons(monkeypatch):
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/mode', 'chat': {'id': '555'}})
+    assert len(sent) == 1
+    text, markup = sent[0]
+    assert 'MANUAL' in text
+    buttons = [b for row in markup['inline_keyboard'] for b in row]
+    assert {b['callback_data'] for b in buttons} == {'mode_select:MANUAL', 'mode_select:CONFIRM', 'mode_select:AUTO'}
+
+
+# ---------------- switching to MANUAL: no confirm needed ----------------
+
+def test_switching_to_manual_applies_immediately_no_confirm_step(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['mode'] = 'AUTO'
+    _, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('MANUAL', 'mode_select'))
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert len(edited) == 1  # applied directly, not a confirm prompt
+    assert 'mode_confirm' not in str(edited[0][1])
+
+
+def test_selecting_the_already_current_mode_is_a_no_op(monkeypatch):
+    bot.STATE['mode'] = 'MANUAL'
+    _, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('MANUAL', 'mode_select'))
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert edited == []  # nothing re-sent, just an answered toast
+    assert len(answered) == 1
+
+
+# ---------------- switching to CONFIRM/AUTO: two-step confirm ----------------
+
+def test_switching_to_confirm_shows_a_two_step_prompt_and_does_not_apply_yet(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['mode'] = 'MANUAL'
+    _, edited, _ = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('CONFIRM', 'mode_select'))
+    assert bot.STATE['mode'] == 'MANUAL'  # NOT applied yet
+    assert len(edited) == 1
+    text, markup = edited[0]
+    buttons = {b['callback_data'] for row in markup['inline_keyboard'] for b in row}
+    assert buttons == {'mode_confirm:CONFIRM', 'mode_confirm:cancel'}
+
+
+def test_confirming_the_second_step_actually_applies_the_mode(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['mode'] = 'MANUAL'
+    _, edited, _ = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_confirm'))
+    assert bot.STATE['mode'] == 'AUTO'
+    assert 'AUTO' in edited[-1][0]
+
+
+def test_cancelling_the_second_step_leaves_mode_unchanged(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['mode'] = 'MANUAL'
+    _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('cancel', 'mode_confirm'))
+    assert bot.STATE['mode'] == 'MANUAL'
+
+
+# ---------------- the hard gate: LIVE_TRADING_ENABLED ----------------
+
+def test_switching_to_confirm_is_refused_when_live_trading_disabled(monkeypatch):
+    monkeypatch.setattr(config, 'LIVE_TRADING_ENABLED', False)
+    bot.STATE['mode'] = 'MANUAL'
+    sent, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('CONFIRM', 'mode_select'))
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert edited == []  # never reaches the confirm-prompt step
+    assert any('LIVE_TRADING_ENABLED' in t for t, _ in sent)
+
+
+def test_switching_to_auto_is_refused_when_live_trading_disabled(monkeypatch):
+    monkeypatch.setattr(config, 'LIVE_TRADING_ENABLED', False)
+    bot.STATE['mode'] = 'MANUAL'
+    sent, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_select'))
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert any('LIVE_TRADING_ENABLED' in t for t, _ in sent)
+
+
+def test_switching_is_refused_when_the_live_key_check_fails(monkeypatch):
+    _enable_live_gate(monkeypatch, ok=False, reasons=['withdrawals are enabled on this key'])
+    bot.STATE['mode'] = 'MANUAL'
+    sent, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('CONFIRM', 'mode_select'))
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert edited == []
+    assert any('withdrawals are enabled' in t for t, _ in sent)
+
+
+def test_switching_is_refused_when_live_keys_are_missing(monkeypatch):
+    monkeypatch.setattr(config, 'LIVE_TRADING_ENABLED', True)
+    monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_KEY', '')
+    monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_SECRET', '')
+    bot.STATE['mode'] = 'MANUAL'
+    sent, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('CONFIRM', 'mode_select'))
+    assert bot.STATE['mode'] == 'MANUAL'
+
+
+def test_the_confirm_step_itself_re_checks_the_gate_defensively(monkeypatch):
+    """Simulates the gate flipping to false in the window between step 1 and step 2 (e.g. the key
+    somehow lost a permission) - the confirm step must refuse too, not just trust that step 1
+    already passed."""
+    _enable_live_gate(monkeypatch, ok=False, reasons=['IP restriction was just removed'])
+    bot.STATE['mode'] = 'MANUAL'
+    _, edited, _ = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_confirm'))  # jump straight to the confirm step
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert any('IP restriction' in t for t, _ in edited)
+
+
+# ---------------- gated to TELEGRAM_CHAT_ID ----------------
+
+def test_mode_callback_from_a_different_chat_is_ignored_entirely(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['mode'] = 'MANUAL'
+    sent, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_select', chat_id='999'))
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert sent == [] and edited == [] and answered == []
+
+
+# ---------------- /status shows the mode ----------------
+
+def test_status_shows_the_current_mode(monkeypatch):
+    bot.STATE['mode'] = 'CONFIRM'
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/status', 'chat': {'id': '555'}})
+    assert any('CONFIRM' in t for t, _ in sent)
+
+
+# ---------------- /panic_live ----------------
+
+def test_panic_live_when_disabled_tells_the_user(monkeypatch):
+    monkeypatch.setattr(config, 'LIVE_TRADING_ENABLED', False)
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/panic_live', 'chat': {'id': '555'}})
+    assert len(sent) == 1 and 'متوقف' in sent[0][0]
+
+
+def test_panic_live_two_step_confirm_closes_only_live_and_sets_manual(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['mode'] = 'AUTO'
+    monkeypatch.setattr(bot.execution, 'live_panic', lambda st: ['BTCUSDT'])
+    _, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('yes', 'panic_live_confirm'))
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert any('BTCUSDT' in t for t, _ in edited)
+
+
+def test_panic_live_cancel_leaves_mode_and_positions_untouched(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    bot.STATE['mode'] = 'AUTO'
+    calls = []
+    monkeypatch.setattr(bot.execution, 'live_panic', lambda st: calls.append(1))
+    _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('no', 'panic_live_confirm'))
+    assert bot.STATE['mode'] == 'AUTO'
+    assert calls == []

@@ -79,6 +79,7 @@ def isolate_bot_state():
         bot.STATE.pop('last_daily_report_date', None)
         bot.STATE.pop('last_price_check_warning', None)
         bot.STATE.pop('manual_positions', None)
+        bot.STATE['mode'] = 'MANUAL'  # phase 3: never sticky across tests either, same as a restart
         bot.SHUTDOWN.clear()  # a test that simulates SIGTERM must not leak it into the next test
         bot._save_failed_alerted['v'] = False
     except Exception:

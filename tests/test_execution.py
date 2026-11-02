@@ -1037,7 +1037,7 @@ def test_reconcile_recovers_orphans_before_processing_tracked_signals(monkeypatc
     """reconcile() must run recover_orphaned_entries() first, every pass - not just at startup,
     since a stream-triggered reconcile can fire well before the next hourly cycle."""
     order = []
-    monkeypatch.setattr(execution, 'recover_orphaned_entries', lambda st: order.append('recover'))
+    monkeypatch.setattr(execution, 'recover_orphaned_entries', lambda st, ctx=None: order.append('recover'))
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: order.append('position_risk') or [])
     sig = _signal(entry=100.0, atr=2.0)
     sig['exec_status'] = 'open'

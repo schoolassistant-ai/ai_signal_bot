@@ -68,16 +68,42 @@ from one module-level function to another does. So:**
       `DAILY_LOSS_LIMIT_R`, `EQUITY_STOP_PCT`, `LIVE_START_EQUITY`, `LIVE_ROLLING_WINDOW_TRADES`,
       `LIVE_ROLLING_AVG_R_THRESHOLD`. 37 new tests (`tests/test_binance_live_execution.py`), all
       passing; zero regression in the existing testnet/account-sync suites.
-- [ ] **Batch 2**: `ExecutionEngine` class extraction in `execution.py` (testnet behavior
-      unchanged via `_testnet_engine` shims, full existing suite green) + `_live_engine` +
-      new `live_*` module functions.
-- [ ] **Batch 3**: Mode state machine - `state['mode']` (MANUAL default, reset on
-      deploy/restart), `/mode` command + buttons, two-step confirm for switching to
-      CONFIRM/AUTO, gated to TELEGRAM_CHAT_ID, `/status` shows mode, hard gate on
-      LIVE_TRADING_ENABLED + key-permission check.
-- [ ] **Batch 4**: CONFIRM mode - "✅ نفّذ" button on signal messages (valid only inside
-      ENTRY_WINDOW and while ENTRY_PRICE_MOVE_SKIP_R passes), AUTO mode - execute every sent
-      signal via `_live_engine`.
+- [x] **Batch 2**: DONE. Per the revised architecture: every function in `execution.py` now
+      takes a trailing `ctx=_TESTNET_CTX` default (a small `_Ctx` holding `be`, `field_prefix`,
+      `telegram_prefix`, `max_open`, `blocked`, `last_stream_reconcile`, `ws_base`,
+      `scope_cancels_to_signal`); every internal call forwards `ctx` explicitly. `_LIVE_CTX`
+      (be=binance_live_execution, field_prefix='live', telegram_prefix='🤖 حقيقي',
+      max_open=config.MAX_OPEN_LIVE, scope_cancels_to_signal=True) is exposed via `live_*`
+      module functions (live_on_signal_sent, live_reconcile, live_panic, live_stats_text, ...).
+      Fixed `_cancel_all_bot_orders`'s blanket-cancel bug for the live context (see architecture
+      note above). One test fixed (`recover_orphaned_entries` fake needed a `ctx` param to match
+      the real function's new signature - a legitimate test-double update, not a behavior
+      change). All of test_execution.py/test_execution_guard.py/test_price_rounding.py/
+      test_atomic_save.py/test_binance_execution.py/test_binance_live_execution.py green; bot.py
+      and tools/testnet_e2e.py's existing call sites needed zero changes (all new params are
+      trailing with defaults).
+- [x] **Batch 3**: DONE. `STATE['mode']` forced to 'MANUAL' right after `trades.load()` (never
+      sticky across a restart) and in the `isolate_bot_state` test fixture. `/mode` shows mode +
+      description + MAX_OPEN_LIVE/MAX_NOTIONAL_PER_TRADE/MAX_TOTAL_MARGIN/DAILY_LOSS_LIMIT_R/
+      EQUITY_STOP_PCT + the live-tracked open count, with 3 buttons. Switching to MANUAL applies
+      immediately (never needs confirmation - it only ever makes things safer and never touches
+      an open position). Switching to CONFIRM/AUTO: `mode_select` shows a two-step
+      `mode_confirm` prompt, gated by `_live_gate_check()` (LIVE_TRADING_ENABLED +
+      `live_be.check_live_key_restrictions()`) at BOTH steps (defense in depth against the gate
+      flipping in the window between them). `/status` shows the mode line. `/panic_live`:
+      two-step confirm, closes only bot-opened live positions (`execution.live_panic`), then
+      forces MANUAL. All handlers inherit the existing TELEGRAM_CHAT_ID gating (handle_message's
+      dispatch loop / handle_callback's own check - no new gating code needed). 17 new tests
+      (`tests/test_mode.py`).
+- [x] **Batch 4**: DONE. New signals get `_entry_keyboard_for_mode(sig)`: the existing take/skip
+      row, plus a "✅ نفّذ" row (`live_execute:{id}`) only in CONFIRM mode. AUTO mode calls
+      `execution.live_on_signal_sent` right at send time, same point testnet's own
+      `on_signal_sent` already runs. The `live_execute` callback: refuses if not in CONFIRM mode,
+      if already live-executed (`sig['live_status']` guard - no double-trigger), if
+      `entry_deadline` has passed (ENTRY_WINDOW), or if the hard gate fails - then calls
+      `execution.live_on_signal_sent` and surfaces whatever `live_skip_reason` it recorded
+      (single source of truth for the ENTRY_PRICE_MOVE_SKIP_R threshold stays in execution.py,
+      not duplicated in bot.py). 11 new tests (`tests/test_live_confirm_auto.py`).
 - [ ] **Batch 5**: MAX_OPEN hard-enforced for live (bot + manual real positions), skip a
       symbol that already has a manual position, risk limits (DAILY_LOSS_LIMIT_R,
       EQUITY_STOP_PCT, rolling-100-trade avg R) each forcing MANUAL with an alert (never
