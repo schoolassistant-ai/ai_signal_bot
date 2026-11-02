@@ -48,34 +48,52 @@ def _read_json_file(path):
 
 
 def load():
+    """AUDIT v3 / Layer 6: a MISSING state.json must fall back to state.json.bak exactly like a
+    corrupted one does - save()'s own rotation is two separate os.replace() calls (old state.json
+    -> .bak, then new tmp -> state.json), so a crash in the narrow window between them leaves
+    state.json genuinely absent, with a perfectly good .bak sitting right next to it. Treating
+    'missing' and 'corrupted/empty' as two different cases (the original bug: 'missing' returned
+    an empty state immediately, never trying .bak at all) would silently discard every open
+    signal in exactly the situation save() itself can produce."""
     global LOAD_WARNING
     os.makedirs(config.DATA_DIR, exist_ok=True)
-    if not os.path.exists(PATH):
-        return {'open': [], 'closed': []}
-    try:
-        return _read_json_file(PATH)
-    except (ValueError, json.JSONDecodeError) as e:
-        log.warning('state.json unreadable (%s) - trying state.json.bak', e)
-        bak = PATH + '.bak'
-        if os.path.exists(bak):
-            try:
-                st = _read_json_file(bak)
-                LOAD_WARNING = (f'state.json was corrupted/empty ({e}) - recovered from '
-                                f'state.json.bak. Check for any signals sent in the last few '
-                                f'minutes before the corruption that the backup may be missing.')
-                log.warning(LOAD_WARNING)
-                return st
-            except (ValueError, json.JSONDecodeError) as e2:
-                log.warning('state.json.bak also unreadable (%s)', e2)
-        LOAD_WARNING = (f'state.json was corrupted/empty ({e}) and no usable state.json.bak '
-                        f'exists - starting with EMPTY state. Any open signals are lost.')
-        log.error(LOAD_WARNING)
-        return {'open': [], 'closed': []}
+    bak = PATH + '.bak'
+    if not os.path.exists(PATH) and not os.path.exists(bak):
+        return {'open': [], 'closed': []}  # a genuinely fresh start - nothing to warn about
+    if os.path.exists(PATH):
+        try:
+            return _read_json_file(PATH)
+        except (ValueError, json.JSONDecodeError) as e:
+            err = str(e)
+            log.warning('state.json unreadable (%s) - trying state.json.bak', err)
+    else:
+        err = 'state.json does not exist'
+        log.warning('%s - trying state.json.bak', err)
+    if os.path.exists(bak):
+        try:
+            st = _read_json_file(bak)
+            LOAD_WARNING = (f'state.json was missing/corrupted/empty ({err}) - recovered from '
+                            f'state.json.bak. Check for any signals sent in the last few '
+                            f'minutes before the corruption that the backup may be missing.')
+            log.warning(LOAD_WARNING)
+            return st
+        except (ValueError, json.JSONDecodeError) as e2:
+            log.warning('state.json.bak also unreadable (%s)', e2)
+    LOAD_WARNING = (f'state.json was missing/corrupted/empty ({err}) and no usable state.json.bak '
+                    f'exists - starting with EMPTY state. Any open signals are lost.')
+    log.error(LOAD_WARNING)
+    return {'open': [], 'closed': []}
 
 
 def save(st):
     tmp = PATH + '.tmp'
-    json.dump(st, open(tmp, 'w'), indent=1, default=str)
+    # AUDIT v3 / Layer 6: explicit close (via `with`) before the renames below, rather than
+    # relying on the un-named file object's refcount dropping to 0 and CPython's GC closing it
+    # implicitly - that happens to work today, but isn't guaranteed by the language and would be
+    # a silent, hard-to-diagnose corruption risk (data still buffered, not yet flushed to disk)
+    # if it ever didn't.
+    with open(tmp, 'w') as f:
+        json.dump(st, f, indent=1, default=str)
     if os.path.exists(PATH):
         try:
             os.replace(PATH, PATH + '.bak')

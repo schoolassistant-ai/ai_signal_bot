@@ -74,20 +74,30 @@ def _now():
     return trades.utcnow()
 
 
+_save_failed_alerted = {'v': False}  # AUDIT v3: dedup flag - see the docstring below
+
+
 def _safe_save():
     """Wraps trades.save(STATE): a disk/permission failure must never crash a cycle or a
     command (Finding G-2) - it's logged and alerted once, and the caller carries on with
     whatever's already in memory (lost only if the process itself then dies before the next
-    successful save)."""
+    successful save). "Alerted once" means once per failing episode, not once ever: a save call
+    happens many times per cycle now (once per signal sent, once per testnet entry fill, ...), so
+    without the dedup flag below a sustained failure (e.g. a genuinely full disk) would spam a
+    fresh Telegram alert on every single one of those calls until it recovers - the flag resets
+    the moment a save succeeds again, so the NEXT failing episode still alerts."""
     try:
         trades.save(STATE)
+        _save_failed_alerted['v'] = False
         return True
     except Exception as e:
         log.exception('state.json save failed: %s', e)
-        try:
-            telegram.send(f'⚠️ فشل حفظ state.json: {str(e)[:300]}')
-        except Exception:
-            pass
+        if not _save_failed_alerted['v']:
+            _save_failed_alerted['v'] = True
+            try:
+                telegram.send(f'⚠️ فشل حفظ state.json: {str(e)[:300]}')
+            except Exception:
+                pass
         return False
 
 

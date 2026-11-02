@@ -80,6 +80,7 @@ def isolate_bot_state():
         bot.STATE.pop('last_price_check_warning', None)
         bot.STATE.pop('manual_positions', None)
         bot.SHUTDOWN.clear()  # a test that simulates SIGTERM must not leak it into the next test
+        bot._save_failed_alerted['v'] = False
     except Exception:
         pass
     yield

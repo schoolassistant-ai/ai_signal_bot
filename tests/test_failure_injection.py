@@ -18,6 +18,7 @@ import pytest
 import requests
 
 import binance
+import bot
 import config
 import research
 import telegram
@@ -187,6 +188,42 @@ def test_empty_state_json_falls_back_to_backup(tmp_path, monkeypatch):
     assert trades.LOAD_WARNING
 
 
+def test_missing_state_json_falls_back_to_backup_too(tmp_path, monkeypatch):
+    """AUDIT v3 / Layer 6: save()'s own rotation is two separate os.replace() calls - rotate the
+    old state.json to .bak, THEN move the new tmp file into place. A crash in the narrow window
+    between those two calls leaves state.json genuinely MISSING (not corrupted) with a perfectly
+    good .bak sitting right next to it. load()'s old 'file doesn't exist' branch returned an
+    empty state immediately, without ever trying .bak - exactly the scenario save()'s own crash
+    window can produce, silently discarding every open signal even though a valid backup exists."""
+    monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(trades, 'PATH', os.path.join(str(tmp_path), 'state.json'))
+    monkeypatch.setattr(trades, 'LOAD_WARNING', None)
+    good = {'open': [{'id': 'A'}], 'closed': []}
+    with open(trades.PATH + '.bak', 'w') as f:
+        json.dump(good, f)
+    # state.json itself does not exist at all (simulates a crash between save()'s two renames)
+
+    st = trades.load()
+
+    assert st == good
+    assert trades.LOAD_WARNING and 'bak' in trades.LOAD_WARNING
+
+
+def test_a_genuinely_fresh_install_with_neither_file_stays_silent(tmp_path, monkeypatch):
+    """Must not regress into warning on every brand-new deploy: with NEITHER state.json nor
+    state.json.bak present at all (a real first-ever run, nothing in /data yet), load() returns
+    an empty state exactly as before, with no LOAD_WARNING - there is nothing to recover from or
+    warn about."""
+    monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(trades, 'PATH', os.path.join(str(tmp_path), 'state.json'))
+    monkeypatch.setattr(trades, 'LOAD_WARNING', None)
+
+    st = trades.load()
+
+    assert st == {'open': [], 'closed': []}
+    assert trades.LOAD_WARNING is None
+
+
 def test_corrupted_state_json_with_no_usable_backup_starts_empty_instead_of_crashing(tmp_path, monkeypatch):
     """With no good backup to fall back to, load() must still never crash the bot - it starts
     with an empty (but valid) state and sets LOAD_WARNING loudly, instead of raising."""
@@ -224,3 +261,37 @@ def test_save_failure_still_propagates_from_trades_save_itself(tmp_path, monkeyp
 
     with pytest.raises(OSError):
         trades.save({'open': [], 'closed': []})
+
+
+def test_safe_save_alerts_only_once_while_a_disk_failure_keeps_failing(monkeypatch):
+    """AUDIT v3 / Layer 6: _safe_save() is called many times per cycle now (once per signal sent,
+    once per testnet entry fill, ...), not just once at the end - without a dedup flag, a
+    sustained failure (e.g. a genuinely full disk) would alert on every single one of those
+    calls, not once per failing episode as the docstring claims."""
+    monkeypatch.setattr(bot.trades, 'save', lambda st: (_ for _ in ()).throw(OSError('disk full')))
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    bot._safe_save()
+    bot._safe_save()
+    bot._safe_save()
+
+    assert len(sent) == 1
+
+
+def test_safe_save_alerts_again_on_a_new_failing_episode_after_a_successful_save(monkeypatch):
+    monkeypatch.setattr(bot.trades, 'save', lambda st: (_ for _ in ()).throw(OSError('disk full')))
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    bot._safe_save()
+    bot._safe_save()
+    assert len(sent) == 1
+
+    monkeypatch.setattr(bot.trades, 'save', lambda st: None)  # disk recovers
+    assert bot._safe_save() is True
+
+    monkeypatch.setattr(bot.trades, 'save', lambda st: (_ for _ in ()).throw(OSError('disk full again')))
+    bot._safe_save()
+    bot._safe_save()
+
+    assert len(sent) == 2, 'a NEW failing episode after a successful save must alert again'
