@@ -1,10 +1,13 @@
-"""Account sync phase 1 is READ-ONLY, permanently: no code path in this project may place, modify
-or cancel an order THROUGH THE LIVE ACCOUNT. This greps every top-level .py source file for an
+"""Account sync phase 1 (binance_account.py, the READ-ONLY key) never places, modifies or cancels
+an order THROUGH THE LIVE ACCOUNT - permanently. This greps every top-level .py source file for an
 order/algo-order/leverage/margin-type/position-side-mode endpoint path literal (the only places
 it's allowed to appear are binance_account.py's own guard pattern list, where it exists only to
-BLOCK that path against the live account, and binance_execution.py, phase 2's TESTNET-ONLY
-execution client - see tests/test_execution_guard.py for ITS guard tests), and checks that
-binance_account.py never issues a write HTTP call outside its single guarded _request()."""
+BLOCK that path against the live account; binance_execution.py, phase 2's TESTNET-ONLY execution
+client - see tests/test_execution_guard.py; and binance_live_execution.py, phase 3's LIVE
+execution client, which legitimately calls these endpoints through a SEPARATE live trade key,
+guarded by its own base-URL + LIVE_TRADING_ENABLED check instead - see
+tests/test_binance_live_execution.py), and checks that binance_account.py never issues a write
+HTTP call outside its single guarded _request()."""
 import os
 import re
 
@@ -20,11 +23,12 @@ ORDER_PATH_LITERAL_RE = re.compile(r'/fapi/v\d/(order|algoOrder|leverage|marginT
 def test_no_source_file_contains_a_literal_order_placing_endpoint_path():
     offenders = []
     for fname in PY_FILES:
-        if fname in ('binance_account.py', 'binance_execution.py'):
+        if fname in ('binance_account.py', 'binance_execution.py', 'binance_live_execution.py'):
             continue  # binance_account.py's guard names these paths only to BLOCK them against
-            # the live account; binance_execution.py is phase 2's TESTNET-ONLY execution client,
-            # which legitimately calls them (guarded by base URL instead - see
-            # tests/test_execution_guard.py).
+            # the live account; binance_execution.py (testnet) and binance_live_execution.py
+            # (live, phase 3) are legitimate execution clients that call them, each guarded by
+            # its own base URL + credentials check instead - see test_execution_guard.py and
+            # test_binance_live_execution.py.
         with open(os.path.join(PROJECT_ROOT, fname), encoding='utf-8') as f:
             text = f.read()
         if ORDER_PATH_LITERAL_RE.search(text):
