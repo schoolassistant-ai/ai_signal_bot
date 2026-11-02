@@ -483,7 +483,13 @@ Update this file after every batch so the audit can resume after an interruption
       after this branch's cross_sectional() fixes; 0 new code bugs. Not re-run again here.
 
 ## Layer 12 — Phase-3 readiness
-- [ ] gap list (collected as the audit proceeds; finalized in AUDIT_V3_REPORT.md)
+- [x] gap list (collected as the audit proceeds; finalized in AUDIT_V3_REPORT.md). Reviewed
+  fresh for this layer specifically - execution.py/binance_execution.py's hard safety guards
+  (`LiveTradingBlocked`, the write-path regex, testnet-only credentials) are BY DESIGN and
+  deliberate; phase 3 is not "flip a flag" on this module, it's a new write-enabled path built
+  alongside it with its own, separately-provisioned live trading credentials (never the phase-1
+  read-only BINANCE_API_KEY/SECRET) and the same category of guard, re-aimed at the live base URL.
+  Full list:
   - **binance_execution.symbol_filters() reads TESTNET exchangeInfo only.** For real-money
     execution it must read the LIVE exchangeInfo instead - tick/step/min-notional CAN differ
     between demo and live for the same symbol (this is exactly the category of bug just fixed:
@@ -501,6 +507,22 @@ Update this file after every batch so the audit can resume after an interruption
     (funding fires 3x/day) - not realistic under the bot's own 48h exit, but a real position the
     user manages manually outside the bot could exceed it. Add pagination (loop on startTime)
     if/when phase 3 needs income history over longer real holding periods.
+  - **NEW (found this layer): account_sync's auto-take and phase-3's own execution will both be
+    watching the SAME real account, unlike today.** Right now account_sync.py (phase 1, read-
+    only) watches the LIVE account and execution.py (phase 2) watches a completely SEPARATE
+    testnet account - by construction, they can never see the same position, so their total
+    independence (execution.py's own docstring: "never touches account_sync.py's phase-1
+    fields... regardless of this module's state") has never actually been exercised against
+    real overlap. Once phase 3 places real orders on the SAME account account_sync already
+    polls, account_sync's `_try_auto_take` will see that fill and auto-mark the signal 'taken'
+    on its own next pass (matching by symbol/side against a still-'pending' signal) - which
+    happens to be the *correct* outcome by coincidence of how `_try_auto_take` already works,
+    but this interaction has never been designed for or tested, and needs to be, explicitly,
+    before phase 3 ships (e.g.: does phase 3 need to set user_status itself instead of waiting
+    for account_sync to catch up next cycle? what if MATCH_WINDOW_EXTRA_HOURS has already
+    elapsed by the time account_sync's next pass runs - would a phase-3-opened position end up
+    in manual_positions instead of matched, mis-attributing a bot-driven entry as a user's
+    manual one?).
 
 ## Output
 - [ ] AUDIT_V3_REPORT.md: summary table, risk register, bugs fixed, proposed changes, gap list
@@ -528,6 +550,15 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 10** (Layer 11 wrap-up + Layer 12): recorded the user's 3x 13/13 `testnet_e2e.py` run
+  on the deployed audit-v3 code (validates Layers 3/5/6's execution-path changes for real on
+  testnet). Finalized the Layer 12 gap list: reviewed execution.py/binance_execution.py's hard
+  testnet-only guards fresh (confirmed deliberate - phase 3 needs a new write-enabled path, not
+  a flag flip) and found one new, non-obvious interaction worth flagging before phase 3 ships -
+  account_sync's auto-take and phase-3's own execution will both watch the SAME real account for
+  the first time (today they watch separate live/testnet accounts by construction, so this
+  overlap has never been exercised or tested). No code changes this batch - review/consolidation
+  only. Next: Layer 9 (the 8-week fault-injection replay), then AUDIT_V3_REPORT.md.
 - **Batch 9** (Layer 11, live checks): ran `tools/reconcile.py` for real against the live
   production state.json (pulled read-only via `railway ssh`) - 5 mismatches on the first pass.
   Rather than assume the tool was right, fetched the real Binance candles for each flagged
