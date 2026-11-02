@@ -136,9 +136,13 @@ from one module-level function to another does. So:**
 - [x] **Batch 6** (mostly done already): `income()` pagination was built in Batch 1
       (`binance_live_execution.income_paginated`); the account_sync <-> live-execution
       attribution fix is Batch 5 above. Nothing further identified as missing here.
-- [ ] **Batch 7**: `/panic_live` (two-step confirm, closes only bot-opened live positions +
-      cancels only bot orders, then MANUAL).
-- [ ] **Batch 8**: Stats "🤖 حقيقي (بوت)" section.
+- [x] **Batch 7**: DONE as part of Batch 3 (`/panic_live` command + `panic_live_confirm`
+      callback were naturally bundled with the rest of the mode-handler work).
+- [x] **Batch 8**: DONE. New `ctx.stats_label` (separate from `telegram_prefix`, which stays
+      concise for per-trade messages) - `'🤖 حقيقي (بوت)'` for live, defaulting to
+      `telegram_prefix` for testnet (unchanged: still "🧪 Testnet"). `/stats` now also appends
+      `execution.live_stats_text`'s section when `execution.live_enabled()` or any live trade has
+      ever closed - same pattern already used for the testnet section. 2 new tests.
 - [ ] **Batch 9**: `tools/testnet_e2e.py` update; extend Layer-9 long-run simulation with a
       live client against a fake exchange, AUTO mode + mode flips.
 - [ ] **Batch 10**: Full suite in chunks; final report (design summary, test results, Railway/

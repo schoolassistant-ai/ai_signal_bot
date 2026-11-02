@@ -1087,6 +1087,10 @@ def handle_message(m):
                 c.get('exec_status') == 'closed' for c in STATE['closed'] + STATE['open'])
             if has_testnet:
                 parts.append(section(execution.stats_text))
+            has_live = execution.live_enabled() or any(
+                c.get('live_status') == 'closed' for c in STATE['closed'] + STATE['open'])
+            if has_live:
+                parts.append(section(execution.live_stats_text))
             text = '\n\n'.join(parts)
         telegram.send(text)
     elif low.startswith('/close'):

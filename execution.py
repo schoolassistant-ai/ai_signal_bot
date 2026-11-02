@@ -61,10 +61,14 @@ class _Ctx:
     bundle, not a polymorphism point."""
 
     def __init__(self, *, be, field_prefix, telegram_prefix, max_open_attr, ws_base_attr, scope_cancels_to_signal,
-                 open_count_fn=None, skip_if_manual_position=False, on_fill=None, check_daily_loss=False):
+                 open_count_fn=None, skip_if_manual_position=False, on_fill=None, check_daily_loss=False,
+                 stats_label=None):
         self.be = be
         self.field_prefix = field_prefix
         self.telegram_prefix = telegram_prefix
+        # /stats section header - defaults to telegram_prefix when not given (testnet); live uses
+        # the longer "🤖 حقيقي (بوت)" here without making every per-trade message that verbose.
+        self.stats_label = stats_label
         # Both read fresh via config on every access (properties below), never cached at
         # construction time - the pre-refactor code always read config.MAX_OPEN_TESTNET etc.
         # fresh at the point of use, and a monkeypatched test (or, in principle, config reloaded
@@ -100,7 +104,8 @@ _LIVE_CTX = _Ctx(be=live_be, field_prefix='live', telegram_prefix='🤖 حقيق
                  max_open_attr='MAX_OPEN_LIVE', ws_base_attr='BINANCE_FUTURES_WS_BASE',
                  scope_cancels_to_signal=True, open_count_fn=lambda st, ctx: account_sync.real_open_count(st),
                  skip_if_manual_position=True, check_daily_loss=True,
-                 on_fill=lambda st, sig, fsym: account_sync.attribute_live_fill(st, sig, fsym))
+                 on_fill=lambda st, sig, fsym: account_sync.attribute_live_fill(st, sig, fsym),
+                 stats_label='🤖 حقيقي (بوت)')
 
 # Backward-compat aliases: these are the SAME dict objects _TESTNET_CTX holds, not copies, so
 # existing tests that do `execution._blocked['hedge'] = ...` keep working unchanged.
@@ -1033,12 +1038,13 @@ def stats_text(st, days=None, ctx=_TESTNET_CTX):
         cut = trades.utcnow() - timedelta(days=days)
         closed = [c for c in closed if datetime.fromisoformat(c[f'{p}_closed_at']) >= cut]
     label = f'(آخر {days} يوم)' if days else '(من الأول)'
+    section_label = ctx.stats_label or ctx.telegram_prefix
     if not closed:
-        return f'{ctx.telegram_prefix} <b>{label}</b>\nلسه مفيش صفقات اتقفلت.'
+        return f'{section_label} <b>{label}</b>\nلسه مفيش صفقات اتقفلت.'
     R = [c[f'{p}_realized_R'] for c in closed]
     usd = sum(c[f'{p}_realized_pnl_usdt'] for c in closed if c.get(f'{p}_realized_pnl_usdt') is not None)
     wins = sum(r > 0 for r in R)
-    return (f"{ctx.telegram_prefix} <b>{label}</b>\n"
+    return (f"{section_label} <b>{label}</b>\n"
             f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ حقيقي)")
 

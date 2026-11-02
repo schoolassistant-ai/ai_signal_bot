@@ -231,3 +231,24 @@ def test_run_cycle_forces_manual_and_alerts_once_on_the_transition(monkeypatch):
     bot.run_cycle()
     assert bot.STATE['mode'] == 'MANUAL'
     assert not any('equity too low' in t for t in sent)
+
+
+# ---------------- /stats: separate live ("🤖 حقيقي (بوت)") section ----------------
+
+def test_stats_includes_a_separate_live_section_with_the_bot_label(monkeypatch):
+    bot.STATE['closed'] = [_closed_live_trade('PEPEUSDT', 1.5)]
+    monkeypatch.setattr(execution, 'live_enabled', lambda: False)
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    bot.handle_message({'text': '/stats', 'chat': {'id': '555'}})
+    assert len(sent) == 1
+    assert '🤖 حقيقي (بوت)' in sent[0]
+
+
+def test_stats_omits_the_live_section_when_nothing_live_ever_happened(monkeypatch):
+    bot.STATE['closed'] = []
+    monkeypatch.setattr(execution, 'live_enabled', lambda: False)
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    bot.handle_message({'text': '/stats', 'chat': {'id': '555'}})
+    assert '🤖 حقيقي (بوت)' not in sent[0]
