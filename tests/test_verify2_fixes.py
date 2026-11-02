@@ -168,12 +168,19 @@ def test_flush_removes_the_partial_file_since_the_hour_is_complete():
     assert not os.path.exists(research.LIQ_PARTIAL_PATH)
 
 
-def test_sigterm_handler_force_persists_before_exiting(monkeypatch):
+def test_sigterm_handler_force_persists_liquidations_without_exiting(monkeypatch):
+    """AUDIT v3: the SIGTERM flush moved to bot._handle_sigterm (consolidated there so there's
+    only ONE SIGTERM handler for the whole process - see instance_lock.py/bot.py's single-
+    instance-lock work). It no longer calls sys.exit() itself - that would skip the state-save-
+    and-lock-release cleanup in the `if __name__ == '__main__':` block; it just sets bot.SHUTDOWN,
+    which main()'s own loop checks between cycles."""
     research.handle_liquidation_message(_liq_msg('AUSDT', 'SELL', 10, 2.0))
     os.remove(research.LIQ_PARTIAL_PATH)  # pretend nothing has been persisted yet
-    with pytest.raises(SystemExit):
-        research._handle_sigterm(15, None)
+
+    bot._handle_sigterm(15, None)  # must not raise SystemExit
+
     assert os.path.exists(research.LIQ_PARTIAL_PATH), 'SIGTERM must force a persist before exiting'
+    assert bot.SHUTDOWN.is_set()
 
 
 # ---------------- MINOR: decimals() zero-price guard --------------------------------------------

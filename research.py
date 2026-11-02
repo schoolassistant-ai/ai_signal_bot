@@ -10,8 +10,6 @@ import csv
 import json
 import logging
 import os
-import signal
-import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -226,11 +224,6 @@ def load_liq_partial():
         log.warning('loading liquidation partial aggregate failed: %s', e)
 
 
-def _handle_sigterm(signum, frame):
-    _persist_liq_agg(force=True)
-    sys.exit(0)
-
-
 def flush_liquidations_hourly(last_closed):
     """Snapshots and resets the running aggregate, writing one row per symbol that had any
     liquidations since the last flush. Never raises."""
@@ -304,11 +297,12 @@ def _liq_staleness_monitor_loop():
 def start_liquidation_stream():
     """Starts the background auto-reconnecting websocket thread (plus the staleness monitor). A
     total failure to even start it (e.g. the library import fails) must never take down the bot -
-    it just means no liquidation data gets collected."""
-    try:
-        signal.signal(signal.SIGTERM, _handle_sigterm)  # A-3: flush on a clean shutdown too
-    except Exception as e:
-        log.warning('could not install SIGTERM handler for liquidation persistence: %s', e)
+    it just means no liquidation data gets collected.
+    SIGTERM handling for a clean flush on shutdown lives in bot.py now, not here - bot.py's own
+    graceful-shutdown handler calls _persist_liq_agg(force=True) itself (AUDIT v3's single-
+    instance-lock follow-up). A second independent signal.signal(SIGTERM, ...) call here would
+    silently overwrite - or be overwritten by - bot.py's handler, since only one handler can ever
+    be registered for a given signal at a time."""
     try:
         threading.Thread(target=_ws_loop, daemon=True).start()
     except Exception as e:

@@ -3,6 +3,7 @@ Every hour after the candle closes: scan all liquid USDT coins, run the LightGBM
 send the strongest signals (entry / SL / TP1-3 / leverage sizing) and follow up on open signals."""
 import logging
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -19,6 +20,7 @@ import config
 import execution
 import features as F
 import healthcheck
+import instance_lock
 import research
 import telegram
 import trades
@@ -31,10 +33,41 @@ MODEL = Model()
 STATE = trades.load()
 UNIVERSE = {'rows': [], 'ts': 0}
 RETRAIN = {'running': False}
+SHUTDOWN = threading.Event()  # set by _handle_sigterm; main()'s loop checks it between cycles
 
 BOT_EXIT_REASON = {'sl': 'bot_sl', 'tp3': 'bot_tp3', 'time': 'bot_time'}
 NO_DATA_CYCLES = 6  # consecutive missed cycles before a symbol's open signal is force-closed
 PRICE_CHECK_WARNING_COOLDOWN = timedelta(hours=6)  # J-2: don't spam Telegram every failed cycle
+
+
+def _handle_sigterm(signum, frame):
+    """AUDIT v3: graceful shutdown. Never calls sys.exit() from inside the handler itself - that
+    would skip the state-save-and-lock-release cleanup below. Instead it just: (1) flushes the
+    liquidation running aggregate immediately (this used to be research.py's own independent
+    SIGTERM handler, which called sys.exit(0) directly - consolidated here since only ONE handler
+    can ever be registered per signal; a second signal.signal(SIGTERM, ...) call would silently
+    overwrite this one, or vice versa), and (2) sets SHUTDOWN, which main()'s loop checks between
+    cycles - never mid-cycle, so whatever step is currently running (every one of them already
+    saves incrementally and is crash-safe on its own) finishes naturally instead of being aborted
+    partway through."""
+    log.info('SIGTERM received - finishing the current step, then shutting down cleanly')
+    try:
+        research._persist_liq_agg(force=True)
+    except Exception as e:
+        log.warning('liquidation flush on SIGTERM failed: %s', e)
+    SHUTDOWN.set()
+
+
+def _interruptible_sleep_until(target_dt):
+    """Sleeps in short increments (checking SHUTDOWN each time) instead of one long time.sleep()
+    call, so a SIGTERM during what would otherwise be up to an hour of sleeping is noticed within
+    about a second - time.sleep() itself auto-retries through a signal (PEP 475), so a single
+    long sleep call would not actually wake up early just because SHUTDOWN got set."""
+    while not SHUTDOWN.is_set():
+        remaining = (target_dt - trades.utcnow()).total_seconds()
+        if remaining <= 0:
+            return
+        time.sleep(min(1.0, remaining))
 
 
 def _now():
@@ -1003,10 +1036,12 @@ def main():
         except Exception as e:
             log.exception('initial cycle failed: %s', e)
 
-    while True:
+    while not SHUTDOWN.is_set():
         now = trades.utcnow()
         nxt = (now + timedelta(hours=1)).replace(minute=0, second=45, microsecond=0)
-        time.sleep(max(5, (nxt - now).total_seconds()))
+        _interruptible_sleep_until(nxt)
+        if SHUTDOWN.is_set():
+            break
         _run_hourly_cycle()
         try:
             maybe_retrain()
@@ -1016,7 +1051,25 @@ def main():
             maybe_send_daily_report()
         except Exception as e:
             log.exception('maybe_send_daily_report failed: %s', e)
+    log.info('SHUTDOWN set - leaving main() to save state and release the instance lock')
 
 
 if __name__ == '__main__':
-    main()
+    # AUDIT v3: at most one instance may ever run cycles/send Telegram/hold streams/write state -
+    # see instance_lock.py for why. Must happen before ANYTHING else (including main()'s own
+    # startup Telegram message and stream starts), so acquire it right here, not inside main().
+    _lock_handle = instance_lock.acquire(timeout_seconds=60)
+    if _lock_handle is None:
+        log.error('could not acquire the single-instance lock within 60s - another instance is '
+                  'still running (e.g. an overlapping redeploy) - exiting so Railway restarts us')
+        sys.exit(1)
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    try:
+        main()
+    finally:
+        try:
+            with trades.LOCK:
+                _safe_save()
+        except Exception as e:
+            log.exception('final state save on shutdown failed: %s', e)
+        instance_lock.release(_lock_handle)
