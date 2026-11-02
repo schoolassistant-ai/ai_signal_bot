@@ -263,13 +263,14 @@ Update this file after every batch so the audit can resume after an interruption
       would keep failing the same way). Fixed: closes at market immediately instead. Commit
       `8297704`.
 - [x] step size / tick size / min notional: step/tick rounding reviewed, correct throughout
-      (_round_step/_round_tick, shared with trades.sizing's own math). **Gap found, NOT fixed
-      (proposed only, per the rule - this one DOES touch when an entry is skipped, arguably a
-      behaviour change)**: there is no pre-check against the symbol's OWN exchange min_notional
-      (sig['min_notional']) before placing the entry - a too-small order is rejected by Binance
-      and surfaces only as a generic "entry order could not be confirmed" error rather than a
-      specific, actionable message. Not unsafe (fails closed, no crash, no money at risk), just
-      less informative. See AUDIT_V3_REPORT.md proposed changes.
+      (_round_step/_round_tick, shared with trades.sizing's own math). **Gap found, proposed,
+      then APPLIED on explicit approval (follow-up round after the first AUDIT_V3_REPORT.md)**:
+      added a pre-entry check against the symbol's REAL exchange min_notional (via the already-
+      cached symbol_filters() - round_qty_for_order() pays for the same lookup already) - if qty
+      rounds to 0 or the notional is below the minimum, the entry is skipped before any order is
+      placed, with "الحجم X$ أقل من الحد الأدنى Y$ للعملة" instead of a generic error. Commit
+      `c703d80`, tests include the real production account balance ($268, confirmed via a fresh
+      state.json pull) against BTCUSDT's real min_notional.
 - [x] leverage bracket + liquidation-before-SL check: reviewed, already implemented correctly
       (`_safe_leverage` combines trades.sizing's own SL-safe max_lev with the exchange's real
       leverage bracket cap for that notional).
@@ -575,6 +576,16 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 12** (post-report follow-up, user review of AUDIT_V3_REPORT.md): (1) applied the
+  previously-proposed min_notional pre-check (Layer 5) on explicit approval - checks the real
+  exchange min_notional via symbol_filters(), skips before placing any order if qty rounds to 0
+  or notional is below the minimum, specific reason in the message. Tests include the real
+  production balance ($268, confirmed via a fresh state.json pull) against BTCUSDT. Commit
+  `c703d80`. (2) verified the two MAX_OPEN warning strings from `c7adb7b` directly in source -
+  byte-for-byte/code-point-identical to spec, logical order, no stray bidi chars - added explicit
+  tests. Commit `b6a6bb6`. (3) final full-suite confirmation, 4 chunks: 119+164+105+119 = 507
+  passed, 0 failed. `AUDIT_V3_REPORT.md` updated (§4 min_notional moved to applied, §3/§6
+  updated with the new commits and chunk counts). Push command given.
 - **Batch 11** (Layer 9, long-run simulation - last layer before the final report): built a new
   harness replaying 62 real days of 1H Binance data through the REAL run_cycle()/trades.py/
   execution.py against a stateful fake exchange+Telegram, with fault injection and 20 simulated
