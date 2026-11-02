@@ -169,22 +169,25 @@ Update this file after every batch so the audit can resume after an interruption
       (price-based), not the user's actual `user_R` - matches its own docstring ("Bot-layer
       performance guard") and the existing design split between layer A/B. Already extensively
       tested (`test_telegram_ux.py`). No gap found.
-- [~] **MAX_OPEN / MAX_PENDING: real gap found - proposed, not applied (changes what a button
-      press is allowed to do, so per the audit's own rule this is a behaviour change to propose,
-      not a bug to silently fix).** `MAX_OPEN` is only consulted when deciding how many NEW
-      signals to send each cycle (`slots = min(MAX_OPEN - taken_open, MAX_PENDING - pending_open)`)
-      - it is never checked when the user presses "✅ دخلت" (take) on an existing pending signal.
-      Worked through concretely: cycle 1 sends up to `MAX_PENDING` pendings while `taken_open=0`;
-      if the user takes only SOME of them before cycle 2 (so `taken_open>0` but `pending_open>0`
-      too), cycle 2's slot formula can still send MORE new pendings (bounded by the *smaller* of
-      the two remaining-room numbers, not by `MAX_OPEN - (taken_open + pending_open)`), and the
-      user can then take all of those too - `taken_open` can end up exceeding `MAX_OPEN`, despite
-      the startup message's own claim ("أقصى صفقات داخلها {MAX_OPEN}" - "max trades entered: N").
-      Does NOT affect testnet execution (phase 2) - `execution.py`'s own `MAX_OPEN_TESTNET` is
-      enforced independently via `_within_limits()` at signal-SEND time, not gated on the user's
-      button press at all, so testnet position count is unaffected by this gap. Proposed fix (not
-      applied): reject the `take` callback with a clear message if `taken_open >= MAX_OPEN` at
-      press time, the same way `status != 'pending'` is already checked.
+- [x] **MAX_OPEN / MAX_PENDING: real gap found and fixed, message-only per the user's explicit
+      decision (not a hard block - they trade manually on Binance too, and phase-1 sync auto-
+      detects those positions, so rejecting a take wouldn't actually prevent anything real).**
+      `MAX_OPEN` was only consulted when deciding how many NEW signals to send each cycle, never
+      when the user pressed "✅ دخلت" (take) on an existing pending signal; worked through the
+      exact multi-cycle sequence where `taken_open` could end up exceeding `MAX_OPEN` despite the
+      startup message's own claim. Fixed with three pieces: (1) a newly-sent signal now gets a
+      warning line when real exposure - bot-taken signals + manual positions account_sync already
+      tracks (`account_sync.real_open_count()`) - is already at/over MAX_OPEN; (2) a take that
+      pushes real exposure over MAX_OPEN (button OR auto-detected from Binance) sends one alert,
+      always accepting and tracking the take regardless; (3) the send-time slot formula now caps
+      the BOT's own `pending + taken_open` by MAX_OPEN (not just the pending pile by MAX_PENDING),
+      closing the exact gap found. Commit `c7adb7b`, with tests covering all three pieces
+      including the original multi-cycle reproduction. Does NOT affect testnet execution (phase
+      2) - `execution.py`'s own `MAX_OPEN_TESTNET` is enforced independently, not gated on the
+      take button at all. **Phase-3 note (added to the gap list):** real auto-execution will need
+      to HARD-enforce MAX_OPEN in execution.py, unlike this phase-1 message-only treatment - phase
+      3 places real orders, so a cap that's only advisory there would be a genuine risk-limit
+      gap, not just a notification nicety.
 - [x] ENTRY_WINDOW expiry: `expire_pending()`'s deadline math (`entry_time + ENTRY_WINDOW_HOURS`)
       matches `new_signal()`'s own `entry_deadline` computation exactly - re-verified, no drift
       between where the deadline is set and where it's checked. No gap found.
@@ -405,12 +408,12 @@ Update this file after every batch so the audit can resume after an interruption
     the wrong exchangeInfo source silently producing a rejected order). There must be a test
     proving the live order-placing client never falls back to or mixes in testnet filters -
     added when phase 3 is built, not before (no live write client exists yet to test this on).
-  - **MAX_OPEN is not enforced when the user presses "take" on a pending signal** - only at
-    signal-send time, and the send-time slot formula doesn't actually bound
-    `taken_open + pending_open` by MAX_OPEN (see Layer 3). `taken_open` can end up exceeding the
-    advertised MAX_OPEN if the user takes signals across more than one cycle while others are
-    still pending. Proposed fix: reject `take` if `taken_open >= MAX_OPEN` at press time. Does
-    not affect testnet (phase 2), which enforces its own MAX_OPEN_TESTNET independently.
+  - **Real auto-execution (phase 3) must HARD-enforce MAX_OPEN in execution.py**, unlike phase
+    1's message-only treatment (warnings + one-time alerts, never a block - see Layer 3; commit
+    `c7adb7b`). Phase 3 places real orders, so an advisory-only cap there would be a genuine
+    risk-limit gap, not just a notification nicety. `MAX_OPEN_TESTNET` is already hard-enforced
+    for testnet (phase 2) via `execution._within_limits()` - the same pattern, just for real
+    money, is what phase 3 needs.
   - **binance_account.pnl_since() makes a single income() call, capped at 1000 rows, no
     pagination.** Only a practical risk for a real position held open ~300+ days straight
     (funding fires 3x/day) - not realistic under the bot's own 48h exit, but a real position the
@@ -443,6 +446,15 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 6 follow-up** (user's explicit decision on the MAX_OPEN gap - message-only, no hard
+  block, since they trade manually on Binance too and sync auto-detects those positions anyway):
+  (1) a warning line on a new signal when real exposure (taken + manual positions) is at/over
+  MAX_OPEN; (2) one alert when a take (button or auto-detected) pushes real exposure over
+  MAX_OPEN, always accepted/tracked regardless; (3) fixed the send-time slot formula so the bot's
+  own pending+taken never exceeds MAX_OPEN. Commit `c7adb7b`, tests for all three including the
+  exact multi-cycle sequence that exposed the gap. Added to the phase-3 gap list: real auto-
+  execution must hard-enforce MAX_OPEN (unlike this message-only phase-1 treatment). Full suite
+  re-run in chunks, green. Next: Layer 6.
 - **Batch 6** (Layer 3, trade logic): reviewed futures anchoring/scaling, SL-first ordering,
   TP2/TP3 split math, the 48h exit, R/USD stats cross-checks, the perf guard, ENTRY_WINDOW
   expiry, and every button handler - all clean (and confirmed J-1/J-3 were already fixed before
