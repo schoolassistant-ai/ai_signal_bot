@@ -78,6 +78,7 @@ def isolate_bot_state():
         bot.STATE.pop('pause_reason', None)
         bot.STATE.pop('last_daily_report_date', None)
         bot.STATE.pop('last_price_check_warning', None)
+        bot.STATE.pop('manual_positions', None)
         bot.SHUTDOWN.clear()  # a test that simulates SIGTERM must not leak it into the next test
     except Exception:
         pass

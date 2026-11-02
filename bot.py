@@ -502,10 +502,15 @@ def run_cycle():
     bal, bal_source = account_sync.get_balance_for_sizing()
     with trades.LOCK:
         sent = 0
+        real_open = account_sync.real_open_count(STATE)
         if not stale and not price_check_failed and not STATE.get('paused'):
             taken_open = sum(1 for o in STATE['open'] if trades.status(o) == 'taken')
             pending_open = sum(1 for o in STATE['open'] if trades.status(o) == 'pending')
-            slots = max(0, min(config.MAX_OPEN - taken_open, config.MAX_PENDING - pending_open))
+            # AUDIT v3: the bot's own contribution must never push pending+taken past MAX_OPEN -
+            # MAX_PENDING - pending_open alone wasn't enough (that only capped the pending pile,
+            # not pending+taken together, letting taken_open end up over MAX_OPEN across more
+            # than one cycle once some pendings get taken while others are still outstanding).
+            slots = max(0, min(config.MAX_OPEN - taken_open - pending_open, config.MAX_PENDING - pending_open))
             for r in cand.itertuples():
                 if sent >= slots:
                     break
@@ -520,6 +525,12 @@ def run_cycle():
                                             price_scale.get(r.symbol, 1), MODEL.model_version,
                                             entry_fut=fut_price.get(r.symbol))
                     text = trades.signal_message(sig, balance=bal, balance_source=bal_source)
+                    # AUDIT v3: MAX_OPEN isn't hard-enforced (the user trades manually on Binance
+                    # too, and phase-1 sync auto-detects those positions) - just a clear warning
+                    # on the message itself when real exposure is already at or over the cap.
+                    if real_open >= config.MAX_OPEN:
+                        text += (f'\n\n⚠️ عندك {real_open} صفقات مفتوحة = الحد الأقصى. '
+                                f'الدخول هنا يزوّد المخاطرة.')
                 except Exception as e:
                     log.warning('building signal for %s failed: %s', r.symbol, e)
                     continue
@@ -701,6 +712,11 @@ def handle_callback(cq):
             text = base + '\n\n✅ سجلت إنك دخلت' + (f'\n{note}' if note else '')
             _edit_or_retry_later(sig, text, trades.close_keyboard(sid))
             telegram.answer_callback(cq_id, 'تم ✅')
+            # AUDIT v3: MAX_OPEN isn't hard-enforced on the take button (the user trades manually
+            # on Binance too, so rejecting it wouldn't actually prevent anything) - just alert if
+            # this take pushed real exposure over the advertised cap. Accepted and tracked above
+            # regardless of the outcome here.
+            account_sync.maybe_warn_real_open_exceeds_max_open(STATE)
 
         elif action == 'skip':
             if trades.status(sig) != 'pending':

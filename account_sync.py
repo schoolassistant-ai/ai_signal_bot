@@ -217,6 +217,29 @@ def _finish_binance_close(st, sig, fsym):
     log.info('auto-close: %s real_pnl=%s real_R=%.2f', fsym, real_pnl, real_r)
 
 
+def real_open_count(st):
+    """Total REAL concurrent exposure right now: bot-tracked taken signals (whether taken via the
+    Telegram button or auto-detected here from a real Binance position) PLUS real positions never
+    matched to any signal at all (manual_positions - the user trades manually on Binance too, and
+    phase-1 sync auto-detects those). This is the number MAX_OPEN is actually meant to describe -
+    not just the bot's own button-driven count. Caller must already hold trades.LOCK (or be in a
+    context where that's not needed, e.g. a fresh st dict in a test) - this never locks itself, to
+    stay safe to call from inside sync()'s own `with trades.LOCK:` block."""
+    taken_open = sum(1 for o in st['open'] if trades.status(o) == 'taken')
+    manual = len(st.get('manual_positions') or [])
+    return taken_open + manual
+
+
+def maybe_warn_real_open_exceeds_max_open(st):
+    """Call right after a take completes (button or auto-detected) - never blocks or rejects the
+    take itself (MAX_OPEN isn't hard-enforced in phase 1: the user trades manually too, so a
+    rejection here wouldn't actually prevent anything real), just alerts once per take-event if
+    the result is over the advertised cap."""
+    n = real_open_count(st)
+    if n > config.MAX_OPEN:
+        telegram.send(f'⚠️ دلوقتي {n} صفقات مفتوحة، أكتر من الحد ({config.MAX_OPEN}).')
+
+
 def sync(st):
     """One full reconciliation pass. Never raises - every external call is wrapped so a Binance/
     network failure here can never affect the signal loop (callers also wrap this call in their
@@ -239,6 +262,7 @@ def sync(st):
             sig = next((s for s in st['open'] if s.get('id') == sig_id), None)
             if sig is not None:
                 _finish_binance_close(st, sig, key.split('|', 1)[0])
+        any_new_take = False
         for key, pos in by_key.items():
             sig_id = matched.get(key)
             sig = next((s for s in st['open'] if s.get('id') == sig_id), None) if sig_id else None
@@ -246,6 +270,7 @@ def sync(st):
                 sig = _try_auto_take(st, pos)
                 if sig is not None:
                     matched[key] = sig['id']
+                    any_new_take = True
             if sig is not None:
                 _check_partial_close(sig, pos)
         st['manual_positions'] = [p for key, p in by_key.items() if key not in matched]
@@ -253,6 +278,9 @@ def sync(st):
             st['dual_side_position'] = binance_account.position_mode()
         except Exception as e:
             log.warning('position_mode fetch failed: %s', e)
+        # manual_positions must be set (just above) before this check - real_open_count needs it
+        if any_new_take:
+            maybe_warn_real_open_exceeds_max_open(st)
 
 
 # ---- /account command text (feature 1) ----
