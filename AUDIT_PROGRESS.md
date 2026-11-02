@@ -112,6 +112,30 @@ Update this file after every batch so the audit can resume after an interruption
       handler into bot.py's single handler in the process (registering two `signal.signal(SIGTERM,
       ...)` calls would have silently overwritten one). Removed from the phase-3 gap list.
 
+      **Follow-up (user-flagged real gap in the graceful-shutdown premise)**: Railway's
+      `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` defaults to **0** - without raising it, SIGKILL
+      follows SIGTERM essentially immediately and the graceful handler above never gets a chance
+      to finish the current step. The user set it to 120 themselves (a platform/dashboard
+      setting, not something in this repo's config). Verified from real Railway logs (deployment
+      `85003d96`, ~12.6h, 13 real hourly cycles) rather than assuming: cycle durations were
+      **17-25s**, consistent with VERIFY_REPORT.md's earlier finding (min 7s/median 10s/max 29s)
+      - 120s has large margin for the normal case.
+      But a cycle *could* still exceed 120s in a pathological case (a Binance retry storm during
+      testnet execution, several calls each hitting their own 3x backoff) - graceful shutdown
+      alone doesn't cover that. So, independent of SIGTERM entirely: audited exactly when state
+      is saved relative to a Telegram signal send and a testnet entry fill, and found a real gap
+      - `execution.on_signal_sent` makes several of its own network calls (sizing, margin type,
+      leverage, the entry) between the Telegram send and the one save that used to happen only at
+      the end of that whole loop iteration. A kill in that window wouldn't cause a *resend* - it
+      would **lose the signal outright**: the user has a message with take/skip buttons that
+      state.json knows nothing about. Fixed: `bot.py` now saves immediately after appending the
+      sent signal to `STATE['open']`, before calling `execution.on_signal_sent` at all;
+      `execution.py` now calls `save_fn` right after an entry fills (or an existing position is
+      adopted), before placing protective orders - reusing the `save_fn` parameter already there
+      for the pre-entry breadcrumb. Commit `6561744`, with tests simulating a kill (execution
+      raising) right after a send, and asserting the save-before-execute/save-before-protective-
+      orders ordering directly.
+
 ## Layer 3 — Trade logic
 - [ ] levels / futures anchoring / 1000x/1M scaling review
 - [ ] SL-first ordering in trades.update()
@@ -362,6 +386,19 @@ untouched. Property-based tests (hypothesis) + the exact regression. Full suite 
 ## Batch log
 (newest first)
 
+- **Batch 5 follow-up 2** (user caught a real gap in the graceful-shutdown premise):
+  `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` defaults to 0 - SIGKILL would otherwise follow SIGTERM
+  immediately, giving the graceful handler no time at all; the user raised it to 120 on Railway's
+  side. Measured real cycle durations from live Railway logs (not assumed): 17-25s across 13
+  cycles over ~12.6h, consistent with VERIFY_REPORT.md's earlier 7-29s finding - 120s has large
+  margin for the normal case. Independent of SIGTERM/draining-time entirely (belt and braces, in
+  case a cycle ever does exceed 120s): audited the save timing around a Telegram send and a
+  testnet entry fill and found execution.on_signal_sent's own several network calls sat between
+  the send and the only save that used to exist, at the end of that loop iteration - a kill in
+  that window would lose the signal outright, not resend it. Fixed: save right after the send
+  (before calling execution.on_signal_sent), and save right after a testnet entry fills or an
+  existing position is adopted (before protective orders). Commit `6561744`. Full suite re-run in
+  chunks, green.
 - **Batch 5 follow-up** (escalated out of Layer 2's "propose, don't apply" item, done now because
   testnet execution is live - fixed, not deferred): single-instance file lock (`instance_lock.py`,
   `fcntl.flock`/`msvcrt.locking`, acquired before anything else at startup, exit non-zero on
