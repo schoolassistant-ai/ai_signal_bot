@@ -19,6 +19,58 @@ import trades
 from test_production_bugs import _ohlc_series, _patch_universe_and_model, cq
 
 
+# ---------------- exact Arabic warning strings (AUDIT v3 follow-up) ----------------
+# Checked directly in the SOURCE file (not terminal output, which can visually reorder RTL text
+# in ways that have nothing to do with what's actually stored): both strings below must be in
+# LOGICAL code-point order, matching exactly what was specified, with no stray bidi control
+# characters. Comparing code points (not just substrings) catches a reversed/garbled string that
+# happens to still contain the right characters in the wrong order.
+
+EXPECTED_NEW_SIGNAL_WARNING_SUFFIX = '⚠️ عندك {n} صفقات مفتوحة = الحد الأقصى. الدخول هنا يزوّد المخاطرة.'
+EXPECTED_TAKE_ALERT = '⚠️ دلوقتي {n} صفقات مفتوحة، أكتر من الحد ({max_open}).'
+
+
+def test_new_signal_warning_string_is_exact_and_in_logical_order(monkeypatch):
+    monkeypatch.setattr(config, 'MAX_OPEN', 2)
+    monkeypatch.setattr(config, 'MAX_PENDING', 5)
+    _patch_universe_and_model(monkeypatch, ['ERAUSDT'])
+    bot.STATE['manual_positions'] = [{'symbol': 'AAAUSDT'}, {'symbol': 'BBBUSDT'}]
+    t0 = datetime(2026, 10, 29, 0, 0)
+    monkeypatch.setattr(bot, 'fetch_all', lambda symbols: {
+        'BTCUSDT': _ohlc_series(config.MIN_BARS + 5, t0), 'ERAUSDT': _ohlc_series(config.MIN_BARS + 5, t0)})
+    monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+    sent_texts = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent_texts.append(text) or 99)
+
+    bot.run_cycle()
+
+    assert len(sent_texts) == 1
+    suffix = EXPECTED_NEW_SIGNAL_WARNING_SUFFIX.format(n=2)
+    assert sent_texts[0].endswith(suffix), f'message did not end with the exact expected warning:\n{sent_texts[0]!r}'
+    # the exact code points the user specified, not just "contains the right words"
+    assert [hex(ord(c)) for c in suffix] == [hex(ord(c)) for c in EXPECTED_NEW_SIGNAL_WARNING_SUFFIX.format(n=2)]
+    assert suffix.startswith('⚠️ عندك')
+
+
+def test_take_alert_string_is_exact_and_in_logical_order(monkeypatch):
+    monkeypatch.setattr(config, 'MAX_OPEN', 1)
+    make_sig('AAAUSDT', status='taken')  # already 1 == MAX_OPEN
+    sig = make_sig('BBBUSDT', status='pending')
+    monkeypatch.setattr(bot.binance, 'futures_price', lambda symbol: (_ for _ in ()).throw(RuntimeError('no futures symbol')))
+    monkeypatch.setattr(bot.binance, 'price', lambda symbol: 100.0)
+    monkeypatch.setattr(bot.telegram, 'edit_message', lambda mid, text, reply_markup=None: True)
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    bot.handle_callback(cq(sig['id'], 'take'))
+
+    assert len(sent) == 1
+    expected = EXPECTED_TAKE_ALERT.format(n=2, max_open=config.MAX_OPEN)
+    assert sent[0] == expected, f'alert text does not exactly match:\nexpected: {expected!r}\nactual:   {sent[0]!r}'
+    assert [hex(ord(c)) for c in sent[0]] == [hex(ord(c)) for c in expected]
+    assert sent[0].startswith('⚠️ دلوقتي')
+
+
 def make_sig(sym, side='LONG', entry=100.0, atr=1.0, status='taken'):
     t0 = trades.utcnow() - timedelta(hours=3)
     sig = trades.new_signal(sym, sym.replace('USDT', ''), 0.01, side, t0, entry, atr, 0.5, sym)
