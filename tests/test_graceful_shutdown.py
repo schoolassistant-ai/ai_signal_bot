@@ -168,6 +168,65 @@ def test_main_starts_both_sl_watchdogs_alongside_the_user_streams(monkeypatch):
     assert set(watchdog_calls) == {'testnet', 'live'}
 
 
+def _mock_main_startup_except_telegram(monkeypatch):
+    class _NoOpThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(bot.threading, 'Thread', _NoOpThread)
+    monkeypatch.setattr(bot, 'refresh_universe', lambda force=False: [])
+    monkeypatch.setattr(bot.research, 'start_liquidation_stream', lambda: None)
+    monkeypatch.setattr(bot.account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
+    monkeypatch.setattr(bot.account_sync, 'start_user_stream', lambda st: None)
+    monkeypatch.setattr(bot.execution, 'startup_check', lambda: None)
+    monkeypatch.setattr(bot.execution, 'recover_orphaned_entries', lambda st: None)
+    monkeypatch.setattr(bot.execution, 'start_user_stream', lambda st: None)
+    monkeypatch.setattr(bot.execution, 'start_sl_watchdog', lambda st: None)
+    monkeypatch.setattr(bot.execution, 'live_start_sl_watchdog', lambda st: None)
+    monkeypatch.delenv('RUN_NOW', raising=False)
+    monkeypatch.setattr(bot.config, 'MAX_OPEN', 5)
+    monkeypatch.setattr(bot.config, 'MAX_OPEN_LIVE', 3)
+    monkeypatch.setattr(bot.config, 'MAX_OPEN_TESTNET', 5)
+    monkeypatch.setattr(bot.config, 'ACCOUNT_BALANCE', 260.0)
+
+
+def test_main_startup_message_shows_the_real_balance_not_the_env_placeholder(monkeypatch):
+    """Real gap: the startup message showed the env ACCOUNT_BALANCE placeholder (260$) even
+    while account_sync had a real Binance balance available (267.50$) - must show the REAL
+    balance with a label naming its source, plus all three MAX_OPEN variants clearly (manual/
+    live/testnet are three separate caps, easily confused)."""
+    _mock_main_startup_except_telegram(monkeypatch)
+    monkeypatch.setattr(bot.account_sync, 'get_balance_for_sizing', lambda: (267.5, 'binance'))
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    bot.SHUTDOWN.set()
+    bot.main()
+
+    startup = next(t for t in sent if 'بوت الإشارات اشتغل' in t)
+    assert '267.50' in startup and '260' not in startup
+    assert 'Binance' in startup
+    assert 'يدوي' in startup and 'تلقائي حقيقي' in startup and 'testnet' in startup
+    assert '5' in startup and '3' in startup
+
+
+def test_main_startup_message_labels_the_env_fallback_when_real_balance_is_unavailable(monkeypatch):
+    _mock_main_startup_except_telegram(monkeypatch)
+    monkeypatch.setattr(bot.account_sync, 'get_balance_for_sizing', lambda: (260.0, 'env'))
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    bot.SHUTDOWN.set()
+    bot.main()
+
+    startup = next(t for t in sent if 'بوت الإشارات اشتغل' in t)
+    assert '260.00' in startup
+    assert 'ACCOUNT_BALANCE' in startup
+
+
 def test_sigterm_mid_cycle_lets_the_current_cycle_finish_then_stops_the_loop_without_a_second_one(monkeypatch):
     """SIGTERM arriving WHILE a cycle is running must never abort it partway - the current step
     finishes naturally, and only THEN does the loop notice SHUTDOWN and stop (no second cycle)."""

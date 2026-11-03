@@ -1035,7 +1035,7 @@ def _liq_status_line():
 
 
 MODES = ('MANUAL', 'CONFIRM', 'AUTO')
-MODE_LABELS = {'MANUAL': '📝 يدوي (MANUAL)', 'CONFIRM': '✅ تأكيد بزر (CONFIRM)', 'AUTO': '🤖 تلقائي كامل (AUTO)'}
+MODE_LABELS = {'MANUAL': '📝 يدوي (MANUAL)', 'CONFIRM': '👆 تأكيد بزر (CONFIRM)', 'AUTO': '🤖 تلقائي كامل (AUTO)'}
 MODE_DESC = {
     'MANUAL': 'السلوك الحالي بس: إشارات + مزامنة الحساب. مفيش تنفيذ حقيقي أوتوماتيك.',
     'CONFIRM': 'كل إشارة بتتبعت بيظهر فيها زر "✅ نفّذ" - بيتنفذ بس لو ضغطته جوه نافذة الدخول.',
@@ -1098,9 +1098,14 @@ def _mode_status_text():
 
 
 def _mode_buttons():
+    """Real UX bug: CONFIRM's own label used to start with '✅' too, so once MANUAL's '✅ '
+    selection-prefix was added, BOTH buttons showed a checkmark regardless of which mode was
+    actually selected - '✅ 📝 يدوي' and '✅ تأكيد بزر' looked equally selected. CONFIRM's label
+    now uses a different emoji (👆) that was never used as a selection marker, and the
+    selection-only marker itself is '● ' (never otherwise used in any mode's own label)."""
     mode = STATE.get('mode', 'MANUAL')
     return {'inline_keyboard': [
-        [{'text': ('✅ ' if m == mode else '') + MODE_LABELS[m], 'callback_data': f'mode_select:{m}'}]
+        [{'text': ('● ' if m == mode else '') + MODE_LABELS[m], 'callback_data': f'mode_select:{m}'}]
         for m in MODES]}
 
 
@@ -1406,10 +1411,21 @@ def main():
 
     try:
         paused_note = _pause_status_text()
+        # Real incident: this showed the env ACCOUNT_BALANCE placeholder (260$) even once account
+        # sync had a real Binance balance available (267.50$) - account_sync.get_balance_for_sizing
+        # already resolves this correctly (real balance when available, env as fallback) for the
+        # signal-sizing messages; the startup message just never called it.
+        try:
+            balance, balance_source = account_sync.get_balance_for_sizing()
+        except Exception as e:
+            log.warning('startup balance resolution failed (%s) - falling back to env ACCOUNT_BALANCE', e)
+            balance, balance_source = config.ACCOUNT_BALANCE, 'env'
+        source_txt = {'binance': '(من Binance، مباشر)', 'env': '(ACCOUNT_BALANCE، مش من Binance)'}.get(balance_source, '')
         telegram.send(f"🤖 <b>بوت الإشارات اشتغل</b>\n"
                       f"العملات اللي بيفحصها: {len(rows)} (حجم تداول ≥ {config.MIN_VOLUME_USD / 1e6:g}M$"
                       f"{'، ولها فيوتشرز' if config.FUTURES_ONLY else ''})\n"
-                      f"رصيد {config.ACCOUNT_BALANCE:,.0f}$ | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x | أقصى صفقات داخلها {config.MAX_OPEN}\n"
+                      f"رصيد {balance:,.2f}$ {source_txt} | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x\n"
+                      f"أقصى صفقات مفتوحة: يدوي/إشارات {config.MAX_OPEN} | تلقائي حقيقي {config.MAX_OPEN_LIVE} | testnet {config.MAX_OPEN_TESTNET}\n"
                       f"الموديل: {MODEL.model_version} (متدرب لحد {MODEL.meta['trained_at'][:10]})\n/help للأوامر"
                       + (f"\n\n{paused_note}" if paused_note else ''))
     except Exception as e:

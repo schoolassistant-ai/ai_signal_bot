@@ -47,6 +47,37 @@ def test_mode_command_shows_current_mode_and_three_buttons(monkeypatch):
     assert {b['callback_data'] for b in buttons} == {'mode_select:MANUAL', 'mode_select:CONFIRM', 'mode_select:AUTO'}
 
 
+def test_mode_buttons_mark_only_the_actually_selected_mode(monkeypatch):
+    """Real UX bug: CONFIRM's own label used to start with '✅' too, so '✅ 📝 يدوي' (selected)
+    and '✅ تأكيد بزر' (not selected) both showed a checkmark - indistinguishable at a glance.
+    Exactly one button (the current mode) must carry the selection marker, and no OTHER mode's
+    own label may coincidentally contain it."""
+    bot.STATE['mode'] = 'MANUAL'
+    buttons = {b['callback_data']: b['text'] for row in bot._mode_buttons()['inline_keyboard'] for b in row}
+
+    assert buttons['mode_select:MANUAL'].startswith('● ')
+    assert not buttons['mode_select:CONFIRM'].startswith('● ')
+    assert not buttons['mode_select:AUTO'].startswith('● ')
+    assert '●' not in buttons['mode_select:CONFIRM']
+    assert '●' not in buttons['mode_select:AUTO']
+
+
+def test_mode_buttons_selection_marker_moves_with_the_current_mode(monkeypatch):
+    bot.STATE['mode'] = 'CONFIRM'
+    buttons = {b['callback_data']: b['text'] for row in bot._mode_buttons()['inline_keyboard'] for b in row}
+
+    assert buttons['mode_select:CONFIRM'].startswith('● ')
+    assert not buttons['mode_select:MANUAL'].startswith('● ')
+    assert not buttons['mode_select:AUTO'].startswith('● ')
+
+
+def test_confirm_label_itself_never_contains_a_checkmark_emoji(monkeypatch):
+    """The actual root cause: CONFIRM's label used '✅' as decoration, colliding with the
+    selection-marker emoji used elsewhere - regardless of which mode is selected, CONFIRM's own
+    label must never contain '✅'."""
+    assert '✅' not in bot.MODE_LABELS['CONFIRM']
+
+
 # ---------------- switching to MANUAL: no confirm needed ----------------
 
 def test_switching_to_manual_applies_immediately_no_confirm_step(monkeypatch):
