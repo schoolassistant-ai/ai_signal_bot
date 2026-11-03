@@ -214,3 +214,26 @@ def test_client_id_gets_a_version_suffix_after_a_plan_switch_to_avoid_reusing_a_
     sig['exit_plan_version'] = 1
     execution._ensure_tp(sig, 'PEPEUSDT', 'SELL', 'tp1', 9.0, 102.0, execution._TESTNET_CTX)
     assert sig['exec_tp1_client_id'] == f"{sig['id']}-TP1-1"
+
+
+# ---------------- stats_text's per-plan breakdown (B7) ----------------
+
+def _closed_result(plan, r, pnl=10.0):
+    sig = _signal(exit_plan=plan)
+    sig['exec_status'] = 'closed'
+    sig['exec_realized_R'] = r
+    sig['exec_realized_pnl_usdt'] = pnl
+    sig['exec_closed_at'] = trades.utcnow().isoformat()
+    return sig
+
+
+def test_stats_text_includes_a_per_plan_breakdown_when_more_than_one_plan_is_represented():
+    st = {'open': [], 'closed': [_closed_result('TP1', 1.0), _closed_result('CURRENT', 2.0)]}
+    text = execution.stats_text(st)
+    assert trades.EXIT_PLAN_LABELS['TP1'] in text and trades.EXIT_PLAN_LABELS['CURRENT'] in text
+
+
+def test_stats_text_omits_the_breakdown_when_only_one_plan_is_represented():
+    st = {'open': [], 'closed': [_closed_result('CURRENT', 1.0), _closed_result('CURRENT', -1.0)]}
+    text = execution.stats_text(st)
+    assert trades.EXIT_PLAN_LABELS['TP1'] not in text and trades.EXIT_PLAN_LABELS['TP2'] not in text

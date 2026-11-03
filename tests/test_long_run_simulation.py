@@ -22,6 +22,7 @@ Run explicitly with: pytest -m replay -s tests/test_long_run_simulation.py
 import os
 import pickle
 import random
+import re
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -375,6 +376,12 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     monkeypatch.setattr(config, 'LIVE_ROLLING_WINDOW_TRADES', 10**9)  # this run is about mode-flip/AUTO mechanics
     MODE_SCHEDULE = ['MANUAL', 'AUTO', 'CONFIRM']
     MODE_FLIP_EVERY = 240  # roughly every 10 simulated days
+    # Exit plans (B8): cycles every signal-sending window through all 4 plans, on a DIFFERENT
+    # cadence than the mode flips above, so the two schedules land on different combinations
+    # (e.g. AUTO+TP1, AUTO+TP3, CONFIRM+TP2, ...) across the run instead of always pairing the
+    # same mode with the same plan.
+    PLAN_SCHEDULE = ['CURRENT', 'TP1', 'TP2', 'TP3']
+    PLAN_FLIP_EVERY = 168  # roughly every 7 simulated days
 
     fault_rng = random.Random(777)
     fault_log = []
@@ -443,6 +450,9 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         # mode flips (batch 9): cycles MANUAL -> AUTO -> CONFIRM over the run, reasserted every
         # cycle (not just when it changes) so it survives the restart-reset above unaffected.
         bot.STATE['mode'] = MODE_SCHEDULE[(i // MODE_FLIP_EVERY) % len(MODE_SCHEDULE)]
+        # exit-plan flips (B8): every NEW signal sent this cycle picks up whichever plan is
+        # current - also reasserted every cycle for the same reason (survives the restart reset).
+        bot.STATE['default_exit_plan'] = PLAN_SCHEDULE[(i // PLAN_FLIP_EVERY) % len(PLAN_SCHEDULE)]
 
         try:
             bot.run_cycle()
@@ -585,6 +595,21 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     assert n_live_opened > 0, ('no signal ever got a live_status at all - the AUTO windows in the mode '
                                'schedule never actually exercised the live engine')
     assert bot.STATE.get('mode') in ('MANUAL', 'AUTO', 'CONFIRM')  # the schedule never produced garbage
+
+    # invariant (B8): exit plans actually got exercised, and every closed-and-eligible signal is
+    # accounted for exactly once across trades.stats_by_plan_text's per-plan groups - no trade
+    # silently dropped (e.g. an unrecognized/missing exit_plan) or double-counted.
+    plans_seen = {trades.exit_plan(c) for c in all_sigs_final}
+    assert plans_seen <= set(PLAN_SCHEDULE), f'unexpected exit_plan value(s): {plans_seen - set(PLAN_SCHEDULE)}'
+    assert len(plans_seen) > 1, f'only one exit plan ({plans_seen}) ever got sent - the plan-flip schedule is not working'
+    user_closed = [c for c in bot.STATE['closed'] if trades.status(c) == 'closed' and c.get('user_R') is not None]
+    plan_text = trades.stats_by_plan_text(user_closed)
+    if user_closed:
+        assert plan_text is not None
+        counted = sum(int(n) for n in re.findall(r'(\d+) صفقة', plan_text))
+        if counted != len(user_closed):
+            violations.append(f'stats_by_plan_text accounted for {counted} trades, expected {len(user_closed)}')
+    print(f'exit plans exercised: {sorted(plans_seen)}')
 
     n_exec_closed = sum(1 for c in bot.STATE['closed'] if c.get('exec_status') == 'closed')
     print(f'\n--- long-run simulation summary ---')

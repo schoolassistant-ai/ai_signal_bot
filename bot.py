@@ -1175,9 +1175,14 @@ def handle_message(m):
         cur = MODEL.model_version
         with trades.LOCK:
             has_old = any(c.get('model_version') != cur for c in STATE['closed'])
+            user_closed_cur = [c for c in STATE['closed'] if trades.status(c) == 'closed'
+                               and c.get('user_R') is not None and c.get('model_version') == cur]
             parts = [f'🆕 <b>نتايج الموديل الحالي ({cur})</b>',
                     section(trades.stats_text, include_version=cur),
                     section(trades.user_stats_text, include_version=cur)]
+            plan_text = trades.stats_by_plan_text(user_closed_cur)
+            if plan_text:
+                parts.append(plan_text)
             if has_old:
                 parts += ['🗄 <b>نتايج موديلات قديمة</b>',
                          section(trades.stats_text, exclude_version=cur),

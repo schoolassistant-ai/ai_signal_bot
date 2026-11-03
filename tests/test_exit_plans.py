@@ -236,3 +236,51 @@ def test_signal_message_shows_the_active_plan_and_all_four_plans_stats():
         assert trades.EXIT_PLAN_LABELS[plan] in text.split('📋')[-1]  # marked active in the stats line
         for p in ('TP1', 'TP2', 'TP3'):
             assert p in text  # every plan's label appears somewhere in the stats line
+
+
+# ---- stats_by_plan_text (B7) ----
+
+def _closed(plan, r):
+    sig = make_sig(exit_plan=plan)
+    sig['user_status'] = 'closed'
+    sig['user_R'] = r
+    return sig
+
+
+def test_stats_by_plan_returns_none_for_an_empty_list():
+    assert trades.stats_by_plan_text([]) is None
+
+
+def test_stats_by_plan_breaks_down_each_represented_plan_only():
+    closed = [_closed('TP1', 1.0), _closed('TP1', -1.0), _closed('CURRENT', 2.5)]
+    text = trades.stats_by_plan_text(closed)
+    assert trades.EXIT_PLAN_LABELS['TP1'] in text and '2 صفقة' in text
+    assert trades.EXIT_PLAN_LABELS['CURRENT'] in text and '1 صفقة' in text
+    assert trades.EXIT_PLAN_LABELS['TP2'] not in text
+    assert trades.EXIT_PLAN_LABELS['TP3'] not in text
+
+
+def test_stats_by_plan_groups_legacy_signals_under_current():
+    sig = _closed('TP1', 1.0)
+    legacy = _closed('CURRENT', 0.5)
+    legacy.pop('exit_plan', None)
+    text = trades.stats_by_plan_text([sig, legacy])
+    assert '1 صفقة' in text.split(trades.EXIT_PLAN_LABELS['CURRENT'])[1]
+
+
+# ---- /stats includes the per-plan breakdown ----
+
+def test_stats_command_includes_a_per_plan_breakdown_when_multiple_plans_are_represented(monkeypatch):
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    for plan, r in (('TP1', 1.0), ('CURRENT', 2.0)):
+        sig = make_sig(exit_plan=plan)
+        sig['user_status'] = 'closed'
+        sig['user_R'] = r
+        sig['model_version'] = bot.MODEL.model_version
+        sig['user_closed_at'] = trades.utcnow().isoformat()
+        bot.STATE['closed'].append(sig)
+
+    bot.handle_message({'text': '/stats', 'chat': {'id': '555'}})
+
+    assert any('📊 <b>حسب الخطة</b>' in t for t in sent)

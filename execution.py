@@ -1273,9 +1273,21 @@ def stats_text(st, days=None, ctx=_TESTNET_CTX):
     R = [c[f'{p}_realized_R'] for c in closed]
     usd = sum(c[f'{p}_realized_pnl_usdt'] for c in closed if c.get(f'{p}_realized_pnl_usdt') is not None)
     wins = sum(r > 0 for r in R)
-    return (f"{section_label} <b>{label}</b>\n"
+    text = (f"{section_label} <b>{label}</b>\n"
             f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ حقيقي)")
+    by_plan = []
+    for plan in ('TP1', 'TP2', 'TP3', 'CURRENT'):
+        group = [c for c in closed if trades.exit_plan(c) == plan]
+        if not group:
+            continue
+        gR = [c[f'{p}_realized_R'] for c in group]
+        gWins = sum(r > 0 for r in gR)
+        by_plan.append(f"{trades.EXIT_PLAN_LABELS[plan]}: {len(gR)} صفقة | كسبانة {gWins} "
+                       f"({gWins / len(gR) * 100:.0f}%) | متوسط {sum(gR) / len(gR):+.3f}R")
+    if len(by_plan) > 1:
+        text += '\n' + '\n'.join(by_plan)
+    return text
 
 
 # ---- real-time user-data stream ----

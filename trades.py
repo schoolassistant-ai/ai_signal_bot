@@ -574,6 +574,25 @@ def user_stats_text(st, days=None, include_version=None, exclude_version=None):
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك){real_line}")
 
 
+def stats_by_plan_text(closed):
+    """One line per exit plan among `closed` trades (the same user_stats_text-eligible list:
+    closed, status=='closed', user_R not None) - count/win%/avg R, skipping any plan with zero
+    trades. Legacy signals (predate per-plan tracking) group under exit_plan()'s 'CURRENT'
+    default, same as everywhere else. None if `closed` is empty or every plan is empty."""
+    if not closed:
+        return None
+    lines = ['📊 <b>حسب الخطة</b>']
+    for plan in ('TP1', 'TP2', 'TP3', 'CURRENT'):
+        group = [c for c in closed if exit_plan(c) == plan]
+        if not group:
+            continue
+        R = [c['user_R'] for c in group]
+        wins = sum(r > 0 for r in R)
+        lines.append(f"{EXIT_PLAN_LABELS[plan]}: {len(R)} صفقة | كسبانة {wins} ({wins / len(R) * 100:.0f}%) | "
+                     f"متوسط {sum(R) / len(R):+.3f}R")
+    return '\n'.join(lines) if len(lines) > 1 else None
+
+
 # ---- daily report ----
 
 def daily_report_text(st, day, model_version):
