@@ -919,17 +919,21 @@ def test_ensure_protective_orders_present_restores_a_missing_tp_independently_of
 
 def test_tp_restore_gives_up_after_max_attempts_alerts_once_and_leaves_sl_untouched(monkeypatch):
     """A persistently-failing TP restore must not be retried forever - stop after
-    MAX_TP_RESTORE_ATTEMPTS, alert exactly once, and never touch the (already-fine) SL."""
+    MAX_TP_RESTORE_ATTEMPTS, alert exactly once, and never touch the (already-fine) SL.
+    TP3 is pre-stamped AND reported open (real production always stamps both ids together at
+    entry time - see _ensure_tp) so this test stays isolated to TP2's own retry-cap behavior."""
     algo_calls, order_calls, sent = [], [], []
     sig = _signal(entry=100.0, atr=2.0)
     sig['exec_status'] = 'open'
     sig['exec_qty'] = 2.0
     sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
     sig['exec_tp2_client_id'] = f"{sig['id']}-TP2"
+    sig['exec_tp3_client_id'] = f"{sig['id']}-TP3"
     sig['entry_time'] = trades.utcnow().isoformat()
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': sig['exec_sl_client_algo_id']}])
-    monkeypatch.setattr(be, 'open_orders', lambda symbol: [])  # TP2 always reported missing
+    # TP2 always reported missing; TP3 reported open (confirmed present) throughout.
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': sig['exec_tp3_client_id']}])
     monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(k))
     monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_calls.append(1) or (_ for _ in ()).throw(
         RuntimeError('rejected')))

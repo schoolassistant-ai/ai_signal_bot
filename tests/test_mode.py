@@ -366,12 +366,27 @@ def test_plan_command_changes_a_taken_signals_plan(monkeypatch):
 
 def test_plan_command_finds_an_auto_opened_signal_never_taken_at_layer_b(monkeypatch):
     """AUTO-mode executes at send time, before the user ever presses take/skip - the signal is
-    still 'pending' at layer B, but find_open_for_plan must still find it via live_status=='open'."""
+    still 'pending' at layer B, but find_open_for_plan must still find it via live_status=='open',
+    and /plan must call the live engine's own rebalance immediately (not just update the stored
+    plan and wait for the next scheduled reconcile)."""
     sig = _open_signal(status='pending', live_status='open')
+    calls = []
+    monkeypatch.setattr(bot.execution, 'live_rebalance_tp_legs', lambda s, fsym: calls.append((s['id'], fsym)))
     sent, _, _ = _capture_telegram(monkeypatch)
     bot.handle_message({'text': '/plan PLAN TP3', 'chat': {'id': '555'}})
     assert sig['exit_plan'] == 'TP3'
-    assert any('⚠️' in t for t, _ in sent)  # engine-open note
+    assert calls == [(sig['id'], 'PLANUSDT')]
+    assert any('✅' in t for t, _ in sent)
+
+
+def test_plan_command_reports_when_the_immediate_rebalance_itself_fails(monkeypatch):
+    sig = _open_signal(status='pending', exec_status='open')
+    monkeypatch.setattr(bot.execution, 'rebalance_tp_legs',
+                        lambda s, fsym: (_ for _ in ()).throw(RuntimeError('exchange down')))
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/plan PLAN TP3', 'chat': {'id': '555'}})
+    assert sig['exit_plan'] == 'TP3'  # the stored plan still changes even if the live rebalance fails
+    assert any('⚠️' in t for t, _ in sent)
 
 
 def test_plan_command_rejects_an_unknown_plan(monkeypatch):

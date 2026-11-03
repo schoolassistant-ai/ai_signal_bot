@@ -733,7 +733,17 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
     retries instead of hammering the same rejected order forever."""
     be = ctx.be
     p = ctx.field_prefix
-    client_id = sig.get(f'{p}_{label}_client_id') or f"{sig['id']}-{label.upper()}"
+    # exit_plan_version (bumped by bot.py's /plan handler only when a plan actually changes on an
+    # already-open signal) is folded into the id ONLY once it's been bumped at least once -
+    # preserving the original, unsuffixed f"{id}-TP2"-style id for every signal whose plan was
+    # never switched (the overwhelming majority), while still guaranteeing a plan-switch's freshly
+    # generated id (see rebalance_tp_legs, which clears the OLD stored id before this runs again)
+    # never collides with a now-cancelled order's id - query_order would otherwise still find a
+    # CANCELED order by that same id (Binance returns it regardless of status) and this function's
+    # own idempotency check would then wrongly treat the TP as already placed.
+    version = sig.get('exit_plan_version')
+    default_id = f"{sig['id']}-{label.upper()}" + (f'-{version}' if version else '')
+    client_id = sig.get(f'{p}_{label}_client_id') or default_id
     sig[f'{p}_{label}_client_id'] = client_id
     if qty <= 0:
         log.warning('%s %s: computed quantity rounds to zero (qty=%.6g) - skipping this TP',
@@ -767,21 +777,69 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
         return False
 
 
+def _tp_legs(sig, fsym, qty, tp_disp, ctx):
+    """[(label, qty_for_leg, price), ...] implementing sig's CHOSEN exit_plan's TP split
+    (trades.EXIT_PLAN_LEGS) - qty split by fraction, Decimal-exact round_qty_for_order, the LAST
+    leg getting the exact remainder so rounding can never lose or duplicate units.
+    Split-too-small fallback: if any leg's qty would round to zero, or its notional would fall
+    below the symbol's real exchange min_notional, the split itself isn't viable - instead
+    returns a SINGLE leg for the FULL qty at the plan's FIRST level, and alerts once (deduped via
+    sig[f'{ctx.field_prefix}_tp_split_fallback_alerted'], reset the moment conditions recover -
+    e.g. a later reconcile pass with a since-grown qty) rather than on every call."""
+    p = ctx.field_prefix
+    plan = trades.exit_plan(sig)
+    legs = trades.EXIT_PLAN_LEGS[plan]
+    step = sig.get('step_size')
+    try:
+        min_notional = ctx.be.symbol_filters(fsym).get('min_notional')
+    except Exception as e:
+        log.warning('min_notional lookup failed for %s (%s) - falling back to the signal value', fsym, e)
+        min_notional = None
+    min_notional = min_notional if min_notional is not None else (sig.get('min_notional') or 0.0)
+
+    def build(leg_list):
+        out, used = [], 0.0
+        for i, (n, frac) in enumerate(leg_list):
+            raw = (qty - used) if i == len(leg_list) - 1 else qty * frac
+            leg_qty = round_qty_for_order(fsym, raw, step, ctx)
+            out.append((f'tp{n}', leg_qty, tp_disp[n - 1]))
+            used += leg_qty
+        return out
+
+    split = build(legs)
+    # qty<=0 (no real fill recorded at all yet, e.g. a test fixture or a brand-new signal before
+    # its entry confirms) is NOT a "split too small" situation worth alerting about - there is
+    # nothing to protect yet at all. _ensure_tp already silently skips a qty<=0 leg on its own.
+    fallback_needed = qty > 0 and len(legs) > 1 and any(
+        q <= 0 or (min_notional and q * px < min_notional) for _, q, px in split)
+    sig[f'{p}_tp_split_fallback'] = fallback_needed
+    if fallback_needed and not sig.get(f'{p}_tp_split_fallback_alerted'):
+        sig[f'{p}_tp_split_fallback_alerted'] = True
+        log.warning('%s: %s plan split too small (min_notional %.2f$) - closing everything at the '
+                    'first level instead', fsym, plan, min_notional)
+        telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: الكمية صغيرة - اتقفل الكل عند أول هدف بدل "
+                      f"تقسيم خطة {trades.EXIT_PLAN_LABELS[plan]}")
+    elif not fallback_needed:
+        sig[f'{p}_tp_split_fallback_alerted'] = False
+    if fallback_needed:
+        first_n = legs[0][0]
+        return [(f'tp{first_n}', round_qty_for_order(fsym, qty, step, ctx), tp_disp[first_n - 1])]
+    return split
+
+
 def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp, ctx=_TESTNET_CTX):
     """2e: SL via the Algo Order API (STOP_MARKET closePosition - conditional types were migrated
-    off the plain order endpoint on 2025-12-09); TP2/TP3 as plain reduceOnly LIMIT orders. Safe to
-    call more than once for the same signal (recovery, reconcile) - every order below is placed
-    idempotently."""
+    off the plain order endpoint on 2025-12-09); TP legs per sig's chosen exit_plan (_tp_legs),
+    each a plain reduceOnly LIMIT order. Safe to call more than once for the same signal
+    (recovery, reconcile) - every order below is placed idempotently."""
     sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp, ctx)
     if sl_result == 'closed_at_market':
         telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL قبل ما نضيفه - قفلنا الصفقة فوراً بالسعر الحالي")
     elif sl_result == 'failed':
         telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} فشلنا نحمي الصفقة بـ Stop Loss - تدخل يدوي فوري! "
                       f"(هيتعاد المحاولة تلقائياً كل reconcile)")
-    half_qty = round_qty_for_order(fsym, qty / 2, sig.get('step_size'), ctx)
-    rest_qty = round_qty_for_order(fsym, qty - half_qty, sig.get('step_size'), ctx)
-    _ensure_tp(sig, fsym, opp_side, 'tp2', half_qty, tp_disp[1], ctx)
-    _ensure_tp(sig, fsym, opp_side, 'tp3', rest_qty, tp_disp[2], ctx)
+    for label, leg_qty, price in _tp_legs(sig, fsym, qty, tp_disp, ctx):
+        _ensure_tp(sig, fsym, opp_side, label, leg_qty, price, ctx)
 
 
 # ---- bot-layer event hooks (2f, 2g) ----
@@ -964,18 +1022,57 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX):
                     telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
                                   f"فوري! (هيتعاد المحاولة تلقائياً كل reconcile، التنبيه ده مرة واحدة بس)")
 
+    rebalance_tp_legs(sig, fsym, ctx, opp_side=opp_side, tp_disp=tp_disp)
+
+
+def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None):
+    """Reconciles the REAL open TP orders against sig's CURRENT exit_plan (trades.exit_plan):
+    cancels any open TP order whose label isn't part of the current plan (a stale leg left over
+    from a plan /plan has since changed), then restores (idempotently, via _ensure_tp) any leg
+    the current plan wants that isn't open yet - covering both normal crash-recovery (nothing
+    changed, a leg is simply missing) and a /plan-driven rebalance. Already-FILLED legs are never
+    touched - this only ever acts on orders Binance still reports as open.
+    opp_side/tp_disp: passed by _ensure_protective_orders_present's reconcile pass, which already
+    computed them; recomputed here when called directly (e.g. /plan's own immediate call)."""
+    be = ctx.be
+    p = ctx.field_prefix
+    if opp_side is None or tp_disp is None:
+        try:
+            _, _, tp_disp = trades._futures_anchor(sig)
+        except Exception as e:
+            log.error('cannot rebalance TP legs for %s - futures_anchor failed: %s', fsym, e)
+            return
+        opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
+    qty = sig.get(f'{p}_qty') or 0
+    wanted = _tp_legs(sig, fsym, qty, tp_disp, ctx)
+    wanted_labels = {label for label, _, _ in wanted}
     try:
         opens = be.open_orders(fsym)
     except Exception as e:
         log.warning('reconcile: open_orders failed for %s: %s', fsym, e)
         return
     open_ids = {o.get('clientOrderId') for o in opens}
-    qty = sig.get(f'{p}_qty') or 0
-    half_qty = round_qty_for_order(fsym, qty / 2, sig.get('step_size'), ctx)
-    rest_qty = round_qty_for_order(fsym, qty - half_qty, sig.get('step_size'), ctx)
-    for label, q, px in (('tp2', half_qty, tp_disp[1]), ('tp3', rest_qty, tp_disp[2])):
+    for label in ('tp1', 'tp2', 'tp3'):
+        if label in wanted_labels:
+            continue
         cid = sig.get(f'{p}_{label}_client_id')
-        if not cid or cid in open_ids:
+        if not cid or cid not in open_ids:
+            continue
+        try:
+            be.cancel_order(fsym, cid)
+            log.info('%s: cancelled stale %s order (plan is now %s)', fsym, label.upper(), trades.exit_plan(sig))
+        except Exception as e:
+            log.warning('cancelling stale %s for %s failed: %s', label, fsym, e)
+            continue
+        # clear the stored id so a FUTURE _ensure_tp call for this label (the plan switches back
+        # to one that wants it again) generates a fresh id instead of reusing this now-cancelled
+        # one - query_order would otherwise still find the CANCELED order by that same id and
+        # wrongly treat the TP as already placed (see _ensure_tp's own docstring/comment).
+        sig.pop(f'{p}_{label}_client_id', None)
+        sig.pop(f'{p}_{label}_restore_failures', None)
+    for label, q, px in wanted:
+        cid = sig.get(f'{p}_{label}_client_id')
+        if cid and cid in open_ids:
             continue
         fail_key = f'{p}_{label}_restore_failures'
         if sig.get(fail_key, 0) >= MAX_TP_RESTORE_ATTEMPTS:
@@ -1303,6 +1400,10 @@ def live_on_bot_event(st, sig, ev):
 
 def live_reconcile(st):
     return reconcile(st, _LIVE_CTX)
+
+
+def live_rebalance_tp_legs(sig, fsym):
+    return rebalance_tp_legs(sig, fsym, _LIVE_CTX)
 
 
 def live_recover_orphaned_entries(st):

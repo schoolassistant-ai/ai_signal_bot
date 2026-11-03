@@ -1231,12 +1231,31 @@ def handle_message(m):
                 telegram.send(f'مفيش صفقة مفتوحة بالاسم {parts[1]}')
                 return
             old_plan = trades.exit_plan(sig)
+            changed = plan != old_plan
             sig['exit_plan'] = plan
-            engine_open = sig.get('exec_status') == 'open' or sig.get('live_status') == 'open'
+            if changed:
+                # bumped only on an actual change - see execution._ensure_tp's own comment on why
+                # (a fresh client_id for any leg rebalance_tp_legs cancels and later re-wants,
+                # never colliding with the now-cancelled order's id).
+                sig['exit_plan_version'] = sig.get('exit_plan_version', 0) + 1
+            exec_open = sig.get('exec_status') == 'open'
+            live_open = sig.get('live_status') == 'open'
+            fsym = sig.get('futures') or sig['symbol']
             _safe_save()
-        note = ('\n⚠️ الصفقة شغالة على محرك التنفيذ - التعديل هيتطبق تلقائي في أقرب reconcile.'
-                if engine_open else '')
-        telegram.send(f"✅ خطة {sig.get('futures') or sig['symbol']} اتغيرت من {trades.EXIT_PLAN_LABELS[old_plan]} "
+        note = ''
+        if changed and (exec_open or live_open):
+            try:
+                if exec_open:
+                    execution.rebalance_tp_legs(sig, fsym)
+                if live_open:
+                    execution.live_rebalance_tp_legs(sig, fsym)
+                with trades.LOCK:
+                    _safe_save()
+                note = '\n✅ أوامر محرك التنفيذ اتعدلت فوراً على الخطة الجديدة.'
+            except Exception as e:
+                log.warning('rebalance_tp_legs failed for %s: %s', fsym, e)
+                note = '\n⚠️ مقدرناش نعدل أوامر المحرك فوراً - هتتصحح تلقائي في أقرب reconcile.'
+        telegram.send(f"✅ خطة {fsym} اتغيرت من {trades.EXIT_PLAN_LABELS[old_plan]} "
                       f"لـ {trades.EXIT_PLAN_LABELS[plan]}{note}")
     elif low.startswith('/testtp1'):
         text = ('🧪 <b>تجربة TP1</b>\nده مجرد اختبار، مفيش صفقة حقيقية ومفيش حاجة بتتسجل.\n\n'
