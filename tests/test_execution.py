@@ -1005,10 +1005,11 @@ def test_the_2021_market_close_path_is_sl_only_never_triggered_by_a_tp():
     assert '_market_close_now' not in src
 
 
-def test_sl_restore_via_reconcile_retries_every_pass_but_alerts_only_once_while_failing(monkeypatch):
-    """Answers the exact question: if the -2021-triggered market close itself fails, is it
-    retried on every reconcile pass (yes - no attempt cap for the SL) and alerted only once
-    (yes - a repeat-failure dedup flag, distinct from the TP's attempt-capped alert)?"""
+def test_sl_restore_via_reconcile_retries_every_pass_but_alerts_only_once_below_the_cap(monkeypatch):
+    """Below MAX_SL_RESTORE_ATTEMPTS, a genuine (not just "couldn't verify") SL-restore failure is
+    retried on every reconcile pass and alerted only once (a repeat-failure dedup flag, distinct
+    from the TP's attempt-capped alert) - even if the -2021-triggered market-close fallback
+    itself also keeps failing."""
     algo_calls, sent = [], []
     monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(1) or (_ for _ in ()).throw(
         be.BinanceAPIError(be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER, 'Order would immediately trigger.')))
@@ -1026,11 +1027,139 @@ def test_sl_restore_via_reconcile_retries_every_pass_but_alerts_only_once_while_
     st = {'open': [sig], 'closed': []}
 
     execution.reconcile(st)
-    execution.reconcile(st)
-    execution.reconcile(st)
+    execution.reconcile(st)  # 2 failures - still below MAX_SL_RESTORE_ATTEMPTS (3)
 
-    assert len(algo_calls) == 3  # retried every single pass - no cap, unlike a TP restore
-    assert len(sent) == 1  # but alerted only once across all three identical failures
+    assert len(algo_calls) == 2  # retried every single pass while below the cap
+    assert len(sent) == 1  # but alerted only once across both identical failures
+    assert sig['exec_sl_restore_failures'] == 2
+
+
+def test_sl_restore_gives_up_and_force_closes_at_market_after_the_attempt_cap(monkeypatch):
+    """Past MAX_SL_RESTORE_ATTEMPTS genuine failures, the SL is the one thing that must never
+    simply stay missing forever - reconcile now forces a market close instead of retrying
+    indefinitely, alerts distinctly (whether that close itself succeeds or - as here, matching
+    the previous test's scenario - also fails), and resets the counter so a later signal isn't
+    permanently stuck re-triggering this branch."""
+    algo_calls, close_attempts, sent = [], [], []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(1) or (_ for _ in ()).throw(
+        be.BinanceAPIError(be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER, 'Order would immediately trigger.')))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_attempts.append(1) or (_ for _ in ()).throw(
+        RuntimeError('close rejected too')))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['entry_time'] = trades.utcnow().isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    for _ in range(execution.MAX_SL_RESTORE_ATTEMPTS):
+        execution.reconcile(st)
+
+    assert len(algo_calls) == execution.MAX_SL_RESTORE_ATTEMPTS
+    # each of the 3 failures already attempts its OWN market-close (the -2021 branch inside
+    # _ensure_sl, independent of the cap) - plus one more from the give-up branch itself.
+    assert len(close_attempts) == execution.MAX_SL_RESTORE_ATTEMPTS + 1
+    assert len(sent) == 2  # one dedup'd "still failing" alert + one distinct "giving up" alert
+    assert 'محاولات' in sent[-1] and 'فشلت' in sent[-1]
+    assert sig['exec_sl_restore_failures'] == 0  # reset - a later streak starts counting fresh
+
+
+def test_sl_restore_cap_resets_on_success_so_a_later_streak_starts_fresh(monkeypatch):
+    """A success at any point (even after several failures) must reset the failure counter - the
+    cap is about a SUSTAINED failure streak, not a lifetime total."""
+    attempts = {'n': 0}
+
+    def flaky_new_algo_order(*a, **k):
+        attempts['n'] += 1
+        if attempts['n'] <= 2:
+            raise be.BinanceAPIError(-9999, 'transient')
+        return {'algoId': 1, 'clientAlgoId': k.get('client_algo_id')}
+    monkeypatch.setattr(be, 'new_algo_order', flaky_new_algo_order)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['entry_time'] = trades.utcnow().isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)  # fails: 1
+    execution.reconcile(st)  # fails: 2 (still below the cap of 3)
+    execution.reconcile(st)  # succeeds this time
+
+    assert sig['exec_sl_restore_failures'] == 0
+    assert not any('قفلنا الصفقة فوراً للحماية' in t for t in sent)  # never escalated to a close
+
+
+def test_open_algo_orders_failing_never_counts_toward_the_sl_attempt_cap(monkeypatch):
+    """The listing call failing is a DIFFERENT, more conservative case than a genuine _ensure_sl
+    failure (see test_reconcile_fails_safe_when_open_algo_orders_itself_errors) - it must never
+    advance the attempt counter, let alone trigger a force-close, no matter how many times it
+    happens in a row."""
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: (_ for _ in ()).throw(
+        be.BinanceAPIError(-2014, 'API-key format invalid.')))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    close_attempts = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_attempts.append(1))
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['entry_time'] = trades.utcnow().isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    for _ in range(execution.MAX_SL_RESTORE_ATTEMPTS + 5):  # well past the cap, if it counted
+        execution.reconcile(st)
+
+    assert close_attempts == []  # never force-closed
+    assert sent == []  # never even alerted - fails exactly as safe as before
+    assert sig.get('exec_sl_restore_failures', 0) == 0
+
+
+def test_entry_time_sl_failure_compounded_by_next_cycle_listing_failure_still_self_heals(monkeypatch):
+    """Deterministic reproduction of the exact scenario Layer 9's long-run simulation found by
+    chance (two independent fault-injection draws: entry-time SL placement, then the very next
+    reconcile pass's own open_algo_orders check): a position can legitimately go 2 consecutive
+    cycles without an SL - the entry attempt failed, and the next cycle couldn't even verify
+    whether it exists - with NO bug involved, self-healing the moment either call succeeds
+    again. This locks the scenario in independently of random luck, rather than relying on it
+    recurring in the long-run simulation."""
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['entry_time'] = trades.utcnow().isoformat()
+    algo_calls = []
+
+    # Cycle 0 (entry): SL placement itself fails.
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(1) or (_ for _ in ()).throw(
+        RuntimeError('transient entry-time fault')))
+    execution._place_protective_orders(sig, 'PEPEUSDT', 'SELL', 2.0, 96.0, [None, 102.0, 104.0])
+    assert sig['exec_sl_missing'] is True
+
+    sig['exec_status'] = 'open'
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [])
+
+    # Cycle 1 (first reconcile pass since entry): the gating listing call itself fails - fails
+    # safe, does not even attempt _ensure_sl (see test_reconcile_fails_safe_when_open_algo_orders_
+    # itself_errors) - this is the SECOND independent fault, compounding with cycle 0's.
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: (_ for _ in ()).throw(
+        be.BinanceAPIError(-2014, 'API-key format invalid.')))
+    execution.reconcile(st)
+    assert sig['exec_sl_missing'] is True  # still missing - 2 consecutive cycles now, same as Layer 9 found
+    assert len(algo_calls) == 1  # _ensure_sl was never even attempted this pass
+
+    # Cycle 2: the listing call AND the placement call both recover - self-heals immediately,
+    # exactly as designed.
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(1))
+    execution.reconcile(st)
+    assert sig['exec_sl_missing'] is False
+    assert len(algo_calls) == 2  # _ensure_sl retried (and succeeded) the moment it could run again
 
 
 def test_reconcile_recovers_orphans_before_processing_tracked_signals(monkeypatch):

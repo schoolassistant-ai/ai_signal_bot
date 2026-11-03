@@ -52,6 +52,8 @@ log = logging.getLogger('execution')
 
 RECONNECT_DELAY_SECONDS = 5
 MAX_TP_RESTORE_ATTEMPTS = 3  # give up restoring a missing TP after this many failed attempts, alert once, keep the SL untouched
+MAX_SL_RESTORE_ATTEMPTS = 3  # unlike a TP, "give up" on the SL means closing the position at market instead -
+                              # it is the one thing that must never simply stay missing (see _ensure_protective_orders_present)
 
 
 class _Ctx:
@@ -827,17 +829,35 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX):
             sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp, ctx)
             if sl_result == 'exists':
                 sig[f'{p}_sl_restore_alerted'] = False
+                sig[f'{p}_sl_restore_failures'] = 0
                 telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} كان بدون Stop Loss - رجعناه تلقائياً عند {sl_disp:g}")
             elif sl_result == 'closed_at_market':
                 sig[f'{p}_sl_restore_alerted'] = False
+                sig[f'{p}_sl_restore_failures'] = 0
                 telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL - قفلنا الصفقة فوراً بالسعر الحالي")
             else:
-                # Retried every reconcile pass regardless (the SL has no attempt cap - it's the
-                # one thing that must never be left simply missing) - but only ALERTED once per
-                # failure streak, so a stuck condition doesn't spam Telegram every pass/stream
-                # event. The flag resets above the moment it succeeds, so a LATER failure (after
-                # a success) alerts again correctly.
-                if not sig.get(f'{p}_sl_restore_alerted'):
+                # Retried every reconcile pass regardless - but a DEFINITE placement failure (not
+                # just "couldn't verify", see the open_algo_orders try/except above, which must
+                # keep failing safe and never counts here) counts toward a bounded cap. Past that
+                # cap, leaving the position open with no SL any longer is worse than closing it:
+                # force a market close instead of retrying forever. Below the cap, only ALERTED
+                # once per failure streak, so a stuck condition doesn't spam Telegram every pass/
+                # stream event - the flag resets above the moment it succeeds, so a LATER failure
+                # (after a success) alerts again correctly.
+                sig[f'{p}_sl_restore_failures'] = sig.get(f'{p}_sl_restore_failures', 0) + 1
+                if sig[f'{p}_sl_restore_failures'] >= MAX_SL_RESTORE_ATTEMPTS:
+                    log.error('%s: giving up restoring SL after %d failed attempts - closing the position '
+                              'at market instead of leaving it unprotected indefinitely', fsym, MAX_SL_RESTORE_ATTEMPTS)
+                    sig[f'{p}_sl_restore_failures'] = 0
+                    if _market_close_now(sig, fsym, opp_side, f"{sig['id']}-SLGIVEUP", ctx):
+                        sig[f'{p}_sl_restore_alerted'] = False
+                        telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع الـ Stop Loss بعد "
+                                      f"{MAX_SL_RESTORE_ATTEMPTS} محاولات - قفلنا الصفقة فوراً بالسعر الحالي للحماية")
+                    else:
+                        telegram.send(f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} فشلنا نرجع الـ Stop Loss بعد "
+                                      f"{MAX_SL_RESTORE_ATTEMPTS} محاولات، ومحاولة قفل الصفقة بالسعر الحالي فشلت "
+                                      f"كذلك - تدخل يدوي فوري وعاجل جداً!")
+                elif not sig.get(f'{p}_sl_restore_alerted'):
                     sig[f'{p}_sl_restore_alerted'] = True
                     telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
                                   f"فوري! (هيتعاد المحاولة تلقائياً كل reconcile، التنبيه ده مرة واحدة بس)")
