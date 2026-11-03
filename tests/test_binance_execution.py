@@ -274,6 +274,41 @@ def test_symbol_filters_caches_and_does_not_refetch_within_the_ttl(monkeypatch):
     assert len(calls) == 1
 
 
+# ---------------- symbol_tradable: real incident - PUMPUSDT listed but status SETTLING ----------------
+
+def test_symbol_tradable_true_for_a_trading_symbol(monkeypatch):
+    be._exchange_info_cache['symbols'] = {}
+    be._exchange_info_cache['t'] = 0.0
+    info = {'symbols': [{'symbol': 'BTCUSDT', 'status': 'TRADING', 'filters': []}]}
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: FakeResponse(info))
+    assert be.symbol_tradable('BTCUSDT') is True
+
+
+def test_symbol_tradable_false_for_a_non_trading_status(monkeypatch):
+    """The real incident: PUMPUSDT was listed in testnet's exchangeInfo (so symbol_filters never
+    errors) with status SETTLING, not TRADING - its ticker/price then returned {} instead of a
+    clean error, surfacing as a bare KeyError deep in the entry flow."""
+    be._exchange_info_cache['symbols'] = {}
+    be._exchange_info_cache['t'] = 0.0
+    info = {'symbols': [{'symbol': 'PUMPUSDT', 'status': 'SETTLING', 'filters': []}]}
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: FakeResponse(info))
+    assert be.symbol_tradable('PUMPUSDT') is False
+
+
+def test_symbol_tradable_false_for_a_symbol_absent_from_exchange_info_entirely(monkeypatch):
+    be._exchange_info_cache['symbols'] = {}
+    be._exchange_info_cache['t'] = 0.0
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: FakeResponse(_BTCUSDT_EXCHANGE_INFO))
+    assert be.symbol_tradable('NOPEUSDT') is False
+
+
+def test_ticker_price_raises_a_clear_error_instead_of_a_bare_keyerror(monkeypatch):
+    """The real incident's exact shape: 200 OK, body {} - no 'price', no error code."""
+    monkeypatch.setattr(be.S, 'request', lambda *a, **k: FakeResponse({}))
+    with pytest.raises(RuntimeError, match='no price'):
+        be.ticker_price('PUMPUSDT')
+
+
 # ---------------- AUDIT v3 / Layer 5: -1021 (timestamp) gets a backoff retry, other codes don't ----------------
 
 def test_invalid_timestamp_error_is_retried_with_a_fresh_timestamp(monkeypatch):

@@ -99,12 +99,21 @@ def test_max_open_live_counts_manual_positions_too():
 
 
 def test_within_limits_blocks_a_new_live_entry_once_max_open_live_is_reached(monkeypatch):
+    """Real gap: this skip used to be log-only - DOGE/LINK/TRX/ARB/XLM/TAO/ADA all silently
+    disappeared on 2026-11-01 once MAX_OPEN was reached, with no Telegram line at all telling
+    the user why. Now sends exactly one short skip line."""
     monkeypatch.setattr(config, 'MAX_OPEN_LIVE', 2)
     st = {'open': [], 'closed': [], 'manual_positions': [{'symbol': 'AAAUSDT'}, {'symbol': 'BBBUSDT'}]}
     sig = _signal('PEPEUSDT')
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
     ok = execution._within_limits(st, sig, execution._LIVE_CTX)
+
     assert ok is False
     assert sig['live_status'] == 'skipped_limit'
+    assert len(sent) == 1
+    assert 'PEPEUSDT' in sent[0] and 'اتساب' in sent[0] and '2' in sent[0]
 
 
 def test_within_limits_allows_entry_when_under_max_open_live(monkeypatch):
@@ -173,9 +182,14 @@ def test_new_live_entry_is_skipped_once_daily_loss_limit_is_hit(monkeypatch):
     monkeypatch.setattr(config, 'DAILY_LOSS_LIMIT_R', 1.0)
     st = {'open': [], 'closed': [_closed_live_trade('AAAUSDT', -2.0)]}
     sig = _signal('PEPEUSDT')
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
     ok = execution._within_limits(st, sig, execution._LIVE_CTX)
+
     assert ok is False
     assert sig['live_status'] == 'skipped_daily_loss_limit'
+    assert len(sent) == 1 and 'PEPEUSDT' in sent[0] and 'اتساب' in sent[0]
 
 
 # ---------------- equity stop ----------------

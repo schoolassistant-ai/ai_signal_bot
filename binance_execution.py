@@ -178,8 +178,17 @@ def position_mode():
 
 def ticker_price(symbol):
     """Current testnet price for one futures symbol - public data, but still only ever called
-    while this module is enabled (testnet keys configured)."""
-    return float(_request('GET', '/fapi/v1/ticker/price', {'symbol': symbol}, signed=False)['price'])
+    while this module is enabled (testnet keys configured). A real incident: for a symbol listed
+    but not currently TRADING (see symbol_tradable - callers should check that FIRST), this
+    endpoint returned 200 with body {} - no error code, no 'price' key - instead of erroring;
+    raising a clear RuntimeError here (rather than letting a bare KeyError propagate) is the
+    defense-in-depth backstop for any such response this module doesn't already know to filter
+    out ahead of time."""
+    body = _request('GET', '/fapi/v1/ticker/price', {'symbol': symbol}, signed=False)
+    if 'price' not in body:
+        raise RuntimeError(f'ticker/price for {symbol} returned no price (got {body!r}) - '
+                           f'likely not tradable on this exchange right now')
+    return float(body['price'])
 
 
 # ---- symbol filters (PRICE_FILTER/LOT_SIZE/MIN_NOTIONAL/PERCENT_PRICE - the exchange's OWN,
@@ -202,6 +211,7 @@ def _load_exchange_info():
         mn = filters.get('MIN_NOTIONAL', {})
         pp = filters.get('PERCENT_PRICE') or {}
         symbols[s['symbol']] = {
+            'status': s.get('status'),
             'tick_size': float(pf['tickSize']) if pf.get('tickSize') else None,
             'min_price': float(pf['minPrice']) if pf.get('minPrice') else None,
             'max_price': float(pf['maxPrice']) if pf.get('maxPrice') else None,
@@ -215,6 +225,16 @@ def _load_exchange_info():
     _exchange_info_cache['symbols'] = symbols
     _exchange_info_cache['t'] = now
     return symbols
+
+
+def symbol_tradable(symbol):
+    """True only if this exchange's own exchangeInfo lists the symbol with status TRADING - a
+    symbol can be present (so symbol_filters never errors - it only checks presence, not status)
+    with a DIFFERENT status (e.g. SETTLING, BREAK, PENDING_TRADING) even while listed as TRADING
+    on the other exchange. Callers check this BEFORE any ticker/price lookup, which can return a
+    malformed/empty response for a non-TRADING symbol instead of a clean error."""
+    info = _load_exchange_info().get(symbol)
+    return bool(info) and info.get('status') == 'TRADING'
 
 
 def symbol_filters(symbol):

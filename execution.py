@@ -339,10 +339,12 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
 # ---- entry (2a-2e) ----
 
 def _within_limits(st, sig, ctx=_TESTNET_CTX):
+    fsym = sig.get('futures') or sig['symbol']
     open_count = ctx.open_count_fn(st, ctx)
     if open_count >= ctx.max_open:
         sig[f'{ctx.field_prefix}_status'] = 'skipped_limit'
         log.info('%s max-open reached (%d) - skipping %s', ctx.field_prefix, ctx.max_open, sig['symbol'])
+        telegram.send(f"{ctx.telegram_prefix} ⏭ {fsym}: اتساب — الحد الأقصى {ctx.max_open} صفقات مفتوحة")
         return False
     if ctx.check_daily_loss:
         blocked, reason = live_daily_loss_blocked(st)
@@ -350,6 +352,7 @@ def _within_limits(st, sig, ctx=_TESTNET_CTX):
             sig[f'{ctx.field_prefix}_status'] = 'skipped_daily_loss_limit'
             sig[f'{ctx.field_prefix}_skip_reason'] = reason
             log.info('%s daily loss limit hit - skipping %s: %s', ctx.field_prefix, sig['symbol'], reason)
+            telegram.send(f"{ctx.telegram_prefix} ⏭ {fsym}: اتساب — {reason}")
             return False
     return True
 
@@ -376,6 +379,7 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     fsym = sig.get('futures') or sig['symbol']
     side = 'BUY' if sig['side'] == 'LONG' else 'SELL'
     opp_side = 'SELL' if side == 'BUY' else 'BUY'
+
     try:
         e_disp, sl_disp, tp_disp = trades._futures_anchor(sig)
     except Exception as e:
@@ -439,6 +443,24 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
                     fsym, [o.get('clientOrderId') for o in in_flight_entries])
         sig[f'{p}_status'] = 'skipped_duplicate_entry_order'
         telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه أمر دخول شغال بالفعل على نفس العملة - اتخطينا لمنع دخول مكرر")
+        return
+
+    # A real incident: PUMPUSDT was present in this exchange's exchangeInfo (so symbol_filters
+    # itself never errors - it only checks the symbol is LISTED, not its status) with status
+    # SETTLING, not TRADING (present on the other exchange as TRADING) - its ticker/price
+    # endpoint then silently returned {} (200, no error code, no 'price' key) instead of
+    # erroring, surfacing as a bare "price check failed: 'price'" KeyError. Checked here, right
+    # before the ticker/price call that actually needs it, so an untradable symbol is skipped
+    # with a clear reason instead of risking whatever shape the exchange happens to return.
+    try:
+        tradable = be.symbol_tradable(fsym)
+    except Exception as e:
+        log.warning('symbol_tradable check failed for %s (%s) - proceeding cautiously', fsym, e)
+        tradable = True
+    if not tradable:
+        sig[f'{p}_status'] = 'skipped_not_tradable'
+        sig[f'{p}_skip_reason'] = f'{fsym} not tradable on this exchange right now'
+        telegram.send(f"{ctx.telegram_prefix} ⏭ {fsym}: السيمبول مش متاح للتداول دلوقتي - اتخطينا الصفقة")
         return
 
     # 2c: price check - skip if the price has already moved > ENTRY_PRICE_MOVE_SKIP_R against the
@@ -1053,11 +1075,22 @@ def recover_orphaned_entries(st, ctx=_TESTNET_CTX):
 
 def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     """The position is gone (amt==0): cancel any stragglers, pull real income since the real
-    entry, and finalize this signal's execution-layer result. Idempotent."""
+    entry, and finalize this signal's execution-layer result. Idempotent AND race-safe: the
+    hourly cycle's own reconcile, a stream-triggered reconcile (debounced to every
+    EXECUTION_RECONCILE_INTERVAL_SECONDS), and the SL watchdog can all observe the same now-flat
+    position within moments of each other, on separate threads - e.g. a 48h-exit's own market
+    close fires an ORDER_TRADE_UPDATE that the stream thread picks up almost instantly, while the
+    SAME hourly cycle's reconcile step (later in that same run_cycle()) sees the identical fill a
+    moment later. The status flip below happens FIRST, under trades.LOCK, before any of the
+    slower per-close work (network calls, Telegram) - a plain `if ...: return` with no lock
+    (the original code) lets two threads both pass the check before either sets 'closed',
+    exactly what caused a real production duplicate close message."""
     be = ctx.be
     p = ctx.field_prefix
-    if sig.get(f'{p}_status') == 'closed':
-        return
+    with trades.LOCK:
+        if sig.get(f'{p}_status') == 'closed':
+            return
+        sig[f'{p}_status'] = 'closed'
     _cancel_all_bot_orders(sig, fsym, ctx)
     try:
         start_ms = int(datetime.fromisoformat(sig[f'{p}_opened_at']).replace(tzinfo=timezone.utc).timestamp() * 1000)
@@ -1067,7 +1100,6 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         real_pnl = None
     risk_usd = sig.get(f'{p}_risk_usd') or (config.ACCOUNT_BALANCE * config.RISK_PCT / 100)
     real_r = (real_pnl / risk_usd) if (real_pnl is not None and risk_usd) else None
-    sig[f'{p}_status'] = 'closed'
     sig[f'{p}_closed_at'] = trades.utcnow().isoformat()
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'closed'
     sig[f'{p}_realized_pnl_usdt'] = real_pnl

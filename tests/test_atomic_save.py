@@ -86,6 +86,7 @@ def _exec_setup(monkeypatch):
     monkeypatch.setattr(config, 'ENTRY_PRICE_MOVE_SKIP_R', 0.3)
     execution._blocked['hedge'] = False
     monkeypatch.setattr(be, 'ticker_price', lambda symbol: 100.0)
+    monkeypatch.setattr(be, 'symbol_tradable', lambda symbol: True)
     monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (1000.0, 'env'))
     monkeypatch.setattr(be, 'set_margin_type', lambda symbol, margin_type='ISOLATED': None)
     monkeypatch.setattr(be, 'set_leverage', lambda symbol, leverage: {'leverage': leverage})

@@ -180,6 +180,32 @@ def test_symbol_filters_raises_for_unknown_symbol(monkeypatch):
         live_be.symbol_filters('NOSUCHUSDT')
 
 
+# ---------------- symbol_tradable: real incident - PUMPUSDT listed but status SETTLING ----------------
+
+def test_symbol_tradable_true_for_a_trading_symbol(monkeypatch):
+    info = {'symbols': [{'symbol': 'BTCUSDT', 'status': 'TRADING', 'filters': []}]}
+    monkeypatch.setattr(live_be.S, 'request', lambda *a, **k: FakeResponse(info))
+    assert live_be.symbol_tradable('BTCUSDT') is True
+
+
+def test_symbol_tradable_false_for_a_non_trading_status(monkeypatch):
+    """Same real incident as binance_execution.py's testnet version, for the live path."""
+    info = {'symbols': [{'symbol': 'PUMPUSDT', 'status': 'SETTLING', 'filters': []}]}
+    monkeypatch.setattr(live_be.S, 'request', lambda *a, **k: FakeResponse(info))
+    assert live_be.symbol_tradable('PUMPUSDT') is False
+
+
+def test_symbol_tradable_false_for_a_symbol_absent_entirely(monkeypatch):
+    monkeypatch.setattr(live_be.S, 'request', lambda *a, **k: FakeResponse(_BTCUSDT_EXCHANGE_INFO))
+    assert live_be.symbol_tradable('NOSUCHUSDT') is False
+
+
+def test_ticker_price_raises_a_clear_error_instead_of_a_bare_keyerror(monkeypatch):
+    monkeypatch.setattr(live_be.S, 'request', lambda *a, **k: FakeResponse({}))
+    with pytest.raises(RuntimeError, match='no price'):
+        live_be.ticker_price('PUMPUSDT')
+
+
 # ---------------- income pagination ----------------
 
 def test_income_paginated_walks_past_the_1000_row_cap(monkeypatch):

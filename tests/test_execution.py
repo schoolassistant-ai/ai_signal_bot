@@ -1,5 +1,6 @@
 """execution.py: the testnet order-execution engine. No real network access - every test mocks
 binance_execution (be)'s functions directly. Telegram is always DRY_RUN (conftest.py)."""
+import threading
 from datetime import datetime, timedelta
 
 import pytest
@@ -27,6 +28,7 @@ def _setup(monkeypatch):
     execution._last_stream_reconcile['t'] = 0.0
     # sensible defaults so a test only needs to override what it cares about
     monkeypatch.setattr(be, 'ticker_price', lambda symbol: 100.0)
+    monkeypatch.setattr(be, 'symbol_tradable', lambda symbol: True)
     # Sizing must use phase-1's real-account balance resolution, not the testnet demo wallet - see
     # the dedicated tests below. be.balance() is deliberately left UNMOCKED (and unused) here: if
     # execution.py ever called it again for sizing, these tests would start hitting a real
@@ -243,6 +245,41 @@ def test_zero_fill_with_no_real_position_either_marks_a_genuine_error(monkeypatc
     execution.on_signal_sent(st, sig)  # must not raise
 
     assert sig['exec_status'] == 'error'
+
+
+def test_untradable_symbol_skips_cleanly_before_any_other_exchange_call(monkeypatch):
+    """Real incident: PUMPUSDT was listed in exchangeInfo (symbol_filters never errors) but with
+    status SETTLING, not TRADING - ticker_price then returned a malformed response, surfacing as
+    a bare 'price check failed: 'price'' KeyError. Checked right before that ticker_price call,
+    with a clear skip reason and one Telegram line - never a raw exception, and never reaching
+    new_order/symbol_filters/leverage either."""
+    monkeypatch.setattr(be, 'symbol_tradable', lambda symbol: False)
+    order_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_calls.append(1))
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0, symbol='PUMPUSDT', base='PUMP', futures='PUMPUSDT')
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert sig['exec_status'] == 'skipped_not_tradable'
+    assert order_calls == []  # never even attempted to enter
+    assert len(sent) == 1 and 'PUMPUSDT' in sent[0] and 'مش متاح للتداول' in sent[0]
+
+
+def test_symbol_tradable_check_itself_failing_proceeds_cautiously_not_blocking_everything(monkeypatch):
+    """A network hiccup on the tradability check itself must not block every entry forever -
+    fails open here (the ticker_price call right after is what actually catches a real
+    problem)."""
+    monkeypatch.setattr(be, 'symbol_tradable', lambda symbol: (_ for _ in ()).throw(RuntimeError('network down')))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: {'orderId': 1, 'avgPrice': '100.0', 'executedQty': '1'})
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert sig['exec_status'] == 'open'  # proceeded despite the tradability check itself failing
 
 
 def test_existing_position_blocks_a_second_entry_and_adopts_it(monkeypatch):
@@ -1394,6 +1431,36 @@ def test_entry_time_sl_failure_compounded_by_next_cycle_listing_failure_still_se
     execution.reconcile(st)
     assert sig['exec_sl_missing'] is False
     assert len(algo_calls) == 2  # _ensure_sl retried (and succeeded) the moment it could run again
+
+
+def test_finalize_close_sends_exactly_one_message_under_concurrent_callers(monkeypatch):
+    """Real production bug: the hourly cycle's own reconcile and a stream-triggered one (e.g. a
+    48h-exit's own market close firing an ORDER_TRADE_UPDATE the stream thread picks up almost
+    instantly, while that SAME cycle's later reconcile step sees the identical now-flat position
+    a moment after) raced past the old unlocked `if status == 'closed': return` check and both
+    finalized - sending the "🏁 ... الصفقة اتقفلت" close message twice for one real close. The
+    status flip is now claimed atomically under trades.LOCK before any of the slower per-close
+    work runs, so only the thread that actually wins ever does that work."""
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_opened_at'] = trades.utcnow().isoformat()
+    pnl_calls = []
+    monkeypatch.setattr(be, 'pnl_since', lambda symbol, start_ms, end_ms=None: pnl_calls.append(1) or 5.0)
+    cancel_calls = []
+    monkeypatch.setattr(execution, '_cancel_all_bot_orders', lambda s, f, ctx=execution._TESTNET_CTX: cancel_calls.append(1))
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    threads = [threading.Thread(target=execution._finalize_close, args=(sig, 'PEPEUSDT')) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert len(sent) == 1  # exactly one close message, no matter how many threads raced in
+    assert len(pnl_calls) == 1  # income fetched exactly once, not once per racing thread
+    assert len(cancel_calls) == 1
+    assert sig['exec_status'] == 'closed'
 
 
 def test_reconcile_recovers_orphans_before_processing_tracked_signals(monkeypatch):
