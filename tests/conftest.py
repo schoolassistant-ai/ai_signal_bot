@@ -80,6 +80,7 @@ def isolate_bot_state():
         bot.STATE.pop('last_price_check_warning', None)
         bot.STATE.pop('manual_positions', None)
         bot.STATE['mode'] = 'MANUAL'  # phase 3: never sticky across tests either, same as a restart
+        bot.STATE.pop('default_exit_plan', None)  # exit plans: same reasoning, never sticky across tests
         bot.STATE.pop('_last_shutdown_reason', None)
         bot.STATE.pop('live_equity_baseline', None)
         bot.STATE.pop('live_equity_baseline_set_at_ms', None)

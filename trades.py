@@ -488,6 +488,12 @@ def expire_unanswered(sig):
     sig['user_status'] = 'expired'
 
 
+def _token_candidates(sig):
+    cands = {c for c in (sig['symbol'], sig['base'], sig.get('futures') or '') if c}
+    cands |= {c[:-4] for c in cands if c.endswith('USDT')}
+    return cands
+
+
 def find_taken(st, token):
     """Find an open signal with user_status == 'taken' matching a symbol/base/futures token
     (case-insensitive, USDT suffix optional), for the /close command."""
@@ -495,9 +501,22 @@ def find_taken(st, token):
     for sig in st['open']:
         if status(sig) != 'taken':
             continue
-        cands = {c for c in (sig['symbol'], sig['base'], sig.get('futures') or '') if c}
-        cands |= {c[:-4] for c in cands if c.endswith('USDT')}
-        if token in cands:
+        if token in _token_candidates(sig):
+            return sig
+    return None
+
+
+def find_open_for_plan(st, token):
+    """Find an open signal matching a symbol/base/futures token that is "real" in some sense -
+    taken (layer B) OR already has an open testnet/live engine position - for the /plan command.
+    Broader than find_taken: an AUTO-mode signal can have a real open position before the user
+    ever presses take/skip at all (execution.live_on_signal_sent fires at send time, independent
+    of the take/skip buttons), so find_taken alone would miss it."""
+    token = token.strip().upper()
+    for sig in st['open']:
+        if not (status(sig) == 'taken' or sig.get('exec_status') == 'open' or sig.get('live_status') == 'open'):
+            continue
+        if token in _token_candidates(sig):
             return sig
     return None
 

@@ -1,9 +1,12 @@
 """Phase 3: the live-execution mode state machine (MANUAL/CONFIRM/AUTO), /mode, /status, the
 two-step confirm for switching to CONFIRM/AUTO, the hard gate (LIVE_TRADING_ENABLED + the live
 key's startup permission check), and /panic_live."""
+from datetime import timedelta
+
 import config
 import bot
 import binance_live_execution as live_be
+import trades
 from test_production_bugs import cq
 
 
@@ -44,7 +47,9 @@ def test_mode_command_shows_current_mode_and_three_buttons(monkeypatch):
     text, markup = sent[0]
     assert 'MANUAL' in text
     buttons = [b for row in markup['inline_keyboard'] for b in row]
-    assert {b['callback_data'] for b in buttons} == {'mode_select:MANUAL', 'mode_select:CONFIRM', 'mode_select:AUTO'}
+    datas = {b['callback_data'] for b in buttons}
+    assert {'mode_select:MANUAL', 'mode_select:CONFIRM', 'mode_select:AUTO'} <= datas
+    assert {f'default_plan_select:{p}' for p in ('TP1', 'TP2', 'TP3', 'CURRENT')} <= datas
 
 
 def test_mode_buttons_mark_only_the_actually_selected_mode(monkeypatch):
@@ -311,3 +316,78 @@ def test_main_sends_no_mode_reset_alert_when_the_previous_mode_was_already_manua
 
     texts = [t for t, _ in sent]
     assert not any('رجع يدوي' in t for t in texts)
+
+
+# ---------------- default exit plan (B5): /mode's extra row + default_plan_select ----------------
+
+def test_default_plan_defaults_to_config_value():
+    assert bot._default_plan() == config.DEFAULT_EXIT_PLAN
+
+
+def test_default_plan_select_updates_state_and_marker(monkeypatch):
+    bot.STATE.pop('default_exit_plan', None)
+    _, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('TP2', 'default_plan_select'))
+    assert bot.STATE['default_exit_plan'] == 'TP2'
+    assert answered
+    buttons = {b['callback_data']: b['text'] for row in edited[-1][1]['inline_keyboard'] for b in row}
+    assert buttons['default_plan_select:TP2'].startswith('● ')
+    assert not buttons['default_plan_select:TP1'].startswith('● ')
+
+
+def test_default_plan_select_rejects_an_unknown_plan(monkeypatch):
+    bot.STATE.pop('default_exit_plan', None)
+    _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('NOTAPLAN', 'default_plan_select'))
+    assert 'default_exit_plan' not in bot.STATE
+
+
+# ---------------- /plan command ----------------
+
+def _open_signal(sym='PLANUSDT', status='taken', exec_status=None, live_status=None):
+    sig = trades.new_signal(sym, sym.replace('USDT', ''), 0.01, 'LONG', trades.utcnow() - timedelta(hours=1),
+                            100.0, 1.0, 0.5, sym)
+    sig['user_status'] = status
+    if exec_status:
+        sig['exec_status'] = exec_status
+    if live_status:
+        sig['live_status'] = live_status
+    bot.STATE['open'].append(sig)
+    return sig
+
+
+def test_plan_command_changes_a_taken_signals_plan(monkeypatch):
+    sig = _open_signal()
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/plan PLAN TP1', 'chat': {'id': '555'}})
+    assert sig['exit_plan'] == 'TP1'
+    assert any('TP1' in t for t, _ in sent)
+
+
+def test_plan_command_finds_an_auto_opened_signal_never_taken_at_layer_b(monkeypatch):
+    """AUTO-mode executes at send time, before the user ever presses take/skip - the signal is
+    still 'pending' at layer B, but find_open_for_plan must still find it via live_status=='open'."""
+    sig = _open_signal(status='pending', live_status='open')
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/plan PLAN TP3', 'chat': {'id': '555'}})
+    assert sig['exit_plan'] == 'TP3'
+    assert any('⚠️' in t for t, _ in sent)  # engine-open note
+
+
+def test_plan_command_rejects_an_unknown_plan(monkeypatch):
+    sig = _open_signal()
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/plan PLAN NOTAPLAN', 'chat': {'id': '555'}})
+    assert sig['exit_plan'] == config.DEFAULT_EXIT_PLAN  # unchanged
+    assert any('استخدم' in t for t, _ in sent)
+
+
+def test_plan_command_reports_no_signal_found(monkeypatch):
+    sent, _, _ = _capture_telegram(monkeypatch)
+    bot.handle_message({'text': '/plan NOPE TP1', 'chat': {'id': '555'}})
+    assert any('مفيش' in t for t, _ in sent)
+
+
+def test_plan_command_does_not_find_a_pending_signal_with_no_real_position():
+    _open_signal(status='pending')
+    assert trades.find_open_for_plan(bot.STATE, 'PLAN') is None

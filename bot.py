@@ -800,6 +800,18 @@ def handle_callback(cq):
             telegram.edit_message(mid, 'تم الإلغاء - نقطة البداية لسه زي ما هي.', reply_markup=None)
         return
 
+    if action == 'default_plan_select':
+        plan = sid
+        if plan not in trades.EXIT_PLAN_LEGS:
+            telegram.answer_callback(cq_id, 'خطة غير معروفة')
+            return
+        STATE['default_exit_plan'] = plan
+        with trades.LOCK:
+            _safe_save()
+        telegram.answer_callback(cq_id, 'تم ✅')
+        telegram.edit_message(mid, _mode_status_text(), reply_markup=_mode_buttons())
+        return
+
     if action == 'mode_select':
         target = sid
         if target not in MODES:
@@ -1063,6 +1075,10 @@ def _equity_baseline_status_line():
     return f'نقطة البداية: {baseline:.2f}$ {source} — الحد: {floor:.2f}$ ({config.EQUITY_STOP_PCT:.0f}%)'
 
 
+def _default_plan():
+    return STATE.get('default_exit_plan', config.DEFAULT_EXIT_PLAN)
+
+
 def _mode_status_text():
     mode = STATE.get('mode', 'MANUAL')
     live_open = execution.live_open_count(STATE)
@@ -1072,7 +1088,8 @@ def _mode_status_text():
              f'الحد الأقصى للصفقات المفتوحة (بوت+يدوي): {config.MAX_OPEN_LIVE}',
              f'صفقات البوت المفتوحة دلوقتي: {live_open}',
              f'أقصى حجم للصفقة: {config.MAX_NOTIONAL_PER_TRADE:.0f}$ | أقصى هامش كلي: {config.MAX_TOTAL_MARGIN:.0f}$',
-             f'حد الخسارة اليومي: {config.DAILY_LOSS_LIMIT_R:.1f}R']
+             f'حد الخسارة اليومي: {config.DAILY_LOSS_LIMIT_R:.1f}R', '',
+             f'🎯 خطة الخروج الافتراضية (للإشارات الجديدة + وضع AUTO): {trades.EXIT_PLAN_LABELS[_default_plan()]}']
     gate_ok, gate_reason = _live_gate_check()
     if not gate_ok:
         lines.append(f'\n⚠️ وضع CONFIRM/AUTO متقفل دلوقتي: {gate_reason}')
@@ -1086,9 +1103,14 @@ def _mode_buttons():
     now uses a different emoji (👆) that was never used as a selection marker, and the
     selection-only marker itself is '● ' (never otherwise used in any mode's own label)."""
     mode = STATE.get('mode', 'MANUAL')
-    return {'inline_keyboard': [
-        [{'text': ('● ' if m == mode else '') + MODE_LABELS[m], 'callback_data': f'mode_select:{m}'}]
-        for m in MODES]}
+    default_plan = _default_plan()
+    rows = [[{'text': ('● ' if m == mode else '') + MODE_LABELS[m], 'callback_data': f'mode_select:{m}'}]
+            for m in MODES]
+    rows.append([{'text': ('● ' if p == default_plan else '') + trades.EXIT_PLAN_LABELS[p],
+                  'callback_data': f'default_plan_select:{p}'} for p in ('TP1', 'TP2')])
+    rows.append([{'text': ('● ' if p == default_plan else '') + trades.EXIT_PLAN_LABELS[p],
+                  'callback_data': f'default_plan_select:{p}'} for p in ('TP3', 'CURRENT')])
+    return {'inline_keyboard': rows}
 
 
 def _entry_keyboard_for_mode(sig):
@@ -1197,6 +1219,25 @@ def handle_message(m):
             _safe_save()
             d = trades.decimals(sig['tick'], sig['entry'])
             telegram.send(f"✅ قفلت {sig.get('futures') or sig['symbol']} عند {trades.fmt(price, d)} | النتيجة {r:+.2f}R")
+    elif low.startswith('/plan'):
+        parts = txt.split()
+        plan = parts[2].upper() if len(parts) > 2 else None
+        if len(parts) < 3 or plan not in trades.EXIT_PLAN_LEGS:
+            telegram.send('استخدم: /plan SYMBOL TP1|TP2|TP3|CURRENT')
+            return
+        with trades.LOCK:
+            sig = trades.find_open_for_plan(STATE, parts[1])
+            if sig is None:
+                telegram.send(f'مفيش صفقة مفتوحة بالاسم {parts[1]}')
+                return
+            old_plan = trades.exit_plan(sig)
+            sig['exit_plan'] = plan
+            engine_open = sig.get('exec_status') == 'open' or sig.get('live_status') == 'open'
+            _safe_save()
+        note = ('\n⚠️ الصفقة شغالة على محرك التنفيذ - التعديل هيتطبق تلقائي في أقرب reconcile.'
+                if engine_open else '')
+        telegram.send(f"✅ خطة {sig.get('futures') or sig['symbol']} اتغيرت من {trades.EXIT_PLAN_LABELS[old_plan]} "
+                      f"لـ {trades.EXIT_PLAN_LABELS[plan]}{note}")
     elif low.startswith('/testtp1'):
         text = ('🧪 <b>تجربة TP1</b>\nده مجرد اختبار، مفيش صفقة حقيقية ومفيش حاجة بتتسجل.\n\n'
                 '✅ <b>TESTUSDT</b> وصل TP1 (102.00) +1R\nخليك ماسك الصفقة كاملة، والـ SL زي ما هو.')
@@ -1278,6 +1319,7 @@ def handle_message(m):
     elif low.startswith('/help') or low.startswith('/start'):
         telegram.send('/status الصفقات المفتوحة (داخلها ومنتظرة قرارك)\n/stats النتايج\n'
                       '/close SYMBOL [price] تقفل صفقة داخلها يدوي\n'
+                      '/plan SYMBOL TP1|TP2|TP3|CURRENT تغيير خطة الخروج لصفقة مفتوحة\n'
                       '/pause وقف الإشارات الجديدة فقط (التتبع مستمر)\n/resume رجع الإشارات الجديدة\n'
                       '/model بيانات الموديل الحالي\n/account حساب Binance (رصيد/صفقات مباشرة/يدوية)\n'
                       '/orders صفقات وأوامر Testnet المفتوحة\n/panic قفل كل صفقات Testnet فوراً (بتأكيد)\n'
