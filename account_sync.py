@@ -23,10 +23,11 @@ import json
 import logging
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import binance_account
 import config
+import journal
 import telegram
 import trades
 
@@ -67,6 +68,18 @@ def warn_if_live_key_is_not_read_only():
 
 
 # ---- balance for sizing (feature 2) ----
+
+def capture_entry_context(sig):
+    """Snapshots the real account balance at the moment a trade becomes real/taken (button take,
+    auto-take, or an execution-engine fill) - for the trade journal's account% calculation (see
+    journal.py). Idempotent: a no-op if already captured for this signal (the first capture, at
+    the moment it first becomes real, is the one that matters)."""
+    if 'balance_at_entry' in sig:
+        return
+    bal, source = get_balance_for_sizing()
+    sig['balance_at_entry'] = bal
+    sig['balance_at_entry_source'] = source
+
 
 def get_balance_for_sizing():
     """(balance, source) for sizing the signal messages: the live Binance wallet balance when
@@ -159,6 +172,8 @@ def _try_auto_take(st, pos):
     sig['user_taken_at'] = trades.utcnow().isoformat()
     sig['real_entry_price'] = pos['entry_price']
     sig['real_qty'] = abs(pos['position_amt'])
+    sig['real_leverage'] = pos.get('leverage')  # already in position_risk()'s own response - no extra API call
+    capture_entry_context(sig)
     d = trades.decimals(sig['tick'], sig['entry'])
     base_text = sig.get('message_text') or ''
     text = base_text + f"\n\n✅ اتسجلت تلقائياً من Binance — دخلت على {trades.fmt(pos['entry_price'], d)}"
@@ -186,35 +201,32 @@ def _check_partial_close(sig, pos):
 
 
 def _finish_binance_close(st, sig, fsym):
-    """The matched position is gone from Binance (fully closed): pull real income since the
-    user's real entry and close the user layer with the real USDT result. Only acts on a signal
-    still 'taken' - a signal the user already closed manually (or that the bot layer's own
+    """The matched position is gone from Binance (fully closed): close the user layer and try to
+    pull the real USDT result via journal.resolve_close (pagination/window-aware, and retried
+    later - journal.resolve_pending - if Binance's income hasn't posted yet). Only acts on a
+    signal still 'taken' - a signal the user already closed manually (or that the bot layer's own
     SL/TP3/48h already auto-closed this same cycle) is left exactly as-is."""
     if trades.status(sig) != 'taken':
         return
-    start_ms = int(datetime.fromisoformat(sig['user_taken_at']).replace(tzinfo=timezone.utc).timestamp() * 1000)
-    try:
-        real_pnl = binance_account.pnl_since(fsym, start_ms)
-    except Exception as e:
-        log.warning('income fetch failed for %s - closing without a real USDT figure: %s', fsym, e)
-        real_pnl = None
-    risk_usd = config.ACCOUNT_BALANCE * config.RISK_PCT / 100
-    if real_pnl is not None and risk_usd:
-        real_r = real_pnl / risk_usd
-    else:
-        real_r = trades.user_close_r(sig, sig.get('last_known_close', sig['entry']))
     sig['user_status'] = 'closed'
     sig['user_exit_reason'] = 'binance'
     sig['user_exit_price'] = sig.get('last_known_close', sig['entry'])
-    sig['user_R'] = real_r
-    sig['real_pnl_usdt'] = real_pnl
     sig['user_closed_at'] = trades.utcnow().isoformat()
+    sig.setdefault('real_pnl_usdt', None)  # always present, even if the match below is pending/fails
+    try:
+        journal.resolve_close(sig, 'real', fsym)
+    except Exception as e:
+        log.warning('journal real-pnl resolution failed for %s - closing without a real USDT figure yet: %s', fsym, e)
+    real_pnl = sig.get('real_pnl_usdt')
+    risk_usd = sig.get('balance_at_entry', config.ACCOUNT_BALANCE) * config.RISK_PCT / 100
+    sig['user_R'] = (real_pnl / risk_usd) if (real_pnl is not None and risk_usd) else \
+        trades.user_close_r(sig, sig['user_exit_price'])
     base = sig.get('message_text') or ''
-    pnl_txt = f"{real_pnl:+.2f}$" if real_pnl is not None else 'غير معروف'
-    text = base + f"\n\n🚪 قفلت على Binance (تلقائي) | الربح/الخسارة الحقيقي: {pnl_txt} | R≈{real_r:+.2f}"
+    pnl_txt = f"{real_pnl:+.2f}$" if real_pnl is not None else 'قيد التأكيد (هيتحدث لاحقاً)'
+    text = base + f"\n\n🚪 قفلت على Binance (تلقائي) | الربح/الخسارة الحقيقي: {pnl_txt} | R≈{sig['user_R']:+.2f}"
     if telegram.edit_message(sig.get('message_id'), text, None):
         sig['message_text'] = text
-    log.info('auto-close: %s real_pnl=%s real_R=%.2f', fsym, real_pnl, real_r)
+    log.info('auto-close: %s real_pnl=%s real_R=%.2f', fsym, real_pnl, sig['user_R'])
 
 
 def attribute_live_fill(st, sig, fsym, position_side='BOTH'):

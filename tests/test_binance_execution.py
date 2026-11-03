@@ -222,8 +222,12 @@ def test_cancel_all_algo_open_orders_calls_the_right_endpoint(monkeypatch):
 # ---------------- income ----------------
 
 def test_pnl_since_sums_only_the_three_relevant_income_types(monkeypatch):
-    rows = [{'incomeType': 'REALIZED_PNL', 'income': '30.0'}, {'incomeType': 'COMMISSION', 'income': '-2.0'},
-            {'incomeType': 'FUNDING_FEE', 'income': '-1.0'}, {'incomeType': 'TRANSFER', 'income': '500.0'}]
+    # tranId/time are set (and distinct) on every row - income_paginated's own de-dup key is
+    # (tranId, time), and a real Binance response always carries both.
+    rows = [{'tranId': 1, 'time': 100, 'incomeType': 'REALIZED_PNL', 'income': '30.0'},
+            {'tranId': 2, 'time': 200, 'incomeType': 'COMMISSION', 'income': '-2.0'},
+            {'tranId': 3, 'time': 300, 'incomeType': 'FUNDING_FEE', 'income': '-1.0'},
+            {'tranId': 4, 'time': 400, 'incomeType': 'TRANSFER', 'income': '500.0'}]
     monkeypatch.setattr(be.S, 'request', lambda *a, **k: FakeResponse(rows))
     assert be.pnl_since('BTCUSDT', 1000) == pytest.approx(27.0)
 

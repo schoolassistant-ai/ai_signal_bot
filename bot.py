@@ -22,6 +22,7 @@ import execution
 import features as F
 import healthcheck
 import instance_lock
+import journal
 import research
 import telegram
 import trades
@@ -272,6 +273,7 @@ def _report_bot_auto_close(sig, ev, reason):
     user had marked taken, and edits the ORIGINAL entry message with the outcome, clearing its
     buttons - instead of leaving a stale '🚪 قفلت الصفقة' button on a trade that already closed."""
     trades.auto_close_from_bot(sig, ev['price'], reason)
+    _resolve_journal_pnl(sig)
     d = trades.decimals(sig['tick'], sig['entry'])
     base = sig.get('message_text') or ''
     outcome = BOT_CLOSE_OUTCOME_TEXT.get(ev['kind'], 'الصفقة اتقفلت')
@@ -284,6 +286,7 @@ def _report_plan_auto_close(sig, tp_n):
     chosen exit_plan has nothing left open after TP{tp_n}) into the ORIGINAL entry message,
     clearing its buttons - same pattern as _report_bot_auto_close, triggered by the user's chosen
     plan instead of the bot layer's own (always-CURRENT-shaped) terminal exit."""
+    _resolve_journal_pnl(sig)
     d = trades.decimals(sig['tick'], sig['entry'])
     base = sig.get('message_text') or ''
     label = trades.EXIT_PLAN_LABELS[trades.exit_plan(sig)]
@@ -490,6 +493,16 @@ def run_cycle():
         except Exception as e:
             log.warning('live execution reconcile/risk-check failed: %s', e)
 
+    # Trade journal: retries any closed trade still waiting on a real Binance income match
+    # (resolve_close attempted once, eagerly, at close time - this just catches up on whatever
+    # hadn't posted yet) - never allowed to affect the signal loop.
+    try:
+        with trades.LOCK:
+            journal.resolve_pending(STATE)
+            _safe_save()
+    except Exception as e:
+        log.warning('journal resolve_pending failed: %s', e)
+
     # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
     # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
     price_scale, fut_price, excluded_mismatch, price_check_failed = _price_scale_and_mismatches(info, data)
@@ -689,10 +702,24 @@ def maybe_retrain():
     threading.Thread(target=job, daemon=True).start()
 
 
+def _resolve_journal_pnl(sig):
+    """Tries the real-Binance-income match for a layer-B close (manual button/command, the
+    plan-driven auto-close, or the bot-layer mirror) - 'real' if account_sync had already matched
+    this signal to a live position, else 'journal' (a pure button/paper trade with no real
+    position at all). Never raises - a failure here must never affect the close itself."""
+    prefix = 'real' if sig.get('real_entry_price') is not None else 'journal'
+    fsym = sig.get('futures') or sig['symbol']
+    try:
+        journal.resolve_close(sig, prefix, fsym)
+    except Exception as e:
+        log.warning('journal real-pnl resolution failed for %s: %s', fsym, e)
+
+
 def _close_and_report(sig, price, reason):
     """Shared by the '🚪 قفلت الصفقة' button and /close: closes the user layer, edits the
     original signal message, saves state. Caller must hold trades.LOCK. Returns the R result."""
     r = trades.manual_close(sig, price, reason)
+    _resolve_journal_pnl(sig)
     d = trades.decimals(sig['tick'], sig['entry'])
     base = sig.get('message_text') or ''
     text = base + f"\n\n🚪 قفلت يدوي عند {trades.fmt(price, d)} | النتيجة {r:+.2f}R"
@@ -966,6 +993,7 @@ def handle_callback(cq):
                 reason = {'SL': 'bot_sl', 'TP3': 'bot_tp3', 'TIME': 'bot_time', 'NODATA': 'nodata'}.get(
                     sig.get('exit'), 'bot_closed')
                 trades.auto_close_from_bot(sig, None, reason)
+                _resolve_journal_pnl(sig)
                 text = base + f"\n\n{note}"
                 _edit_or_retry_later(sig, text, None)
                 telegram.answer_callback(cq_id, 'الصفقة خلصت')
@@ -973,6 +1001,7 @@ def handle_callback(cq):
                 return
             sig['user_status'] = 'taken'
             sig['user_taken_at'] = trades.utcnow().isoformat()
+            account_sync.capture_entry_context(sig)
             text = base + '\n\n✅ سجلت إنك دخلت' + (f'\n{note}' if note else '')
             _edit_or_retry_later(sig, text, trades.close_keyboard(sid))
             telegram.answer_callback(cq_id, 'تم ✅')

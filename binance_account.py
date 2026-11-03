@@ -147,8 +147,9 @@ def position_risk():
 
 
 def income(symbol=None, start_ms=None, end_ms=None, limit=1000):
-    """Raw income records (every incomeType Binance returns; callers filter). Binance only keeps
-    3 months of history and caps each call at 1000 rows."""
+    """A single page (<=1000 rows, Binance's own cap). Binance only keeps 3 months of history.
+    Callers needing a full history across a range that may exceed 1000 rows should use
+    income_paginated() below instead."""
     params = {'limit': limit}
     if symbol:
         params['symbol'] = symbol
@@ -159,10 +160,41 @@ def income(symbol=None, start_ms=None, end_ms=None, limit=1000):
     return _request('GET', '/fapi/v1/income', params)
 
 
+def income_paginated(symbol=None, start_ms=None, end_ms=None, page_limit=1000, max_pages=1000):
+    """Every income row in [start_ms, end_ms], walking forward past the 1000-row-per-call cap by
+    re-querying from just after the last row's own time each time a full page comes back (a
+    partial page means there is nothing more to fetch). Rows are returned in the order Binance
+    gives them (ascending time); de-duplicates on (tranId, time) in case a boundary row is ever
+    repeated across two pages. max_pages is a hard stop so a bug can never turn this into an
+    infinite loop against a live account."""
+    all_rows = []
+    seen = set()
+    cursor = start_ms
+    for _ in range(max_pages):
+        rows = income(symbol=symbol, start_ms=cursor, end_ms=end_ms, limit=page_limit)
+        if not rows:
+            break
+        new_rows = []
+        for r in rows:
+            key = (r.get('tranId'), r.get('time'))
+            if key in seen:
+                continue
+            seen.add(key)
+            new_rows.append(r)
+        all_rows.extend(new_rows)
+        if len(rows) < page_limit:
+            break
+        last_time = max(int(r['time']) for r in rows)
+        if cursor is not None and last_time <= cursor:
+            break  # defensive: no forward progress - stop rather than loop
+        cursor = last_time + 1
+    return all_rows
+
+
 def pnl_since(symbol, start_ms, end_ms=None):
     """Sum of REALIZED_PNL + COMMISSION + FUNDING_FEE for one symbol since start_ms (a position's
     real entry time) - the real-money result of a closed/partially-closed position."""
-    rows = income(symbol=symbol, start_ms=start_ms, end_ms=end_ms)
+    rows = income_paginated(symbol=symbol, start_ms=start_ms, end_ms=end_ms)
     return sum(float(r['income']) for r in rows if r.get('incomeType') in INCOME_TYPES_FOR_PNL)
 
 

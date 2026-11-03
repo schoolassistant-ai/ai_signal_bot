@@ -158,8 +158,12 @@ def test_income_passes_through_filter_params(monkeypatch):
 
 
 def test_pnl_since_sums_only_the_three_relevant_income_types(monkeypatch):
-    rows = [{'incomeType': 'REALIZED_PNL', 'income': '10.0'}, {'incomeType': 'COMMISSION', 'income': '-1.5'},
-            {'incomeType': 'FUNDING_FEE', 'income': '-0.5'}, {'incomeType': 'TRANSFER', 'income': '1000.0'}]
+    # tranId/time are set (and distinct) on every row - income_paginated's own de-dup key is
+    # (tranId, time), and a real Binance response always carries both.
+    rows = [{'tranId': 1, 'time': 100, 'incomeType': 'REALIZED_PNL', 'income': '10.0'},
+            {'tranId': 2, 'time': 200, 'incomeType': 'COMMISSION', 'income': '-1.5'},
+            {'tranId': 3, 'time': 300, 'incomeType': 'FUNDING_FEE', 'income': '-0.5'},
+            {'tranId': 4, 'time': 400, 'incomeType': 'TRANSFER', 'income': '1000.0'}]
     monkeypatch.setattr(ba.S, 'request', lambda *a, **k: FakeResponse(rows))
     assert ba.pnl_since('BTCUSDT', 1000) == pytest.approx(8.0)
 

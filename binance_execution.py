@@ -416,6 +416,8 @@ def cancel_all_algo_open_orders(symbol):
 # ---- income (reads) ----
 
 def income(symbol=None, start_ms=None, end_ms=None, limit=1000):
+    """A single page (<=1000 rows, Binance's own cap) - callers needing a full history across a
+    range that may exceed 1000 rows should use income_paginated() below instead."""
     params = {'limit': limit}
     if symbol:
         params['symbol'] = symbol
@@ -429,8 +431,35 @@ def income(symbol=None, start_ms=None, end_ms=None, limit=1000):
 INCOME_TYPES_FOR_PNL = {'REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE'}
 
 
+def income_paginated(symbol=None, start_ms=None, end_ms=None, page_limit=1000, max_pages=1000):
+    """Every income row in [start_ms, end_ms], walking forward past the 1000-row-per-call cap -
+    same pagination scheme as binance_live_execution.income_paginated (see its docstring)."""
+    all_rows = []
+    seen = set()
+    cursor = start_ms
+    for _ in range(max_pages):
+        rows = income(symbol=symbol, start_ms=cursor, end_ms=end_ms, limit=page_limit)
+        if not rows:
+            break
+        new_rows = []
+        for r in rows:
+            key = (r.get('tranId'), r.get('time'))
+            if key in seen:
+                continue
+            seen.add(key)
+            new_rows.append(r)
+        all_rows.extend(new_rows)
+        if len(rows) < page_limit:
+            break
+        last_time = max(int(r['time']) for r in rows)
+        if cursor is not None and last_time <= cursor:
+            break
+        cursor = last_time + 1
+    return all_rows
+
+
 def pnl_since(symbol, start_ms, end_ms=None):
-    rows = income(symbol=symbol, start_ms=start_ms, end_ms=end_ms)
+    rows = income_paginated(symbol=symbol, start_ms=start_ms, end_ms=end_ms)
     return sum(float(r['income']) for r in rows if r.get('incomeType') in INCOME_TYPES_FOR_PNL)
 
 

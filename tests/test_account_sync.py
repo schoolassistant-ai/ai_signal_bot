@@ -9,6 +9,7 @@ import pytest
 import account_sync
 import binance_account as ba
 import config
+import journal
 import trades
 
 
@@ -152,7 +153,7 @@ def test_full_close_pulls_real_income_and_computes_real_r(monkeypatch):
     assert trades.status(sig) == 'taken'
     # second sync: position gone -> fully closed
     monkeypatch.setattr(ba, 'position_risk', lambda: [])
-    monkeypatch.setattr(ba, 'pnl_since', lambda symbol, start_ms, end_ms=None: 25.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: 25.0)
     account_sync.sync(st)
 
     assert trades.status(sig) == 'closed'
@@ -169,7 +170,9 @@ def test_income_fetch_failure_still_closes_with_a_fallback_r(monkeypatch):
     sig['last_known_close'] = 0.021
     st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT': sig['id']}}
     monkeypatch.setattr(ba, 'position_risk', lambda: [])
-    monkeypatch.setattr(ba, 'pnl_since', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('income API down')))
+    # _real_pnl_window itself never raises on a fetch failure (see journal.py) - it returns None,
+    # which is exactly the "pending" signal this test exercises.
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: None)
     monkeypatch.setattr(ba, 'position_mode', lambda: False)
 
     account_sync.sync(st)  # must not raise
@@ -189,7 +192,7 @@ def test_a_signal_already_closed_manually_is_not_reprocessed_when_the_position_d
     sig['message_text'] = 'MANUALLY CLOSED TEXT'
     st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT': sig['id']}}
     monkeypatch.setattr(ba, 'position_risk', lambda: [])
-    monkeypatch.setattr(ba, 'pnl_since', lambda *a, **k: 999.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: 999.0)
     monkeypatch.setattr(ba, 'position_mode', lambda: False)
 
     account_sync.sync(st)
@@ -270,7 +273,7 @@ def test_hedge_mode_closing_one_side_does_not_affect_the_other(monkeypatch):
 
     # second pass: only the SHORT side closes on Binance
     monkeypatch.setattr(ba, 'position_risk', lambda: [long_pos])
-    monkeypatch.setattr(ba, 'pnl_since', lambda symbol, start_ms, end_ms=None: -10.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: -10.0)
     account_sync.sync(st)
 
     assert trades.status(short_sig) == 'closed', 'the closed SHORT side must be finalized'

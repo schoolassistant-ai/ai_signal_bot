@@ -45,6 +45,7 @@ import account_sync
 import binance_execution as be
 import binance_live_execution as live_be
 import config
+import journal
 import telegram
 import trades
 
@@ -414,6 +415,7 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         sig[f'{p}_qty'] = existing_amt
         sig[f'{p}_opened_at'] = trades.utcnow().isoformat()
         sig[f'{p}_status'] = 'open'
+        account_sync.capture_entry_context(sig)
         _fire_on_fill(st, sig, fsym, ctx)
         if save_fn:  # AUDIT v3: same as the normal-fill path below - save the adopted fill now
             try:
@@ -577,6 +579,7 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     sig[f'{p}_qty'] = filled_qty
     sig[f'{p}_opened_at'] = trades.utcnow().isoformat()
     sig[f'{p}_status'] = 'open'
+    account_sync.capture_entry_context(sig)
     _fire_on_fill(st, sig, fsym, ctx)
     # AUDIT v3: save right here, before placing protective orders - a real position now exists
     # and this is the fill detail (price/qty/opened_at) a kill right after this point would
@@ -1182,26 +1185,24 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     slower per-close work (network calls, Telegram) - a plain `if ...: return` with no lock
     (the original code) lets two threads both pass the check before either sets 'closed',
     exactly what caused a real production duplicate close message."""
-    be = ctx.be
     p = ctx.field_prefix
     with trades.LOCK:
         if sig.get(f'{p}_status') == 'closed':
             return
         sig[f'{p}_status'] = 'closed'
     _cancel_all_bot_orders(sig, fsym, ctx)
-    try:
-        start_ms = int(datetime.fromisoformat(sig[f'{p}_opened_at']).replace(tzinfo=timezone.utc).timestamp() * 1000)
-        real_pnl = be.pnl_since(fsym, start_ms)
-    except Exception as e:
-        log.warning('income fetch failed for %s - closing the %s layer without a real USDT figure: %s', fsym, p, e)
-        real_pnl = None
-    risk_usd = sig.get(f'{p}_risk_usd') or (config.ACCOUNT_BALANCE * config.RISK_PCT / 100)
-    real_r = (real_pnl / risk_usd) if (real_pnl is not None and risk_usd) else None
     sig[f'{p}_closed_at'] = trades.utcnow().isoformat()
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'closed'
-    sig[f'{p}_realized_pnl_usdt'] = real_pnl
-    sig[f'{p}_realized_R'] = real_r
-    pnl_txt = f"{real_pnl:+.2f}$" if real_pnl is not None else 'غير معروف'
+    # always present, even if the match below is pending/fails
+    sig.setdefault(f'{p}_realized_pnl_usdt', None)
+    sig.setdefault(f'{p}_realized_R', None)
+    try:
+        journal.resolve_close(sig, p, fsym)
+    except Exception as e:
+        log.warning('journal real-pnl resolution failed for %s/%s - closing without a real USDT figure yet: %s', fsym, p, e)
+    real_pnl = sig.get(f'{p}_realized_pnl_usdt')
+    real_r = sig.get(f'{p}_realized_R')
+    pnl_txt = f"{real_pnl:+.2f}$" if real_pnl is not None else 'قيد التأكيد (هيتحدث لاحقاً)'
     r_txt = f"{real_r:+.2f}R" if real_r is not None else 'غير معروف'
     telegram.send(f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}")
 
