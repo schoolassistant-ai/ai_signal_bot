@@ -1375,8 +1375,13 @@ def main():
         with trades.LOCK:  # AUDIT v3 / Layer 6: the Telegram command thread is already running by
             _safe_save()   # this point (started a few lines above) - same race as Layer 6's others
         execution.start_user_stream(STATE)
+        execution.start_sl_watchdog(STATE)  # dedicated fast SL-retry ticker, independent of the stream/hourly cycle
     except Exception as e:
         log.exception('starting testnet execution engine failed: %s', e)
+    try:
+        execution.live_start_sl_watchdog(STATE)
+    except Exception as e:
+        log.exception('starting live SL watchdog failed: %s', e)
 
     rows = []
     try:

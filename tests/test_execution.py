@@ -71,6 +71,10 @@ def _position(amt):
             'unrealized_pnl': 0.0, 'update_time': 1}]
 
 
+def _fsym(sig):
+    return sig.get('futures') or sig['symbol']
+
+
 # ---------------- 0) sizing uses the REAL account's balance, not the testnet demo wallet ----------------
 
 def test_entry_sizing_uses_account_sync_balance_not_the_demo_wallet(monkeypatch):
@@ -1119,6 +1123,236 @@ def test_open_algo_orders_failing_never_counts_toward_the_sl_attempt_cap(monkeyp
     assert close_attempts == []  # never force-closed
     assert sent == []  # never even alerted - fails exactly as safe as before
     assert sig.get('exec_sl_restore_failures', 0) == 0
+
+
+def test_sl_restore_force_closes_on_deadline_even_if_attempts_are_still_below_cap(monkeypatch):
+    """The two triggers are independent - a wall-clock deadline since the SL was last confirmed
+    can force a close well before MAX_SL_RESTORE_ATTEMPTS failures accumulate, exactly the
+    scenario of widely-spaced reconcile passes (e.g. the stream is down and only the hourly
+    cycle, or only a slow-to-recover watchdog, is retrying)."""
+    clock = {'t': datetime(2026, 1, 1, 0, 0, 0)}
+    monkeypatch.setattr(trades, 'utcnow', lambda: clock['t'])
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('transient')))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    close_attempts = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_attempts.append(1) or {})  # close succeeds
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['entry_time'] = clock['t'].isoformat()
+    sig['exec_opened_at'] = clock['t'].isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)  # failure 1 of MAX_SL_RESTORE_ATTEMPTS (3) - well below the cap
+    assert sig['exec_sl_restore_failures'] == 1
+
+    clock['t'] = clock['t'] + timedelta(seconds=config.SL_PROTECTION_DEADLINE_SECONDS + 1)
+    execution.reconcile(st)  # failure 2 - attempts still below cap, but the DEADLINE has passed
+
+    assert sig['exec_sl_restore_failures'] == 0  # reset by the give-up branch
+    assert len(close_attempts) == 1
+    assert 'ثانية' in sent[-1] and 'من غير تأكيد' in sent[-1]  # the deadline trigger fired, not the attempt-count one
+
+
+def test_sl_confirmation_resets_the_deadline_anchor_not_just_the_attempt_counter(monkeypatch):
+    """A position healthy for a long time, then hit by one transient failure, must NOT look like
+    it's been unprotected since the original fill - the deadline clock anchors to the LAST
+    confirmation, not the fill time, once at least one confirmation has happened."""
+    clock = {'t': datetime(2026, 1, 1, 0, 0, 0)}
+    monkeypatch.setattr(trades, 'utcnow', lambda: clock['t'])
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': 'SIG-SL'}])  # confirmed present
+    close_attempts = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_attempts.append(1))
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = 'SIG-SL'
+    sig['entry_time'] = clock['t'].isoformat()
+    sig['exec_opened_at'] = clock['t'].isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)  # confirmed present - anchors exec_sl_last_confirmed_at to NOW
+    assert sig['exec_sl_last_confirmed_at'] == clock['t'].isoformat()
+
+    clock['t'] = clock['t'] + timedelta(hours=2)  # long healthy run (well under 48h, so the
+    sig['entry_time'] = clock['t'].isoformat()    # unrelated 48h-exit retry never fires and can't
+                                                   # be mistaken for an SL force-close attempt)
+    execution.reconcile(st)  # still confirmed present - the anchor moves forward with it
+
+    assert sig['exec_sl_last_confirmed_at'] == clock['t'].isoformat()
+    assert close_attempts == []  # never force-closed - it has been confirmed present this whole time
+
+
+def test_gating_call_failure_alerts_once_after_five_minutes_without_force_closing(monkeypatch):
+    """open_algo_orders failing persistently (Binance itself being unreachable, not a genuine
+    SL-restore failure) must eventually tell the operator - exactly once - but never force a
+    close, since the bot genuinely doesn't know whether the SL is actually still there."""
+    clock = {'t': datetime(2026, 1, 1, 0, 0, 0)}
+    monkeypatch.setattr(trades, 'utcnow', lambda: clock['t'])
+    monkeypatch.setattr(config, 'SL_LISTING_FAILURE_ALERT_SECONDS', 300)
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: (_ for _ in ()).throw(
+        be.BinanceAPIError(-2014, 'API-key format invalid.')))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    close_attempts = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_attempts.append(1))
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['entry_time'] = clock['t'].isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)  # listing fails - starts the uncertainty clock, no alert yet
+    assert sent == []
+
+    clock['t'] = clock['t'] + timedelta(seconds=299)
+    execution.reconcile(st)  # still under 5 minutes
+    assert sent == []
+
+    clock['t'] = clock['t'] + timedelta(seconds=2)
+    execution.reconcile(st)  # now past 5 minutes - alerts exactly once
+    assert len(sent) == 1
+    assert _fsym(sig) in sent[0] and 'راجع الصفقة يدوي' in sent[0]
+
+    execution.reconcile(st)  # still failing - must not alert again
+    assert len(sent) == 1
+    assert close_attempts == []  # never force-closed - this is an uncertainty alert, not a cap
+
+
+def test_position_risk_failure_alerts_once_after_five_minutes_without_force_closing(monkeypatch):
+    """Same contract as the open_algo_orders case above, but for position_risk - the OTHER
+    gating call, which fails even earlier in _reconcile_one (before _ensure_protective_orders_
+    present is ever reached)."""
+    clock = {'t': datetime(2026, 1, 1, 0, 0, 0)}
+    monkeypatch.setattr(trades, 'utcnow', lambda: clock['t'])
+    monkeypatch.setattr(config, 'SL_LISTING_FAILURE_ALERT_SECONDS', 300)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: (_ for _ in ()).throw(
+        be.BinanceAPIError(-1021, 'Timestamp outside recvWindow.')))
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['entry_time'] = clock['t'].isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)
+    assert sent == []
+
+    clock['t'] = clock['t'] + timedelta(seconds=301)
+    execution.reconcile(st)
+    assert len(sent) == 1
+    assert 'راجع الصفقة يدوي' in sent[0]
+
+    execution.reconcile(st)  # dedup'd
+    assert len(sent) == 1
+
+
+def test_gating_call_recovery_clears_its_own_uncertainty_clock(monkeypatch):
+    """Once the gating call succeeds again, a LATER failing streak must be timed fresh, not as a
+    continuation of the earlier one."""
+    clock = {'t': datetime(2026, 1, 1, 0, 0, 0)}
+    monkeypatch.setattr(trades, 'utcnow', lambda: clock['t'])
+    monkeypatch.setattr(config, 'SL_LISTING_FAILURE_ALERT_SECONDS', 300)
+    state = {'fail': True}
+
+    def flaky_open_algo_orders(symbol):
+        if state['fail']:
+            raise be.BinanceAPIError(-2014, 'API-key format invalid.')
+        return [{'clientAlgoId': 'SIG-SL'}]
+    monkeypatch.setattr(be, 'open_algo_orders', flaky_open_algo_orders)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = 'SIG-SL'
+    sig['entry_time'] = clock['t'].isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)  # fails - streak starts
+    clock['t'] = clock['t'] + timedelta(seconds=200)
+    state['fail'] = False
+    execution.reconcile(st)  # recovers before 5 minutes - clears the streak
+    assert 'exec_open_algo_orders_failing_since' not in sig
+
+    state['fail'] = True
+    clock['t'] = clock['t'] + timedelta(seconds=299)
+    execution.reconcile(st)  # a NEW streak, 299s old - must not look like 499s old
+    assert sent == []
+
+
+def test_sl_watchdog_tick_ignores_signals_whose_sl_is_not_believed_missing(monkeypatch):
+    """Zero extra API calls for a healthy position - the watchdog only touches signals already
+    flagged exec_sl_missing."""
+    calls = []
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: calls.append(1) or _position(2.0))
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_missing'] = False
+    st = {'open': [sig], 'closed': []}
+
+    execution.sl_watchdog_tick(st)
+
+    assert calls == []
+
+
+def test_sl_watchdog_tick_retries_a_flagged_signal_independently_of_the_user_stream(monkeypatch):
+    """The watchdog never touches telegram/handle_user_stream_event at all - it must still
+    successfully restore a missing SL purely through its own tick, exactly as it would with the
+    user-data stream fully down."""
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: {})
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['exec_sl_missing'] = True
+    sig['entry_time'] = trades.utcnow().isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    execution.sl_watchdog_tick(st)  # no stream event of any kind involved
+
+    assert sig['exec_sl_missing'] is False
+
+
+def test_sl_watchdog_reaches_the_deadline_close_on_its_own_fast_cadence(monkeypatch):
+    """End-to-end: with the stream down (never simulated here at all) and only the watchdog
+    ticking every SL_WATCHDOG_INTERVAL_SECONDS, a persistently-failing SL still gets force-closed
+    once SL_PROTECTION_DEADLINE_SECONDS passes - well before an hourly reconcile ever would."""
+    clock = {'t': datetime(2026, 1, 1, 0, 0, 0)}
+    monkeypatch.setattr(trades, 'utcnow', lambda: clock['t'])
+    monkeypatch.setattr(config, 'SL_PROTECTION_DEADLINE_SECONDS', 60)
+    monkeypatch.setattr(config, 'SL_WATCHDOG_INTERVAL_SECONDS', 10)
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('transient')))
+    position_state = {'amt': 2.0}  # a real exchange would zero this out once the close succeeds
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(position_state['amt']))
+    close_attempts = []
+
+    def fake_close(*a, **k):
+        close_attempts.append(1)
+        position_state['amt'] = 0.0
+        return {}
+    monkeypatch.setattr(be, 'new_order', fake_close)
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['entry_time'] = clock['t'].isoformat()
+    sig['exec_opened_at'] = clock['t'].isoformat()
+    sig['exec_sl_missing'] = True
+    st = {'open': [sig], 'closed': []}
+
+    for _ in range(7):  # 7 x 10s ticks = 70s of watchdog-only retrying, past the 60s deadline
+        execution.sl_watchdog_tick(st)
+        clock['t'] = clock['t'] + timedelta(seconds=config.SL_WATCHDOG_INTERVAL_SECONDS)
+
+    assert len(close_attempts) == 1  # closed exactly once - position_risk correctly reports flat afterward
+    assert sig['exec_sl_restore_failures'] == 0
 
 
 def test_entry_time_sl_failure_compounded_by_next_cycle_listing_failure_still_self_heals(monkeypatch):

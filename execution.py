@@ -597,12 +597,42 @@ def _place_entry_idempotent(symbol, side, qty, client_id, ctx=_TESTNET_CTX):
             return None
 
 
+def _mark_sl_confirmed(sig, ctx=_TESTNET_CTX):
+    """Called every time the SL is positively known to be protecting the position (found
+    present, freshly placed, or the position was closed at market in lieu of it) - anchors
+    _sl_protection_deadline_exceeded's clock to the LAST known-good moment, not just the
+    original fill, so a long-healthy position that later has one blip doesn't look like it's
+    been unprotected since entry."""
+    p = ctx.field_prefix
+    sig[f'{p}_sl_missing'] = False
+    sig[f'{p}_sl_last_confirmed_at'] = trades.utcnow().isoformat()
+
+
+def _sl_protection_deadline_exceeded(sig, ctx=_TESTNET_CTX):
+    """True once SL_PROTECTION_DEADLINE_SECONDS has passed since the SL was last confirmed
+    protecting the position - falling back to the fill time if it has never once been
+    confirmed. One of the two independent triggers (the other: MAX_SL_RESTORE_ATTEMPTS definite
+    failures) that force a market close instead of retrying forever - see
+    _ensure_protective_orders_present."""
+    p = ctx.field_prefix
+    anchor = sig.get(f'{p}_sl_last_confirmed_at') or sig.get(f'{p}_opened_at')
+    if not anchor:
+        return False
+    try:
+        anchor_dt = datetime.fromisoformat(anchor)
+    except Exception:
+        return False
+    return (trades.utcnow() - anchor_dt).total_seconds() >= config.SL_PROTECTION_DEADLINE_SECONDS
+
+
 def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
     """Idempotent: a no-op if the SL already exists (checked by clientAlgoId), so this is safe to
-    call again from reconcile()/recovery without ever double-placing (and, since reconcile calls
-    this on EVERY pass until it succeeds, retried indefinitely on its own - there is no attempt
-    cap for the SL, unlike a TP restore, because the SL is the one thing that must never be
-    allowed to simply stay missing).
+    call again from reconcile()/recovery without ever double-placing. Retried on every reconcile
+    pass (hourly, stream-triggered, AND the dedicated SL watchdog - see start_sl_watchdog, which
+    ticks independently every SL_WATCHDOG_INTERVAL_SECONDS) until it succeeds OR one of two caps
+    is hit (MAX_SL_RESTORE_ATTEMPTS definite failures, or SL_PROTECTION_DEADLINE_SECONDS since the
+    last confirmation), at which point the caller forces a market close instead - see
+    _ensure_protective_orders_present.
     Returns 'exists' (already there, or just placed normally), 'closed_at_market' (the trigger
     price had already been passed - -2021 - so the position was closed directly instead, which
     also counts as 'protected'), or 'failed'. Never sends Telegram itself - callers decide
@@ -617,14 +647,14 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
         log.warning('SL existence check failed for %s (%s) - attempting to place anyway', fsym, e)
         existing = None
     if existing is not None:
-        sig[f'{p}_sl_missing'] = False
+        _mark_sl_confirmed(sig, ctx)
         return 'exists'
     entry = sig.get(f'{p}_entry_price') or sig['entry']
     trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'), ctx)
     try:
         be.new_algo_order(fsym, opp_side, 'STOP_MARKET', trigger_price=trigger_price,
                           close_position=True, working_type='CONTRACT_PRICE', client_algo_id=sl_client_id)
-        sig[f'{p}_sl_missing'] = False
+        _mark_sl_confirmed(sig, ctx)
         return 'exists'
     except be.BinanceAPIError as e:
         if e.code == be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER:
@@ -637,7 +667,7 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
             log.error('%s: SL trigger %.6g already passed before it could be placed - closing at '
                       'market immediately instead', fsym, sl_disp)
             if _market_close_now(sig, fsym, opp_side, f"{sig['id']}-SLNOW", ctx):
-                sig[f'{p}_sl_missing'] = False
+                _mark_sl_confirmed(sig, ctx)
                 return 'closed_at_market'
             sig[f'{p}_sl_missing'] = True
             return 'failed'
@@ -787,12 +817,51 @@ def reconcile(st, ctx=_TESTNET_CTX):
             log.warning('reconcile failed for %s: %s', fsym, e)
 
 
+def _track_gating_call_failure(sig, fsym, which, ctx=_TESTNET_CTX):
+    """Called whenever a call that GATES SL verification itself fails (position_risk,
+    open_algo_orders) - this correctly never counts as a definite SL-restore attempt (see
+    MAX_SL_RESTORE_ATTEMPTS in _ensure_protective_orders_present) because we don't actually know
+    the SL is missing, only that we couldn't check. But if we genuinely can't tell for
+    SL_LISTING_FAILURE_ALERT_SECONDS, the operator needs to know it's Binance itself that's the
+    problem (not the bot silently giving up) - alerted exactly once per failing streak, and the
+    bot keeps retrying the gating call itself every pass regardless (free - no cap needed here).
+    `which` gets its own independent clock per gating call, so one recovering doesn't mask the
+    other still failing."""
+    p = ctx.field_prefix
+    since_key = f'{p}_{which}_failing_since'
+    alerted_key = f'{p}_{which}_fail_alerted'
+    since = sig.get(since_key)
+    if since is None:
+        sig[since_key] = trades.utcnow().isoformat()
+        return
+    try:
+        since_dt = datetime.fromisoformat(since)
+    except Exception:
+        return
+    if (trades.utcnow() - since_dt).total_seconds() < config.SL_LISTING_FAILURE_ALERT_SECONDS:
+        return
+    if sig.get(alerted_key):
+        return
+    sig[alerted_key] = True
+    minutes = int(config.SL_LISTING_FAILURE_ALERT_SECONDS // 60)
+    telegram.send(f"{ctx.telegram_prefix} ⚠️ مش قادر أتأكد من الـ SL على {fsym} من {minutes} دقايق - "
+                  f"Binance مش بيرد. راجع الصفقة يدوي.")
+
+
+def _clear_gating_call_failure(sig, which, ctx=_TESTNET_CTX):
+    p = ctx.field_prefix
+    sig.pop(f'{p}_{which}_failing_since', None)
+    sig[f'{p}_{which}_fail_alerted'] = False
+
+
 def _reconcile_one(sig, fsym, ctx=_TESTNET_CTX):
     try:
         positions = ctx.be.position_risk(fsym)
     except Exception as e:
         log.warning('reconcile: position_risk failed for %s: %s', fsym, e)
+        _track_gating_call_failure(sig, fsym, 'position_risk', ctx)
         return
+    _clear_gating_call_failure(sig, 'position_risk', ctx)
     amt = abs(positions[0]['position_amt']) if positions else 0.0
     if amt <= 0:
         _finalize_close(sig, fsym, ctx)
@@ -822,9 +891,13 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX):
     except Exception as e:
         log.warning('reconcile: open_algo_orders failed for %s: %s', fsym, e)
         algos = None
+        _track_gating_call_failure(sig, fsym, 'open_algo_orders', ctx)
     if algos is not None:
+        _clear_gating_call_failure(sig, 'open_algo_orders', ctx)
         has_sl = any(a.get('clientAlgoId') == sig.get(f'{p}_sl_client_algo_id') for a in algos)
-        if not has_sl:
+        if has_sl:
+            _mark_sl_confirmed(sig, ctx)
+        else:
             log.error('%s: bot position has NO stop-loss order - restoring immediately', fsym)
             sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp, ctx)
             if sl_result == 'exists':
@@ -836,27 +909,34 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX):
                 sig[f'{p}_sl_restore_failures'] = 0
                 telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL - قفلنا الصفقة فوراً بالسعر الحالي")
             else:
-                # Retried every reconcile pass regardless - but a DEFINITE placement failure (not
-                # just "couldn't verify", see the open_algo_orders try/except above, which must
-                # keep failing safe and never counts here) counts toward a bounded cap. Past that
-                # cap, leaving the position open with no SL any longer is worse than closing it:
-                # force a market close instead of retrying forever. Below the cap, only ALERTED
-                # once per failure streak, so a stuck condition doesn't spam Telegram every pass/
-                # stream event - the flag resets above the moment it succeeds, so a LATER failure
-                # (after a success) alerts again correctly.
+                # Retried on every reconcile pass regardless (hourly, stream-triggered, AND the
+                # dedicated SL watchdog below - this is reached from all three the same way) -
+                # but a DEFINITE placement failure (not just "couldn't verify", see the
+                # open_algo_orders try/except above, which must keep failing safe and never
+                # counts here) counts toward TWO independent, bounded caps: a number of attempts
+                # (MAX_SL_RESTORE_ATTEMPTS) AND a wall-clock deadline since the SL was last
+                # confirmed protecting the position (SL_PROTECTION_DEADLINE_SECONDS) - whichever
+                # is hit first. Past either, leaving the position open with no SL any longer is
+                # worse than closing it: force a market close instead of retrying forever. Below
+                # both caps, only ALERTED once per failure streak, so a stuck condition doesn't
+                # spam Telegram every pass - the flag resets above the moment it succeeds, so a
+                # LATER failure (after a success) alerts again correctly.
                 sig[f'{p}_sl_restore_failures'] = sig.get(f'{p}_sl_restore_failures', 0) + 1
-                if sig[f'{p}_sl_restore_failures'] >= MAX_SL_RESTORE_ATTEMPTS:
-                    log.error('%s: giving up restoring SL after %d failed attempts - closing the position '
-                              'at market instead of leaving it unprotected indefinitely', fsym, MAX_SL_RESTORE_ATTEMPTS)
+                attempts_exhausted = sig[f'{p}_sl_restore_failures'] >= MAX_SL_RESTORE_ATTEMPTS
+                deadline_exceeded = _sl_protection_deadline_exceeded(sig, ctx)
+                if attempts_exhausted or deadline_exceeded:
+                    trigger = (f'{MAX_SL_RESTORE_ATTEMPTS} محاولات فاشلة' if attempts_exhausted else
+                              f'{config.SL_PROTECTION_DEADLINE_SECONDS} ثانية من غير تأكيد الـ SL')
+                    log.error('%s: giving up restoring SL (%s) - closing the position at market '
+                              'instead of leaving it unprotected indefinitely', fsym, trigger)
                     sig[f'{p}_sl_restore_failures'] = 0
                     if _market_close_now(sig, fsym, opp_side, f"{sig['id']}-SLGIVEUP", ctx):
                         sig[f'{p}_sl_restore_alerted'] = False
-                        telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع الـ Stop Loss بعد "
-                                      f"{MAX_SL_RESTORE_ATTEMPTS} محاولات - قفلنا الصفقة فوراً بالسعر الحالي للحماية")
+                        telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع الـ Stop Loss ({trigger}) - "
+                                      f"قفلنا الصفقة فوراً بالسعر الحالي للحماية")
                     else:
-                        telegram.send(f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} فشلنا نرجع الـ Stop Loss بعد "
-                                      f"{MAX_SL_RESTORE_ATTEMPTS} محاولات، ومحاولة قفل الصفقة بالسعر الحالي فشلت "
-                                      f"كذلك - تدخل يدوي فوري وعاجل جداً!")
+                        telegram.send(f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} فشلنا نرجع الـ Stop Loss ({trigger})، "
+                                      f"ومحاولة قفل الصفقة بالسعر الحالي فشلت كذلك - تدخل يدوي فوري وعاجل جداً!")
                 elif not sig.get(f'{p}_sl_restore_alerted'):
                     sig[f'{p}_sl_restore_alerted'] = True
                     telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
@@ -1133,6 +1213,44 @@ def start_user_stream(st, ctx=_TESTNET_CTX):
         log.warning('could not start %s user data stream thread: %s', ctx.field_prefix, e)
 
 
+def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
+    """One pass of the dedicated SL watchdog: re-reconciles ONLY signals whose SL is currently
+    believed missing - a no-op (zero extra API calls) for every healthy position. This is the
+    testable unit; the real-time cadence lives in _sl_watchdog_loop below. Runs independently of
+    both the hourly cycle and the user-data stream (see start_sl_watchdog), so a missing SL gets
+    retried every SL_WATCHDOG_INTERVAL_SECONDS even if the stream is down or disconnected -
+    _ensure_protective_orders_present's own MAX_SL_RESTORE_ATTEMPTS/SL_PROTECTION_DEADLINE_
+    SECONDS caps are what actually force a close; this just gives them a chance to fire much
+    sooner than waiting for the next hourly cycle would."""
+    p = ctx.field_prefix
+    for sig in _tracked_open(st, ctx):
+        if not sig.get(f'{p}_sl_missing'):
+            continue
+        fsym = sig.get('futures') or sig['symbol']
+        try:
+            _reconcile_one(sig, fsym, ctx)
+        except Exception as e:
+            log.warning('SL watchdog reconcile failed for %s: %s', fsym, e)
+
+
+def _sl_watchdog_loop(st, ctx=_TESTNET_CTX):
+    while True:
+        try:
+            sl_watchdog_tick(st, ctx)
+        except Exception as e:
+            log.warning('%s SL watchdog tick failed: %s', ctx.field_prefix, e)
+        time.sleep(config.SL_WATCHDOG_INTERVAL_SECONDS)
+
+
+def start_sl_watchdog(st, ctx=_TESTNET_CTX):
+    if not ctx.be.enabled():
+        return
+    try:
+        threading.Thread(target=_sl_watchdog_loop, args=(st, ctx), daemon=True).start()
+    except Exception as e:
+        log.warning('could not start %s SL watchdog thread: %s', ctx.field_prefix, e)
+
+
 # ---- live_* wrappers - same functions, ctx=_LIVE_CTX, nothing else differs ----
 
 def live_enabled():
@@ -1177,6 +1295,10 @@ def live_handle_user_stream_event(st, msg):
 
 def live_start_user_stream(st):
     return start_user_stream(st, _LIVE_CTX)
+
+
+def live_start_sl_watchdog(st):
+    return start_sl_watchdog(st, _LIVE_CTX)
 
 
 def live_open_count(st):

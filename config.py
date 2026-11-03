@@ -82,6 +82,9 @@ MAX_NOTIONAL_PER_TRADE = _f('MAX_NOTIONAL_PER_TRADE', 2000.0) # USDT, testnet or
 MAX_TOTAL_MARGIN = _f('MAX_TOTAL_MARGIN', 5000.0)             # USDT, testnet total margin-in-use cap
 ENTRY_PRICE_MOVE_SKIP_R = _f('ENTRY_PRICE_MOVE_SKIP_R', 0.3)  # skip testnet entry if price moved this many R against the signal
 EXECUTION_RECONCILE_INTERVAL_SECONDS = _i('EXECUTION_RECONCILE_INTERVAL_SECONDS', 10)  # debounce for stream-triggered reconcile
+SL_WATCHDOG_INTERVAL_SECONDS = _i('SL_WATCHDOG_INTERVAL_SECONDS', 10)   # dedicated SL-only reconcile tick, independent of the stream/hourly cycle
+SL_PROTECTION_DEADLINE_SECONDS = _i('SL_PROTECTION_DEADLINE_SECONDS', 60)  # force a market close if this long passes with no CONFIRMED SL (since fill, or since it was last seen present)
+SL_LISTING_FAILURE_ALERT_SECONDS = _i('SL_LISTING_FAILURE_ALERT_SECONDS', 300)  # alert once (never force-closes) if a gating call (open_algo_orders/position_risk) itself keeps failing this long
 
 # Real-money execution, phase 3 of 3 - Telegram-selectable modes (MANUAL/CONFIRM/AUTO), always
 # MANUAL after a deploy/restart. CONFIRM/AUTO are refused unless LIVE_TRADING_ENABLED=true AND the

@@ -137,6 +137,37 @@ def test_main_skips_the_scheduling_loop_entirely_when_shutdown_is_already_set(mo
     assert cycle_calls == []
 
 
+def test_main_starts_both_sl_watchdogs_alongside_the_user_streams(monkeypatch):
+    """The dedicated SL-retry watchdog (testnet AND live) must be started during the same
+    startup section as the user-data streams - it's what keeps a missing SL being retried every
+    SL_WATCHDOG_INTERVAL_SECONDS even if that stream never delivers a single event."""
+    class _NoOpThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(bot.threading, 'Thread', _NoOpThread)
+    monkeypatch.setattr(bot, 'refresh_universe', lambda force=False: [])
+    monkeypatch.setattr(bot.telegram, 'send', lambda *a, **k: 1)
+    monkeypatch.setattr(bot.research, 'start_liquidation_stream', lambda: None)
+    monkeypatch.setattr(bot.account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
+    monkeypatch.setattr(bot.account_sync, 'start_user_stream', lambda st: None)
+    monkeypatch.setattr(bot.execution, 'startup_check', lambda: None)
+    monkeypatch.setattr(bot.execution, 'recover_orphaned_entries', lambda st: None)
+    monkeypatch.setattr(bot.execution, 'start_user_stream', lambda st: None)
+    monkeypatch.delenv('RUN_NOW', raising=False)
+    watchdog_calls = []
+    monkeypatch.setattr(bot.execution, 'start_sl_watchdog', lambda st: watchdog_calls.append('testnet'))
+    monkeypatch.setattr(bot.execution, 'live_start_sl_watchdog', lambda st: watchdog_calls.append('live'))
+
+    bot.SHUTDOWN.set()
+    bot.main()
+
+    assert set(watchdog_calls) == {'testnet', 'live'}
+
+
 def test_sigterm_mid_cycle_lets_the_current_cycle_finish_then_stops_the_loop_without_a_second_one(monkeypatch):
     """SIGTERM arriving WHILE a cycle is running must never abort it partway - the current step
     finishes naturally, and only THEN does the loop notice SHUTDOWN and stop (no second cycle)."""
