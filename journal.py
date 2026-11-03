@@ -1,5 +1,5 @@
-"""Trade journal core (A1-A3): real-Binance-income-backed PnL for every kind of closed trade this
-bot tracks, feeding /trades and /export_trades (journal_export.py... see bot.py's dispatch).
+"""Trade journal: real-Binance-income-backed PnL for every kind of closed trade this bot tracks
+(A1-A3), plus the /trades and /export_trades renderers (A4) - see bot.py's dispatch.
 
 A trade that was actually placed on Binance - the live engine, a testnet position, or a position
 account_sync matched/the user closed manually on the real exchange - always has a REAL dollar
@@ -23,7 +23,9 @@ Four kinds of closed trade, unified by `prefix` below:
   'exec'/'live' - the testnet/live order-execution engines' own closes (execution.py) - reuses
               the existing '{p}_realized_pnl_usdt'/'{p}_realized_R' field names, same reasoning.
 """
+import csv
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 
 import binance_account
@@ -170,3 +172,181 @@ def account_pct(sig, pnl_usdt):
     """PnL / the balance this trade's account actually had at entry * 100."""
     balance = sig.get('balance_at_entry', config.ACCOUNT_BALANCE)
     return (pnl_usdt / balance * 100) if balance else None
+
+
+# ---- /trades and /export_trades (A4) ----
+
+CSV_PATH = os.path.join(config.DATA_DIR, 'trades_export.csv')
+_CSV_COLUMNS = ('section', 'date_local', 'symbol', 'side', 'entry', 'avg_exit', 'exit_plan',
+                'pnl_usd', 'pnl_source', 'roi_pct', 'account_pct', 'r', 'duration_hours',
+                'signal_id', 'order_ids')
+
+
+def _duration_hours(sig, start_field, end_field):
+    try:
+        start = datetime.fromisoformat(sig[start_field])
+        end = datetime.fromisoformat(sig[end_field])
+    except Exception:
+        return None
+    return (end - start).total_seconds() / 3600
+
+
+def _manual_pnl_and_source(sig):
+    """'real' (account_sync-matched) wins over 'journal' (pure button/paper) if somehow both are
+    set - a signal is only ever one or the other in practice (see trades.apply_plan_leg's own
+    real-position guard). Falls back to the R-based estimate (always available - every layer-B
+    close path sets user_R) if neither real figure has resolved yet."""
+    if sig.get('real_pnl_usdt') is not None:
+        return sig['real_pnl_usdt'], sig.get('real_pnl_source', 'binance')
+    if sig.get('journal_pnl_usdt') is not None:
+        return sig['journal_pnl_usdt'], sig.get('journal_pnl_source', 'binance')
+    estimate = sig['user_R'] * sig.get('balance_at_entry', config.ACCOUNT_BALANCE) * config.RISK_PCT / 100
+    return estimate, sig.get('real_pnl_source') or sig.get('journal_pnl_source') or 'estimate'
+
+
+def _engine_pnl_and_source(sig, p):
+    pnl = sig.get(f'{p}_realized_pnl_usdt')
+    return pnl, sig.get(f'{p}_pnl_source', 'binance' if pnl is not None else 'estimate')
+
+
+def _order_ids_for(sig, p):
+    ids = [sig.get(f'{p}_sl_client_algo_id')] + [sig.get(f'{p}_{leg}_client_id') for leg in ('tp1', 'tp2', 'tp3')]
+    return ';'.join(i for i in ids if i)
+
+
+def _engine_row(sig, p, section):
+    """One /trades row for an execution-engine close ('exec'=testnet, 'live'=live). avg_exit is
+    reconstructed from the real PnL (entry +/- pnl/qty, signed by side) since the engine tracks
+    per-leg fill prices but not a single aggregate exit price - an approximation that folds in
+    commission/funding along with price movement, close enough for display; the PnL figure
+    itself (not this derived price) is the authoritative one."""
+    entry = sig.get(f'{p}_entry_price')
+    qty = sig.get(f'{p}_qty')
+    pnl, source = _engine_pnl_and_source(sig, p)
+    s = 1 if sig['side'] == 'LONG' else -1
+    avg_exit = (entry + s * (pnl / qty)) if (entry and qty and pnl is not None) else None
+    return dict(section=section, date=sig.get(f'{p}_closed_at'), symbol=sig.get('futures') or sig['symbol'],
+               side=sig['side'], entry=entry, avg_exit=avg_exit, plan=trades.exit_plan(sig),
+               pnl=pnl, source=source, roi=roi_pct(sig, p, pnl) if pnl is not None else None,
+               acct=account_pct(sig, pnl) if pnl is not None else None, r=sig.get(f'{p}_realized_R'),
+               duration=_duration_hours(sig, f'{p}_opened_at', f'{p}_closed_at'),
+               signal_id=sig['id'], order_ids=_order_ids_for(sig, p))
+
+
+def _manual_row(sig):
+    """One /trades row for a layer-B close never executed by the live engine (button/command,
+    the plan-driven auto-close, or the bot-layer mirror) - whether or not account_sync matched it
+    to a real position (that only changes WHERE the $ figure comes from, see
+    _manual_pnl_and_source)."""
+    pnl, source = _manual_pnl_and_source(sig)
+    prefix = 'real' if sig.get('real_entry_price') is not None else 'journal'
+    return dict(section='manual', date=sig.get('user_closed_at'), symbol=sig.get('futures') or sig['symbol'],
+               side=sig['side'], entry=sig.get('real_entry_price', sig['entry']),
+               avg_exit=sig.get('user_exit_price'), plan=trades.exit_plan(sig),
+               pnl=pnl, source=source, roi=roi_pct(sig, prefix, pnl), acct=account_pct(sig, pnl),
+               r=sig.get('user_R'), duration=_duration_hours(sig, 'user_taken_at', 'user_closed_at'),
+               signal_id=sig['id'], order_ids='')
+
+
+def _rows_for_scope(st, scope):
+    """scope 'real': (bot_rows, manual_rows) - 'testnet': just the single testnet list.
+    Section membership avoids double-counting a CONFIRM/AUTO trade that has both a live-engine
+    result AND independent layer-B bookkeeping: the bot section claims any signal the live engine
+    itself closed; the manual section explicitly excludes those."""
+    all_sigs = st['open'] + st['closed']
+    if scope == 'testnet':
+        return [_engine_row(s, 'exec', 'testnet') for s in all_sigs if s.get('exec_status') == 'closed']
+    bot_sigs = [s for s in all_sigs if s.get('live_status') == 'closed']
+    manual_sigs = [s for s in all_sigs if trades.status(s) == 'closed' and s.get('user_R') is not None
+                   and s.get('live_status') != 'closed']
+    return [_engine_row(s, 'live', 'bot') for s in bot_sigs], [_manual_row(s) for s in manual_sigs]
+
+
+def _apply_period(rows, count_or_period):
+    """count_or_period: an int (last N, by recency) or 'week'/'month'/'all'. Returns oldest-first
+    (display/export order) - rows without a parseable date sort last and are always kept (a
+    pending close, e.g., shouldn't vanish from the list just because its date field is None)."""
+    dated = [r for r in rows if r['date']]
+    undated = [r for r in rows if not r['date']]
+    dated.sort(key=lambda r: r['date'], reverse=True)
+    if count_or_period == 'all':
+        picked = dated
+    elif count_or_period == 'week':
+        cut = trades.utcnow() - timedelta(days=7)
+        picked = [r for r in dated if datetime.fromisoformat(r['date']) >= cut]
+    elif count_or_period == 'month':
+        cut = trades.utcnow() - timedelta(days=30)
+        picked = [r for r in dated if datetime.fromisoformat(r['date']) >= cut]
+    else:
+        picked = dated[:int(count_or_period)]
+    return list(reversed(picked)) + undated
+
+
+def _fmt_row(row):
+    try:
+        date_txt = trades.local(datetime.fromisoformat(row['date'])) if row['date'] else '؟'
+    except Exception:
+        date_txt = '؟'
+    if row['pnl'] is None:
+        pnl_txt = 'قيد التأكيد (هيتحدث لاحقاً)'
+    else:
+        pnl_txt = f"{row['pnl']:+.2f}$"
+        if row['source'] in ('estimate', 'estimate_final'):
+            pnl_txt += ' ≈ تقديري'
+    roi_txt = f"{row['roi']:+.1f}%" if row['roi'] is not None else '؟'
+    acct_txt = f"{row['acct']:+.2f}%" if row['acct'] is not None else '؟'
+    r_txt = f"{row['r']:+.2f}R" if row['r'] is not None else '؟'
+    dur_txt = f"{row['duration']:.1f}h" if row['duration'] is not None else '؟'
+    plan_label = trades.EXIT_PLAN_LABELS.get(row['plan'], row['plan'])
+    entry_txt = f"{row['entry']:.6g}" if row['entry'] is not None else '؟'
+    exit_txt = f"{row['avg_exit']:.6g}" if row['avg_exit'] is not None else '؟'
+    return (f"• {row['symbol']} {row['side']} | {date_txt} | {entry_txt} → {exit_txt} | {plan_label}\n"
+            f"  {pnl_txt} | ROI {roi_txt} | الحساب {acct_txt} | {r_txt} | {dur_txt}")
+
+
+def _section_text(rows, title):
+    if not rows:
+        return f'{title} (0)\nلسه مفيش صفقات.'
+    n = len(rows)
+    r_vals = [r['r'] for r in rows if r['r'] is not None]
+    wins = sum(1 for r in r_vals if r > 0)
+    avg_r = (sum(r_vals) / len(r_vals)) if r_vals else 0.0
+    real_total = sum(r['pnl'] for r in rows if r['pnl'] is not None and r['source'] == 'binance')
+    est_total = sum(r['pnl'] for r in rows if r['pnl'] is not None and r['source'] in ('estimate', 'estimate_final'))
+    totals = f'الحقيقي: {real_total:+.2f}$'
+    if est_total:
+        totals += f' | التقديري: {est_total:+.2f}$'
+    lines = [f'{title} ({n})',
+             f'كسبانة: {wins}/{len(r_vals)} ({(wins / len(r_vals) * 100) if r_vals else 0:.0f}%) | متوسط: {avg_r:+.3f}R',
+             totals, '']
+    lines += [_fmt_row(r) for r in rows]
+    return '\n'.join(lines)
+
+
+def trades_text(st, scope='real', count_or_period=20):
+    """scope: 'real' (🤖 البوت + 👤 يدوي sections) or 'testnet' (single 🧪 section). count_or_period:
+    an int (default 20, last N by recency) or 'week'/'month'/'all'."""
+    if scope == 'testnet':
+        rows = _apply_period(_rows_for_scope(st, 'testnet'), count_or_period)
+        return _section_text(rows, '🧪 صفقات Testnet')
+    bot_rows, manual_rows = _rows_for_scope(st, 'real')
+    bot_rows = _apply_period(bot_rows, count_or_period)
+    manual_rows = _apply_period(manual_rows, count_or_period)
+    return (_section_text(bot_rows, '🤖 البوت (حقيقي)') + '\n\n' + _section_text(manual_rows, '👤 يدوي'))
+
+
+def export_csv(st):
+    """Writes every closed REAL trade (bot + manual, unbounded by /trades' display count) to
+    CSV_PATH, fresh each call. Returns the path."""
+    bot_rows, manual_rows = _rows_for_scope(st, 'real')
+    rows = sorted(bot_rows + manual_rows, key=lambda r: r['date'] or '')
+    os.makedirs(os.path.dirname(CSV_PATH), exist_ok=True)
+    with open(CSV_PATH, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.writer(f)
+        writer.writerow(_CSV_COLUMNS)
+        for r in rows:
+            date_local = trades.local_dt(r['date']).isoformat() if r['date'] else ''
+            writer.writerow([r['section'], date_local, r['symbol'], r['side'], r['entry'], r['avg_exit'],
+                            r['plan'], r['pnl'], r['source'], r['roi'], r['acct'], r['r'], r['duration'],
+                            r['signal_id'], r['order_ids']])
+    return CSV_PATH

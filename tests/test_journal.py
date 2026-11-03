@@ -1,12 +1,13 @@
-"""journal.py core (A1-A3): the real-Binance-income window match (pagination + strict time
-bounds, via a fake client that filters a fixed row list exactly like a real Binance response
-would), the pending/retry bookkeeping (resolve_close/resolve_pending), and roi_pct/account_pct.
-No real network access - every test uses a fake client object, never binance_account/
-binance_execution/binance_live_execution themselves."""
+"""journal.py (A1-A4): the real-Binance-income window match (pagination + strict time bounds, via
+a fake client that filters a fixed row list exactly like a real Binance response would), the
+pending/retry bookkeeping (resolve_close/resolve_pending), roi_pct/account_pct, and the /trades +
+/export_trades renderers. No real network access - every test uses a fake client object, never
+binance_account/binance_execution/binance_live_execution themselves."""
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import bot
 import config
 import journal
 import trades
@@ -190,3 +191,179 @@ def test_account_pct_falls_back_to_env_account_balance(monkeypatch):
     monkeypatch.setattr(config, 'ACCOUNT_BALANCE', 500.0)
     sig = {}
     assert journal.account_pct(sig, 5.0) == pytest.approx(1.0)
+
+
+# ---- trades_text / export_csv (A4) ----
+
+def _live_closed_sig(sym='XUSDT', pnl=10.0, r=1.0, exit_plan='CURRENT', closed_at=None, also_user_closed=False):
+    sig = trades.new_signal(sym, sym.replace('USDT', ''), 0.01, 'LONG', T0, 100.0, 1.0, 0.5, sym, exit_plan=exit_plan)
+    sig['live_status'] = 'closed'
+    sig['live_entry_price'] = 100.0
+    sig['live_qty'] = 2.0
+    sig['live_realized_pnl_usdt'] = pnl
+    sig['live_realized_R'] = r
+    sig['live_pnl_source'] = 'binance'
+    sig['live_opened_at'] = T0.isoformat()
+    sig['live_closed_at'] = (closed_at or (T0 + timedelta(hours=2))).isoformat()
+    if also_user_closed:  # independent layer-B tracking too - must not cause a second count
+        sig['user_status'] = 'closed'
+        sig['user_R'] = 0.5
+        sig['user_closed_at'] = sig['live_closed_at']
+        sig['balance_at_entry'] = 1000.0
+    return sig
+
+
+def _manual_closed_sig(sym='YUSDT', user_r=1.0, closed_at=None, real_entry=None):
+    sig = trades.new_signal(sym, sym.replace('USDT', ''), 0.01, 'LONG', T0, 100.0, 1.0, 0.5, sym)
+    sig['user_status'] = 'closed'
+    sig['user_R'] = user_r
+    sig['user_exit_price'] = 101.0
+    sig['user_exit_reason'] = 'manual'
+    sig['balance_at_entry'] = 1000.0
+    sig['user_taken_at'] = T0.isoformat()
+    sig['user_closed_at'] = (closed_at or (T0 + timedelta(hours=1))).isoformat()
+    if real_entry is not None:
+        sig['real_entry_price'] = real_entry
+        sig['real_pnl_usdt'] = 5.0
+        sig['real_pnl_source'] = 'binance'
+    return sig
+
+
+def _testnet_closed_sig(sym='ZUSDT', pnl=3.0, r=0.3, closed_at=None):
+    sig = trades.new_signal(sym, sym.replace('USDT', ''), 0.01, 'LONG', T0, 100.0, 1.0, 0.5, sym)
+    sig['exec_status'] = 'closed'
+    sig['exec_entry_price'] = 100.0
+    sig['exec_qty'] = 1.0
+    sig['exec_realized_pnl_usdt'] = pnl
+    sig['exec_realized_R'] = r
+    sig['exec_pnl_source'] = 'binance'
+    sig['exec_opened_at'] = T0.isoformat()
+    sig['exec_closed_at'] = (closed_at or (T0 + timedelta(hours=1))).isoformat()
+    return sig
+
+
+def test_trades_text_bot_section_never_double_counted_with_manual():
+    sig = _live_closed_sig(also_user_closed=True)
+    st = {'open': [], 'closed': [sig]}
+    bot_rows, manual_rows = journal._rows_for_scope(st, 'real')
+    assert len(bot_rows) == 1 and len(manual_rows) == 0
+
+
+def test_trades_text_manual_section_includes_pure_button_and_account_sync_matched():
+    pure = _manual_closed_sig(sym='YUSDT')
+    matched = _manual_closed_sig(sym='WUSDT', real_entry=100.0)
+    st = {'open': [], 'closed': [pure, matched]}
+    bot_rows, manual_rows = journal._rows_for_scope(st, 'real')
+    assert bot_rows == []
+    assert {r['symbol'] for r in manual_rows} == {'YUSDT', 'WUSDT'}
+
+
+def test_trades_text_testnet_scope_is_separate_from_real():
+    live = _live_closed_sig()
+    testnet = _testnet_closed_sig()
+    st = {'open': [], 'closed': [live, testnet]}
+    real_rows = journal._rows_for_scope(st, 'real')
+    testnet_rows = journal._rows_for_scope(st, 'testnet')
+    assert sum(len(x) for x in real_rows) == 1
+    assert len(testnet_rows) == 1 and testnet_rows[0]['symbol'] == 'ZUSDT'
+
+
+def test_trades_text_renders_both_sections_and_the_active_plan():
+    sig = _live_closed_sig(exit_plan='TP1')
+    st = {'open': [], 'closed': [sig]}
+    text = journal.trades_text(st)
+    assert '🤖 البوت (حقيقي)' in text and '👤 يدوي' in text
+    assert trades.EXIT_PLAN_LABELS['TP1'] in text
+    assert 'XUSDT' in text
+
+
+def test_trades_text_marks_an_estimate_clearly_and_separates_totals():
+    sig = _manual_closed_sig()  # no real_entry_price, no real/journal pnl -> pure R-based estimate
+    st = {'open': [], 'closed': [sig]}
+    text = journal.trades_text(st)
+    assert 'تقديري' in text
+    assert 'التقديري:' in text
+
+
+# ---- period filtering (_apply_period) ----
+
+def test_apply_period_last_n_keeps_the_most_recent_n():
+    rows = [{'date': (T0 + timedelta(hours=h)).isoformat(), 'r': 1.0} for h in range(5)]
+    picked = journal._apply_period(rows, 2)
+    assert [r['date'] for r in picked] == [rows[3]['date'], rows[4]['date']]
+
+
+def test_apply_period_all_keeps_everything_oldest_first():
+    rows = [{'date': (T0 + timedelta(hours=h)).isoformat(), 'r': 1.0} for h in range(3)]
+    picked = journal._apply_period(rows, 'all')
+    assert [r['date'] for r in picked] == [r['date'] for r in rows]
+
+
+def test_apply_period_week_excludes_older_rows(monkeypatch):
+    monkeypatch.setattr(trades, 'utcnow', lambda: T0 + timedelta(days=10))
+    recent = {'date': (T0 + timedelta(days=9)).isoformat(), 'r': 1.0}
+    old = {'date': T0.isoformat(), 'r': 1.0}
+    picked = journal._apply_period([recent, old], 'week')
+    assert picked == [recent]
+
+
+def test_apply_period_keeps_undated_rows_regardless_of_period():
+    undated = {'date': None, 'r': 1.0}
+    picked = journal._apply_period([undated], 5)
+    assert picked == [undated]
+
+
+# ---- /trades, /export_trades command dispatch ----
+
+def test_trades_command_parses_testnet_and_period(monkeypatch):
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send_long', lambda text, reply_markup=None, chunk_size=3500: sent.append(text) or [1])
+    calls = []
+    monkeypatch.setattr(journal, 'trades_text', lambda st, scope='real', count_or_period=20: calls.append((scope, count_or_period)) or 'x')
+    bot.handle_message({'text': '/trades testnet week', 'chat': {'id': '555'}})
+    assert calls == [('testnet', 'week')]
+    assert sent == ['x']
+
+
+def test_trades_command_defaults_to_real_scope_and_last_20(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot.telegram, 'send_long', lambda text, reply_markup=None, chunk_size=3500: [1])
+    monkeypatch.setattr(journal, 'trades_text',
+                        lambda st, scope='real', count_or_period=20: calls.append((scope, count_or_period)) or 'x')
+    bot.handle_message({'text': '/trades', 'chat': {'id': '555'}})
+    assert calls == [('real', 20)]
+
+
+def test_trades_command_rejects_an_unrecognized_period_arg(monkeypatch):
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    bot.handle_message({'text': '/trades nonsense', 'chat': {'id': '555'}})
+    assert any('استخدم' in t for t in sent)
+
+
+def test_export_trades_sends_a_document(monkeypatch):
+    sig = _manual_closed_sig()
+    bot.STATE['closed'].append(sig)
+    sent_docs = []
+    monkeypatch.setattr(bot.telegram, 'send_document', lambda path, caption=None: sent_docs.append(path) or True)
+    bot.handle_message({'text': '/export_trades', 'chat': {'id': '555'}})
+    assert sent_docs == [journal.CSV_PATH]
+
+
+# ---- export_csv ----
+
+def test_export_csv_writes_every_closed_real_trade(tmp_path, monkeypatch):
+    monkeypatch.setattr(journal, 'CSV_PATH', str(tmp_path / 'export.csv'))
+    bot_sig = _live_closed_sig(sym='XUSDT', pnl=10.0)
+    manual_sig = _manual_closed_sig(sym='YUSDT')
+    st = {'open': [], 'closed': [bot_sig, manual_sig]}
+
+    path = journal.export_csv(st)
+
+    import csv as csv_module
+    with open(path, newline='', encoding='utf-8') as f:
+        rows = list(csv_module.reader(f))
+    assert rows[0] == list(journal._CSV_COLUMNS)
+    assert len(rows) == 3  # header + 2 trades
+    symbols = {r[2] for r in rows[1:]}
+    assert symbols == {'XUSDT', 'YUSDT'}

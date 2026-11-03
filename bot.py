@@ -1376,8 +1376,33 @@ def handle_message(m):
                       '/pause وقف الإشارات الجديدة فقط (التتبع مستمر)\n/resume رجع الإشارات الجديدة\n'
                       '/model بيانات الموديل الحالي\n/account حساب Binance (رصيد/صفقات مباشرة/يدوية)\n'
                       '/orders صفقات وأوامر Testnet المفتوحة\n/panic قفل كل صفقات Testnet فوراً (بتأكيد)\n'
+                      '/trades [testnet] [week|month|all|N] سجل الصفقات المقفولة (حقيقي)\n'
+                      '/export_trades تحميل كل الصفقات الحقيقية كـ CSV\n'
                       '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
+    elif low.startswith('/trades'):
+        parts = txt.split()[1:]
+        scope = 'real'
+        if parts and parts[0].lower() == 'testnet':
+            scope = 'testnet'
+            parts = parts[1:]
+        count_or_period = 20
+        if parts:
+            arg = parts[0].lower()
+            if arg in ('week', 'month', 'all'):
+                count_or_period = arg
+            elif arg.isdigit():
+                count_or_period = int(arg)
+            else:
+                telegram.send('استخدم: /trades [testnet] [week|month|all|N]')
+                return
+        with trades.LOCK:
+            text = journal.trades_text(STATE, scope, count_or_period)
+        telegram.send_long(text)
+    elif low.startswith('/export_trades'):
+        with trades.LOCK:
+            path = journal.export_csv(STATE)
+        telegram.send_document(path, caption='كل الصفقات الحقيقية (بوت + يدوي)')
     elif low.startswith('/export_research'):
         paths = [p for p in (research.PREDICTIONS_CSV, research.FUTURES_CSV, research.LIQUIDATIONS_CSV)
                 if os.path.exists(p)]
