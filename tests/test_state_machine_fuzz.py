@@ -118,9 +118,14 @@ class Harness:
             return
         taken_open = sum(1 for s in bot.STATE['open'] if trades.status(s) == 'taken')
         pending_open = sum(1 for s in bot.STATE['open'] if trades.status(s) == 'pending')
-        # mirrors bot.py run_cycle's own slot arithmetic verbatim (bot.py:330-332) - trivial glue,
-        # not a reimplementation of SL/TP/48h math.
-        slots = max(0, min(config.MAX_OPEN - taken_open, config.MAX_PENDING - pending_open))
+        # mirrors bot.py run_cycle's own slot arithmetic verbatim (bot.py:581) - trivial glue, not
+        # a reimplementation of SL/TP/48h math. The first term subtracts BOTH taken_open AND
+        # pending_open (not just taken_open) - without that, this harness could keep admitting new
+        # pending signals once taken+pending already sits at MAX_OPEN, letting a later wave of
+        # button-presses (act_button_press, which never hard-blocks 'take') push taken_open past
+        # MAX_OPEN - a real fuzz counterexample this harness's own (then-inaccurate) mirror of the
+        # formula produced, not a bot.py bug: bot.py's real formula already subtracts both.
+        slots = max(0, min(config.MAX_OPEN - taken_open - pending_open, config.MAX_PENDING - pending_open))
         if slots <= 0:
             return
         sym = self.rng.choice(free)
@@ -160,13 +165,18 @@ class Harness:
             return
         row = self._random_candle(sig)
         df = pd.DataFrame([row])
-        was_taken = trades.status(sig) == 'taken'
         events = trades.update(sig, df)
         for ev in events:
-            # mirrors bot.py's own gate (bot.py:243): only taken signals get notified.
+            # mirrors bot.py's own gate: only taken signals get notified/plan-banked, and a
+            # plan-driven close (apply_plan_leg) earlier in this same loop can flip status to
+            # 'closed' before a later ev in the SAME list is processed - re-read status per ev,
+            # exactly like bot.run_cycle() does, instead of a single was_taken captured up front.
+            was_taken = trades.status(sig) == 'taken'
             if was_taken:
                 self.sent.append((ev['text'], trades.status(sig)))
-            if ev['kind'] in bot.BOT_EXIT_REASON and was_taken:
+                if ev['kind'] in ('tp1', 'tp2', 'tp3'):
+                    trades.apply_plan_leg(sig, {'tp1': 1, 'tp2': 2, 'tp3': 3}[ev['kind']])
+            if ev['kind'] in bot.BOT_EXIT_REASON and was_taken and trades.status(sig) == 'taken':
                 trades.auto_close_from_bot(sig, ev['price'], bot.BOT_EXIT_REASON[ev['kind']])
         if sig['remaining'] <= 0:
             self.check_r_bound(sig, 'feed_candle')
@@ -174,7 +184,7 @@ class Harness:
             bot.STATE['closed'].append(sig)
 
     def act_button_press(self):
-        action = self.rng.choice(['take', 'skip', 'close', 'exit_tp1', 'exit_tp2', 'hold'])
+        action = self.rng.choice(['take_TP1', 'take_TP2', 'take_TP3', 'take_CURRENT', 'skip', 'close'])
         pool = bot.STATE['open'] + bot.STATE['closed']
         if pool and self.rng.random() < 0.85:
             sig = self.rng.choice(pool)

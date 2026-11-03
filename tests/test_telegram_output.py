@@ -99,7 +99,7 @@ def test_callback_data_stays_under_64_bytes_for_the_longest_real_coin_names():
     longest = max(config.TRAIN_SYMBOLS, key=len) + 'USDT'
     for sym in [longest, '币安人生USDT', '1000000SHIBUSDT']:
         sig = _make_sig(sym, entry=1.0, atr=0.01)
-        for kb_fn in (trades.entry_keyboard, trades.close_keyboard, trades.tp1_keyboard, trades.tp2_keyboard):
+        for kb_fn in (trades.entry_keyboard, trades.close_keyboard):
             kb = kb_fn(sig['id'])
             for row in kb['inline_keyboard']:
                 for btn in row:

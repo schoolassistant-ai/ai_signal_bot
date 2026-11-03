@@ -117,6 +117,12 @@ TRAIN_SYMBOLS = os.getenv('TRAIN_SYMBOLS', ','.join([
 # Historical hit-rates of the model's out-of-sample trades (walk-forward 2023-2026, 64 coins)
 HIT_TP1, HIT_TP2, HIT_TP3 = 53, 31, 18
 
+# Exit plan used for new signals (AUTO-mode execution + the default shown/selected at send time).
+# Overridable at runtime via /mode (STATE['default_exit_plan']) - this env var is only the
+# fallback when that hasn't been set. Must be one of trades.EXIT_PLAN_LEGS' keys.
+_DEFAULT_EXIT_PLAN = os.getenv('DEFAULT_EXIT_PLAN', 'CURRENT').strip().upper()
+DEFAULT_EXIT_PLAN = _DEFAULT_EXIT_PLAN if _DEFAULT_EXIT_PLAN in ('TP1', 'TP2', 'TP3', 'CURRENT') else 'CURRENT'
+
 # Optional dead-man heartbeat (healthchecks.io-style). Off entirely if unset. The URL is a
 # capability URL (bearer-token-like) - treated as a secret, never logged (see healthcheck.py).
 HEALTHCHECK_URL = os.getenv('HEALTHCHECK_URL', '')

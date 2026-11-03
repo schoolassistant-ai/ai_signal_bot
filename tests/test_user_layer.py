@@ -29,11 +29,10 @@ def run_update_and_maybe_send(sig, df):
     """Mirrors the gating logic inside bot.run_cycle()'s follow-up loop."""
     for ev in trades.update(sig, df):
         if trades.status(sig) == 'taken':
-            kb = {'tp1': trades.tp1_keyboard(sig['id']), 'tp2': trades.tp2_keyboard(sig['id'])}.get(ev['kind'])
-            mid = bot.telegram.send(ev['text'], reply_markup=kb)
-            if mid and ev['kind'] in ('tp1', 'tp2'):
-                sig.setdefault('msgs', {})[ev['kind']] = {'id': mid, 'text': ev['text']}
-            if ev['kind'] in bot.BOT_EXIT_REASON:
+            bot.telegram.send(ev['text'])
+            if ev['kind'] in ('tp1', 'tp2', 'tp3'):
+                trades.apply_plan_leg(sig, {'tp1': 1, 'tp2': 2, 'tp3': 3}[ev['kind']])
+            if ev['kind'] in bot.BOT_EXIT_REASON and trades.status(sig) == 'taken':
                 trades.auto_close_from_bot(sig, ev['price'], bot.BOT_EXIT_REASON[ev['kind']])
     return sig
 
@@ -45,7 +44,7 @@ def cq(sid, action, chat_id='555'):
 
 def test_take_sets_status_and_swaps_keyboard():
     sig = make_sig('AONEUSDT')
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     assert trades.status(sig) == 'taken'
     assert sig['user_taken_at'] is not None
 
@@ -73,7 +72,7 @@ def test_pending_not_yet_expired_stays_pending():
 
 def test_manual_close_via_button_uses_live_price(monkeypatch):
     sig = make_sig('AFIVEUSDT', entry=100.0, atr=1.0)  # risk=2
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     monkeypatch.setattr(binance, 'price', lambda sym: 102.0)  # +1R
     bot.handle_callback(cq(sig['id'], 'close'))
     assert sig['user_status'] == 'closed'
@@ -83,7 +82,7 @@ def test_manual_close_via_button_uses_live_price(monkeypatch):
 
 def test_manual_close_via_command_uses_explicit_price():
     sig = make_sig('ASIXUSDT', entry=50.0, atr=1.0)
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     bot.handle_message({'text': '/close ASIX 49'})
     assert sig['user_status'] == 'closed'
     assert sig['user_exit_price'] == 49.0
@@ -91,7 +90,7 @@ def test_manual_close_via_command_uses_explicit_price():
 
 def test_manual_close_credits_50pct_already_banked_at_tp2(monkeypatch):
     sig = make_sig('ASEVENUSDT', entry=100.0, atr=1.0)  # tp2=104
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     t0 = datetime.fromisoformat(sig['last_checked'])
     run_update_and_maybe_send(sig, candle(t0 + timedelta(hours=1), 100, 104.5, 99.5, 104.2))  # TP1+TP2 hit
     assert sig['hits'] == 2
@@ -101,40 +100,9 @@ def test_manual_close_credits_50pct_already_banked_at_tp2(monkeypatch):
     assert abs(sig['user_R'] - 2.25) < 1e-9
 
 
-def test_exit_tp1_is_fixed_plus_1R():
-    sig = make_sig('AEIGHTUSDT', entry=100.0, atr=1.0)
-    bot.handle_callback(cq(sig['id'], 'take'))
-    t0 = datetime.fromisoformat(sig['last_checked'])
-    run_update_and_maybe_send(sig, candle(t0 + timedelta(hours=1), 100, 103, 99.5, 102.5))  # TP1 hit
-    assert 'tp1' in sig['msgs']
-    bot.handle_callback(cq(sig['id'], 'exit_tp1'))
-    assert sig['user_status'] == 'closed' and sig['user_exit_reason'] == 'tp1'
-    assert abs(sig['user_R'] - 1.0) < 1e-9
-
-
-def test_exit_tp2_is_fixed_plus_2R():
-    sig = make_sig('ANINEUSDT', entry=100.0, atr=1.0)
-    bot.handle_callback(cq(sig['id'], 'take'))
-    t0 = datetime.fromisoformat(sig['last_checked'])
-    run_update_and_maybe_send(sig, candle(t0 + timedelta(hours=1), 100, 105, 99.5, 104.5))  # TP1+TP2 hit
-    assert 'tp2' in sig['msgs']
-    bot.handle_callback(cq(sig['id'], 'exit_tp2'))
-    assert sig['user_status'] == 'closed' and sig['user_exit_reason'] == 'tp2'
-    assert abs(sig['user_R'] - 2.0) < 1e-9
-
-
-def test_hold_removes_buttons_without_changing_status():
-    sig = make_sig('ATENUSDT', entry=100.0, atr=1.0)
-    bot.handle_callback(cq(sig['id'], 'take'))
-    t0 = datetime.fromisoformat(sig['last_checked'])
-    run_update_and_maybe_send(sig, candle(t0 + timedelta(hours=1), 100, 103, 99.5, 102.5))  # TP1 hit
-    bot.handle_callback(cq(sig['id'], 'hold'))
-    assert sig['user_status'] == 'taken'  # unchanged
-
-
 def test_bot_sl_auto_closes_taken_trade_and_mirrors_realized_r():
     sig = make_sig('AELEVENUSDT', entry=100.0, atr=1.0)  # sl=98
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     t0 = datetime.fromisoformat(sig['last_checked'])
     run_update_and_maybe_send(sig, candle(t0 + timedelta(hours=1), 100, 100.5, 97.5, 98))  # SL hit
     assert sig['user_status'] == 'closed'
@@ -143,18 +111,24 @@ def test_bot_sl_auto_closes_taken_trade_and_mirrors_realized_r():
 
 
 def test_bot_tp3_auto_closes_taken_trade():
+    """For the CURRENT plan, TP3 is the plan's own last leg - so trades.apply_plan_leg itself
+    closes the user layer right at the TP3 touch (user_exit_reason='plan_tp3'), before the bot
+    layer's separate SL/TP3/48h mirror (_report_bot_auto_close/auto_close_from_bot) ever gets a
+    chance to run for THIS signal - every plan's own legs always resolve by TP3 at the latest, so
+    that mirror is now reached only by SL/48h/no-data, never by a TP3 price touch. user_R still
+    equals the bot layer's own realized_R for CURRENT (verified: the two formulas agree exactly)."""
     sig = make_sig('ATWELVEUSDT', entry=100.0, atr=1.0)  # tp3=106
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     t0 = datetime.fromisoformat(sig['last_checked'])
     run_update_and_maybe_send(sig, candle(t0 + timedelta(hours=1), 100, 106.5, 99.5, 106.2))
     assert sig['user_status'] == 'closed'
-    assert sig['user_exit_reason'] == 'bot_tp3'
+    assert sig['user_exit_reason'] == 'plan_tp3'
     assert sig['user_R'] == sig['realized_R']
 
 
 def test_bot_time_exit_auto_closes_taken_trade():
     sig = make_sig('ATHIRTEENUSDT', entry=100.0, atr=1.0)
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     t0 = datetime.fromisoformat(sig['last_checked'])
     rows = [{'time': t0 + timedelta(hours=h), 'open': 100, 'high': 100.5, 'low': 99.5, 'close': 100.1}
             for h in range(1, 49)]
@@ -168,7 +142,7 @@ def test_bot_time_exit_auto_closes_taken_trade():
 def test_manual_close_takes_priority_over_later_bot_exit():
     """If the user already closed manually, a later SL/TP3/time event must NOT overwrite user_R."""
     sig = make_sig('AFOURTEENUSDT', entry=100.0, atr=1.0)
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     trades.manual_close(sig, 101.0, 'manual')
     manual_r = sig['user_R']
     t0 = datetime.fromisoformat(sig['last_checked'])
@@ -179,33 +153,26 @@ def test_manual_close_takes_priority_over_later_bot_exit():
 
 def test_double_press_take_is_a_noop():
     sig = make_sig('AFIFTEENUSDT')
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     text1 = sig['message_text']
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
     assert sig['user_status'] == 'taken'
     assert sig['message_text'] == text1  # not appended twice
 
 
 def test_unknown_signal_id_does_not_crash():
-    bot.handle_callback(cq('NOPE-99999999', 'take'))  # just must not raise
+    bot.handle_callback(cq('NOPE-99999999', 'take_CURRENT'))  # just must not raise
 
 
 def test_wrong_chat_id_is_ignored():
     sig = make_sig('ASIXTEENUSDT')
-    bot.handle_callback(cq(sig['id'], 'take', chat_id='999999999'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT', chat_id='999999999'))
     assert trades.status(sig) == 'pending'  # untouched
 
 
 def test_close_button_rejected_when_not_taken():
     sig = make_sig('ASEVENTEENUSDT')  # still pending, never taken
     bot.handle_callback(cq(sig['id'], 'close'))
-    assert sig['user_status'] == 'pending'
-
-
-def test_exit_tp1_rejected_when_not_taken():
-    sig = make_sig('AEIGHTEENUSDT')
-    sig['msgs'] = {'tp1': {'id': 1, 'text': 'x'}}
-    bot.handle_callback(cq(sig['id'], 'exit_tp1'))
     assert sig['user_status'] == 'pending'
 
 
@@ -299,7 +266,8 @@ def test_run_cycle_never_sends_past_max_open_taken_slots(monkeypatch):
 def test_legacy_signal_defaults_to_taken_and_round_trips():
     sig = make_sig('FLEGACYUSDT', entry=100.0, atr=1.0)
     for k in ('user_status', 'entry_deadline', 'user_exit_price', 'user_exit_reason', 'user_R',
-              'user_taken_at', 'user_closed_at', 'message_id', 'message_text', 'msgs'):
+              'user_taken_at', 'user_closed_at', 'message_id', 'message_text', 'msgs',
+              'exit_plan', 'user_banked_R', 'user_banked_frac', 'user_plan_legs_done'):
         sig.pop(k, None)
     assert trades.status(sig) == 'taken'
     t0 = datetime.fromisoformat(sig['last_checked'])

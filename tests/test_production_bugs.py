@@ -269,7 +269,7 @@ def test_take_after_tp1_already_hit_mentions_it_with_current_price(monkeypatch):
     monkeypatch.setattr(bot.telegram, 'edit_message',
                         lambda mid, text, reply_markup=None: edits.append((mid, text, reply_markup)) or True)
 
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
 
     assert trades.status(sig) == 'taken'
     text = edits[-1][1]
@@ -292,7 +292,7 @@ def test_take_after_sl_already_hit_closes_instead_of_dangling_open(monkeypatch):
     monkeypatch.setattr(bot.telegram, 'edit_message',
                         lambda mid, text, reply_markup=None: edits.append((mid, text, reply_markup)) or True)
 
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
 
     assert trades.status(sig) == 'closed', 'must not be left as "taken" with a dangling close button'
     text = edits[-1][1]

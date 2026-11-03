@@ -24,6 +24,21 @@ PATH = os.path.join(config.DATA_DIR, 'state.json')
 TZ = ZoneInfo(config.TIMEZONE)
 MAX_HOLD = 48
 
+# ---- exit plans ----
+# Which fraction of the position closes at which TP level (1-based), per plan. CURRENT is the
+# plan this bot has always used (nothing at TP1, 50% at TP2, 50% at TP3) - every other plan is a
+# new, user-selectable alternative. SL (2 ATR) and the 48h exit are identical for every plan.
+EXIT_PLAN_LABELS = {'TP1': '🎯 TP1', 'TP2': '🎯 TP2', 'TP3': '🎯 TP3', 'CURRENT': '🎯 الحالية'}
+EXIT_PLAN_LEGS = {
+    'TP1': [(1, 1.0)],
+    'TP2': [(1, 0.5), (2, 0.5)],
+    'TP3': [(1, 1 / 3), (2, 1 / 3), (3, 1 / 3)],
+    'CURRENT': [(2, 0.5), (3, 0.5)],
+}
+# Historical win% / avg R per plan (walk-forward backtest constants) - display-only, never used
+# for any accounting math.
+EXIT_PLAN_STATS = {'TP1': (54, 0.035), 'TP2': (44, 0.062), 'TP3': (43, 0.077), 'CURRENT': (41, 0.099)}
+
 # Set by load() when it had to recover from state.json.bak (corrupted/empty state.json) or
 # started fresh with no usable file at all - bot.py checks this once at startup (after Telegram
 # is up) and sends a warning, since load() itself runs at module-import time, too early to send
@@ -132,28 +147,32 @@ def status(sig):
     return sig.get('user_status', 'taken')
 
 
+def exit_plan(sig):
+    """Effective exit plan. Missing key (signals predating this feature) behaves as 'CURRENT' -
+    the plan this bot always used before plans were selectable."""
+    return sig.get('exit_plan') or 'CURRENT'
+
+
 # ---- inline keyboards ----
 
-def entry_keyboard(sid):
-    return {'inline_keyboard': [[{'text': '✅ دخلت', 'callback_data': f'take:{sid}'},
-                                  {'text': '❌ مدخلتش', 'callback_data': f'skip:{sid}'}]]}
+def entry_keyboard(sid, plan='CURRENT'):
+    """One '✅ دخلت' button per exit plan (sets that plan on take) plus '❌ مدخلتش'. `plan` marks
+    which one is the signal's current default (cosmetic '●' prefix only - any button still works)."""
+    def label(p):
+        prefix = '● ' if p == plan else ''
+        return f'{prefix}✅ دخلت {EXIT_PLAN_LABELS[p]}'
+    return {'inline_keyboard': [
+        [{'text': label('TP1'), 'callback_data': f'take_TP1:{sid}'}, {'text': label('TP2'), 'callback_data': f'take_TP2:{sid}'}],
+        [{'text': label('TP3'), 'callback_data': f'take_TP3:{sid}'}, {'text': label('CURRENT'), 'callback_data': f'take_CURRENT:{sid}'}],
+        [{'text': '❌ مدخلتش', 'callback_data': f'skip:{sid}'}]]}
 
 
 def close_keyboard(sid):
     return {'inline_keyboard': [[{'text': '🚪 قفلت الصفقة', 'callback_data': f'close:{sid}'}]]}
 
 
-def tp1_keyboard(sid):
-    return {'inline_keyboard': [[{'text': '🚪 خرجت هنا (TP1)', 'callback_data': f'exit_tp1:{sid}'},
-                                  {'text': '👍 مكمل', 'callback_data': f'hold:{sid}'}]]}
-
-
-def tp2_keyboard(sid):
-    return {'inline_keyboard': [[{'text': '🚪 قفلت الكل هنا (TP2)', 'callback_data': f'exit_tp2:{sid}'}]]}
-
-
 def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_notional=None, step_size=None,
-               price_scale=1, model_version=None, entry_fut=None):
+               price_scale=1, model_version=None, entry_fut=None, exit_plan=None):
     """t_open: open time (UTC, naive) of the signal candle. Entry = its close (= next candle open).
     min_notional/step_size: the futures symbol's exchange limits (if known), used only to size the
     displayed quantity realistically and warn if a 50%-at-TP2 partial close would be too small.
@@ -162,7 +181,11 @@ def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_not
     entry_fut: the LIVE futures price at send time (see bot._price_scale_and_mismatches) - when
     present, this (not price_scale) anchors the displayed/sized entry/SL/TP/liq to the real
     futures price, basis included (see _futures_anchor). entry/sl/tp stay in spot terms and TP/SL
-    hits are tracked against spot candles exactly as before - never used to change edge."""
+    hits are tracked against spot candles exactly as before - never used to change edge.
+    exit_plan: one of EXIT_PLAN_LEGS' keys (defaults to config.DEFAULT_EXIT_PLAN) - governs how
+    much closes at each TP for the user layer and (if executed) the order-execution engines; the
+    bot-wide model-evaluation layer (realized_R/hits/remaining below) always behaves like CURRENT,
+    unaffected by this choice."""
     risk = 2.0 * atr
     s = 1 if side == 'LONG' else -1
     entry_time = t_open + timedelta(hours=1)
@@ -174,10 +197,12 @@ def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_not
             'hits': 0, 'remaining': 1.0, 'realized_R': 0.0, 'bars': 0, 'last_checked': t_open.isoformat(),
             'min_notional': min_notional, 'step_size': step_size, 'price_scale': price_scale or 1,
             'entry_fut': entry_fut, 'model_version': model_version,
+            'exit_plan': exit_plan or config.DEFAULT_EXIT_PLAN,
             # user layer
             'user_status': 'pending', 'entry_deadline': deadline.isoformat(),
             'user_exit_price': None, 'user_exit_reason': None, 'user_R': None,
             'user_taken_at': None, 'user_closed_at': None,
+            'user_banked_R': 0.0, 'user_banked_frac': 0.0, 'user_plan_legs_done': [],
             'message_id': None, 'message_text': None, 'msgs': {},
             'reminder_48h_sent': False}
 
@@ -230,6 +255,27 @@ def sizing(sig, balance=None):
                 sl_pct=dist / e * 100, tp2_too_small=tp2_too_small)
 
 
+def _plan_leg_fraction(plan, tp_n):
+    """The fraction of the position `plan` closes at TP level `tp_n` (1-based) - 0.0 if that
+    plan has nothing at that level."""
+    return next((frac for n, frac in EXIT_PLAN_LEGS[plan] if n == tp_n), 0.0)
+
+
+def _plan_tp_clause(plan, tp_n, hit_pct):
+    """The trailing clause for TP`tp_n`'s line, driven by the signal's chosen plan: what
+    fraction closes here (or 'nothing, keep holding') plus the historical hit-rate."""
+    frac = _plan_leg_fraction(plan, tp_n)
+    if frac <= 0:
+        return f'← مفيش قفل هنا (خطة {EXIT_PLAN_LABELS[plan]})، هولد كامل — وصلها {hit_pct}% تاريخياً'
+    pct_txt = '100%' if frac >= 1.0 - 1e-9 else f'{frac * 100:.0f}%'
+    return f'← اقفل {pct_txt}  ({hit_pct}%)'
+
+
+def _plans_stats_line(plan):
+    parts = [f"{EXIT_PLAN_LABELS[p].split()[-1]} {win}%/{r:+.3f}R" for p, (win, r) in EXIT_PLAN_STATS.items()]
+    return f"📋 الخطط: {' | '.join(parts)}  (مفعّلة: {EXIT_PLAN_LABELS[plan]})"
+
+
 def signal_message(sig, balance=None, balance_source=None):
     """balance/balance_source: the live Binance wallet balance and where it came from ('binance'/
     'env'), for sizing and the footer line - both omitted (the default) reproduces the previous
@@ -252,16 +298,18 @@ def signal_message(sig, balance=None, balance_source=None):
     fut = sig.get('futures') or sig['symbol']
     unit = sig['base'] if scale == 1 else f'{int(scale)}{sig["base"]}'
     qty_d = 0 if z['qty'] >= 100 else (2 if z['qty'] >= 1 else 4)
+    plan = exit_plan(sig)
     lines = [
         f"{head}  <b>{fut}</b>",
         f"🕐 شمعة الإشارة قفلت: {local(t_entry)}",
         '',
         f"💵 <b>الدخول:</b> <code>{disp(e_disp)}</code>  (سعر السوق دلوقتي)",
         f"🛑 <b>Stop Loss:</b> <code>{disp(sl_disp)}</code>  ({pct(sig['sl'])})",
-        f"🎯 <b>TP1:</b> <code>{disp(tp_disp[0])}</code>  ({pct(sig['tp'][0])})  ← وصلها {config.HIT_TP1}% تاريخياً، متقفلش",
-        f"🎯 <b>TP2:</b> <code>{disp(tp_disp[1])}</code>  ({pct(sig['tp'][1])})  ← اقفل 50%  ({config.HIT_TP2}%)",
-        f"🎯 <b>TP3:</b> <code>{disp(tp_disp[2])}</code>  ({pct(sig['tp'][2])})  ← اقفل الباقي  ({config.HIT_TP3}%)",
+        f"🎯 <b>TP1:</b> <code>{disp(tp_disp[0])}</code>  ({pct(sig['tp'][0])})  {_plan_tp_clause(plan, 1, config.HIT_TP1)}",
+        f"🎯 <b>TP2:</b> <code>{disp(tp_disp[1])}</code>  ({pct(sig['tp'][1])})  {_plan_tp_clause(plan, 2, config.HIT_TP2)}",
+        f"🎯 <b>TP3:</b> <code>{disp(tp_disp[2])}</code>  ({pct(sig['tp'][2])})  {_plan_tp_clause(plan, 3, config.HIT_TP3)}",
         f"⌛ لو موصلتش لحد {local(expire)} اقفل اللي فاضل (48 ساعة)",
+        _plans_stats_line(plan),
         '',
         f"⚙️ <b>الحجم</b> (رصيد {bal_disp:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",
         f"• الكمية: <code>{z['qty']:,.{qty_d}f}</code> {unit}  =  {z['notional']:,.2f}$",
@@ -339,24 +387,61 @@ def update(sig, df):
 # ---- user layer (layer B) ----
 
 def user_close_r(sig, exit_price):
-    """R for a manual close at exit_price, crediting the 50% already banked at TP2 (+2R) if the
-    bot layer had already reached TP2 before the user pressed close."""
+    """R for a manual/plan-driven close at exit_price, crediting whatever fraction the signal's
+    chosen exit_plan has already banked (user_banked_R/user_banked_frac - see apply_plan_leg)
+    against the remaining, still-open fraction at exit_price.
+    Legacy signals (predate per-plan banking - no 'user_plan_legs_done' key at all) fall back to
+    the original hits>=2 special case unchanged, since they never populated user_banked_*."""
     s = 1 if sig['side'] == 'LONG' else -1
     risk = abs(sig['entry'] - sig['sl'])
     r_now = s * (exit_price - sig['entry']) / risk
-    if sig['hits'] >= 2:
-        return 0.5 * 2 + 0.5 * r_now
-    return r_now
+    if 'user_plan_legs_done' not in sig:
+        if sig['hits'] >= 2:
+            return 0.5 * 2 + 0.5 * r_now
+        return r_now
+    banked_R = sig.get('user_banked_R', 0.0)
+    banked_frac = sig.get('user_banked_frac', 0.0)
+    return banked_R + (1.0 - banked_frac) * r_now
 
 
-def manual_close(sig, exit_price, reason):
-    """reason: 'manual' (uses user_close_r), 'tp1' (fixed +1R), 'tp2' (fixed +2R)."""
-    if reason == 'tp1':
-        r = 1.0
-    elif reason == 'tp2':
-        r = 2.0
-    else:
-        r = user_close_r(sig, exit_price)
+def apply_plan_leg(sig, tp_n):
+    """Called from the bot-layer event loop (run_cycle) when price touches TP`tp_n` (1/2/3) for a
+    signal with user_status=='taken'. Banks whatever fraction the signal's CHOSEN exit_plan closes
+    at this level (independent of the bot layer's own, always-CURRENT-shaped realized_R/hits -
+    see trades.update(), unaffected by this function) and auto-closes the user layer the instant
+    the plan has nothing left open. Idempotent (tp_n recorded in user_plan_legs_done).
+    Real Binance positions (sig['real_entry_price'] set by account_sync's auto-take/auto-close -
+    see account_sync.py) are NEVER touched here: once a signal is matched to a real position,
+    account_sync._finish_binance_close is the sole authority for when it closes and for how much,
+    driven by the position actually going flat on Binance - not by a candle touching a TP price.
+    Returns True if this call closed the trade (caller should edit the message/clear buttons),
+    False otherwise (nothing to bank, already banked, or a real-position signal)."""
+    if sig.get('real_entry_price') is not None:
+        return False
+    frac = _plan_leg_fraction(exit_plan(sig), tp_n)
+    if frac <= 0:
+        return False
+    done = sig.setdefault('user_plan_legs_done', [])
+    if tp_n in done:
+        return False
+    done.append(tp_n)
+    sig['user_banked_R'] = sig.get('user_banked_R', 0.0) + frac * tp_n
+    sig['user_banked_frac'] = sig.get('user_banked_frac', 0.0) + frac
+    if sig['user_banked_frac'] >= 1.0 - 1e-9:
+        sig['user_status'] = 'closed'
+        sig['user_exit_price'] = sig['tp'][tp_n - 1]
+        sig['user_exit_reason'] = f'plan_tp{tp_n}'
+        sig['user_R'] = sig['user_banked_R']
+        sig['user_closed_at'] = utcnow().isoformat()
+        return True
+    return False
+
+
+def manual_close(sig, exit_price, reason='manual'):
+    """Closes the user layer right now at exit_price, crediting whatever the chosen plan has
+    already banked (see user_close_r) against the remaining fraction. `reason` is just a label
+    stored on the signal ('manual' for /close and the standing close button)."""
+    r = user_close_r(sig, exit_price)
     sig['user_status'] = 'closed'
     sig['user_exit_price'] = exit_price
     sig['user_exit_reason'] = reason
@@ -382,11 +467,16 @@ def auto_close_from_bot(sig, price, reason):
     """Mirrors the bot layer's own terminal exit (SL/TP3/48h) into the user layer, for a signal
     the user took but never manually exited. reason: 'bot_sl'/'bot_tp3'/'bot_time'. price may be
     None (e.g. the live-price fetch for the "already happened" note itself failed) - falls back
-    to the last known close, then the entry, so user_exit_price is never left as None."""
+    to the last known close, then the entry, so user_exit_price is never left as None.
+    user_R uses user_close_r (the signal's own banked plan progress + this exit price) rather
+    than copying the bot layer's realized_R directly - the bot layer is always CURRENT-shaped
+    (trades.update()), while the user's actual banked progress depends on their chosen plan; for
+    plan=='CURRENT' (or a legacy signal) the two agree exactly, by construction."""
+    effective_price = price if price is not None else sig.get('last_known_close', sig['entry'])
     sig['user_status'] = 'closed'
-    sig['user_exit_price'] = price if price is not None else sig.get('last_known_close', sig['entry'])
+    sig['user_exit_price'] = effective_price
     sig['user_exit_reason'] = reason
-    sig['user_R'] = sig['realized_R']
+    sig['user_R'] = user_close_r(sig, effective_price)
     sig['user_closed_at'] = utcnow().isoformat()
 
 

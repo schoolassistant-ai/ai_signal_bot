@@ -193,81 +193,10 @@ def test_price_check_failure_warns_again_after_cooldown_expires(monkeypatch):
     assert len(sent) == 2
 
 
-# ---------------- Finding J-3: a stale TP1 button after TP2 is now rejected --------------------
-
-def test_stale_tp1_button_after_tp2_is_rejected_and_tp2_result_is_preserved():
-    sig = trades.new_signal('STLUSDT', 'STL', 0.01, 'LONG', datetime(2026, 1, 1),
-                             100.0, 1.0, 0.5, 'STLUSDT')
-    sig['user_status'] = 'taken'
-    rows = [{'time': datetime(2026, 1, 1, 1), 'open': 100, 'high': 105, 'low': 99.5, 'close': 104}]
-    trades.update(sig, pd.DataFrame(rows))  # TP1 then TP2 both hit for real
-    assert sig['hits'] == 2 and sig['remaining'] == 0.5 and sig['realized_R'] == pytest.approx(1.0)
-
-    bot.STATE['open'] = [sig]
-    bot.STATE['closed'] = []
-    toasts = []
-    import bot as bot_module
-    orig = bot_module.telegram.answer_callback
-    bot_module.telegram.answer_callback = lambda cq_id, text='': toasts.append(text) or True
-    try:
-        bot.handle_callback({'id': 'cq', 'data': f"exit_tp1:{sig['id']}",
-                              'message': {'chat': {'id': config.TELEGRAM_CHAT_ID}, 'message_id': 1}})
-    finally:
-        bot_module.telegram.answer_callback = orig
-
-    assert trades.status(sig) == 'taken', 'the stale TP1 press must be rejected, not accepted'
-    assert sig['remaining'] == 0.5 and sig['realized_R'] == pytest.approx(1.0), \
-        "TP2's real progress must be untouched"
-    assert toasts and 'TP2' in toasts[-1]
-
-
-def test_hold_button_is_also_rejected_once_tp2_has_fired():
-    sig = trades.new_signal('STLUSDT', 'STL', 0.01, 'LONG', datetime(2026, 1, 1),
-                             100.0, 1.0, 0.5, 'STLUSDT')
-    sig['user_status'] = 'taken'
-    sig['hits'] = 2
-    sig['msgs'] = {'tp1': {'id': 11, 'text': 'tp1 msg'}}
-    bot.STATE['open'] = [sig]
-    bot.STATE['closed'] = []
-    edits = []
-    import bot as bot_module
-    orig_edit = bot_module.telegram.edit_message
-    bot_module.telegram.edit_message = lambda *a, **k: edits.append(a) or True
-    try:
-        bot.handle_callback({'id': 'cq', 'data': f"hold:{sig['id']}",
-                              'message': {'chat': {'id': config.TELEGRAM_CHAT_ID}, 'message_id': 1}})
-    finally:
-        bot_module.telegram.edit_message = orig_edit
-
-    assert not edits, 'a stale hold press after TP2 must not touch the TP1 message either'
-
-
-def test_tp2_event_clears_the_tp1_messages_buttons(monkeypatch):
-    """When TP2 fires in a real cycle, the earlier TP1 message's buttons are cleared immediately
-    (belt-and-suspenders alongside the server-side hits>=2 rejection above)."""
-    sig = trades.new_signal('ORIGUSDT', 'ORIG', 0.01, 'LONG', datetime.utcnow() - timedelta(hours=2),
-                             100.0, 1.0, 0.5, 'ORIGUSDT')
-    sig['user_status'] = 'taken'
-    sig['msgs'] = {'tp1': {'id': 11, 'text': 'tp1 msg text'}}
-    bot.STATE['open'] = [sig]
-    bot.STATE['closed'] = []
-
-    edits = []
-    monkeypatch.setattr(bot.telegram, 'edit_message',
-                         lambda mid, text, reply_markup=None: edits.append((mid, text, reply_markup)) or True)
-    monkeypatch.setattr(bot.telegram, 'send', lambda *a, **k: 99)
-
-    t0 = datetime.fromisoformat(sig['last_checked'])
-    df = pd.DataFrame([{'time': t0 + timedelta(hours=1), 'open': 100, 'high': 105, 'low': 99.5, 'close': 104}])
-    for ev in trades.update(sig, df):
-        if ev['kind'] == 'tp2':
-            m1 = sig.get('msgs', {}).get('tp1')
-            if m1:
-                bot.telegram.edit_message(m1['id'], m1['text'], reply_markup=None)
-
-    assert any(e[0] == 11 and e[2] is None for e in edits), \
-        'the TP1 message must be edited with its buttons cleared once TP2 fires'
-
+# Finding J-3 ("a stale TP1 button after TP2") no longer applies: the per-TP manual buttons
+# (exit_tp1/hold/exit_tp2, and the 'msgs' tracking they relied on) were removed when per-plan exit
+# banking (trades.apply_plan_leg) replaced them - banking is now idempotent via
+# user_plan_legs_done, with its own dedicated test coverage in tests/test_exit_plans.py.
 
 # ---------------- Finding J-4: a zero-ATR candidate no longer aborts the whole cycle ------------
 

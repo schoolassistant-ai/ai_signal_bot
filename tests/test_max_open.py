@@ -62,7 +62,7 @@ def test_take_alert_string_is_exact_and_in_logical_order(monkeypatch):
     sent = []
     monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
 
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
 
     assert len(sent) == 1
     expected = EXPECTED_TAKE_ALERT.format(n=2, max_open=config.MAX_OPEN)
@@ -150,7 +150,7 @@ def test_take_button_alerts_once_when_it_pushes_real_open_over_max_open(monkeypa
     sent = []
     monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
 
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
 
     assert trades.status(sig) == 'taken'  # the take is always accepted
     assert len(sent) == 1
@@ -167,7 +167,7 @@ def test_take_button_does_not_alert_when_staying_within_max_open(monkeypatch):
     sent = []
     monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
 
-    bot.handle_callback(cq(sig['id'], 'take'))
+    bot.handle_callback(cq(sig['id'], 'take_CURRENT'))
 
     assert trades.status(sig) == 'taken'
     assert sent == []

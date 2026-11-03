@@ -275,7 +275,20 @@ def _report_bot_auto_close(sig, ev, reason):
     d = trades.decimals(sig['tick'], sig['entry'])
     base = sig.get('message_text') or ''
     outcome = BOT_CLOSE_OUTCOME_TEXT.get(ev['kind'], 'الصفقة اتقفلت')
-    text = base + f"\n\n{outcome} عند {trades.fmt(ev['price'], d)} | النتيجة {sig['realized_R']:+.2f}R"
+    text = base + f"\n\n{outcome} عند {trades.fmt(ev['price'], d)} | النتيجة {sig['user_R']:+.2f}R"
+    _edit_or_retry_later(sig, text, None)
+
+
+def _report_plan_auto_close(sig, tp_n):
+    """Mirrors a plan-driven full close (trades.apply_plan_leg just returned True - the signal's
+    chosen exit_plan has nothing left open after TP{tp_n}) into the ORIGINAL entry message,
+    clearing its buttons - same pattern as _report_bot_auto_close, triggered by the user's chosen
+    plan instead of the bot layer's own (always-CURRENT-shaped) terminal exit."""
+    d = trades.decimals(sig['tick'], sig['entry'])
+    base = sig.get('message_text') or ''
+    label = trades.EXIT_PLAN_LABELS[trades.exit_plan(sig)]
+    text = base + (f"\n\n✅ خطتك ({label}) قفلت الصفقة هنا عند {trades.fmt(sig['user_exit_price'], d)} | "
+                   f"النتيجة {sig['user_R']:+.2f}R")
     _edit_or_retry_later(sig, text, None)
 
 
@@ -380,22 +393,15 @@ def run_cycle():
                 sig['last_known_close'] = float(df.close.iloc[-1])
                 for ev in trades.update(sig, df):
                     if trades.status(sig) == 'taken':
-                        kb = {'tp1': trades.tp1_keyboard(sig['id']), 'tp2': trades.tp2_keyboard(sig['id'])}.get(ev['kind'])
-                        mid = telegram.send(ev['text'], reply_markup=kb)
-                        if mid and ev['kind'] in ('tp1', 'tp2'):
-                            sig.setdefault('msgs', {})[ev['kind']] = {'id': mid, 'text': ev['text']}
-                        if ev['kind'] == 'tp2':
-                            # Finding J-3: clear the now-superseded TP1 message's buttons the
-                            # moment TP2 fires, so a stale "exited at TP1" press can't be made in
-                            # the first place (the hits>=2 check in handle_callback below is the
-                            # real guard - this is just so the button doesn't dangle visibly).
-                            m1 = sig.get('msgs', {}).get('tp1')
-                            if m1:
-                                try:
-                                    telegram.edit_message(m1['id'], m1['text'], reply_markup=None)
-                                except Exception as e:
-                                    log.warning('clearing stale TP1 buttons for %s failed: %s', sig.get('symbol'), e)
-                        if ev['kind'] in BOT_EXIT_REASON:
+                        telegram.send(ev['text'])
+                        if ev['kind'] in ('tp1', 'tp2', 'tp3'):
+                            tp_n = {'tp1': 1, 'tp2': 2, 'tp3': 3}[ev['kind']]
+                            if trades.apply_plan_leg(sig, tp_n):
+                                _report_plan_auto_close(sig, tp_n)
+                        # re-checked: apply_plan_leg above may have just closed the user layer
+                        # (plan fully realized at this level) - the bot-layer mirror below must
+                        # not re-process an already-closed signal.
+                        if ev['kind'] in BOT_EXIT_REASON and trades.status(sig) == 'taken':
                             _report_bot_auto_close(sig, ev, BOT_EXIT_REASON[ev['kind']])
                     try:
                         execution.on_bot_event(STATE, sig, ev)
@@ -591,7 +597,8 @@ def run_cycle():
                                             float(r.close), float(r.atr), float(r.edge), i.get('futures'),
                                             i.get('min_notional'), i.get('step_size'),
                                             price_scale.get(r.symbol, 1), MODEL.model_version,
-                                            entry_fut=fut_price.get(r.symbol))
+                                            entry_fut=fut_price.get(r.symbol),
+                                            exit_plan=STATE.get('default_exit_plan', config.DEFAULT_EXIT_PLAN))
                     text = trades.signal_message(sig, balance=bal, balance_source=bal_source)
                     # AUDIT v3: MAX_OPEN isn't hard-enforced (the user trades manually on Binance
                     # too, and phase-1 sync auto-detects those positions) - just a clear warning
@@ -866,7 +873,11 @@ def handle_callback(cq):
                               reply_markup=None)
         return
 
-    if action == 'live_execute':
+    if action.startswith('live_execute_'):
+        plan = action[len('live_execute_'):]
+        if plan not in trades.EXIT_PLAN_LEGS:
+            telegram.answer_callback(cq_id, 'خطة غير معروفة')
+            return
         with trades.LOCK:
             sig = next((s for s in STATE['open'] if s['id'] == sid), None)
             if sig is None:
@@ -889,6 +900,9 @@ def handle_callback(cq):
             if not gate_ok:
                 telegram.answer_callback(cq_id, f'متقفل: {gate_reason}', show_alert=True)
                 return
+            # The clicked plan may differ from the signal's send-time default - this click is the
+            # authoritative choice for how the real order-execution engine splits its TPs.
+            sig['exit_plan'] = plan
             try:
                 execution.live_on_signal_sent(STATE, sig, save_fn=_safe_save)
             except Exception as e:
@@ -903,7 +917,8 @@ def handle_callback(cq):
             # Plain take/skip only - the "✅ نفّذ" button is gone now that this signal is already
             # live-executed (sig['live_status'] above guards against a stale re-click anyway).
             telegram.edit_message(mid, base + f"\n\n🤖 نُفذت عند {sig.get('live_entry_price', 0):g} "
-                                  f"(qty {sig.get('live_qty', 0):g})", reply_markup=trades.entry_keyboard(sid))
+                                  f"(qty {sig.get('live_qty', 0):g})",
+                                  reply_markup=trades.entry_keyboard(sid, plan=trades.exit_plan(sig)))
         else:
             # Covers the ENTRY_PRICE_MOVE_SKIP_R check (and every other skip/error reason
             # _execute_entry can set) - the single source of truth for that threshold stays in
@@ -918,9 +933,14 @@ def handle_callback(cq):
             telegram.answer_callback(cq_id, 'الإشارة دي خلصت')
             return
 
-        if action == 'take':
+        if action.startswith('take_'):
+            plan = action[len('take_'):]
+            if plan not in trades.EXIT_PLAN_LEGS:
+                telegram.answer_callback(cq_id, 'خطة غير معروفة')
+                return
             if trades.status(sig) != 'pending':
                 telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
+            sig['exit_plan'] = plan
             try:
                 price_now = _position_price(sig)
             except Exception as e:
@@ -968,44 +988,6 @@ def handle_callback(cq):
                 log.warning('price fetch failed for %s: %s', sid, e)
                 telegram.answer_callback(cq_id, 'فشل جلب السعر، جرب تاني'); return
             _close_and_report(sig, price, 'manual')
-            telegram.answer_callback(cq_id, 'تم 🚪')
-
-        elif action == 'exit_tp1':
-            if trades.status(sig) != 'taken':
-                telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
-            if sig['hits'] >= 2:
-                # Finding J-3: a stale TP1 button, left live after TP2 already fired, must not be
-                # allowed to overwrite TP2's real banked result with a hardcoded +1R.
-                telegram.answer_callback(cq_id, 'الصفقة وصلت TP2 بالفعل - الزرار ده قديم')
-                return
-            price = sig['tp'][0]
-            r = trades.manual_close(sig, price, 'tp1')
-            m = sig.setdefault('msgs', {}).get('tp1')
-            if m:
-                text = m['text'] + f"\n\n🚪 خرجت عند TP1 | النتيجة {r:+.2f}R"
-                if telegram.edit_message(m['id'], text, reply_markup=None):
-                    m['text'] = text
-            telegram.answer_callback(cq_id, 'تم 🚪')
-
-        elif action == 'hold':
-            if sig['hits'] >= 2:
-                telegram.answer_callback(cq_id, 'الصفقة وصلت TP2 بالفعل - الزرار ده قديم')
-                return
-            m = sig.setdefault('msgs', {}).get('tp1')
-            if m:
-                telegram.edit_message(m['id'], m['text'], reply_markup=None)
-            telegram.answer_callback(cq_id, 'تم')
-
-        elif action == 'exit_tp2':
-            if trades.status(sig) != 'taken':
-                telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
-            price = sig['tp'][1]
-            r = trades.manual_close(sig, price, 'tp2')
-            m = sig.setdefault('msgs', {}).get('tp2')
-            if m:
-                text = m['text'] + f"\n\n🚪 خرجت عند TP2 | النتيجة {r:+.2f}R"
-                if telegram.edit_message(m['id'], text, reply_markup=None):
-                    m['text'] = text
             telegram.answer_callback(cq_id, 'تم 🚪')
 
         else:
@@ -1110,12 +1092,20 @@ def _mode_buttons():
 
 
 def _entry_keyboard_for_mode(sig):
-    """The existing take/skip row, plus a "✅ نفّذ" row when (and only when) the live mode is
-    CONFIRM - AUTO executes automatically at send time (see the caller) and needs no button;
-    MANUAL has no live-execution path at all."""
-    kb = trades.entry_keyboard(sig['id'])
+    """The existing per-plan take/skip rows, plus two rows of per-plan "👆 نفّذ 🎯 TPx" buttons
+    when (and only when) the live mode is CONFIRM - AUTO executes automatically at send time (see
+    the caller, using the signal's own exit_plan) and needs no button; MANUAL has no
+    live-execution path at all. The CONFIRM buttons may choose a DIFFERENT plan than the one the
+    take buttons choose - handle_callback's live_execute_{P} branch sets sig['exit_plan'] to
+    whichever one is actually clicked, independent of the take decision."""
+    kb = trades.entry_keyboard(sig['id'], plan=trades.exit_plan(sig))
     if STATE.get('mode') == 'CONFIRM':
-        kb['inline_keyboard'].append([{'text': '✅ نفّذ', 'callback_data': f"live_execute:{sig['id']}"}])
+        def label(p):
+            return f'👆 نفّذ {trades.EXIT_PLAN_LABELS[p]}'
+        kb['inline_keyboard'].append([{'text': label('TP1'), 'callback_data': f"live_execute_TP1:{sig['id']}"},
+                                      {'text': label('TP2'), 'callback_data': f"live_execute_TP2:{sig['id']}"}])
+        kb['inline_keyboard'].append([{'text': label('TP3'), 'callback_data': f"live_execute_TP3:{sig['id']}"},
+                                      {'text': label('CURRENT'), 'callback_data': f"live_execute_CURRENT:{sig['id']}"}])
     return kb
 
 

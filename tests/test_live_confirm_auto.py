@@ -70,12 +70,13 @@ def _signal(entry_offset_hours=0.5, entry=100.0):
 
 # ---------------- the keyboard itself ----------------
 
-def test_confirm_mode_keyboard_has_the_live_execute_button():
+def test_confirm_mode_keyboard_has_one_live_execute_button_per_plan():
     bot.STATE['mode'] = 'CONFIRM'
     sig = _signal()
     kb = bot._entry_keyboard_for_mode(sig)
     datas = [b['callback_data'] for row in kb['inline_keyboard'] for b in row]
-    assert f"live_execute:{sig['id']}" in datas
+    for plan in ('TP1', 'TP2', 'TP3', 'CURRENT'):
+        assert f"live_execute_{plan}:{sig['id']}" in datas
 
 
 @pytest.mark.parametrize('mode', ['MANUAL', 'AUTO'])
@@ -84,7 +85,7 @@ def test_non_confirm_modes_have_no_live_execute_button(mode):
     sig = _signal()
     kb = bot._entry_keyboard_for_mode(sig)
     datas = [b['callback_data'] for row in kb['inline_keyboard'] for b in row]
-    assert not any(d.startswith('live_execute:') for d in datas)
+    assert not any(d.startswith('live_execute') for d in datas)
 
 
 # ---------------- AUTO mode: executes automatically, no button needed ----------------
@@ -106,7 +107,7 @@ def test_live_execute_button_executes_when_within_window_and_price_ok(monkeypatc
     bot.STATE['open'] = [sig]
     _, edited, answered = _capture_telegram(monkeypatch)
 
-    bot.handle_callback(cq(sig['id'], 'live_execute'))
+    bot.handle_callback(cq(sig['id'], 'live_execute_CURRENT'))
 
     assert sig['live_status'] == 'open'
     assert any('نُفذت' in t for t, _ in edited)
@@ -121,7 +122,7 @@ def test_live_execute_button_refuses_after_entry_window_expires(monkeypatch):
     monkeypatch.setattr(execution, 'live_on_signal_sent', lambda *a, **k: calls.append(1))
     _, edited, answered = _capture_telegram(monkeypatch)
 
-    bot.handle_callback(cq(sig['id'], 'live_execute'))
+    bot.handle_callback(cq(sig['id'], 'live_execute_CURRENT'))
 
     assert calls == []  # never even attempted
     assert sig.get('live_status') is None
@@ -135,7 +136,7 @@ def test_live_execute_button_surfaces_the_price_move_skip_reason(monkeypatch):
     bot.STATE['open'] = [sig]
     _, edited, answered = _capture_telegram(monkeypatch)
 
-    bot.handle_callback(cq(sig['id'], 'live_execute'))
+    bot.handle_callback(cq(sig['id'], 'live_execute_CURRENT'))
 
     assert sig.get('live_status') == 'skipped_price_move'
     assert any('مش هيتنفذ' in (t or '') for t, _ in answered)
@@ -149,7 +150,7 @@ def test_live_execute_button_refuses_outside_confirm_mode(monkeypatch):
     monkeypatch.setattr(execution, 'live_on_signal_sent', lambda *a, **k: calls.append(1))
     _capture_telegram(monkeypatch)
 
-    bot.handle_callback(cq(sig['id'], 'live_execute'))
+    bot.handle_callback(cq(sig['id'], 'live_execute_CURRENT'))
 
     assert calls == []
     assert sig.get('live_status') is None
@@ -164,7 +165,7 @@ def test_live_execute_button_refuses_a_second_click(monkeypatch):
     monkeypatch.setattr(execution, 'live_on_signal_sent', lambda *a, **k: calls.append(1))
     _, _, answered = _capture_telegram(monkeypatch)
 
-    bot.handle_callback(cq(sig['id'], 'live_execute'))
+    bot.handle_callback(cq(sig['id'], 'live_execute_CURRENT'))
 
     assert calls == []
     assert any('بالفعل' in (t or '') for t, _ in answered)
@@ -179,7 +180,7 @@ def test_live_execute_button_refuses_when_the_hard_gate_fails(monkeypatch):
     monkeypatch.setattr(execution, 'live_on_signal_sent', lambda *a, **k: calls.append(1))
     _, _, answered = _capture_telegram(monkeypatch)
 
-    bot.handle_callback(cq(sig['id'], 'live_execute'))
+    bot.handle_callback(cq(sig['id'], 'live_execute_CURRENT'))
 
     assert calls == []
     assert any('متقفل' in (t or '') for t, _ in answered)
@@ -193,7 +194,7 @@ def test_live_execute_from_a_different_chat_is_ignored(monkeypatch):
     monkeypatch.setattr(execution, 'live_on_signal_sent', lambda *a, **k: calls.append(1))
     sent, edited, answered = _capture_telegram(monkeypatch)
 
-    bot.handle_callback(cq(sig['id'], 'live_execute', chat_id='999'))
+    bot.handle_callback(cq(sig['id'], 'live_execute_CURRENT', chat_id='999'))
 
     assert calls == []
     assert sent == [] and edited == [] and answered == []
