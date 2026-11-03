@@ -123,6 +123,48 @@ def test_maybe_send_daily_report_gate_uses_local_hour_not_utc_hour(monkeypatch):
     assert len(sent) == 1, 'local 23:00 (UTC 19:00) must trigger exactly one daily report'
 
 
+def test_daily_report_buckets_by_entry_send_time_not_candle_open_time():
+    """Real incident: TAOUSDT (sent 00:01 Dubai) and ADAUSDT (sent 04:01 Dubai) were both sent
+    locally on 2026-11-02, but that day's report only counted 1 signal. TAO's candle OPENED just
+    before local midnight (still the PREVIOUS day by signal_time) even though it was actually
+    SENT (entry_time = signal_time + 1h) just after local midnight, on the day in question -
+    bucketing by signal_time silently miscounted it into the wrong (earlier) day's report
+    instead of the day it was actually sent."""
+    t_open = datetime(2026, 1, 1, 19, 30)  # naive UTC; local Dubai 2026-01-01 23:30
+    day1 = trades.local_dt(t_open.isoformat()).date()
+    sig = trades.new_signal('TAOUSDT', 'TAO', 0.01, 'LONG', t_open, 100.0, 1.0, 0.5, 'TAOUSDT')
+    entry_day = trades.local_dt(sig['entry_time']).date()
+    assert entry_day != day1, 'sanity check: this signal must actually cross the local midnight boundary'
+
+    text_day1 = trades.daily_report_text({'open': [sig], 'closed': []}, day1, model_version=None)
+    text_entry_day = trades.daily_report_text({'open': [sig], 'closed': []}, entry_day, model_version=None)
+
+    assert 'إشارات النهاردة: 0' in text_day1  # not miscounted into the candle-open day
+    assert 'إشارات النهاردة: 1' in text_entry_day  # counted on the day it was actually sent
+
+
+def test_daily_report_counts_always_add_up_including_pending():
+    """sent = entered (taken+closed) + skipped + expired + pending - status() is a closed enum,
+    so every sent signal is in exactly one bucket. 'pending' must be visible in the report line
+    too, not silently dropped (it used to be computed but never displayed)."""
+    t_open = datetime(2026, 1, 1, 10, 0)  # local Dubai 14:00 - safely mid-day, no boundary effects
+    day = trades.local_dt((t_open + timedelta(hours=1)).isoformat()).date()
+
+    def mk(symbol, user_status):
+        sig = trades.new_signal(symbol, symbol[:-4], 0.01, 'LONG', t_open, 100.0, 1.0, 0.5, symbol)
+        sig['user_status'] = user_status
+        return sig
+
+    sigs = [mk('AAAUSDT', 'pending'), mk('BBBUSDT', 'taken'), mk('CCCUSDT', 'skipped'), mk('DDDUSDT', 'expired')]
+    text = trades.daily_report_text({'open': sigs, 'closed': []}, day, model_version=None)
+
+    assert 'إشارات النهاردة: 4' in text
+    assert 'دخل: 1' in text
+    assert 'تخطى: 1' in text
+    assert 'بدون رد: 1' in text
+    assert 'لسه منتظر: 1' in text
+
+
 # ---------------- 48h reminder: exact 2-hours-before-deadline boundary ----------------
 
 def test_48h_reminder_boundary_fires_at_exactly_2h_before_and_not_before_that(monkeypatch):

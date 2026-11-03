@@ -468,15 +468,25 @@ def user_stats_text(st, days=None, include_version=None, exclude_version=None):
 # ---- daily report ----
 
 def daily_report_text(st, day, model_version):
-    """day: a local (TIMEZONE) date. Covers signals SENT that local day (by signal_time), their
-    current user-decision breakdown, trades the user actually closed that local day (layer B, with
-    R and $), and every taken trade still open right now."""
+    """day: a local (TIMEZONE) date. Covers signals SENT that local day, their current
+    user-decision breakdown, trades the user actually closed that local day (layer B, with R and
+    $), and every taken trade still open right now.
+
+    Bucketed by entry_time (effectively the real send time - the signal is actually sent at
+    candle CLOSE, i.e. entry_time = signal_time + 1h), NOT signal_time (the candle's OPEN time,
+    one hour EARLIER). A real incident: a signal whose candle opened just before local midnight
+    (signal_time still "yesterday") but was actually sent just after local midnight (entry_time
+    already "today") was bucketed into YESTERDAY's report by signal_time - silently missing from
+    the day it was actually sent, undercounting that day's total."""
     all_sigs = st['open'] + st['closed']
-    sent_today = [s for s in all_sigs if local_dt(s['signal_time']).date() == day]
+    sent_today = [s for s in all_sigs if local_dt(s.get('entry_time') or s['signal_time']).date() == day]
     by_status = {'pending': 0, 'taken': 0, 'skipped': 0, 'expired': 0, 'closed': 0}
     for s in sent_today:
         by_status[status(s)] = by_status.get(status(s), 0) + 1
     taken_total = by_status['taken'] + by_status['closed']  # 'closed' trades were taken, then exited
+    # sent_today == taken_total + skipped + expired + pending always (status() is a closed enum -
+    # every signal is in exactly one of these 5 buckets) - shown explicitly so the numbers in the
+    # report visibly add up, instead of 'pending' silently vanishing from the displayed line.
 
     closed_today = [c for c in st['closed'] if status(c) == 'closed' and c.get('user_R') is not None
                     and local_dt(c.get('user_closed_at') or c['last_checked']).date() == day]
@@ -487,7 +497,8 @@ def daily_report_text(st, day, model_version):
              f"الموديل: {model_version}",
              '',
              f"📨 إشارات النهاردة: {len(sent_today)} | دخل: {taken_total} | "
-             f"تخطى: {by_status['skipped']} | خلصت بدون رد: {by_status['expired']}"]
+             f"تخطى: {by_status['skipped']} | خلصت بدون رد: {by_status['expired']} | "
+             f"لسه منتظر: {by_status['pending']}"]
 
     lines.append('')
     if closed_today:
