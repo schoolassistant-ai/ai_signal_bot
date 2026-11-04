@@ -1341,6 +1341,41 @@ def test_position_risk_failure_alerts_once_after_five_minutes_without_force_clos
     assert len(sent) == 1
 
 
+def test_reconcile_eventually_finalizes_close_despite_repeated_position_risk_failures(monkeypatch):
+    """Regression test for a long-run-simulation finding: the 'tracked exec-open status disagrees
+    with the real position for N consecutive cycles' check tripped at a NORMAL (3%) fault rate,
+    traced via fault_detail instrumentation to two CONSECUTIVE position_risk faults on the same
+    symbol (XRPUSDT, 2026-09-19 13:00 and 14:00) while the real position was already flat.
+    _reconcile_one's first call is position_risk(fsym); if that itself faults, it fails safe
+    (logs + returns) WITHOUT ever reaching the amt<=0 -> _finalize_close check - by design, same
+    documented contract as test_reconcile_fails_safe_when_open_algo_orders_itself_errors. This
+    locks down the other half of that contract: once position_risk succeeds again, reporting the
+    position already flat, the VERY NEXT reconcile pass must finalize the close - nothing stays
+    stuck just because earlier reads were uncertain."""
+    state = {'fail_calls': 2}
+
+    def flaky_position_risk(symbol=None):
+        if state['fail_calls'] > 0:
+            state['fail_calls'] -= 1
+            raise be.BinanceAPIError(-1021, 'Timestamp outside recvWindow.')
+        return []  # flat - already closed on the real exchange
+    monkeypatch.setattr(be, 'position_risk', flaky_position_risk)
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    st = {'open': [sig], 'closed': []}
+
+    execution.reconcile(st)  # 1st position_risk call faults - fails safe, stays 'open'
+    assert sig['exec_status'] == 'open'
+    execution.reconcile(st)  # 2nd CONSECUTIVE fault - still fails safe, not stuck or corrupted
+    assert sig['exec_status'] == 'open'
+    execution.reconcile(st)  # 3rd call succeeds (flat) - must finalize NOW, not stay stuck forever
+    assert sig['exec_status'] == 'closed'
+    assert any('اتقفلت' in s for s in sent)  # the close notification actually went out
+
+
 def test_gating_call_recovery_clears_its_own_uncertainty_clock(monkeypatch):
     """Once the gating call succeeds again, a LATER failing streak must be timed fresh, not as a
     continuation of the earlier one."""

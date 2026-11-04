@@ -425,9 +425,23 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     violations = []
     save_reload_count = 0
     missing_sl_streak = {}  # signal id -> consecutive-cycle miss count
-    prev_tracked_syms_mismatch = set()
     missing_sl_streak_live = {}
-    prev_tracked_syms_mismatch_live = set()
+    # opened_at_{exec,live}: signal id -> cycle time its {p}_status FIRST became 'open' - i.e. a
+    # real position genuinely got opened on that exchange. Deliberately NOT "ever got a non-None
+    # {p}_status" - that also includes 'skipped_symbol_occupied'/'error'/'blocked_hedge', none of
+    # which ever touched the real exchange, and conflating them with real opens is exactly what
+    # made the live-execution count look like ~100 stuck positions when investigated: it wasn't -
+    # see never_finalized_exec/live below for the actual finalization check.
+    opened_at_exec = {}
+    opened_at_live = {}
+    clock = {'now': None}  # mutable so the SL-watchdog simulation below can advance it in small
+                            # increments independently of the hourly t-driven cycle clock.
+    monkeypatch.setattr(trades, 'utcnow', lambda: clock['now'])
+    sl_missing_since = {}  # (field_prefix, signal id) -> clock time this missing-SL episode started
+    max_seconds_without_sl = {'v': 0.0}
+    SL_WATCHDOG_TICK_SECONDS = config.SL_WATCHDOG_INTERVAL_SECONDS  # 10s in production
+    SL_WATCHDOG_MAX_TICKS = 12  # 120s of simulated watchdog time - comfortably past the 60s+1-tick
+                                 # threshold below even allowing for a compounding-fault retry chain
     just_restarted = False
     # SL_MISSING_GRACE_CYCLES: forensically confirmed (see commit history around this constant)
     # that a single 3%-chance fault landing on the entry-time SL placement, immediately followed
@@ -445,6 +459,22 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # invariant violation (not a short compounding-fault blip) would show up as a long streak
     # here regardless of this tolerance.
     SL_MISSING_GRACE_CYCLES = 2
+    # TRACKED_SYMS_MISMATCH_GRACE_CYCLES: same reasoning as SL_MISSING_GRACE_CYCLES above, applied
+    # to the tracked-vs-real-position invariant below - confirmed via fault_detail (added while
+    # investigating this exact class of violation): _reconcile_one's FIRST call is
+    # ctx.be.position_risk(fsym); if THAT itself faults, it fails safe (logs + returns, same
+    # documented "can't verify, don't act" contract) WITHOUT ever reaching the amt<=0 ->
+    # _finalize_close check, even though the real position may already be flat. Two consecutive
+    # 3%-chance (independently, in a NORMAL-rate run - not even the 10% stress one) position_risk
+    # faults on the SAME symbol reproduces this exactly: XRPUSDT, 2026-09-19 13:00 AND 14:00,
+    # both position_risk calls faulted, confirmed in the fault_detail dump - nothing in
+    # execution.py was wrong on either cycle, there was simply no successful read to act on.
+    # Streak-counted per symbol (not per exact mismatched-set, which the original one-shot
+    # equality check used) - strictly more precise: a DIFFERENT symbol joining the mismatched set
+    # on the next cycle must not reset an already-running streak for the first one.
+    TRACKED_SYMS_MISMATCH_GRACE_CYCLES = 3
+    tracked_syms_mismatch_streak = {}
+    tracked_syms_mismatch_streak_live = {}
 
     for i, t in enumerate(hours[20:]):  # a short warm-up so every symbol already has some history
         window = {s: df[df.time <= t].reset_index(drop=True) for s, df in history.items() if (df.time <= t).any()}
@@ -456,7 +486,10 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         # for their own "now" - e.g. the 48h-exit overdue check (trades.utcnow() < deadline).
         # Without mocking this too, EVERY deadline in this replay (all from months-old historical
         # data) would permanently look "overdue" against the real wall clock, retrying forever.
-        monkeypatch.setattr(trades, 'utcnow', lambda _t=t: _t + timedelta(hours=1, minutes=1))
+        # Routed through the mutable `clock` dict (set once, above) rather than a fresh lambda
+        # each iteration, so the SL-watchdog simulation below can advance it in 10s increments
+        # independently of this hourly jump.
+        clock['now'] = t + timedelta(hours=1, minutes=1)
         prev_sig_ids = {s['id'] for s in bot.STATE['open'] + bot.STATE['closed']}
         for s in SYMBOLS:
             if s in by_time and t in by_time[s].index:
@@ -483,6 +516,54 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         except Exception as e:
             violations.append(f'unhandled exception in run_cycle at {t}: {e!r}')
             continue
+
+        # record the FIRST cycle each signal's exec/live status genuinely reached 'open' (a real
+        # position) - see opened_at_exec/opened_at_live's own comment above for why this is not
+        # just "status is not None".
+        for o in bot.STATE['open'] + bot.STATE['closed']:
+            if o.get('exec_status') == 'open' and o['id'] not in opened_at_exec:
+                opened_at_exec[o['id']] = t
+            if o.get('live_status') == 'open' and o['id'] not in opened_at_live:
+                opened_at_live[o['id']] = t
+
+        # SL watchdog simulation: production runs this every SL_WATCHDOG_INTERVAL_SECONDS (10s),
+        # independently of the hourly cycle - this harness otherwise never exercises that path at
+        # all (confirmed by grep: zero references before this). Bursts SL_WATCHDOG_MAX_TICKS
+        # ticks of the real clock, right after every hourly cycle, for each ctx - every opportunity
+        # for {p}_sl_missing to newly become True happens inside run_cycle() itself (entry or
+        # reconcile), so a burst immediately after is equivalent to the watchdog having been
+        # running continuously the whole time, just coalesced into one burst per hour instead of
+        # spread across 360 real ticks - same calls, same fault exposure, same outcome.
+        def _simulate_sl_watchdog(ctx):
+            p = ctx.field_prefix
+            for tick_n in range(SL_WATCHDOG_MAX_TICKS + 1):
+                still_missing = False
+                for sig in execution._tracked_open(bot.STATE, ctx):
+                    key = (p, sig['id'])
+                    if sig.get(f'{p}_sl_missing'):
+                        still_missing = True
+                        since = sl_missing_since.setdefault(key, clock['now'])
+                        elapsed = (clock['now'] - since).total_seconds()
+                        max_seconds_without_sl['v'] = max(max_seconds_without_sl['v'], elapsed)
+                        if elapsed > config.SL_PROTECTION_DEADLINE_SECONDS + SL_WATCHDOG_TICK_SECONDS:
+                            fsym_dbg = sig.get('futures') or sig['symbol']
+                            msg = (f"{t}: {fsym_dbg} ({sig['id']}) {p} position missing SL for "
+                                  f"{elapsed:.0f}s (> {config.SL_PROTECTION_DEADLINE_SECONDS}s "
+                                  f"deadline + one {SL_WATCHDOG_TICK_SECONDS}s tick)")
+                            if msg not in violations:
+                                violations.append(msg)
+                    else:
+                        sl_missing_since.pop(key, None)
+                if not still_missing or tick_n == SL_WATCHDOG_MAX_TICKS:
+                    break
+                clock['now'] = clock['now'] + timedelta(seconds=SL_WATCHDOG_TICK_SECONDS)
+                try:
+                    execution.sl_watchdog_tick(bot.STATE, ctx)
+                except Exception as e:
+                    violations.append(f'sl_watchdog_tick raised for {p} at {t}: {e!r}')
+                    break
+        _simulate_sl_watchdog(execution._TESTNET_CTX)
+        _simulate_sl_watchdog(execution._LIVE_CTX)
 
         # invariant: open positions <= limits, every cycle
         taken_open = sum(1 for o in bot.STATE['open'] if trades.status(o) == 'taken')
@@ -521,14 +602,21 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                 del missing_sl_streak[sid]
 
         # invariant: every bot-opened (exec_status=open) position has a matching real fake
-        # position (same >1-cycle grace: a fault-injected position_risk/reconcile pass can
-        # transiently delay finalizing a just-closed position by exactly one cycle).
+        # position - see TRACKED_SYMS_MISMATCH_GRACE_CYCLES's own comment above for the grace
+        # window and the fault_detail evidence behind it. Streak-counted per mismatched symbol.
         tracked_syms = {(o.get('futures') or o['symbol']) for o in exec_open_sigs}
         real_syms = {s for s, p in fake.positions.items() if p['amt'] != 0}
-        if tracked_syms != real_syms and tracked_syms == prev_tracked_syms_mismatch:
-            violations.append(f'{t}: tracked exec-open symbols {tracked_syms} != real fake positions '
-                              f'{real_syms} for >1 consecutive cycle')
-        prev_tracked_syms_mismatch = tracked_syms if tracked_syms != real_syms else set()
+        mismatched_syms = tracked_syms ^ real_syms
+        for sym in mismatched_syms:
+            tracked_syms_mismatch_streak[sym] = tracked_syms_mismatch_streak.get(sym, 0) + 1
+            if tracked_syms_mismatch_streak[sym] > TRACKED_SYMS_MISMATCH_GRACE_CYCLES:
+                violations.append(f'{t}: {sym} tracked exec-open status disagrees with the real fake '
+                                  f'position for {tracked_syms_mismatch_streak[sym]} consecutive cycles '
+                                  f'(grace: {TRACKED_SYMS_MISMATCH_GRACE_CYCLES}) - '
+                                  f'tracked={tracked_syms} real={real_syms}')
+        for sym in list(tracked_syms_mismatch_streak):
+            if sym not in mismatched_syms:
+                del tracked_syms_mismatch_streak[sym]
 
         # invariant: no duplicate entries - at most one exec_status=open signal per symbol
         open_syms_list = [(o.get('futures') or o['symbol']) for o in exec_open_sigs]
@@ -558,10 +646,17 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
 
         tracked_syms_live = {(o.get('futures') or o['symbol']) for o in live_open_sigs}
         real_syms_live = {s for s, p in live_fake.positions.items() if p['amt'] != 0}
-        if tracked_syms_live != real_syms_live and tracked_syms_live == prev_tracked_syms_mismatch_live:
-            violations.append(f'{t}: tracked live-open symbols {tracked_syms_live} != real live fake '
-                              f'positions {real_syms_live} for >1 consecutive cycle')
-        prev_tracked_syms_mismatch_live = tracked_syms_live if tracked_syms_live != real_syms_live else set()
+        mismatched_syms_live = tracked_syms_live ^ real_syms_live
+        for sym in mismatched_syms_live:
+            tracked_syms_mismatch_streak_live[sym] = tracked_syms_mismatch_streak_live.get(sym, 0) + 1
+            if tracked_syms_mismatch_streak_live[sym] > TRACKED_SYMS_MISMATCH_GRACE_CYCLES:
+                violations.append(f'{t}: {sym} tracked live-open status disagrees with the real live fake '
+                                  f'position for {tracked_syms_mismatch_streak_live[sym]} consecutive cycles '
+                                  f'(grace: {TRACKED_SYMS_MISMATCH_GRACE_CYCLES}) - '
+                                  f'tracked={tracked_syms_live} real={real_syms_live}')
+        for sym in list(tracked_syms_mismatch_streak_live):
+            if sym not in mismatched_syms_live:
+                del tracked_syms_mismatch_streak_live[sym]
 
         open_syms_list_live = [(o.get('futures') or o['symbol']) for o in live_open_sigs]
         if len(open_syms_list_live) != len(set(open_syms_list_live)):
@@ -614,9 +709,44 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     assert fault_log, 'fault injection never actually fired - the harness is not exercising failure paths'
 
     all_sigs_final = bot.STATE['open'] + bot.STATE['closed']
-    n_live_opened = sum(1 for c in all_sigs_final if c.get('live_status') is not None)
-    n_live_closed = sum(1 for c in all_sigs_final if c.get('live_status') == 'closed')
-    assert n_live_opened > 0, ('no signal ever got a live_status at all - the AUTO windows in the mode '
+    by_id_final = {s['id']: s for s in all_sigs_final}
+    run_end_t = t  # last cycle time actually processed by the loop above
+    FINALIZE_GRACE_HOURS = 24  # MAX_HOLD(48h) + this cushion tolerates a normal compounding-fault
+    # retry chain on the 48h-exit/SL-restore paths without false-flagging - see
+    # SL_MISSING_GRACE_CYCLES's own comment above for the same reasoning applied elsewhere in this
+    # file. A genuine stuck position (the original multi-week LINKUSDT bug this investigation
+    # started from) blows straight through 72h with room to spare; this is not that bar.
+
+    def _never_finalized(opened_at_map, status_field):
+        out = []
+        for sid, opened_t in opened_at_map.items():
+            sig = by_id_final.get(sid)
+            if sig is None or sig.get(status_field) == 'closed':
+                continue
+            age_h = (run_end_t - opened_t).total_seconds() / 3600
+            if age_h > trades.MAX_HOLD + FINALIZE_GRACE_HOURS:
+                out.append((sid, sig.get('symbol'), opened_t, sig.get(status_field), age_h))
+        return out
+
+    never_finalized_exec = _never_finalized(opened_at_exec, 'exec_status')
+    never_finalized_live = _never_finalized(opened_at_live, 'live_status')
+    for sid, sym, opened_t, status, age_h in never_finalized_exec:
+        violations.append(f'testnet position for {sym} ({sid}) opened at {opened_t} never finalized - '
+                          f'still {status!r} after {age_h:.1f}h (> MAX_HOLD {trades.MAX_HOLD}h + '
+                          f'{FINALIZE_GRACE_HOURS}h grace)')
+    for sid, sym, opened_t, status, age_h in never_finalized_live:
+        violations.append(f'live position for {sym} ({sid}) opened at {opened_t} never finalized - '
+                          f'still {status!r} after {age_h:.1f}h (> MAX_HOLD {trades.MAX_HOLD}h + '
+                          f'{FINALIZE_GRACE_HOURS}h grace)')
+
+    # genuinely-opened counts (see opened_at_exec/opened_at_live's own comment) - NOT "ever got any
+    # non-None status", which also counts skipped_symbol_occupied/error/blocked_hedge, none of
+    # which ever touched the real exchange.
+    n_exec_opened = len(opened_at_exec)
+    n_exec_closed = sum(1 for sid in opened_at_exec if (by_id_final.get(sid) or {}).get('exec_status') == 'closed')
+    n_live_opened = len(opened_at_live)
+    n_live_closed = sum(1 for sid in opened_at_live if (by_id_final.get(sid) or {}).get('live_status') == 'closed')
+    assert n_live_opened > 0, ('no signal ever got a real live position at all - the AUTO windows in the mode '
                                'schedule never actually exercised the live engine')
     assert bot.STATE.get('mode') in ('MANUAL', 'AUTO', 'CONFIRM')  # the schedule never produced garbage
 
@@ -635,15 +765,17 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
             violations.append(f'stats_by_plan_text accounted for {counted} trades, expected {len(user_closed)}')
     print(f'exit plans exercised: {sorted(plans_seen)}')
 
-    n_exec_closed = sum(1 for c in bot.STATE['closed'] if c.get('exec_status') == 'closed')
     print(f'\n--- long-run simulation summary ---')
     print(f'hours simulated: {len(hours) - 20} ({(len(hours) - 20) / 24:.0f} days)')
-    print(f'signals closed (bot layer): {len(bot.STATE["closed"])}  (testnet-closed: {n_exec_closed})')
-    print(f'live-execution: {n_live_opened} signals got a live_status, {n_live_closed} closed')
+    print(f'signals closed (bot layer): {len(bot.STATE["closed"])}  '
+          f'(testnet opened: {n_exec_opened}, closed: {n_exec_closed}, never finalized: {len(never_finalized_exec)})')
+    print(f'live-execution: {n_live_opened} positions genuinely opened, {n_live_closed} closed, '
+          f'{len(never_finalized_live)} never finalized')
     print(f'save/reload (simulated crash+restart) cycles: {save_reload_count}')
     print(f'fault injections that actually fired: {len(fault_log)}')
     print(f'final state.json size: {os.path.getsize(trades.PATH)} bytes')
     print(f'realized_R total (bot layer): {sum(c["realized_R"] for c in bot.STATE["closed"]):+.2f}')
+    print(f'max seconds any tracked position spent without a confirmed SL: {max_seconds_without_sl["v"]:.0f}s')
 
     # per-plan closed-trade counts (bot layer = every closed signal, regardless of user/engine
     # status; testnet/live = this plan's share of each engine's OWN closed count).
