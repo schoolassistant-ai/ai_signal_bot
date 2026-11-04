@@ -1016,14 +1016,32 @@ def test_place_protective_orders_is_idempotent_does_not_double_place_existing_or
 def test_maybe_retry_overdue_48h_exit_retries_when_deadline_passed_and_position_still_open(monkeypatch):
     close_calls = []
     monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append(k))
+    # AUDIT: re-fetched fresh, never trusted from the caller - see _maybe_retry_overdue_48h_exit's
+    # own docstring on why a stale amount (from BEFORE _ensure_protective_orders_present ran
+    # earlier in the SAME reconcile pass) must never be blindly re-closed.
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(5.0))
     sig = _signal(side='LONG', entry=100.0, atr=2.0)  # entry_time is 2026-01-01 - long overdue
 
-    execution._maybe_retry_overdue_48h_exit(sig, 'PEPEUSDT', 5.0)
+    execution._maybe_retry_overdue_48h_exit(sig, 'PEPEUSDT', 999.0)  # ignored - re-fetched instead
 
     assert len(close_calls) == 1
     assert close_calls[0]['reduce_only'] is True
     assert close_calls[0]['quantity'] == 5.0
     assert sig['exec_close_reason'] == 'time'
+
+
+def test_maybe_retry_overdue_48h_exit_does_nothing_once_already_flat(monkeypatch):
+    """The position already closed (e.g. _ensure_protective_orders_present's own SL -2021 branch
+    fully closed it earlier in this SAME reconcile pass) - the stale remaining_amt the caller
+    still has from before that must never cause a second, over-committing close attempt."""
+    close_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append(k))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+
+    execution._maybe_retry_overdue_48h_exit(sig, 'PEPEUSDT', 5.0)
+
+    assert close_calls == []
 
 
 def test_maybe_retry_overdue_48h_exit_does_nothing_before_the_deadline(monkeypatch):

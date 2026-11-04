@@ -163,14 +163,20 @@ def test_reconcile_collision_detection_does_not_re_alert_once_resolved(monkeypat
     assert sent == []  # not re-alerted - newer is no longer tracked-open, older is already healthy
 
 
-# ---------------- end-to-end: bot.py's candidate filter (the actual LINKUSDT sequence) ----------------
+# ---------------- end-to-end: bot.py's execution gate (the actual LINKUSDT sequence) ----------------
+#
+# IMPORTANT (corrected 2026-11-04 per explicit feedback): the ownership check gates EXECUTION
+# ONLY, never the signal itself - the bot layer (model evaluation, Telegram message, bot-layer
+# tracking) is sent and tracked completely independently of execution/ownership state, exactly
+# like origin/master. Only the real testnet/live ENTRY ATTEMPT is skipped.
 
-def test_run_cycle_never_sends_a_new_signal_for_a_symbol_the_engine_still_owns(monkeypatch):
+def test_run_cycle_still_sends_the_signal_but_skips_testnet_execution(monkeypatch):
     """The exact sequence the long-run simulation hit: an OLDER signal's bot-layer (layer A) has
     already closed (SL/TP3/48h, in candle terms - here simulated by putting it directly in
     STATE['closed']) while its REAL testnet position is still open (the engine hasn't settled
-    yet). A later cycle's candidate generation must never send/execute a brand-new signal for the
-    SAME symbol while that is the case - and must say why, not fail silently."""
+    yet). A later cycle's candidate generation must still send/track a brand-new signal for the
+    SAME symbol (model evaluation is unaffected) - but that new signal's own testnet EXECUTION
+    must be skipped, with a reason, while that is the case."""
     _patch_universe_and_model(monkeypatch, ['LINKUSDT'])
     monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
     monkeypatch.setattr(config, 'BINANCE_TESTNET_API_KEY', 'k')
@@ -185,7 +191,7 @@ def test_run_cycle_never_sends_a_new_signal_for_a_symbol_the_engine_still_owns(m
     older['exec_qty'] = 1.0
     older['exec_opened_at'] = (t0 - timedelta(hours=5)).isoformat()
     # already fully protected (SL + both TPs present) so the UNRELATED reconcile pass this
-    # cycle also runs for `older` is a quiet no-op - this test is about the candidate filter,
+    # cycle also runs for `older` is a quiet no-op - this test is about the execution gate,
     # not about exercising reconcile's own restore machinery against fake API keys.
     older['exec_sl_client_algo_id'] = f"{older['id']}-SL"
     older['exec_tp2_client_id'] = f"{older['id']}-TP2"
@@ -207,9 +213,12 @@ def test_run_cycle_never_sends_a_new_signal_for_a_symbol_the_engine_still_owns(m
 
     bot.run_cycle()
 
-    assert bot.STATE['open'] == [], \
-        'a new LINKUSDT signal must never be sent while the engine still owns the symbol'
-    assert any('صفقة تانية' in t for t in sent), 'the skip must be reported, not silent'
+    assert len(bot.STATE['open']) == 1, \
+        'the new LINKUSDT signal must still be sent/tracked - model evaluation is independent of execution state'
+    new_sig = bot.STATE['open'][0]
+    assert new_sig['id'] != older['id']
+    assert new_sig['exec_status'] == 'skipped_symbol_occupied'
+    assert any('اتساب' in t and 'LINKUSDT' in t for t in sent), 'the execution skip must be reported, not silent'
 
 
 def test_run_cycle_sends_normally_once_the_engine_has_actually_closed(monkeypatch):

@@ -299,7 +299,51 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
     existing test suite asserts on exactly this call). Live (scope_cancels_to_signal=True): the
     account may ALSO carry the user's own manual orders on the same symbol - cancels ONLY orders
     whose clientOrderId/clientAlgoId starts with this signal's own id, per the design requirement
-    that nothing without the bot's client-ID prefix is ever touched."""
+    that nothing without the bot's client-ID prefix is ever touched.
+
+    Also bumps sig's own order-id generation counter and clears the stored client-id of
+    whichever of its own SL/TP legs was ACTUALLY STILL OPEN at this exact moment (found via the
+    Layer-9 simulation's stress run): on_bot_event's 'sl'/'tp3' path calls this while the REAL
+    exchange position can still be open (the documented "normal" bot-layer-vs-exchange timing gap
+    - see trades.symbol_claimed_by_engine's docstring) - a leg that was genuinely CANCELLED here
+    needs its protection RESTORED by the next reconcile pass, not left cancelled forever. Both
+    Binance's real GET /fapi/v1/order(/algoOrder) and query_order/query_algo_order's existence
+    checks return a CANCELED order by its id regardless of status (same reason _ensure_tp's own
+    id-versioning comment already calls out for the deliberate /plan-switch case) - clearing the
+    stored id alone isn't enough, since _ensure_sl/_ensure_tp would just regenerate the SAME
+    default id from sig['id']+label and find that same stale CANCELED order again. Bumping the
+    generation counter (folded into the default id the same way exit_plan_version already is -
+    see _ensure_sl/_ensure_tp) guarantees the next id has never been used before, so a genuine
+    fresh placement actually happens for that leg.
+    CRITICAL: a leg that had already FILLED (not cancelled - e.g. TP2 already took profit for
+    real before this call) must be left completely alone - its stored id (and its "already done"
+    status that id carries, via Binance/the real order lookup finding it FILLED rather than None)
+    must never be cleared, or rebalance_tp_legs would re-place and re-execute that SAME fraction
+    of the position all over again, over-committing more reduce-only quantity than the position
+    actually still holds (found the hard way: this silently flipped a signal's real position
+    short, which reconcile then saw as a permanently non-zero amount with no SL ever able to
+    attach correctly again)."""
+    p = ctx.field_prefix
+    try:
+        still_open_algo_ids = {a.get('clientAlgoId') for a in (ctx.be.open_algo_orders(fsym) or [])}
+    except Exception as e:
+        log.warning('open_algo_orders failed for %s (cancel pre-check): %s', fsym, e)
+        still_open_algo_ids = set()
+    try:
+        still_open_order_ids = {o.get('clientOrderId') for o in (ctx.be.open_orders(fsym) or [])}
+    except Exception as e:
+        log.warning('open_orders failed for %s (cancel pre-check): %s', fsym, e)
+        still_open_order_ids = set()
+    bumped = False
+    if sig.get(f'{p}_sl_client_algo_id') in still_open_algo_ids:
+        sig.pop(f'{p}_sl_client_algo_id', None)
+        bumped = True
+    for label in ('tp1', 'tp2', 'tp3'):
+        if sig.get(f'{p}_{label}_client_id') in still_open_order_ids:
+            sig.pop(f'{p}_{label}_client_id', None)
+            bumped = True
+    if bumped:
+        sig[f'{p}_order_gen'] = sig.get(f'{p}_order_gen', 0) + 1
     if not ctx.scope_cancels_to_signal:
         try:
             ctx.be.cancel_all_algo_open_orders(fsym)
@@ -311,30 +355,18 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
             log.warning('cancel_all_open_orders failed for %s: %s', fsym, e)
         return
     prefix = sig['id']
-    try:
-        algos = ctx.be.open_algo_orders(fsym)
-    except Exception as e:
-        log.warning('open_algo_orders failed for %s: %s', fsym, e)
-        algos = []
-    for a in algos or []:
-        cid = a.get('clientAlgoId') or ''
-        if cid.startswith(prefix):
+    for aid in still_open_algo_ids:
+        if (aid or '').startswith(prefix):
             try:
-                ctx.be.cancel_algo_order(cid)
+                ctx.be.cancel_algo_order(aid)
             except Exception as e:
-                log.warning('cancel_algo_order failed for %s/%s: %s', fsym, cid, e)
-    try:
-        opens = ctx.be.open_orders(fsym)
-    except Exception as e:
-        log.warning('open_orders failed for %s: %s', fsym, e)
-        opens = []
-    for o in opens or []:
-        cid = o.get('clientOrderId') or ''
-        if cid.startswith(prefix):
+                log.warning('cancel_algo_order failed for %s/%s: %s', fsym, aid, e)
+    for oid in still_open_order_ids:
+        if (oid or '').startswith(prefix):
             try:
-                ctx.be.cancel_order(fsym, cid)
+                ctx.be.cancel_order(fsym, oid)
             except Exception as e:
-                log.warning('cancel_order failed for %s/%s: %s', fsym, cid, e)
+                log.warning('cancel_order failed for %s/%s: %s', fsym, oid, e)
 
 
 # ---- entry (2a-2e) ----
@@ -719,7 +751,12 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
     alerting, and whether to de-duplicate repeated alerts across retries of the same failure."""
     be = ctx.be
     p = ctx.field_prefix
-    sl_client_id = sig.get(f'{p}_sl_client_algo_id') or f"{sig['id']}-SL"
+    # order_gen (bumped by _cancel_all_bot_orders only once it's cancelled a previous SL that may
+    # still need restoring - see its own docstring) is folded in only once it's been bumped at
+    # least once, preserving the original, unsuffixed f"{id}-SL" id for every signal that was
+    # never cancelled-and-reprotected - same convention _ensure_tp already uses for exit_plan_version.
+    gen = sig.get(f'{p}_order_gen')
+    sl_client_id = sig.get(f'{p}_sl_client_algo_id') or (f"{sig['id']}-SL" + (f'-g{gen}' if gen else ''))
     sig[f'{p}_sl_client_algo_id'] = sl_client_id
     try:
         existing = be.query_algo_order(sl_client_id)
@@ -751,6 +788,15 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
                 return 'closed_at_market'
             sig[f'{p}_sl_missing'] = True
             return 'failed'
+        if e.code == be.ERR_DUPLICATE_ORDER:
+            # Same reasoning as _ensure_tp's own ERR_DUPLICATE_ORDER handling: the existence check
+            # above either faulted or failed-safe right when this SAME client_algo_id already had
+            # a real order under it - Binance's rejection just proved it still exists, so this is
+            # confirmed-present, not a failure.
+            log.info('%s: SL placement rejected as a duplicate of %s - already in place, not a failure',
+                     fsym, sl_client_id)
+            _mark_sl_confirmed(sig, ctx)
+            return 'exists'
         log.error('SL placement FAILED for %s: %s', fsym, e)
         sig[f'{p}_sl_missing'] = True
         return 'failed'
@@ -792,15 +838,19 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
     be = ctx.be
     p = ctx.field_prefix
     # exit_plan_version (bumped by bot.py's /plan handler only when a plan actually changes on an
-    # already-open signal) is folded into the id ONLY once it's been bumped at least once -
-    # preserving the original, unsuffixed f"{id}-TP2"-style id for every signal whose plan was
-    # never switched (the overwhelming majority), while still guaranteeing a plan-switch's freshly
-    # generated id (see rebalance_tp_legs, which clears the OLD stored id before this runs again)
-    # never collides with a now-cancelled order's id - query_order would otherwise still find a
-    # CANCELED order by that same id (Binance returns it regardless of status) and this function's
-    # own idempotency check would then wrongly treat the TP as already placed.
+    # already-open signal) and order_gen (bumped by _cancel_all_bot_orders only once it's
+    # cancelled a previous TP that may still need restoring - see its own docstring) are folded
+    # into the id ONLY once each has been bumped at least once - preserving the original,
+    # unsuffixed f"{id}-TP2"-style id for every signal that never needed either, while still
+    # guaranteeing a freshly generated id (see rebalance_tp_legs, which clears the OLD stored id
+    # before this runs again) never collides with a now-cancelled order's id - query_order would
+    # otherwise still find a CANCELED order by that same id (Binance returns it regardless of
+    # status) and this function's own idempotency check would then wrongly treat the TP as
+    # already placed.
     version = sig.get('exit_plan_version')
-    default_id = f"{sig['id']}-{label.upper()}" + (f'-{version}' if version else '')
+    gen = sig.get(f'{p}_order_gen')
+    default_id = (f"{sig['id']}-{label.upper()}" + (f'-{version}' if version else '')
+                  + (f'-g{gen}' if gen else ''))
     client_id = sig.get(f'{p}_{label}_client_id') or default_id
     sig[f'{p}_{label}_client_id'] = client_id
     if qty <= 0:
@@ -827,6 +877,18 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
             log.warning('%s %s would trigger immediately (price past level): %s', fsym, label, e)
             telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym} {label.upper()}: السعر فات المستوى بالفعل - "
                           f"الأمر مش هيتنفذ كـ limit عادي، راجعها يدوي")
+            return True
+        if e.code == be.ERR_DUPLICATE_ORDER:
+            # The existence check above either faulted or failed-safe right when this SAME
+            # client_id ALREADY had a real order under it (open, filled, or cancelled) - Binance
+            # itself just proved that by rejecting this placement as a duplicate. Treating this as
+            # a genuine failure (the old behavior) would burn retry attempts against an order that
+            # can never succeed, eventually "giving up" and alerting about a leg that was actually
+            # already handled all along (found via the Layer-9 simulation: a transient
+            # query_order fault right after a leg filled made this function try to re-place it -
+            # Binance's own de-dup is exactly what stops that from ever double-executing for real).
+            log.info('%s %s: placement rejected as a duplicate of %s - already handled, not a failure',
+                     fsym, label, client_id)
             return True
         log.error('%s %s placement failed: %s', fsym, label, e)
         return False
@@ -1194,7 +1256,13 @@ def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt, ctx=_TESTNET_CTX):
     synchronously, by the bot layer's own 'time' event (on_bot_event -> _exit_at_48h). If that one
     attempt crashed or the close order itself failed before the real position actually closed,
     reconcile() retries it here on every pass, for as long as the deadline has passed and the
-    position is still open - idempotent via the same deterministic clientOrderId."""
+    position is still open - idempotent via the same deterministic clientOrderId.
+    `remaining_amt` is NOT trusted as-is - it's whatever _reconcile_one saw at the TOP of this
+    same pass, BEFORE _ensure_protective_orders_present ran, which can itself have already fully
+    closed the position (e.g. _ensure_sl's -2021 "trigger already passed" branch, which calls
+    _market_close_now directly) - found the hard way: blindly reduce-closing by a now-stale
+    amount over-commits past a position that's already flat, flipping it short. Re-fetching here
+    makes this function correct regardless of what the rest of this same reconcile pass did."""
     be = ctx.be
     p = ctx.field_prefix
     try:
@@ -1203,6 +1271,14 @@ def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt, ctx=_TESTNET_CTX):
         return
     if trades.utcnow() < deadline:
         return
+    try:
+        positions = be.position_risk(fsym)
+    except Exception as e:
+        log.warning('48h overdue retry: position_risk failed for %s: %s', fsym, e)
+        return
+    remaining_amt = abs(positions[0]['position_amt']) if positions else 0.0
+    if remaining_amt <= 0:
+        return  # already flat - nothing left for this retry to do
     close_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
     try:
         be.new_order(fsym, close_side, 'MARKET', quantity=remaining_amt, reduce_only=True,

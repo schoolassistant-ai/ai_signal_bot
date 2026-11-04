@@ -70,7 +70,7 @@ class FakeExchange:
     (seeded, so a failing run is reproducible) to exercise execution.py's own retry/idempotency
     paths, not just the happy path."""
 
-    def __init__(self, prices, fault_rate=0.0, seed=20261101):
+    def __init__(self, prices, fault_rate=0.0, seed=20261101, api_module=be):
         self.prices = prices
         self.positions = {}
         self.orders = {}
@@ -81,6 +81,7 @@ class FakeExchange:
         self.fault_rate = fault_rate
         self.fault_log = []
         self._next_id = 1
+        self.api_module = api_module  # be vs live_be - which BinanceAPIError class to raise
 
     def _fault(self, where):
         if self.rng.random() < self.fault_rate:
@@ -160,6 +161,15 @@ class FakeExchange:
                  time_in_force=None, new_client_order_id=None, position_side=None,
                  new_order_resp_type=None):
         self._fault('new_order')
+        # Real Binance rejects a reused clientOrderId outright, regardless of the ORIGINAL
+        # order's status (open/filled/cancelled) - found the hard way: without this, a client
+        # whose existence-check call happened to fault/fail-safe right after that SAME leg had
+        # already filled for real would resurrect it as a brand-new resting order via this same
+        # call, able to fill a SECOND time and over-commit more quantity than the position still
+        # holds (execution.py's _ensure_tp/_ensure_sl treat this exact rejection as "already
+        # handled", never as a failure - see their own ERR_DUPLICATE_ORDER handling).
+        if new_client_order_id in self.orders:
+            raise self.api_module.BinanceAPIError(self.api_module.ERR_DUPLICATE_ORDER, 'Duplicate order sent.')
         oid = self._id()
         if order_type == 'MARKET':
             fill_price = self.prices[symbol]
@@ -178,6 +188,8 @@ class FakeExchange:
                        quantity=None, reduce_only=None, working_type='CONTRACT_PRICE',
                        client_algo_id=None, position_side=None):
         self._fault('new_algo_order')
+        if client_algo_id in self.algo_orders:  # see new_order's own comment on this check
+            raise self.api_module.BinanceAPIError(self.api_module.ERR_DUPLICATE_ORDER, 'Duplicate order sent.')
         order = {'algoId': self._id(), 'algoStatus': 'NEW', 'symbol': symbol, 'side': side,
                  'type': algo_type, 'stopPrice': trigger_price, 'clientAlgoId': client_algo_id, '_open': True}
         self.algo_orders[client_algo_id] = order
@@ -399,7 +411,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     fault_log = []
     prices = {s: float(history[s].close.iloc[0]) for s in SYMBOLS}
     fake = FakeExchange(prices, fault_rate=0.03)
-    live_fake = FakeExchange(prices, fault_rate=0.0, seed=20261102)  # shares `prices`, own positions/orders
+    live_fake = FakeExchange(prices, fault_rate=0.0, seed=20261102, api_module=live_be)  # shares `prices`, own positions/orders
     _patch_fake_exchange(monkeypatch, fake)
     _patch_fake_live_exchange(monkeypatch, live_fake)
     _patch_fake_telegram(monkeypatch, fault_rate=0.03, rng=fault_rng, log=fault_log)

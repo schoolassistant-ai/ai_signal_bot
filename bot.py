@@ -605,29 +605,6 @@ def run_cycle():
                 if r.symbol in open_syms_now:
                     continue  # already has an open layer-A signal (e.g. sent earlier this cycle)
                 i = info[r.symbol]
-                fsym_candidate = i.get('futures') or r.symbol
-                # One exchange position <-> exactly one signal, always. A bot-layer close while
-                # the real position is still open is normal (futures/candle timing - see
-                # trades.symbol_claimed_by_engine's own docstring), so this checks BOTH tracked
-                # ownership (any status) AND the exchange itself, not just STATE['open'] above.
-                if trades.symbol_claimed_by_engine(STATE, fsym_candidate):
-                    log.info('%s: already owned by another tracked signal - skipping this candidate', fsym_candidate)
-                    telegram.send(f"🧪🤖 {fsym_candidate}: فيه صفقة تانية لسه بتدير مركز حقيقي على العملة دي - "
-                                  f"اتخطينا الإشارة عشان منفتحش مركز تاني على نفس العملة")
-                    continue
-                if fsym_candidate in {p.get('symbol') for p in (STATE.get('manual_positions') or [])}:
-                    log.info('%s: a manual position is already open here - skipping this candidate', fsym_candidate)
-                    telegram.send(f"🤖 {fsym_candidate}: فيه صفقة يدوية مفتوحة بالفعل على العملة دي - اتخطينا الإشارة")
-                    continue
-                occupied_testnet = execution.enabled() and execution.symbol_occupied(fsym_candidate, execution._TESTNET_CTX)
-                occupied_live = execution.live_enabled() and execution.symbol_occupied(fsym_candidate, execution._LIVE_CTX)
-                if occupied_testnet or occupied_live:
-                    which = '🧪' if occupied_testnet else '🤖'
-                    log.warning('%s: exchange shows existing activity (testnet=%s live=%s) - skipping this candidate',
-                                fsym_candidate, occupied_testnet, occupied_live)
-                    telegram.send(f"{which} {fsym_candidate}: فيه نشاط حقيقي على العملة دي بالفعل - "
-                                  f"اتخطينا الإشارة عشان منفتحش مركز تاني على نفس العملة")
-                    continue
                 try:
                     sig = trades.new_signal(r.symbol, i['base'], i['tick'], r.side, last_closed.to_pydatetime(),
                                             float(r.close), float(r.atr), float(r.edge), i.get('futures'),
@@ -664,19 +641,34 @@ def run_cycle():
                     # between telegram.send() returning and the write - as close to atomic with
                     # the send as this process can get.
                     _safe_save()
-                    try:
-                        execution.on_signal_sent(STATE, sig, save_fn=_safe_save)
-                    except Exception as e:
-                        log.warning('testnet auto-execution failed for %s: %s', r.symbol, e)
+                    # One exchange position <-> exactly one signal, always - but this gates
+                    # EXECUTION only. The signal itself (bot-layer tracking/model evaluation,
+                    # the Telegram message) is always created and sent above regardless of
+                    # execution state - only the real testnet/live entry attempt is skipped if
+                    # another signal (or the exchange itself) still owns this symbol's real
+                    # position (see trades.symbol_claimed_by_engine/execution.symbol_occupied).
+                    fsym = sig.get('futures') or r.symbol
+                    if _execution_blocked_by_ownership(fsym, execution._TESTNET_CTX):
+                        sig['exec_status'] = 'skipped_symbol_occupied'
+                        telegram.send(f"🧪 ⏭ {fsym}: اتساب — فيه صفقة مفتوحة لسه على نفس العملة")
+                    else:
+                        try:
+                            execution.on_signal_sent(STATE, sig, save_fn=_safe_save)
+                        except Exception as e:
+                            log.warning('testnet auto-execution failed for %s: %s', r.symbol, e)
                     # Phase 3: the mode applies to NEW signals only - AUTO executes every one of
                     # them on the real account right here, at send time, same as testnet above.
                     # CONFIRM mode does NOT execute here - it only attaches the "✅ نفّذ" button
                     # (see _entry_keyboard_for_mode); MANUAL does nothing at all.
                     if STATE.get('mode') == 'AUTO':
-                        try:
-                            execution.live_on_signal_sent(STATE, sig, save_fn=_safe_save)
-                        except Exception as e:
-                            log.warning('live auto-execution failed for %s: %s', r.symbol, e)
+                        if _execution_blocked_by_ownership(fsym, execution._LIVE_CTX):
+                            sig['live_status'] = 'skipped_symbol_occupied'
+                            telegram.send(f"🤖 ⏭ {fsym}: اتساب — فيه صفقة مفتوحة لسه على نفس العملة")
+                        else:
+                            try:
+                                execution.live_on_signal_sent(STATE, sig, save_fn=_safe_save)
+                            except Exception as e:
+                                log.warning('live auto-execution failed for %s: %s', r.symbol, e)
                     _safe_save()  # catches whatever on_signal_sent changed (entry fill, SL/TP, ...)
                     sent += 1
                     sent_syms.add(r.symbol)
@@ -1163,6 +1155,23 @@ def _mode_buttons():
     rows.append([{'text': ('● ' if p == default_plan else '') + trades.EXIT_PLAN_LABELS[p],
                   'callback_data': f'default_plan_select:{p}'} for p in ('TP3', 'CURRENT')])
     return {'inline_keyboard': rows}
+
+
+def _execution_blocked_by_ownership(fsym, ctx):
+    """One exchange position <-> exactly one signal, always. True if `fsym` is already claimed
+    by ANOTHER tracked signal still entering/open on this ctx (trades.symbol_claimed_by_engine -
+    scans both STATE['open'] and STATE['closed']; a bot-layer close while the real position is
+    still open is normal, see its own docstring), by a manual position account_sync already
+    knows about (only checked for ctx's that care - ctx.skip_if_manual_position, same flag
+    _execute_entry itself uses), or the exchange itself still shows activity there
+    (execution.symbol_occupied, fail-safe on a check failure). This gates EXECUTION only - the
+    caller is expected to still have created and sent the signal itself regardless; only the
+    real testnet/live entry attempt is skipped when this returns True."""
+    if trades.symbol_claimed_by_engine(STATE, fsym):
+        return True
+    if ctx.skip_if_manual_position and fsym in {p.get('symbol') for p in (STATE.get('manual_positions') or [])}:
+        return True
+    return execution.enabled(ctx) and execution.symbol_occupied(fsym, ctx)
 
 
 def _entry_keyboard_for_mode(sig):
