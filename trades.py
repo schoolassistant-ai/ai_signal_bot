@@ -521,6 +521,24 @@ def find_open_for_plan(st, token):
     return None
 
 
+def symbol_claimed_by_engine(st, fsym):
+    """True if any signal (scanning BOTH open and closed - the bot layer's own candle-based close
+    and an execution engine's real settlement happen independently and can land on different
+    cycles; a bot-layer close with the real exchange position still open is normal, not a bug -
+    see execution.py's own _tracked_open docstring) has an execution engine (testnet or live)
+    currently entering or holding a real position on fsym. Used by bot.py's candidate filter so a
+    NEW signal is never even created for a symbol some OTHER signal already owns on the real
+    exchange - the other half of this defense is execution._execute_entry's own ownership-checked
+    adopt guard, for the position-already-exists-at-entry-time case this can't catch (the symbol
+    becomes occupied AFTER this check but before the entry call actually lands)."""
+    for sig in st['open'] + st['closed']:
+        if (sig.get('futures') or sig['symbol']) != fsym:
+            continue
+        if sig.get('exec_status') in ('entering', 'open') or sig.get('live_status') in ('entering', 'open'):
+            return True
+    return False
+
+
 def _filter_by_version(closed, include_version=None, exclude_version=None):
     """include_version: only signals stamped with that exact model_version (current model).
     exclude_version: every OTHER signal, including legacy ones with no model_version at all

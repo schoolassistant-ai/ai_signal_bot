@@ -288,13 +288,17 @@ def test_symbol_tradable_check_itself_failing_proceeds_cautiously_not_blocking_e
 
 def test_existing_position_blocks_a_second_entry_and_adopts_it(monkeypatch):
     """2d/safety: never send a second entry when a real position already exists for the symbol -
-    adopt it instead."""
+    adopt it instead, but ONLY because it carries THIS signal's own filled entry order (a
+    previous attempt's entry filled but the process died before protective orders were placed) -
+    see test_existing_position_not_ours_is_never_adopted for the "belongs to someone else" case."""
     new_order_calls = []
     monkeypatch.setattr(be, 'new_order', lambda *a, **k: new_order_calls.append(k) or {})
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(1.5))  # already open
     algo_calls = []
     monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(k) or {'algoId': 1})
     sig = _signal(entry=100.0, atr=2.0)
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id:
+                        {'executedQty': '1.5'} if client_id == f"{sig['id']}-E" else None)
     st = {'open': [sig], 'closed': []}
 
     execution.on_signal_sent(st, sig)
@@ -304,6 +308,28 @@ def test_existing_position_blocks_a_second_entry_and_adopts_it(monkeypatch):
     assert sig['exec_status'] == 'open'
     assert sig['exec_qty'] == 1.5
     assert len(algo_calls) == 1  # SL is still placed for the adopted position
+
+
+def test_existing_position_not_ours_is_never_adopted(monkeypatch):
+    """One exchange position <-> exactly one signal, always: a real position that exists but was
+    never opened by THIS signal's own entry order (no matching filled order under its own
+    client_id) belongs to someone/something else - another tracked signal that still legitimately
+    owns it, or a genuine manual position - and must never be silently claimed."""
+    new_order_calls, algo_calls, sent = [], [], []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: new_order_calls.append(k) or {})
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(k) or {'algoId': 1})
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(1.5))  # already open
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)  # never ours
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    sig = _signal(entry=100.0, atr=2.0)
+    st = {'open': [sig], 'closed': []}
+
+    execution.on_signal_sent(st, sig)
+
+    assert new_order_calls == [] and algo_calls == []  # nothing placed at all
+    assert sig['exec_status'] == 'skipped_symbol_occupied'
+    assert 'exec_qty' not in sig  # never adopted
+    assert any('مركز حقيقي' in t for t in sent)
 
 
 def test_an_in_flight_entry_order_for_the_same_symbol_blocks_a_second_entry(monkeypatch):

@@ -152,6 +152,10 @@ def test_save_fn_is_called_when_adopting_an_existing_position_before_protective_
          'mark_price': 100.0, 'liquidation_price': 90.0, 'leverage': 10, 'margin_type': 'ISOLATED',
          'unrealized_pnl': 0.0, 'update_time': 1}])
     sig = _signal()
+    # the position is adopted only if it carries THIS signal's own filled entry order - see
+    # execution._execute_entry's ownership-checked adopt guard.
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id:
+                        {'executedQty': '1.5'} if client_id == f"{sig['id']}-E" else None)
     st = {'open': [sig], 'closed': []}
 
     execution.on_signal_sent(st, sig, save_fn=lambda: calls.append('save'))

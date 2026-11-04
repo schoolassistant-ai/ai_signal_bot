@@ -205,6 +205,16 @@ class FakeExchange:
         self._fault('pnl_since')
         return 0.0
 
+    # journal.resolve_close (execution.py's _finalize_close) calls income_paginated/
+    # INCOME_TYPES_FOR_PNL directly now, not pnl_since - both need faking too, or a real
+    # (fault-free but SLOW and noisy) network call fires on every close using this harness's
+    # fake testnet/live keys.
+    INCOME_TYPES_FOR_PNL = {'REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE'}
+
+    def income_paginated(self, symbol=None, start_ms=None, end_ms=None, page_limit=1000, max_pages=1000):
+        self._fault('income_paginated')
+        return []
+
     def tick(self, symbol, open_, high, low, close):
         """One simulated hour's FULL candle for `symbol` - resolves any resting order whose level
         the candle's high/low actually crossed (not just its close), SL-first within the same
@@ -244,7 +254,8 @@ def _patch_fake_exchange(monkeypatch, fake):
     for name in ('ticker_price', 'position_risk', 'set_margin_type', 'set_leverage',
                 'max_leverage_for_notional', 'symbol_filters', 'position_mode', 'query_order',
                 'query_algo_order', 'open_orders', 'open_algo_orders', 'new_order', 'new_algo_order',
-                'cancel_order', 'cancel_all_open_orders', 'cancel_all_algo_open_orders', 'pnl_since'):
+                'cancel_order', 'cancel_all_open_orders', 'cancel_all_algo_open_orders', 'pnl_since',
+                'income_paginated'):
         monkeypatch.setattr(be, name, getattr(fake, name))
 
 
@@ -257,7 +268,8 @@ def _patch_fake_live_exchange(monkeypatch, fake):
     for name in ('ticker_price', 'position_risk', 'set_margin_type', 'set_leverage',
                 'max_leverage_for_notional', 'symbol_filters', 'position_mode', 'query_order',
                 'query_algo_order', 'open_orders', 'open_algo_orders', 'new_order', 'new_algo_order',
-                'cancel_order', 'cancel_all_open_orders', 'cancel_all_algo_open_orders', 'pnl_since'):
+                'cancel_order', 'cancel_all_open_orders', 'cancel_all_algo_open_orders', 'pnl_since',
+                'income_paginated'):
         monkeypatch.setattr(live_be, name, getattr(fake, name))
     monkeypatch.setattr(live_be, 'check_live_key_restrictions', lambda: (True, []))
     # live_risk_check() calls this once per cycle (equity-stop) - without a fake, a real network
@@ -620,5 +632,14 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     print(f'fault injections that actually fired: {len(fault_log)}')
     print(f'final state.json size: {os.path.getsize(trades.PATH)} bytes')
     print(f'realized_R total (bot layer): {sum(c["realized_R"] for c in bot.STATE["closed"]):+.2f}')
+
+    # per-plan closed-trade counts (bot layer = every closed signal, regardless of user/engine
+    # status; testnet/live = this plan's share of each engine's OWN closed count).
+    for plan in PLAN_SCHEDULE:
+        bot_n = sum(1 for c in bot.STATE['closed'] if trades.exit_plan(c) == plan)
+        exec_n = sum(1 for c in bot.STATE['closed'] if trades.exit_plan(c) == plan and c.get('exec_status') == 'closed')
+        live_n = sum(1 for c in bot.STATE['closed'] + bot.STATE['open']
+                    if trades.exit_plan(c) == plan and c.get('live_status') == 'closed')
+        print(f'  plan {plan}: bot-closed {bot_n}  (testnet-closed {exec_n}, live-closed {live_n})')
 
     assert violations == [], 'invariant violations:\n' + '\n'.join(violations)

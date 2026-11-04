@@ -605,6 +605,29 @@ def run_cycle():
                 if r.symbol in open_syms_now:
                     continue  # already has an open layer-A signal (e.g. sent earlier this cycle)
                 i = info[r.symbol]
+                fsym_candidate = i.get('futures') or r.symbol
+                # One exchange position <-> exactly one signal, always. A bot-layer close while
+                # the real position is still open is normal (futures/candle timing - see
+                # trades.symbol_claimed_by_engine's own docstring), so this checks BOTH tracked
+                # ownership (any status) AND the exchange itself, not just STATE['open'] above.
+                if trades.symbol_claimed_by_engine(STATE, fsym_candidate):
+                    log.info('%s: already owned by another tracked signal - skipping this candidate', fsym_candidate)
+                    telegram.send(f"🧪🤖 {fsym_candidate}: فيه صفقة تانية لسه بتدير مركز حقيقي على العملة دي - "
+                                  f"اتخطينا الإشارة عشان منفتحش مركز تاني على نفس العملة")
+                    continue
+                if fsym_candidate in {p.get('symbol') for p in (STATE.get('manual_positions') or [])}:
+                    log.info('%s: a manual position is already open here - skipping this candidate', fsym_candidate)
+                    telegram.send(f"🤖 {fsym_candidate}: فيه صفقة يدوية مفتوحة بالفعل على العملة دي - اتخطينا الإشارة")
+                    continue
+                occupied_testnet = execution.enabled() and execution.symbol_occupied(fsym_candidate, execution._TESTNET_CTX)
+                occupied_live = execution.live_enabled() and execution.symbol_occupied(fsym_candidate, execution._LIVE_CTX)
+                if occupied_testnet or occupied_live:
+                    which = '🧪' if occupied_testnet else '🤖'
+                    log.warning('%s: exchange shows existing activity (testnet=%s live=%s) - skipping this candidate',
+                                fsym_candidate, occupied_testnet, occupied_live)
+                    telegram.send(f"{which} {fsym_candidate}: فيه نشاط حقيقي على العملة دي بالفعل - "
+                                  f"اتخطينا الإشارة عشان منفتحش مركز تاني على نفس العملة")
+                    continue
                 try:
                     sig = trades.new_signal(r.symbol, i['base'], i['tick'], r.side, last_closed.to_pydatetime(),
                                             float(r.close), float(r.atr), float(r.edge), i.get('futures'),

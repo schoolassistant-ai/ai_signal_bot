@@ -339,6 +339,37 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
 
 # ---- entry (2a-2e) ----
 
+def symbol_occupied(fsym, ctx=_TESTNET_CTX):
+    """True if ctx's exchange currently shows ANY real position or resting bot order for fsym -
+    used by bot.py's candidate filter to refuse a brand-new signal on a symbol the exchange
+    itself still shows activity on, even if no tracked signal's own bookkeeping claims it
+    anymore (trades.symbol_claimed_by_engine covers the "some other TRACKED signal still owns
+    it" half of this defense; this covers "the exchange itself says something is still there,
+    regardless of whether any signal remembers it"). Never raises - a failed check is treated as
+    occupied (the safer default: wrongly refusing a new entry costs nothing; wrongly allowing one
+    next to an existing real position cannot be undone)."""
+    try:
+        positions = ctx.be.position_risk(fsym)
+        if any(abs(p.get('position_amt', 0)) > 0 for p in positions):
+            return True
+    except Exception as e:
+        log.warning('symbol_occupied: position_risk failed for %s - treating as occupied: %s', fsym, e)
+        return True
+    try:
+        if ctx.be.open_orders(fsym):
+            return True
+    except Exception as e:
+        log.warning('symbol_occupied: open_orders failed for %s - treating as occupied: %s', fsym, e)
+        return True
+    try:
+        if ctx.be.open_algo_orders(fsym):
+            return True
+    except Exception as e:
+        log.warning('symbol_occupied: open_algo_orders failed for %s - treating as occupied: %s', fsym, e)
+        return True
+    return False
+
+
 def _within_limits(st, sig, ctx=_TESTNET_CTX):
     fsym = sig.get('futures') or sig['symbol']
     open_count = ctx.open_count_fn(st, ctx)
@@ -409,6 +440,30 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         log.warning('pre-entry position check failed for %s (%s) - proceeding cautiously', fsym, e)
     existing_amt = abs(existing_positions[0]['position_amt']) if existing_positions else 0.0
     if existing_amt > 0:
+        # One exchange position <-> exactly one signal, always: adopt ONLY if this exact position
+        # can be attributed to THIS signal's own entry order (its deterministic client_id
+        # breadcrumb - the same one recover_orphaned_entries anchors on). A position that exists
+        # but was never opened by THIS signal's own entry call belongs to someone/something else
+        # (another tracked signal that still legitimately owns it, or a genuine manual position) -
+        # it must never be silently claimed just because it happens to be sitting there, however
+        # it got there. bot.py's own candidate filter (trades.symbol_claimed_by_engine,
+        # execution.symbol_occupied) is the first line of defence against ever reaching this
+        # point in that situation at all; this is the second, for the window between that check
+        # and this entry call where the symbol could still become occupied.
+        own_client_id = sig.get(f'{p}_client_id') or f"{sig['id']}-E"
+        try:
+            own_order = be.query_order(fsym, own_client_id)
+        except Exception as e:
+            own_order = None
+            log.warning('pre-adopt ownership check failed for %s (%s) - refusing to adopt, treating as not ours', fsym, e)
+        if own_order is None or float(own_order.get('executedQty') or 0) <= 0:
+            log.error('%s already has an open position (%.6g) that this signal never opened (no filled own '
+                      'entry order %s) - refusing to adopt, skipping this entry entirely', fsym, existing_amt, own_client_id)
+            sig[f'{p}_status'] = 'skipped_symbol_occupied'
+            sig[f'{p}_skip_reason'] = f'{fsym} already has a real position/order this signal does not own'
+            telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه مركز حقيقي مفتوح بالفعل ملكيته لصفقة تانية - "
+                          f"مش هنتدخل فيه، راجعها يدوي لو مش متوقع")
+            return
         log.warning('%s already has an open position (%.6g) - adopting it instead of entering again',
                     fsym, existing_amt)
         sig[f'{p}_entry_price'] = existing_positions[0].get('entry_price') or e_disp
@@ -884,6 +939,42 @@ def _exit_at_48h(sig, fsym, ctx=_TESTNET_CTX):
 
 # ---- reconciliation (2h) ----
 
+def _resolve_symbol_collisions(st, ctx=_TESTNET_CTX):
+    """Defense in depth: if two tracked-open signals ever end up both claiming the SAME symbol
+    (the collision bot.py's candidate filter and _execute_entry's ownership-checked adopt guard
+    are meant to prevent outright - this is the backstop for if they're ever bypassed, or for
+    state that predates them), alert once and detach the NEWER signal (by {p}_opened_at) from
+    tracking - WITHOUT touching any real order or position. We don't know for certain which
+    signal's orders are the ones actually protecting the real position, so the safe move is to
+    stop the newer signal from being treated as open (it can no longer be reconciled, cancel/
+    restore orders, or be double-counted toward MAX_OPEN) and leave the real exchange state
+    exactly as it is for a human to untangle. The OLDER signal keeps full ownership/tracking,
+    unaffected."""
+    p = ctx.field_prefix
+    by_symbol = {}
+    for sig in _tracked_open(st, ctx):
+        fsym = sig.get('futures') or sig['symbol']
+        by_symbol.setdefault(fsym, []).append(sig)
+    for fsym, sigs in by_symbol.items():
+        if len(sigs) <= 1:
+            continue
+        sigs.sort(key=lambda s: s.get(f'{p}_opened_at') or '')
+        owner, *dupes = sigs
+        for dup in dupes:
+            if dup.get(f'{p}_collision_detached'):
+                continue
+            dup[f'{p}_collision_detached'] = True
+            dup[f'{p}_status'] = 'error'
+            dup[f'{p}_skip_reason'] = (f"detached: {fsym} is also claimed by an older signal "
+                                       f"({owner['id']}) - no real order/position was touched")
+            log.error('%s: signal %s and %s both claim an open position - detaching the newer '
+                      'one (%s) from tracking, leaving all real orders/positions untouched',
+                      fsym, owner['id'], dup['id'], dup['id'])
+            telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: صفقتين بيتابعوا نفس المركز الحقيقي "
+                          f"({owner['id']} و {dup['id']}) - فصلنا الأحدث عن التتبع بس من غير ما "
+                          f"نلمس أي أمر أو مركز حقيقي، راجعها يدوي فوراً")
+
+
 def reconcile(st, ctx=_TESTNET_CTX):
     """Once per hourly cycle, plus (debounced) on every user-data-stream event. Never raises."""
     if not ctx.be.enabled():
@@ -892,6 +983,10 @@ def reconcile(st, ctx=_TESTNET_CTX):
         recover_orphaned_entries(st, ctx)
     except Exception as e:
         log.warning('recover_orphaned_entries failed: %s', e)
+    try:
+        _resolve_symbol_collisions(st, ctx)
+    except Exception as e:
+        log.warning('_resolve_symbol_collisions failed: %s', e)
     for sig in _tracked_open(st, ctx):
         fsym = sig.get('futures') or sig['symbol']
         try:
