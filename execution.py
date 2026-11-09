@@ -1341,11 +1341,11 @@ def _reconcile_one(sig, fsym, ctx=_TESTNET_CTX):
         _finalize_close(sig, fsym, ctx)
         return
     _enforce_position_matches_signal(sig, fsym, signed_amt, ctx)
-    _ensure_protective_orders_present(sig, fsym, ctx)
+    _ensure_protective_orders_present(sig, fsym, ctx, remaining_amt=amt)
     _maybe_retry_overdue_48h_exit(sig, fsym, amt, ctx)
 
 
-def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX):
+def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt=None):
     """Crash-safety for 'after entry, before SL' AND 'after SL, before TPs': checks the SL and
     BOTH TP orders independently (any subset may be missing, depending on exactly when a crash
     happened) and restores whichever is missing, idempotently. Also covers the original 2h spec
@@ -1425,18 +1425,30 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX):
                     telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
                                   f"فوري! (هيتعاد المحاولة تلقائياً كل reconcile، التنبيه ده مرة واحدة بس)")
 
-    rebalance_tp_legs(sig, fsym, ctx, opp_side=opp_side, tp_disp=tp_disp)
+    rebalance_tp_legs(sig, fsym, ctx, opp_side=opp_side, tp_disp=tp_disp, remaining_amt=remaining_amt)
 
 
-def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None):
+def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None, remaining_amt=None):
     """Reconciles the REAL open TP orders against sig's CURRENT exit_plan (trades.exit_plan):
     cancels any open TP order whose label isn't part of the current plan (a stale leg left over
     from a plan /plan has since changed), then restores (idempotently, via _ensure_tp) any leg
     the current plan wants that isn't open yet - covering both normal crash-recovery (nothing
     changed, a leg is simply missing) and a /plan-driven rebalance. Already-FILLED legs are never
     touched - this only ever acts on orders Binance still reports as open.
+    A FILLED leg looks EXACTLY like a missing one to the open-orders listing (both are simply
+    absent from it) - found the hard way: a real UNIUSDT TP2 that filled while the bot was down
+    got logged "missing - restoring" on every startup, even though _ensure_tp's own separate
+    exact-id lookup (which DOES see FILLED, unlike the listing) correctly never re-placed it, so
+    no real harm was ever done - just a false alarm, every single pass. Before concluding a leg
+    is genuinely missing, this now checks (a) its own exact id for a FILLED status, and (b),
+    when that can't resolve it (e.g. a migration case with no known id at all), whether the
+    REAL remaining position is already small enough to be consistent with this leg's own share
+    having been removed - reduceOnly structurally cannot have reduced it any other way.
     opp_side/tp_disp: passed by _ensure_protective_orders_present's reconcile pass, which already
-    computed them; recomputed here when called directly (e.g. /plan's own immediate call)."""
+    computed them; recomputed here when called directly (e.g. /plan's own immediate call).
+    remaining_amt: the real position's current size (also from that same pass) - optional, only
+    used for the position-size corroboration above; omitted by /plan's own direct call, which
+    simply skips that one extra signal."""
     be = ctx.be
     p = ctx.field_prefix
     if opp_side is None or tp_disp is None:
@@ -1473,6 +1485,7 @@ def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None):
         # wrongly treat the TP as already placed (see _ensure_tp's own docstring/comment).
         sig.pop(f'{p}_{label}_client_id', None)
         sig.pop(f'{p}_{label}_restore_failures', None)
+    intended_qty = sig.get(f'{p}_qty') or 0.0
     for label, q, px in wanted:
         cid = sig.get(f'{p}_{label}_client_id')
         if cid and cid in open_ids:
@@ -1483,6 +1496,26 @@ def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None):
         # deployment's own format, or one never persisted to state at all).
         if _adopt_existing_by_prefix(sig, f'{p}_{label}_client_id', f"{sig['id']}-{label.upper()}",
                                      opens, 'clientOrderId') is not None:
+            continue
+        # FILLED looks identical to missing in the open-orders listing above - check the terminal
+        # status directly (see this function's own docstring) before ever logging/alerting.
+        probe_id = cid or f"{sig['id']}-{label.upper()}"
+        try:
+            probed = be.query_order(fsym, probe_id)
+        except Exception as e:
+            log.warning('%s %s: FILLED-status probe failed (%s) - proceeding as if genuinely missing', fsym, label, e)
+            probed = None
+        already_filled = probed is not None and probed.get('status') == 'FILLED'
+        if not already_filled and probed is None and intended_qty > 0 and remaining_amt is not None:
+            # No order record at all under any id we know - the one other way this leg's own
+            # share can have left the position is if it already filled under an id from before
+            # this deployment ever knew about it.
+            already_filled = remaining_amt <= (intended_qty - q) * 1.001
+        if already_filled:
+            sig[f'{p}_{label}_filled_at'] = sig.get(f'{p}_{label}_filled_at') or trades.utcnow().isoformat()
+            if probed and probed.get('avgPrice'):
+                sig[f'{p}_{label}_filled_price'] = probed.get('avgPrice')
+            sig.pop(f'{p}_{label}_restore_failures', None)
             continue
         fail_key = f'{p}_{label}_restore_failures'
         if sig.get(fail_key, 0) >= MAX_TP_RESTORE_ATTEMPTS:
@@ -1683,14 +1716,22 @@ def panic(st, ctx=_TESTNET_CTX):
 def debug_orders_text(symbol, st, ctx=_TESTNET_CTX):
     """READ-ONLY diagnostic for the /exec_debug command - built after a real incident where a
     redeploy's own 'missing order' detection was about to duplicate an SL/TPs an OLDER
-    deployment had already placed. Calls ONLY position_risk/open_orders/open_algo_orders (pure
-    GETs) - never new_order/new_algo_order/cancel_order/cancel_all_*; grep-provable, and a
-    dedicated test asserts it raises if any of those write calls are even attempted.
+    deployment had already placed. Calls ONLY position_risk/open_orders/open_algo_orders/
+    query_order/query_algo_order (pure GETs) - never new_order/new_algo_order/cancel_order/
+    cancel_all_*; grep-provable, and a dedicated test asserts it raises if any of those write
+    calls are even attempted.
     Shows the real exchange position/orders for `symbol`, what every signal this engine tracks
     on it expects, and flags (a) any real order that doesn't match ANY tracked signal's own id
     prefix ('unrecognized' - a manual order, or a genuine orphan) and (b) any real order group
     matching the SAME signal+leg prefix more than once ('duplicate' - exactly the class of bug
-    this command exists to catch before it becomes a second real position on the exchange)."""
+    this command exists to catch before it becomes a second real position on the exchange).
+    A leg not currently resting is reported as FILLED (with its fill time/price, from either
+    rebalance_tp_legs' own prior recording or a fresh query made right here) rather than
+    'missing' whenever its terminal status actually says so - a FILLED order is just as absent
+    from the open-orders listing as a genuinely missing one, so "not in the listing" alone was
+    never enough to tell them apart (see rebalance_tp_legs' own docstring for the real incident
+    this caused). Also cross-checks the real remaining position size against which legs are
+    accounted for (filled or still open), flagging any mismatch."""
     p = ctx.field_prefix
     fsym = symbol.upper()
     if not ctx.be.enabled():
@@ -1730,18 +1771,56 @@ def debug_orders_text(symbol, st, ctx=_TESTNET_CTX):
         # Only the legs THIS signal's own chosen exit_plan actually wants - a plain, unselected
         # signal defaults to CURRENT (tp2+tp3 only), so flagging tp1 as "missing" for it would be
         # noise, not a real problem (see trades.EXIT_PLAN_LEGS).
-        wanted_ns = {n for n, _ in trades.EXIT_PLAN_LEGS[trades.exit_plan(sig)]}
+        plan_legs = trades.EXIT_PLAN_LEGS[trades.exit_plan(sig)]
+        wanted_ns = {n for n, _ in plan_legs}
+        fraction_of = dict(plan_legs)
         for n in sorted(wanted_ns):
             label = f'TP{n}'
             expected[label] = sig.get(f'{p}_{label.lower()}_client_id') or f"{sig['id']}-{label}"
-        lines.append(f"  • {sig['id']} status={sig.get(f'{p}_status')} qty={sig.get(f'{p}_qty', 0):.6g} "
+        intended_qty = sig.get(f'{p}_qty') or 0.0
+        real_remaining = abs(pos['position_amt']) if pos else 0.0
+        accounted_fraction = 0.0
+        lines.append(f"  • {sig['id']} status={sig.get(f'{p}_status')} qty={intended_qty:.6g} "
                      f"plan={trades.exit_plan(sig)}")
         for label, cid in expected.items():
             if label == 'SL':
                 found = any((a.get('clientAlgoId') or '').startswith(f"{sig['id']}-SL") for a in algos)
+                if found:
+                    lines.append(f"      {label}: expected~{cid} -> FOUND")
+                    continue
+                lines.append(f"      {label}: expected~{cid} -> missing")
+                continue
+            found = any((o.get('clientOrderId') or '').startswith(f"{sig['id']}-{label}") for o in orders)
+            if found:
+                # Still resting, NOT yet filled - its share hasn't left the position yet, so it
+                # must NOT be subtracted from the expected-remaining calculation below.
+                lines.append(f"      {label}: expected~{cid} -> FOUND")
+                continue
+            n = int(label[2:])
+            filled_at = sig.get(f'{p}_{label.lower()}_filled_at')
+            filled_price = sig.get(f'{p}_{label.lower()}_filled_price')
+            if filled_at is None:
+                # Not yet recorded by a reconcile pass (or this is the first time anyone's
+                # looked) - query it fresh, right here, read-only.
+                try:
+                    probed = ctx.be.query_order(fsym, cid)
+                except Exception:
+                    probed = None
+                if probed is not None and probed.get('status') == 'FILLED':
+                    filled_at, filled_price = 'just now (unrecorded)', probed.get('avgPrice')
+            if filled_at is not None:
+                accounted_fraction += fraction_of[n]
+                lines.append(f"      {label}: expected~{cid} -> FILLED at {filled_at}"
+                             + (f' @ {filled_price}' if filled_price else ''))
             else:
-                found = any((o.get('clientOrderId') or '').startswith(f"{sig['id']}-{label}") for o in orders)
-            lines.append(f"      {label}: expected~{cid} -> {'FOUND' if found else 'missing'}")
+                lines.append(f"      {label}: expected~{cid} -> missing")
+        if intended_qty > 0:
+            expected_remaining = intended_qty * (1 - accounted_fraction)
+            if abs(real_remaining - expected_remaining) > intended_qty * 0.01:
+                lines.append(f"      ⚠️ position size mismatch: real remaining {real_remaining:.6g}, "
+                             f"expected ~{expected_remaining:.6g} from accounted legs")
+            else:
+                lines.append(f"      ✅ position size matches accounted legs (remaining {real_remaining:.6g})")
 
     sig_ids = [s['id'] for s in tracked]
 

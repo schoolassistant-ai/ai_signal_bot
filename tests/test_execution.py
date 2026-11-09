@@ -2032,6 +2032,7 @@ def test_debug_orders_text_never_places_or_cancels_anything(monkeypatch):
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
     monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': 'X-TP2', 'status': 'NEW'}])
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': 'X-SL', 'algoStatus': 'NEW'}])
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)  # a read - legitimately called
     sig = _signal(entry=100.0, atr=2.0)
     sig['exec_status'] = 'open'
     st = {'open': [sig], 'closed': []}
@@ -2066,6 +2067,7 @@ def test_debug_orders_text_flags_an_unrecognized_order(monkeypatch):
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
     monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': 'SOME-MANUAL-ORDER', 'status': 'NEW'}])
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)
 
     text = execution.debug_orders_text('PEPEUSDT', st)
 
@@ -2083,8 +2085,173 @@ def test_debug_orders_text_flags_a_duplicate_leg(monkeypatch):
         {'clientOrderId': f"{sig['id']}-TP2", 'status': 'NEW'},
         {'clientOrderId': f"{sig['id']}-TP2-g1", 'status': 'NEW'}])
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)
 
     text = execution.debug_orders_text('PEPEUSDT', st)
 
     assert 'DUPLICATES (1)' in text
     assert 'TP2' in text
+
+
+def test_debug_orders_text_shows_filled_instead_of_missing_with_price_and_time(monkeypatch):
+    """The exact UNIUSDT fix: a leg already recorded as filled (by a prior rebalance_tp_legs
+    pass) must show FILLED with its price, never 'missing' - and the position size must be
+    reported as consistent with that leg being gone."""
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 4.0
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['exec_tp2_client_id'] = f"{sig['id']}-TP2"
+    sig['exec_tp2_filled_at'] = '2026-11-09T12:00:00'
+    sig['exec_tp2_filled_price'] = '104.0'
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))  # half remains
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': sig['exec_sl_client_algo_id'], 'algoStatus': 'NEW'}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': f"{sig['id']}-TP3", 'status': 'NEW'}])
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)
+
+    text = execution.debug_orders_text('PEPEUSDT', st)
+
+    assert 'TP2: expected~' in text and 'FILLED at 2026-11-09T12:00:00 @ 104.0' in text
+    assert 'missing' not in text  # SL found, TP2 filled, TP3 found - nothing genuinely missing
+    assert '✅ position size matches accounted legs' in text
+
+
+def test_debug_orders_text_flags_a_position_size_mismatch(monkeypatch):
+    """If the real position doesn't match what the accounted-for (found/filled) legs predict,
+    that's worth a human looking at - flag it instead of silently reporting everything fine."""
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 4.0
+    st = {'open': [sig], 'closed': []}
+    # nothing found open, nothing filled, yet the real position is already down to 1 (should be
+    # 4, since nothing is accounted for as closed) - a genuine mismatch.
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(1.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': f"{sig['id']}-SL", 'algoStatus': 'NEW'}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [])
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)
+
+    text = execution.debug_orders_text('PEPEUSDT', st)
+
+    assert '⚠️ position size mismatch' in text
+
+
+# ---------------- a filled TP leg must never look like a missing one ----------------
+#
+# Real incident: a UNIUSDT TP2 filled (took profit on half the position) while the bot was down.
+# On restart, rebalance_tp_legs's own open-orders listing check can't tell "filled" apart from
+# "missing" (a FILLED order is just as absent from that listing as a cancelled one) - it logged
+# "TP2 order missing - restoring" on every startup. _ensure_tp's own SEPARATE exact-id lookup
+# (query_order, which DOES return FILLED orders) happened to catch it before any real duplicate
+# was placed - but the false alarm itself (the log line, the wasted lookup) is still a real bug:
+# rebalance_tp_legs must recognize FILLED directly, not rely on a downstream function to save it.
+
+def test_rebalance_recognizes_a_filled_tp_leg_never_attempts_to_restore_it(monkeypatch, caplog):
+    """TP2 filled (half the position, CURRENT plan's own 50/50 split) while the bot was down;
+    TP3 and the SL are both still genuinely resting. On reconcile: no restore attempt for TP2,
+    no 'missing' log line, and the fill gets recorded for /exec_debug to show."""
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 4.0
+    sig['exec_opened_at'] = trades.utcnow().isoformat()
+    sig['entry_time'] = trades.utcnow().isoformat()
+    sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
+    sig['exec_tp2_client_id'] = f"{sig['id']}-TP2"
+    sig['exec_tp3_client_id'] = f"{sig['id']}-TP3"
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))  # half remains
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [
+        {'clientAlgoId': sig['exec_sl_client_algo_id'], 'algoStatus': 'NEW'}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [
+        {'clientOrderId': sig['exec_tp3_client_id'], 'status': 'NEW'}])  # TP2 NOT in the listing
+
+    def fake_query_order(symbol, client_id):
+        if client_id == sig['exec_tp2_client_id']:
+            return {'orderId': 1, 'status': 'FILLED', 'avgPrice': '104.0', 'executedQty': '2.0'}
+        return None
+    monkeypatch.setattr(be, 'query_order', fake_query_order)
+    order_write_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_write_calls.append(k))
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    with caplog.at_level('WARNING'):
+        execution.reconcile(st)
+
+    assert order_write_calls == []  # never attempted to re-place the filled TP2
+    assert not any('TP2' in r.message and 'missing' in r.message for r in caplog.records)
+    assert sent == []  # no false alert
+    assert sig['exec_tp2_filled_at'] is not None
+    assert sig['exec_tp2_filled_price'] == '104.0'
+    assert 'exec_tp2_restore_failures' not in sig or sig['exec_tp2_restore_failures'] == 0
+
+
+def test_rebalance_recognizes_a_filled_leg_via_position_size_even_with_no_id_at_all(monkeypatch):
+    """The migration-gap case: no stored id, and the real order record for this leg predates
+    this deployment (query_order finds nothing under any id we know) - the real remaining
+    position size alone (already smaller than intended minus this leg's own share) is enough to
+    recognize it as filled, since reduceOnly can never have shrunk it any other way."""
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 4.0
+    sig['exec_opened_at'] = trades.utcnow().isoformat()
+    sig['entry_time'] = trades.utcnow().isoformat()
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': f"{sig['id']}-SL", 'algoStatus': 'NEW'}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': f"{sig['id']}-TP3", 'status': 'NEW'}])
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)  # no record at all for TP2
+    order_write_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_write_calls.append(k))
+
+    execution.reconcile(st)
+
+    assert order_write_calls == []
+    assert sig['exec_tp2_filled_at'] is not None
+
+
+def test_rebalance_still_restores_a_genuinely_missing_tp_when_position_size_doesnt_corroborate(monkeypatch):
+    """The flip side: no id, no listing match, AND the real position is still the FULL intended
+    size - nothing corroborates a fill, so this must still be treated as genuinely missing and
+    restored, not silently skipped."""
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 4.0
+    sig['exec_opened_at'] = trades.utcnow().isoformat()
+    sig['entry_time'] = trades.utcnow().isoformat()
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(4.0))  # full size - nothing filled
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': f"{sig['id']}-SL", 'algoStatus': 'NEW'}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': f"{sig['id']}-TP3", 'status': 'NEW'}])
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)
+    order_write_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_write_calls.append(k) or {})
+
+    execution.reconcile(st)
+
+    assert len(order_write_calls) == 1  # genuinely missing - correctly restored
+    assert 'exec_tp2_filled_at' not in sig
+
+
+def test_rebalance_treats_a_definitively_cancelled_leg_as_missing_not_filled(monkeypatch):
+    """A CANCELED status (a real, not-filled, not-missing-data answer) must never be confused
+    with FILLED - it's still genuinely missing and must be restored."""
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 4.0
+    sig['exec_opened_at'] = trades.utcnow().isoformat()
+    sig['entry_time'] = trades.utcnow().isoformat()
+    sig['exec_tp2_client_id'] = f"{sig['id']}-TP2"
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(4.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': f"{sig['id']}-SL", 'algoStatus': 'NEW'}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': f"{sig['id']}-TP3", 'status': 'NEW'}])
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id:
+                        {'orderId': 1, 'status': 'CANCELED'} if client_id == sig['exec_tp2_client_id'] else None)
+    order_write_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_write_calls.append(k) or {})
+
+    execution.reconcile(st)
+
+    assert len(order_write_calls) == 1
+    assert 'exec_tp2_filled_at' not in sig
