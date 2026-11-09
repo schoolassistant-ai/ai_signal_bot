@@ -56,6 +56,26 @@ MAX_TP_RESTORE_ATTEMPTS = 3  # give up restoring a missing TP after this many fa
 MAX_SL_RESTORE_ATTEMPTS = 3  # unlike a TP, "give up" on the SL means closing the position at market instead -
                               # it is the one thing that must never simply stay missing (see _ensure_protective_orders_present)
 
+# Statuses that mean an order found by a single-order existence query (query_order/
+# query_algo_order) is GENUINELY GONE - cancelled, expired, or rejected, with nothing left
+# protecting or acting on the position - found the hard way (Layer-9 simulation, a live position
+# stuck unprotected for 46+ real days): the existence check alone ("does a record with this
+# clientOrderId exist at all") is TRUE forever once an id has ever been used, even long after
+# that exact order was genuinely cancelled for a completely unrelated, legitimate reason (Binance
+# returns a CANCELED order by id just like an open one). Treating "exists at all" as "still
+# confirmed protecting" let _ensure_sl/_ensure_tp report false success on every single reconcile
+# pass forever, never re-placing the real missing protection and never escalating to the
+# force-close safety net either (since it never counted as a FAILURE).
+# Deliberately a DEAD-status blacklist, not an active-status whitelist: a FILLED order is just as
+# "already handled, never re-place" as a still-resting NEW one - re-placing a genuinely filled
+# leg would be the exact over-commit/double-exit bug this whole investigation started from. Only
+# a status that means literally nothing happened (cancelled/expired/rejected) should trigger a
+# fresh placement attempt; that safely falls back to the ERR_DUPLICATE_ORDER "already handled"
+# path below if it turns out the order genuinely is still there after all, so the only cost of a
+# wrong guess here is a redundant query, never a missed one. Covers both of Binance's real
+# spellings for the algo-order case ('CANCELLED' vs the order-level 'CANCELED').
+_ORDER_DEAD_STATUSES = {'CANCELED', 'CANCELLED', 'EXPIRED', 'REJECTED'}
+
 
 class _Ctx:
     """Everything that differs between the testnet and live engines. Two long-lived instances
@@ -105,7 +125,7 @@ _TESTNET_CTX = _Ctx(be=be, field_prefix='exec', telegram_prefix='🧪 Testnet',
                     scope_cancels_to_signal=False)
 _LIVE_CTX = _Ctx(be=live_be, field_prefix='live', telegram_prefix='🤖 حقيقي',
                  max_open_attr='MAX_OPEN_LIVE', ws_base_attr='BINANCE_FUTURES_WS_BASE',
-                 scope_cancels_to_signal=True, open_count_fn=lambda st, ctx: account_sync.real_open_count(st),
+                 scope_cancels_to_signal=True, open_count_fn=lambda st, ctx: _live_exposure_count(st, ctx),
                  skip_if_manual_position=True, check_daily_loss=True,
                  on_fill=lambda st, sig, fsym: account_sync.attribute_live_fill(st, sig, fsym),
                  stats_label='🤖 حقيقي (بوت)')
@@ -256,6 +276,42 @@ def _tracked_open(st, ctx=_TESTNET_CTX):
     candle-based while the real position's real close is reconciled independently."""
     field = f'{ctx.field_prefix}_status'
     return [s for s in st['open'] + st['closed'] if s.get(field) == 'open']
+
+
+def _live_exposure_count(st, ctx):
+    """Hard-enforcement count for MAX_OPEN_LIVE - deliberately a UNION (by signal id), never a
+    plain sum, of two independently-tracked sources of real exposure, each missing a piece the
+    other one has:
+      1. This module's OWN tracking, INCLUDING 'entering' - not just 'open'. 'entering' is not
+         a transient bookkeeping detail: _execute_entry places the real entry order and can
+         genuinely fill for real well before status ever advances to 'open' (a timeout waiting
+         for the fill confirmation, an exception raised later in the same call between the fill
+         and _fire_on_fill/_place_protective_orders, or the process being killed in that window
+         all leave a signal stuck at 'entering' with a real position already sitting on the
+         exchange behind it).
+      2. account_sync.real_open_count: 'taken' signals (sync()/attribute_live_fill's own
+         attribution, which can land on a signal this module never itself drove through
+         'entering', e.g. a plain CONFIRM/button take) plus manual_positions (real exchange
+         positions phase-1 sync detected that belong to no signal at all - the user's own manual
+         trading on the same real account).
+    Found the hard way: account_sync.real_open_count alone undercounts a position stuck at
+    'entering' (neither 'open' nor yet 'taken' - attribute_live_fill only runs once a fill is
+    actually confirmed), letting ONE more live entry slip through underneath it and the real
+    exchange end up over MAX_OPEN_LIVE even though every individual check said it was still
+    under the cap. The union only ever counts the SAME real position once, and only ever ADDS to
+    (never subtracts from) the old count - the direction a real-money cap must err in."""
+    field = f'{ctx.field_prefix}_status'
+    counted_ids = set()
+    n = 0
+    for s in st['open'] + st['closed']:
+        if s.get(field) in ('entering', 'open'):
+            counted_ids.add(s['id'])
+            n += 1
+    for s in st['open']:
+        if trades.status(s) == 'taken' and s['id'] not in counted_ids:
+            n += 1
+    n += len(st.get('manual_positions') or [])
+    return n
 
 
 def _current_total_margin(st, ctx=_TESTNET_CTX):
@@ -763,7 +819,7 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
     except Exception as e:
         log.warning('SL existence check failed for %s (%s) - attempting to place anyway', fsym, e)
         existing = None
-    if existing is not None:
+    if existing is not None and existing.get('algoStatus') not in _ORDER_DEAD_STATUSES:
         _mark_sl_confirmed(sig, ctx)
         return 'exists'
     entry = sig.get(f'{p}_entry_price') or sig['entry']
@@ -806,22 +862,58 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
         return 'failed'
 
 
+def _fresh_close_side_and_qty(fsym, ctx=_TESTNET_CTX):
+    """Fetches the REAL position fresh and returns (close_side, qty) to flatten it in ITS OWN
+    actual current direction - deliberately never derived from the signal's originally recorded
+    side. A signal's side is what the bot INTENDED to open; it can disagree with the real
+    position (a stale read, a prior bug, a race) and blindly closing based on intent rather than
+    reality pushes an already-wrong-side position further wrong instead of correcting it -
+    confirmed the hard way: a live position stuck flipped short for 46+ real days, every close
+    attempt computing close_side from sig['side'] alone. Returns (None, 0.0) once CONFIRMED
+    already flat. Deliberately RAISES (never swallows) a position_risk failure - the two outcomes
+    are not interchangeable: "confirmed flat" and "couldn't tell" must never collapse into the
+    same sentinel, or a caller that treats None as proof of nothing-left-to-do (_market_close_now,
+    used from the SL -2021 path) could mark a position as safely closed/protected while it may
+    still be sitting there for real, unconfirmed. Each caller decides for itself what a failed
+    read should mean for ITS OWN contract - most should fail safe as a no-op this pass (the next
+    reconcile pass re-reads fresh), but _market_close_now must not."""
+    positions = ctx.be.position_risk(fsym)
+    amt = positions[0]['position_amt'] if positions else 0.0
+    if amt == 0:
+        return None, 0.0
+    return ('SELL' if amt > 0 else 'BUY'), abs(amt)
+
+
 def _market_close_now(sig, fsym, opp_side, client_id, ctx=_TESTNET_CTX):
-    """Closes the entire current position at market, right now - used when the SL's own trigger
-    price has already been passed, so there is nothing left for a conditional stop to do."""
+    """Closes the entire current position at market, right now, in the position's OWN actual
+    direction (see _fresh_close_side_and_qty) - used when the SL's own trigger price has already
+    been passed, so there is nothing left for a conditional stop to do. `opp_side` is accepted for
+    logging/signature compatibility only and never used to decide direction."""
     be = ctx.be
     try:
-        positions = be.position_risk(fsym)
+        close_side, amt = _fresh_close_side_and_qty(fsym, ctx)
     except Exception as e:
+        # Deliberately NOT "already closed" - an unconfirmed read must never be reported as a
+        # successful close (the caller marks the SL confirmed/protected on True), or a transient
+        # failure right here could leave a still-open, unprotected real position looking safe.
         log.error('market-close-now: position_risk failed for %s: %s', fsym, e)
         return False
-    amt = abs(positions[0]['position_amt']) if positions else 0.0
-    if amt <= 0:
-        return True  # already closed
+    if close_side is None:
+        return True  # CONFIRMED already closed
     try:
-        be.new_order(fsym, opp_side, 'MARKET', quantity=amt, reduce_only=True,
+        be.new_order(fsym, close_side, 'MARKET', quantity=amt, reduce_only=True,
                     new_client_order_id=client_id, new_order_resp_type='RESULT')
         return True
+    except be.BinanceAPIError as e:
+        if e.code == be.ERR_DUPLICATE_ORDER:
+            # This exact id already placed something (a prior attempt, possibly from a different
+            # cycle) - same reasoning as _ensure_sl/_ensure_tp's own handling: Binance's rejection
+            # just proved it already happened, not that this attempt failed. Trust the NEXT
+            # reconcile pass's own fresh read to decide if anything is still left to close.
+            log.info('market-close-now for %s: %s already placed (duplicate) - not a failure', fsym, client_id)
+            return True
+        log.error('market-close-now failed for %s: %s', fsym, e)
+        return False
     except Exception as e:
         log.error('market-close-now failed for %s: %s', fsym, e)
         return False
@@ -862,7 +954,7 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
     except Exception as e:
         log.warning('%s existence check failed for %s (%s) - attempting to place anyway', label, fsym, e)
         existing = None
-    if existing is not None:
+    if existing is not None and existing.get('status') not in _ORDER_DEAD_STATUSES:
         return True
     entry = sig.get(f'{p}_entry_price') or sig['entry']
     px_rounded = round_price_for_order(fsym, px, entry, sig.get('tick'), ctx)
@@ -981,17 +1073,20 @@ def on_bot_event(st, sig, ev, ctx=_TESTNET_CTX):
 def _exit_at_48h(sig, fsym, ctx=_TESTNET_CTX):
     be = ctx.be
     p = ctx.field_prefix
-    close_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
     try:
-        positions = be.position_risk(fsym)
+        close_side, remaining = _fresh_close_side_and_qty(fsym, ctx)
     except Exception as e:
         log.error('48h exit: position_risk failed for %s: %s', fsym, e)
-        positions = []
-    remaining = abs(positions[0]['position_amt']) if positions else 0.0
-    if remaining > 0:
+        close_side, remaining = None, 0.0  # fails safe - the next reconcile pass re-reads fresh
+    if close_side is not None:
         try:
             be.new_order(fsym, close_side, 'MARKET', quantity=remaining, reduce_only=True,
                         new_client_order_id=f"{sig['id']}-T48")
+        except be.BinanceAPIError as e:
+            if e.code == be.ERR_DUPLICATE_ORDER:
+                log.info('48h exit for %s: %s already placed (duplicate) - not a failure', fsym, sig['id'])
+            else:
+                log.error('48h reduceOnly close failed for %s: %s', fsym, e)
         except Exception as e:
             log.error('48h reduceOnly close failed for %s: %s', fsym, e)
     _cancel_all_bot_orders(sig, fsym, ctx)
@@ -1094,6 +1189,47 @@ def _clear_gating_call_failure(sig, which, ctx=_TESTNET_CTX):
     sig[f'{p}_{which}_fail_alerted'] = False
 
 
+def _enforce_position_matches_signal(sig, fsym, signed_amt, ctx=_TESTNET_CTX):
+    """Reconcile invariant: the real exchange position must never be on the OPPOSITE side from
+    what this signal intended to open, or bigger than what this signal itself actually entered -
+    either means something (a bug, a race, a double-fill) pushed the real position somewhere
+    this signal never authorized. Alerts URGENTLY (once per episode, re-arms once resolved) and
+    immediately reduces it back with a reduceOnly order, in the position's OWN actual direction
+    (see _fresh_close_side_and_qty) - never re-deriving direction from sig['side'], which is
+    exactly the assumption that let a flipped position stay flipped for 46+ real days before this
+    check existed."""
+    p = ctx.field_prefix
+    alerted_key = f'{p}_position_mismatch_alerted'
+    expected_sign = 1 if sig['side'] == 'LONG' else -1
+    actual_sign = 1 if signed_amt > 0 else -1
+    intended_qty = sig.get(f'{p}_qty') or 0.0
+    wrong_side = actual_sign != expected_sign
+    oversized = intended_qty > 0 and abs(signed_amt) > intended_qty * 1.001
+    if not (wrong_side or oversized):
+        sig.pop(alerted_key, None)
+        return
+    if not sig.get(alerted_key):
+        sig[alerted_key] = True
+        reason = 'بعكس اتجاه الصفقة' if wrong_side else 'أكبر من اللي البوت فتحه فعلياً'
+        telegram.send(f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} المركز الحقيقي {reason} - بنصغّره فوراً!")
+    try:
+        close_side, qty = _fresh_close_side_and_qty(fsym, ctx)
+    except Exception as e:
+        log.error('%s: safety position-mismatch correction could not re-read the position: %s', fsym, e)
+        return  # fails safe - the next reconcile pass re-reads fresh and retries
+    if close_side is None:
+        return
+    if not wrong_side:
+        qty = min(qty, abs(signed_amt) - intended_qty)  # same side, just trim the excess
+        if qty <= 0:
+            return
+    try:
+        ctx.be.new_order(fsym, close_side, 'MARKET', quantity=qty, reduce_only=True,
+                         new_client_order_id=f"{sig['id']}-SAFETY-{int(trades.utcnow().timestamp())}")
+    except Exception as e:
+        log.error('%s: safety position-mismatch correction failed: %s', fsym, e)
+
+
 def _reconcile_one(sig, fsym, ctx=_TESTNET_CTX):
     try:
         positions = ctx.be.position_risk(fsym)
@@ -1102,10 +1238,12 @@ def _reconcile_one(sig, fsym, ctx=_TESTNET_CTX):
         _track_gating_call_failure(sig, fsym, 'position_risk', ctx)
         return
     _clear_gating_call_failure(sig, 'position_risk', ctx)
-    amt = abs(positions[0]['position_amt']) if positions else 0.0
+    signed_amt = positions[0]['position_amt'] if positions else 0.0
+    amt = abs(signed_amt)
     if amt <= 0:
         _finalize_close(sig, fsym, ctx)
         return
+    _enforce_position_matches_signal(sig, fsym, signed_amt, ctx)
     _ensure_protective_orders_present(sig, fsym, ctx)
     _maybe_retry_overdue_48h_exit(sig, fsym, amt, ctx)
 
@@ -1272,18 +1410,21 @@ def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt, ctx=_TESTNET_CTX):
     if trades.utcnow() < deadline:
         return
     try:
-        positions = be.position_risk(fsym)
+        close_side, remaining_amt = _fresh_close_side_and_qty(fsym, ctx)
     except Exception as e:
         log.warning('48h overdue retry: position_risk failed for %s: %s', fsym, e)
         return
-    remaining_amt = abs(positions[0]['position_amt']) if positions else 0.0
-    if remaining_amt <= 0:
+    if close_side is None:
         return  # already flat - nothing left for this retry to do
-    close_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
     try:
         be.new_order(fsym, close_side, 'MARKET', quantity=remaining_amt, reduce_only=True,
                     new_client_order_id=f"{sig['id']}-T48", new_order_resp_type='RESULT')
         log.warning('%s: 48h deadline passed and position still open - retried the reduceOnly close', fsym)
+    except be.BinanceAPIError as e:
+        if e.code == be.ERR_DUPLICATE_ORDER:
+            log.info('48h overdue retry for %s: already placed (duplicate) - not a failure', fsym)
+        else:
+            log.error('%s: 48h overdue close retry failed: %s', fsym, e)
     except Exception as e:
         log.error('%s: 48h overdue close retry failed: %s', fsym, e)
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'time'
@@ -1389,17 +1530,20 @@ def panic(st, ctx=_TESTNET_CTX):
     closed_syms = []
     for sig in _tracked_open(st, ctx):
         fsym = sig.get('futures') or sig['symbol']
-        close_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
         try:
-            positions = be.position_risk(fsym)
+            close_side, remaining = _fresh_close_side_and_qty(fsym, ctx)
         except Exception as e:
             log.warning('panic: position_risk failed for %s: %s', fsym, e)
-            positions = []
-        remaining = abs(positions[0]['position_amt']) if positions else 0.0
-        if remaining > 0:
+            close_side, remaining = None, 0.0
+        if close_side is not None:
             try:
                 be.new_order(fsym, close_side, 'MARKET', quantity=remaining, reduce_only=True,
                             new_client_order_id=f"{sig['id']}-PANIC")
+            except be.BinanceAPIError as e:
+                if e.code == be.ERR_DUPLICATE_ORDER:
+                    log.info('panic close for %s: already placed (duplicate) - not a failure', fsym)
+                else:
+                    log.error('panic close failed for %s: %s', fsym, e)
             except Exception as e:
                 log.error('panic close failed for %s: %s', fsym, e)
         _cancel_all_bot_orders(sig, fsym, ctx)

@@ -10,7 +10,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
+import account_sync
 import binance_execution as be
+import binance_live_execution as live_be
 import bot
 import config
 import execution
@@ -55,12 +57,20 @@ def _sig(exec_status=None, live_status=None, symbol='LINKUSDT', sig_id=None):
 
 
 # ---------------- trades.symbol_claimed_by_engine ----------------
+#
+# IMPORTANT (corrected 2026-11-04 per direct evidence from the long-run simulation): checking
+# BOTH exec_status and live_status regardless of which engine was asked about made a signal's
+# OWN just-opened testnet position block its OWN live attempt moments later (a signal claiming
+# itself), and let a testnet-open signal block an unrelated symbol's live entry or vice versa -
+# testnet and live are separate real-money accounts/positions and must never cross-contaminate.
+# symbol_claimed_by_engine now takes the asking engine's field_prefix ('exec' or 'live') and
+# checks ONLY that field.
 
 @pytest.mark.parametrize('status', ['entering', 'open'])
 def test_symbol_claimed_true_while_exec_entering_or_open(status):
     sig = _sig(exec_status=status)
     st = {'open': [sig], 'closed': []}
-    assert trades.symbol_claimed_by_engine(st, 'LINKUSDT') is True
+    assert trades.symbol_claimed_by_engine(st, 'LINKUSDT', 'exec') is True
 
 
 def test_symbol_claimed_true_even_after_the_bot_layer_closed_it():
@@ -68,25 +78,39 @@ def test_symbol_claimed_true_even_after_the_bot_layer_closed_it():
     the real exec-tracked position is still open - must still count as claimed."""
     sig = _sig(exec_status='open')
     st = {'open': [], 'closed': [sig]}
-    assert trades.symbol_claimed_by_engine(st, 'LINKUSDT') is True
+    assert trades.symbol_claimed_by_engine(st, 'LINKUSDT', 'exec') is True
 
 
 def test_symbol_claimed_false_once_the_engine_itself_closed():
     sig = _sig(exec_status='closed')
     st = {'open': [], 'closed': [sig]}
-    assert trades.symbol_claimed_by_engine(st, 'LINKUSDT') is False
+    assert trades.symbol_claimed_by_engine(st, 'LINKUSDT', 'exec') is False
 
 
 def test_symbol_claimed_false_for_a_different_symbol():
     sig = _sig(exec_status='open', symbol='LINKUSDT')
     st = {'open': [sig], 'closed': []}
-    assert trades.symbol_claimed_by_engine(st, 'ETHUSDT') is False
+    assert trades.symbol_claimed_by_engine(st, 'ETHUSDT', 'exec') is False
 
 
-def test_symbol_claimed_checks_live_status_too():
+def test_symbol_claimed_true_while_live_entering_or_open():
     sig = _sig(live_status='open', symbol='LINKUSDT')
     st = {'open': [], 'closed': [sig]}
-    assert trades.symbol_claimed_by_engine(st, 'LINKUSDT') is True
+    assert trades.symbol_claimed_by_engine(st, 'LINKUSDT', 'live') is True
+
+
+def test_symbol_claimed_by_engine_does_not_cross_contaminate_testnet_and_live():
+    """The actual bug: a signal open on testnet must never claim the symbol for a LIVE check
+    (and vice versa) - they are separate real exchanges/accounts. This is also exactly the
+    self-blocking case: checking the SAME signal's own exec_status='open' when asked about its
+    OWN live attempt must return False, not True."""
+    sig = _sig(exec_status='open', symbol='LINKUSDT')  # this signal's OWN testnet position
+    st = {'open': [sig], 'closed': []}
+    assert trades.symbol_claimed_by_engine(st, 'LINKUSDT', 'live') is False
+
+    sig2 = _sig(live_status='open', symbol='ETHUSDT')
+    st2 = {'open': [sig2], 'closed': []}
+    assert trades.symbol_claimed_by_engine(st2, 'ETHUSDT', 'exec') is False
 
 
 # ---------------- execution.symbol_occupied ----------------
@@ -219,6 +243,78 @@ def test_run_cycle_still_sends_the_signal_but_skips_testnet_execution(monkeypatc
     assert new_sig['id'] != older['id']
     assert new_sig['exec_status'] == 'skipped_symbol_occupied'
     assert any('اتساب' in t and 'LINKUSDT' in t for t in sent), 'the execution skip must be reported, not silent'
+
+
+def test_run_cycle_executes_on_both_testnet_and_live_for_the_same_new_signal_in_auto_mode(monkeypatch):
+    """Direct regression test for the ~85%-of-live-entries-skipped finding (long-run simulation,
+    2026-11-04): a signal that just executed on testnet (exec_status='open', set moments earlier
+    in THIS SAME cycle) must still execute on live right after, in AUTO mode - testnet and live
+    are separate real-money accounts/positions, and a signal must never be seen as 'claiming' the
+    other engine's exchange just because it claimed its OWN (trades.symbol_claimed_by_engine must
+    be ctx-scoped, not checking both exec_status and live_status regardless of which engine
+    asked)."""
+    _patch_universe_and_model(monkeypatch, ['LINKUSDT'])
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
+    monkeypatch.setattr(config, 'BINANCE_TESTNET_API_KEY', 'k')
+    monkeypatch.setattr(config, 'BINANCE_TESTNET_API_SECRET', 's')
+    execution._TESTNET_CTX.blocked['hedge'] = False
+    monkeypatch.setattr(config, 'LIVE_TRADING_ENABLED', True)
+    monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_KEY', 'live-k')
+    monkeypatch.setattr(config, 'BINANCE_LIVE_TRADE_API_SECRET', 'live-s')
+    monkeypatch.setattr(config, 'MAX_OPEN_LIVE', 5)
+    monkeypatch.setattr(config, 'ENTRY_PRICE_MOVE_SKIP_R', 100.0)  # isolate from price-move skip - not what this test is about
+    execution._LIVE_CTX.blocked['hedge'] = False
+    monkeypatch.setattr(live_be, 'check_live_key_restrictions', lambda: (True, []))
+    monkeypatch.setattr(live_be, 'ticker_price', lambda symbol: 100.0)
+    monkeypatch.setattr(live_be, 'symbol_tradable', lambda symbol: True)
+    monkeypatch.setattr(live_be, 'set_margin_type', lambda symbol, margin_type='ISOLATED': None)
+    monkeypatch.setattr(live_be, 'set_leverage', lambda symbol, leverage: {'leverage': leverage})
+    monkeypatch.setattr(live_be, 'max_leverage_for_notional', lambda symbol, notional: 50)
+    monkeypatch.setattr(live_be, 'query_order', lambda symbol, client_id: None)
+    monkeypatch.setattr(live_be, 'query_algo_order', lambda client_algo_id: None)
+    monkeypatch.setattr(live_be, 'open_orders', lambda symbol: [])
+    monkeypatch.setattr(live_be, 'new_order', lambda *a, **k: {'orderId': 1, 'avgPrice': '100.0',
+                                                                'executedQty': str(k.get('quantity', 1))})
+    monkeypatch.setattr(live_be, 'new_algo_order', lambda *a, **k: {'algoId': 1, 'algoStatus': 'NEW'})
+    monkeypatch.setattr(live_be, 'position_mode', lambda: False)
+    monkeypatch.setattr(live_be, 'position_risk', lambda symbol=None: [])
+    monkeypatch.setattr(live_be, 'open_algo_orders', lambda symbol: [])
+    monkeypatch.setattr(live_be, 'symbol_filters', lambda symbol: {
+        'tick_size': None, 'min_price': None, 'max_price': None, 'step_size': None,
+        'min_qty': None, 'max_qty': None, 'min_notional': None,
+        'multiplier_up': None, 'multiplier_down': None})
+    monkeypatch.setattr(live_be, 'cancel_order', lambda symbol, cid: None)
+    monkeypatch.setattr(live_be, 'cancel_all_open_orders', lambda symbol: None)
+    monkeypatch.setattr(live_be, 'cancel_all_algo_open_orders', lambda symbol: None)
+    bot.STATE['mode'] = 'AUTO'
+    t0 = datetime(2026, 10, 29, 0, 0)
+
+    monkeypatch.setattr(be, 'ticker_price', lambda symbol: 100.0)
+    monkeypatch.setattr(be, 'symbol_tradable', lambda symbol: True)
+    monkeypatch.setattr(be, 'set_margin_type', lambda symbol, margin_type='ISOLATED': None)
+    monkeypatch.setattr(be, 'set_leverage', lambda symbol, leverage: {'leverage': leverage})
+    monkeypatch.setattr(be, 'max_leverage_for_notional', lambda symbol, notional: 50)
+    monkeypatch.setattr(be, 'position_mode', lambda: False)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [])
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: {'orderId': 1, 'avgPrice': '100.0',
+                                                          'executedQty': str(k.get('quantity', 1))})
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: {'algoId': 1, 'algoStatus': 'NEW'})
+    monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (1000.0, 'env'))
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: 1)
+    monkeypatch.setattr(bot, 'fetch_all', lambda symbols: {
+        'BTCUSDT': _ohlc_series(config.MIN_BARS + 5, t0), 'LINKUSDT': _ohlc_series(config.MIN_BARS + 5, t0)})
+    monkeypatch.setattr(bot, '_now', lambda: t0 + timedelta(hours=1, minutes=1))
+
+    bot.run_cycle()
+
+    assert len(bot.STATE['open']) == 1
+    sig = bot.STATE['open'][0]
+    assert sig['exec_status'] == 'open', 'testnet entry must have executed'
+    assert sig['live_status'] == 'open', (
+        "live entry must ALSO have executed - must never be blocked by this same signal's own "
+        "just-opened testnet position")
 
 
 def test_run_cycle_sends_normally_once_the_engine_has_actually_closed(monkeypatch):

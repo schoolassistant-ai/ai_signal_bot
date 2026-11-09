@@ -521,20 +521,31 @@ def find_open_for_plan(st, token):
     return None
 
 
-def symbol_claimed_by_engine(st, fsym):
+def symbol_claimed_by_engine(st, fsym, field_prefix):
     """True if any signal (scanning BOTH open and closed - the bot layer's own candle-based close
     and an execution engine's real settlement happen independently and can land on different
     cycles; a bot-layer close with the real exchange position still open is normal, not a bug -
-    see execution.py's own _tracked_open docstring) has an execution engine (testnet or live)
-    currently entering or holding a real position on fsym. Used by bot.py's candidate filter so a
-    NEW signal is never even created for a symbol some OTHER signal already owns on the real
-    exchange - the other half of this defense is execution._execute_entry's own ownership-checked
-    adopt guard, for the position-already-exists-at-entry-time case this can't catch (the symbol
-    becomes occupied AFTER this check but before the entry call actually lands)."""
+    see execution.py's own _tracked_open docstring) has THIS SPECIFIC execution engine
+    (field_prefix: 'exec' for testnet, 'live' for live - never both at once) currently entering
+    or holding a real position on fsym. Used by bot.py's candidate filter so a NEW signal is
+    never even created for a symbol some OTHER signal already owns on THAT SAME real exchange -
+    the other half of this defense is execution._execute_entry's own ownership-checked adopt
+    guard, for the position-already-exists-at-entry-time case this can't catch (the symbol
+    becomes occupied AFTER this check but before the entry call actually lands).
+
+    Deliberately checks ONLY field_prefix's own status field, never the other engine's -
+    testnet and live are separate real-money accounts/positions, tracked completely
+    independently (see execution._TESTNET_CTX/_LIVE_CTX). Checking both used to mean a signal's
+    OWN just-opened testnet position (exec_status='open', set moments earlier at send time)
+    made this return True when checking the SAME signal's live attempt right after - a signal
+    blocking itself, and any testnet-open signal blocking an unrelated symbol's live entry (or
+    vice versa) - found via the long-run simulation showing ~85% of live entries skipped as
+    'symbol_occupied', nowhere close to plausible for 48h max holds."""
+    field = f'{field_prefix}_status'
     for sig in st['open'] + st['closed']:
         if (sig.get('futures') or sig['symbol']) != fsym:
             continue
-        if sig.get('exec_status') in ('entering', 'open') or sig.get('live_status') in ('entering', 'open'):
+        if sig.get(field) in ('entering', 'open'):
             return True
     return False
 

@@ -1167,7 +1167,7 @@ def _execution_blocked_by_ownership(fsym, ctx):
     (execution.symbol_occupied, fail-safe on a check failure). This gates EXECUTION only - the
     caller is expected to still have created and sent the signal itself regardless; only the
     real testnet/live entry attempt is skipped when this returns True."""
-    if trades.symbol_claimed_by_engine(STATE, fsym):
+    if trades.symbol_claimed_by_engine(STATE, fsym, ctx.field_prefix):
         return True
     if ctx.skip_if_manual_position and fsym in {p.get('symbol') for p in (STATE.get('manual_positions') or [])}:
         return True

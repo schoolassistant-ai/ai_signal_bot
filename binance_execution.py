@@ -81,6 +81,7 @@ ERR_DUPLICATE_ORDER = -2010  # "Duplicate order sent" - Binance rejects a reused
                               # (open/filled/cancelled) - see _ensure_sl/_ensure_tp's handling.
 ERR_INVALID_TIMESTAMP = -1021
 INSUFFICIENT_MARGIN_CODES = {-2019, -2018, -4050, -4051}
+ERR_REDUCE_ONLY_REJECT = -2022
 REDUCE_ONLY_REJECT_CODES = {-2022, -4118, -4062}
 
 

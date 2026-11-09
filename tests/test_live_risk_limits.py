@@ -123,6 +123,81 @@ def test_within_limits_allows_entry_when_under_max_open_live(monkeypatch):
     assert execution._within_limits(st, sig, execution._LIVE_CTX) is True
 
 
+# ---------------- MAX_OPEN_LIVE must also count 'entering' positions, not just 'open'/'taken' ----------------
+#
+# Real-money regression: account_sync.real_open_count alone only sees a position once it is
+# EITHER user_status=='taken' (set by attribute_live_fill the instant a live fill is confirmed)
+# OR a manual_positions entry phase-1 sync detected. A signal whose entry order has been placed
+# and may have genuinely filled for real, but whose status hasn't yet advanced past 'entering'
+# (a timeout, a crash, a race between the fill and this module's own bookkeeping), is invisible
+# to BOTH of those - letting one more live entry slip through underneath the cap and the real
+# exchange end up over MAX_OPEN_LIVE (observed: 6 open positions against a cap of 5) even though
+# every individual check reported being under it. execution._live_exposure_count closes this by
+# ALSO counting 'entering', unioned (never double-counted) with the existing bot+manual count.
+
+def test_live_exposure_count_includes_a_position_stuck_entering():
+    stuck = _signal('AAAUSDT')
+    stuck['live_status'] = 'entering'
+    st = {'open': [stuck], 'closed': [], 'manual_positions': []}
+    assert account_sync.real_open_count(st) == 0  # the undercount this fix closes
+    assert execution._LIVE_CTX.open_count_fn(st, execution._LIVE_CTX) == 1
+
+
+def test_live_exposure_count_never_double_counts_a_signal_thats_both_open_and_taken():
+    sig = _signal('AAAUSDT')
+    sig['live_status'] = 'open'
+    sig['user_status'] = 'taken'  # attribute_live_fill already ran, same real position
+    st = {'open': [sig], 'closed': [], 'manual_positions': []}
+    assert execution._LIVE_CTX.open_count_fn(st, execution._LIVE_CTX) == 1  # not 2
+
+
+def test_live_exposure_count_still_counts_manual_positions_and_taken_signals():
+    sig = _signal('PEPEUSDT')  # still pending, no live_status at all
+    sig['user_status'] = 'taken'
+    st = {'open': [sig], 'closed': [], 'manual_positions': [{'symbol': 'AAAUSDT'}]}
+    assert execution._LIVE_CTX.open_count_fn(st, execution._LIVE_CTX) == 2
+
+
+def test_within_limits_blocks_a_new_entry_when_a_stuck_entering_position_fills_the_cap(monkeypatch):
+    monkeypatch.setattr(config, 'MAX_OPEN_LIVE', 1)
+    stuck = _signal('AAAUSDT')
+    stuck['live_status'] = 'entering'
+    st = {'open': [stuck], 'closed': [], 'manual_positions': []}
+    new_sig = _signal('PEPEUSDT')
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    ok = execution._within_limits(st, new_sig, execution._LIVE_CTX)
+
+    assert ok is False
+    assert new_sig['live_status'] == 'skipped_limit'
+
+
+def test_concurrent_signals_in_the_same_cycle_never_exceed_max_open_live(monkeypatch):
+    """Regression for the observed '6 > 5' violation: simulates bot.py's own candidate loop
+    processing several signals in a row within ONE cycle (sequentially, all under trades.LOCK,
+    exactly as bot.py does) where the first signal's entry gets stuck at live_status='entering'
+    (a real position may already exist behind it) before a second candidate in the SAME loop is
+    checked. Before this fix, that stuck position was invisible to the gate; after it, the
+    second signal is correctly blocked rather than letting the exchange go over the cap."""
+    monkeypatch.setattr(config, 'MAX_OPEN_LIVE', 1)
+    st = {'open': [], 'closed': [], 'manual_positions': []}
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    sig1 = _signal('AAAUSDT')
+    st['open'].append(sig1)
+    assert execution._within_limits(st, sig1, execution._LIVE_CTX) is True
+    sig1['live_status'] = 'entering'  # entry placed; real fill confirmation still pending/stuck
+
+    sig2 = _signal('BBBUSDT')
+    st['open'].append(sig2)
+    ok = execution._within_limits(st, sig2, execution._LIVE_CTX)
+
+    assert ok is False
+    assert sig2['live_status'] == 'skipped_limit'
+
+
 # ---------------- skip a symbol with an existing manual position ----------------
 
 def test_execute_entry_skips_a_symbol_that_already_has_a_manual_position():

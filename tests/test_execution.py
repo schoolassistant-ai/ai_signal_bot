@@ -1001,8 +1001,8 @@ def test_place_protective_orders_is_idempotent_does_not_double_place_existing_or
     sig['exec_sl_client_algo_id'] = f"{sig['id']}-SL"
     sig['exec_tp2_client_id'] = f"{sig['id']}-TP2"
     sig['exec_tp3_client_id'] = f"{sig['id']}-TP3"
-    monkeypatch.setattr(be, 'query_algo_order', lambda cid: {'algoId': 1})  # SL already exists
-    monkeypatch.setattr(be, 'query_order', lambda sym, cid: {'orderId': 1})  # TPs already exist
+    monkeypatch.setattr(be, 'query_algo_order', lambda cid: {'algoId': 1, 'algoStatus': 'NEW'})  # SL already exists, still resting
+    monkeypatch.setattr(be, 'query_order', lambda sym, cid: {'orderId': 1, 'status': 'NEW'})  # TPs already exist, still resting
     algo_calls, order_calls = [], []
     monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_calls.append(1))
     monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_calls.append(1))
@@ -1088,6 +1088,256 @@ def test_sl_placement_rejected_as_already_triggered_but_market_close_also_fails(
 
     assert result == 'failed'
     assert sig['exec_sl_missing'] is True
+
+
+# ---------------- stale "exists" checks must not hide a genuinely dead order (the 46-day bug) ----------------
+#
+# Found the hard way: a single-order existence query (query_order/query_algo_order) returns a
+# CANCELLED/EXPIRED/REJECTED order by id forever, just as readily as a still-resting one -
+# Binance never forgets a clientOrderId once used. Treating "exists at all" as "still confirmed
+# protecting" let _ensure_sl/_ensure_tp report false success on every reconcile pass forever for
+# a position whose real SL/TP had been cancelled for an unrelated reason, never re-placing the
+# real missing protection.
+
+def test_ensure_sl_treats_a_cancelled_existing_order_as_dead_and_re_places_it(monkeypatch):
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    monkeypatch.setattr(be, 'query_algo_order', lambda cid: {'algoId': 1, 'algoStatus': 'CANCELLED'})
+    placed = []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: placed.append(k) or {})
+
+    result = execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', 96.0)
+
+    assert result == 'exists'
+    assert len(placed) == 1  # actually re-placed - a dead status must never be trusted as still-protecting
+
+
+def test_ensure_sl_trusts_a_genuinely_still_resting_existing_order(monkeypatch):
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    monkeypatch.setattr(be, 'query_algo_order', lambda cid: {'algoId': 1, 'algoStatus': 'NEW'})
+    placed = []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: placed.append(k) or {})
+
+    result = execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', 96.0)
+
+    assert result == 'exists'
+    assert placed == []  # genuinely still there - never redundantly re-placed
+
+
+def test_ensure_tp_treats_a_cancelled_existing_order_as_dead_and_re_places_it(monkeypatch):
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    monkeypatch.setattr(be, 'query_order', lambda sym, cid: {'orderId': 1, 'status': 'CANCELED'})
+    placed = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: placed.append(k) or {})
+
+    result = execution._ensure_tp(sig, 'PEPEUSDT', 'SELL', 'TP2', 1.0, 104.0)
+
+    assert result is True
+    assert len(placed) == 1
+
+
+def test_ensure_tp_trusts_a_genuinely_still_resting_existing_order(monkeypatch):
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    monkeypatch.setattr(be, 'query_order', lambda sym, cid: {'orderId': 1, 'status': 'NEW'})
+    placed = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: placed.append(k) or {})
+
+    result = execution._ensure_tp(sig, 'PEPEUSDT', 'SELL', 'TP2', 1.0, 104.0)
+
+    assert result is True
+    assert placed == []
+
+
+# ---------------- market closes must act on the position's OWN real, freshly-read direction ----------------
+#
+# The exact BTCUSDT-2026091908 bug: every close attempt derived its closing side from sig['side']
+# (what the bot INTENDED to open) rather than the real exchange position (what is actually there
+# right now). Once the real position had, for whatever reason, already flipped, that kept closing
+# in a direction that could never reach flat - or could deepen the flip further.
+
+def test_fresh_close_side_and_qty_reads_the_real_position_not_the_signals_side(monkeypatch):
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-3.0))  # really SHORT
+    side, qty = execution._fresh_close_side_and_qty('PEPEUSDT')
+    assert side == 'BUY' and qty == 3.0  # closes the SHORT, regardless of what any signal says
+
+
+def test_fresh_close_side_and_qty_returns_none_once_already_flat(monkeypatch):
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])
+    assert execution._fresh_close_side_and_qty('PEPEUSDT') == (None, 0.0)
+
+
+def test_fresh_close_side_and_qty_raises_rather_than_swallowing_a_read_failure(monkeypatch):
+    """A failed read is NOT the same thing as a confirmed-flat position - must propagate, never
+    collapse into the same (None, 0.0) a genuinely-flat position returns. Each caller decides
+    for itself what a failed read should mean for its own contract (see _market_close_now vs.
+    the other, best-effort callers)."""
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: (_ for _ in ()).throw(RuntimeError('API down')))
+    with pytest.raises(RuntimeError):
+        execution._fresh_close_side_and_qty('PEPEUSDT')
+
+
+def test_market_close_now_closes_in_the_positions_real_direction_even_when_opp_side_is_stale(monkeypatch):
+    """sig['side'] is LONG (so the caller's own opp_side would normally be 'SELL'), but the real
+    position has already flipped SHORT - market-close-now must close with BUY (the real
+    position's own closing side), never the stale 'SELL' passed in."""
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-5.0))
+    close_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append({'side': a[1], **k}) or {})
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+
+    result = execution._market_close_now(sig, 'PEPEUSDT', 'SELL', f"{sig['id']}-SLNOW")
+
+    assert result is True
+    assert len(close_calls) == 1
+    assert close_calls[0]['side'] == 'BUY'
+    assert close_calls[0]['reduce_only'] is True
+    assert close_calls[0]['quantity'] == 5.0
+
+
+def test_market_close_now_treats_a_duplicate_rejection_as_already_handled(monkeypatch):
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: (_ for _ in ()).throw(
+        be.BinanceAPIError(be.ERR_DUPLICATE_ORDER, 'Duplicate order sent.')))
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+
+    result = execution._market_close_now(sig, 'PEPEUSDT', 'SELL', f"{sig['id']}-SLNOW")
+
+    assert result is True
+
+
+def test_market_close_now_fails_rather_than_reporting_success_when_the_read_itself_fails(monkeypatch):
+    """A position_risk failure is NOT the same thing as a confirmed-flat position - must return
+    False (a real failure, so the caller never marks the SL confirmed/protected on an
+    unconfirmed real position), never True. This is the SL -2021 path specifically: that trigger
+    price has already been passed, so there is no conditional stop left protecting anything - a
+    False positive here would leave a still-open position looking safe with nothing actually
+    guarding it."""
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: (_ for _ in ()).throw(RuntimeError('API down')))
+    new_order_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: new_order_calls.append(k))
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+
+    result = execution._market_close_now(sig, 'PEPEUSDT', 'SELL', f"{sig['id']}-SLNOW")
+
+    assert result is False
+    assert new_order_calls == []
+
+
+# ---------------- reconcile invariant: the real position must match what THIS signal intended ----------------
+#
+# The exact BTCUSDT-2026091908 bug, caught structurally: if the real exchange position is ever on
+# the OPPOSITE side from what this signal's own side intended, or bigger than what this signal
+# itself actually entered, something (a bug, a race, a double-fill) pushed it somewhere this
+# signal never authorized. This must alert urgently and immediately reduce it back - in the
+# position's OWN real direction, never derived from sig['side'].
+
+def test_enforce_position_matches_signal_does_nothing_when_side_and_size_match(monkeypatch):
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_qty'] = 2.0
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    close_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append(k))
+
+    execution._enforce_position_matches_signal(sig, 'PEPEUSDT', 2.0)
+
+    assert sent == []
+    assert close_calls == []
+    assert 'exec_position_mismatch_alerted' not in sig
+
+
+def test_enforce_position_matches_signal_detects_a_flip_and_reduces_it_back_in_the_real_direction(monkeypatch):
+    """BTCUSDT-2026091908: sig['side'] says LONG but the real exchange position is now SHORT -
+    must alert urgently and close it back toward flat with BUY (the real SHORT's own closing
+    side), never SELL (which would only deepen the flip)."""
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_qty'] = 2.0
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-2.0))  # flipped short!
+    close_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append({'side': a[1], **k}) or {})
+
+    execution._enforce_position_matches_signal(sig, 'PEPEUSDT', -2.0)
+
+    assert len(sent) == 1 and 'URGENT' in sent[0]
+    assert len(close_calls) == 1
+    assert close_calls[0]['side'] == 'BUY'
+    assert close_calls[0]['reduce_only'] is True
+    assert close_calls[0]['quantity'] == 2.0
+    assert sig['exec_position_mismatch_alerted'] is True
+
+
+def test_enforce_position_matches_signal_trims_an_oversized_same_side_position(monkeypatch):
+    """Same side as intended, but bigger than this signal itself ever entered (e.g. a duplicate-
+    order resurrection stacked a second fill on top) - trims the excess back to what this signal
+    actually opened, reduceOnly, in the position's own (already-correct) direction."""
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_qty'] = 2.0
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(4.0))  # double the intended qty
+    close_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append({'side': a[1], **k}) or {})
+
+    execution._enforce_position_matches_signal(sig, 'PEPEUSDT', 4.0)
+
+    assert len(sent) == 1 and 'URGENT' in sent[0]
+    assert len(close_calls) == 1
+    assert close_calls[0]['side'] == 'SELL'  # trims a LONG
+    assert close_calls[0]['quantity'] == 2.0  # 4.0 actual - 2.0 intended
+
+
+def test_enforce_position_matches_signal_alerts_only_once_per_episode(monkeypatch):
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_qty'] = 2.0
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-2.0))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: {})
+
+    execution._enforce_position_matches_signal(sig, 'PEPEUSDT', -2.0)
+    execution._enforce_position_matches_signal(sig, 'PEPEUSDT', -2.0)
+
+    assert len(sent) == 1  # not re-sent on the second still-mismatched pass
+
+
+def test_enforce_position_matches_signal_rearms_once_resolved(monkeypatch):
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_qty'] = 2.0
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: {})
+
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-2.0))
+    execution._enforce_position_matches_signal(sig, 'PEPEUSDT', -2.0)
+    assert sig['exec_position_mismatch_alerted'] is True
+
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))  # back to normal
+    execution._enforce_position_matches_signal(sig, 'PEPEUSDT', 2.0)
+    assert 'exec_position_mismatch_alerted' not in sig
+
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-2.0))
+    execution._enforce_position_matches_signal(sig, 'PEPEUSDT', -2.0)
+    assert len(sent) == 2  # re-armed - alerts again for a NEW mismatch episode
+
+
+def test_reconcile_one_calls_the_position_mismatch_enforcement(monkeypatch):
+    """Integration point: _reconcile_one must run this check on every pass, before protective
+    orders/48h retry - a flipped position must be caught even if everything else about the
+    signal's own bookkeeping looks normal."""
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_qty'] = 2.0
+    sig['exec_status'] = 'open'
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-2.0))
+    calls = []
+    monkeypatch.setattr(execution, '_enforce_position_matches_signal',
+                        lambda s, f, amt, ctx=execution._TESTNET_CTX: calls.append((s['id'], amt)))
+    monkeypatch.setattr(execution, '_ensure_protective_orders_present', lambda *a, **k: None)
+    monkeypatch.setattr(execution, '_maybe_retry_overdue_48h_exit', lambda *a, **k: None)
+
+    execution._reconcile_one(sig, 'PEPEUSDT')
+
+    assert calls == [(sig['id'], -2.0)]
 
 
 def test_the_2021_market_close_path_is_sl_only_never_triggered_by_a_tp():

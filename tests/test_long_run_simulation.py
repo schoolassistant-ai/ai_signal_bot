@@ -23,6 +23,7 @@ import os
 import pickle
 import random
 import re
+from collections import Counter
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -82,6 +83,13 @@ class FakeExchange:
         self.fault_log = []
         self._next_id = 1
         self.api_module = api_module  # be vs live_be - which BinanceAPIError class to raise
+        # Permanent regression instrument (not debug-only): records every time a single fill
+        # application flips a position's sign outright (nonzero positive -> nonzero negative or
+        # vice versa) - this must be structurally impossible now that every exit path is
+        # reduceOnly-enforced (both new_order's own check and tick()'s resting-order resolution),
+        # but it's cheap to assert directly rather than trusting that indirectly. Found the live
+        # BTCUSDT-2026091908 flip via exactly this signature.
+        self.flip_log = []
 
     def _fault(self, where):
         if self.rng.random() < self.fault_rate:
@@ -148,14 +156,17 @@ class FakeExchange:
         self._fault('open_algo_orders')
         return [o for o in self.algo_orders.values() if o['symbol'] == symbol and o['_open']]
 
-    def _apply_fill(self, symbol, side, qty, price):
+    def _apply_fill(self, symbol, side, qty, price, _who='?'):
         p = self.positions.setdefault(symbol, {'amt': 0.0, 'entry_price': price})
+        before = p['amt']
         signed = qty if side == 'BUY' else -qty
         if p['amt'] == 0:
             p['entry_price'] = price
         p['amt'] += signed
         if abs(p['amt']) < 1e-12:
             p['amt'] = 0.0
+        if before != 0 and p['amt'] != 0 and (before > 0) != (p['amt'] > 0):
+            self.flip_log.append((symbol, _who, before, p['amt']))
 
     def new_order(self, symbol, side, order_type, quantity=None, price=None, reduce_only=None,
                  time_in_force=None, new_client_order_id=None, position_side=None,
@@ -170,17 +181,31 @@ class FakeExchange:
         # handled", never as a failure - see their own ERR_DUPLICATE_ORDER handling).
         if new_client_order_id in self.orders:
             raise self.api_module.BinanceAPIError(self.api_module.ERR_DUPLICATE_ORDER, 'Duplicate order sent.')
+        # Real Binance NEVER lets a reduceOnly order open, increase, or flip a position - it must
+        # be on the CLOSING side of whatever position currently exists, for at most its current
+        # size, or the order is rejected outright with -2022 (checked at placement, not fill
+        # time). This fake used to blindly fill ANY order regardless of reduce_only, which could
+        # silently flip a position short in the simulation in a way real Binance would have
+        # refused - found via the Layer-9 simulation's live-position-stuck-46-days investigation.
+        if reduce_only:
+            pos = self.positions.get(symbol)
+            current_amt = pos['amt'] if pos else 0.0
+            closing_side = 'SELL' if current_amt > 0 else ('BUY' if current_amt < 0 else None)
+            if closing_side is None or side != closing_side or quantity > abs(current_amt) + 1e-9:
+                raise self.api_module.BinanceAPIError(
+                    self.api_module.ERR_REDUCE_ONLY_REJECT, 'ReduceOnly Order is rejected.')
         oid = self._id()
         if order_type == 'MARKET':
             fill_price = self.prices[symbol]
-            self._apply_fill(symbol, side, quantity, fill_price)
+            self._apply_fill(symbol, side, quantity, fill_price, _who=f'new_order:{new_client_order_id}')
             order = {'orderId': oid, 'symbol': symbol, 'side': side, 'type': order_type,
                      'avgPrice': str(fill_price), 'executedQty': str(quantity),
-                     'clientOrderId': new_client_order_id, 'quantity': quantity, '_open': False}
+                     'clientOrderId': new_client_order_id, 'quantity': quantity, '_open': False,
+                     'status': 'FILLED'}
         else:
             order = {'orderId': oid, 'symbol': symbol, 'side': side, 'type': order_type, 'price': price,
                      'quantity': quantity, 'clientOrderId': new_client_order_id,
-                     'avgPrice': '0', 'executedQty': '0', '_open': True}
+                     'avgPrice': '0', 'executedQty': '0', '_open': True, 'status': 'NEW'}
         self.orders[new_client_order_id] = order
         return dict(order)
 
@@ -200,18 +225,28 @@ class FakeExchange:
         o = self.orders.get(client_id)
         if o:
             o['_open'] = False
+            o['status'] = 'CANCELED'
+
+    def cancel_algo_order(self, client_algo_id):
+        self._fault('cancel_algo_order')
+        o = self.algo_orders.get(client_algo_id)
+        if o:
+            o['_open'] = False
+            o['algoStatus'] = 'CANCELLED'
 
     def cancel_all_open_orders(self, symbol):
         self._fault('cancel_all_open_orders')
         for o in self.orders.values():
             if o['symbol'] == symbol:
                 o['_open'] = False
+                o['status'] = 'CANCELED'
 
     def cancel_all_algo_open_orders(self, symbol):
         self._fault('cancel_all_algo_open_orders')
         for o in self.algo_orders.values():
             if o['symbol'] == symbol:
                 o['_open'] = False
+                o['algoStatus'] = 'CANCELLED'
 
     def pnl_since(self, symbol, start_ms, end_ms=None):
         self._fault('pnl_since')
@@ -242,14 +277,16 @@ class FakeExchange:
             crossed = (side == 'SELL' and low <= level) or (side == 'BUY' and high >= level)
             if crossed:
                 o['_open'] = False
+                o['algoStatus'] = 'FILLED'
                 px = min(open_, level) if side == 'SELL' else max(open_, level)
                 pos = self.positions.get(symbol)
                 if pos and pos['amt'] != 0:
-                    self._apply_fill(symbol, side, abs(pos['amt']), px)
+                    self._apply_fill(symbol, side, abs(pos['amt']), px, _who=f'tick:SL:{o["clientAlgoId"]}')
                     if pos['amt'] == 0:  # SL closed it - any resting TP for this symbol is now
                         for other in self.orders.values():  # stale, same as a real exchange's
                             if other['symbol'] == symbol:   # own reduceOnly/OCO cancellation
                                 other['_open'] = False
+                                other['status'] = 'CANCELED'
         for o in list(self.orders.values()):
             if not o['_open'] or o['symbol'] != symbol or o.get('price') is None:
                 continue
@@ -257,8 +294,28 @@ class FakeExchange:
             crossed = (side == 'SELL' and high >= level) or (side == 'BUY' and low <= level)
             if crossed:
                 o['_open'] = False
-                o['avgPrice'], o['executedQty'] = str(level), str(o['quantity'])
-                self._apply_fill(symbol, side, o['quantity'], level)
+                # THE root cause of the live BTCUSDT-2026091908 flip, reproduced and found here:
+                # every TP leg is placed reduceOnly (_ensure_tp), so real Binance NEVER lets one
+                # fill for more than the position's CURRENT size, nor on the wrong side - but
+                # this loop used to blindly fill a resting TP for its ORIGINAL (placement-time)
+                # quantity with no check against the position's CURRENT state. An unrelated close
+                # (e.g. a 48h exit, or the SL branch above) can flatten the position moments
+                # earlier in the SAME candle, leaving a stale resting TP that then fills for its
+                # full original size against a position that no longer has anything left to
+                # reduce - flipping it. Clamp to the current position's actual reduceable size,
+                # and cancel outright (never fill) if the position is already flat or the TP's
+                # side can no longer reduce it (e.g. it flipped since placement) - exactly how
+                # real Binance's own reduceOnly enforcement behaves.
+                pos = self.positions.get(symbol)
+                current_amt = pos['amt'] if pos else 0.0
+                closing_side = 'SELL' if current_amt > 0 else ('BUY' if current_amt < 0 else None)
+                if closing_side is None or side != closing_side:
+                    o['status'] = 'CANCELED'
+                    continue
+                fill_qty = min(o['quantity'], abs(current_amt))
+                o['status'] = 'FILLED'
+                o['avgPrice'], o['executedQty'] = str(level), str(fill_qty)
+                self._apply_fill(symbol, side, fill_qty, level, _who=f'tick:TP:{o["clientOrderId"]}')
         self.prices[symbol] = close
 
 
@@ -266,7 +323,7 @@ def _patch_fake_exchange(monkeypatch, fake):
     for name in ('ticker_price', 'position_risk', 'set_margin_type', 'set_leverage',
                 'max_leverage_for_notional', 'symbol_filters', 'position_mode', 'query_order',
                 'query_algo_order', 'open_orders', 'open_algo_orders', 'new_order', 'new_algo_order',
-                'cancel_order', 'cancel_all_open_orders', 'cancel_all_algo_open_orders', 'pnl_since',
+                'cancel_order', 'cancel_algo_order', 'cancel_all_open_orders', 'cancel_all_algo_open_orders', 'pnl_since',
                 'income_paginated'):
         monkeypatch.setattr(be, name, getattr(fake, name))
 
@@ -280,7 +337,7 @@ def _patch_fake_live_exchange(monkeypatch, fake):
     for name in ('ticker_price', 'position_risk', 'set_margin_type', 'set_leverage',
                 'max_leverage_for_notional', 'symbol_filters', 'position_mode', 'query_order',
                 'query_algo_order', 'open_orders', 'open_algo_orders', 'new_order', 'new_algo_order',
-                'cancel_order', 'cancel_all_open_orders', 'cancel_all_algo_open_orders', 'pnl_since',
+                'cancel_order', 'cancel_algo_order', 'cancel_all_open_orders', 'cancel_all_algo_open_orders', 'pnl_since',
                 'income_paginated'):
         monkeypatch.setattr(live_be, name, getattr(fake, name))
     monkeypatch.setattr(live_be, 'check_live_key_restrictions', lambda: (True, []))
@@ -434,6 +491,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # see never_finalized_exec/live below for the actual finalization check.
     opened_at_exec = {}
     opened_at_live = {}
+    max_live_open_seen = {'v': 0}  # for the summary table - the MAX_OPEN_LIVE violation check
+                                    # above already hard-fails if this ever exceeds the limit
     clock = {'now': None}  # mutable so the SL-watchdog simulation below can advance it in small
                             # increments independently of the hourly t-driven cycle clock.
     monkeypatch.setattr(trades, 'utcnow', lambda: clock['now'])
@@ -625,6 +684,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
 
         # ---- phase 3: the same four invariants, for the LIVE engine (live_status/live_fake) ----
         live_open_sigs = [o for o in all_sigs if o.get('live_status') == 'open']
+        max_live_open_seen['v'] = max(max_live_open_seen['v'], len(live_open_sigs))
         if len(live_open_sigs) > config.MAX_OPEN_LIVE:
             violations.append(f'{t}: live_open {len(live_open_sigs)} > MAX_OPEN_LIVE {config.MAX_OPEN_LIVE}')
 
@@ -776,6 +836,14 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     print(f'final state.json size: {os.path.getsize(trades.PATH)} bytes')
     print(f'realized_R total (bot layer): {sum(c["realized_R"] for c in bot.STATE["closed"]):+.2f}')
     print(f'max seconds any tracked position spent without a confirmed SL: {max_seconds_without_sl["v"]:.0f}s')
+    exec_status_breakdown = Counter(s.get('exec_status') for s in all_sigs_final if s.get('exec_status') is not None)
+    live_status_breakdown = Counter(s.get('live_status') for s in all_sigs_final if s.get('live_status') is not None)
+    print(f'testnet exec_status breakdown: {dict(exec_status_breakdown.most_common())}')
+    print(f'live live_status breakdown: {dict(live_status_breakdown.most_common())}')
+    total_flips = len(fake.flip_log) + len(live_fake.flip_log)
+    print(f'flips (position sign reversed in a single fill - must be 0): {total_flips}  '
+          f'(testnet: {fake.flip_log}, live: {live_fake.flip_log})')
+    print(f'max open live seen this run (must be <= MAX_OPEN_LIVE={config.MAX_OPEN_LIVE}): {max_live_open_seen["v"]}')
 
     # per-plan closed-trade counts (bot layer = every closed signal, regardless of user/engine
     # status; testnet/live = this plan's share of each engine's OWN closed count).
@@ -785,5 +853,15 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         live_n = sum(1 for c in bot.STATE['closed'] + bot.STATE['open']
                     if trades.exit_plan(c) == plan and c.get('live_status') == 'closed')
         print(f'  plan {plan}: bot-closed {bot_n}  (testnet-closed {exec_n}, live-closed {live_n})')
+
+    # invariant: no fake-exchange position (testnet or live) ever flips sign in a single fill -
+    # see FakeExchange.flip_log's own comment for exactly why this must be structurally
+    # impossible now (every exit path is reduceOnly-enforced at both new_order() and tick()'s
+    # resting-order resolution). This is the direct, permanent regression check for the live
+    # BTCUSDT-2026091908 bug that started this investigation.
+    if fake.flip_log:
+        violations.append(f'testnet fake exchange recorded {len(fake.flip_log)} position flip(s): {fake.flip_log}')
+    if live_fake.flip_log:
+        violations.append(f'live fake exchange recorded {len(live_fake.flip_log)} position flip(s): {live_fake.flip_log}')
 
     assert violations == [], 'invariant violations:\n' + '\n'.join(violations)

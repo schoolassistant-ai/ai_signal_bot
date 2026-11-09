@@ -155,7 +155,7 @@ def test_48h_retry_never_over_closes_a_position_the_same_reconcile_pass_already_
         raise be.BinanceAPIError(be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER, 'Order would immediately trigger.')
     monkeypatch.setattr(be, 'new_algo_order', flaky_new_algo_order)
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])  # SL never shows up as present
-    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: {'orderId': 1})  # TPs already exist
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: {'orderId': 1, 'status': 'NEW'})  # TPs already exist, still resting
     monkeypatch.setattr(be, 'open_orders', lambda symbol: [])
 
     def fake_position_risk(symbol=None):
