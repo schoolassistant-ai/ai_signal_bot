@@ -498,8 +498,60 @@ def test_48h_exit_closes_remainder_with_reduce_only_market_and_cancels_orders(mo
     assert kwargs.get('reduce_only') is True
     assert kwargs.get('quantity') == 5.0
     assert args[1] == 'SELL'  # closing a LONG
-    assert len(cancel_calls) == 2
+    # CANCEL -> CLOSE -> SWEEP: 2 (algo+plain) cancelled BEFORE the close, then 2 again (the
+    # sweep) after it - a resting TP must never be left able to outlive this exit.
+    assert len(cancel_calls) == 4
     assert sig['exec_close_reason'] == 'time'
+
+
+def test_48h_exit_cancels_strictly_before_closing_then_sweeps_after(monkeypatch):
+    """Order, not just count: a resting TP must be gone BEFORE the reduceOnly close is even
+    placed - otherwise it could still cross its price level and fill against a position about
+    to have nothing left to reduce (the exact live BTCUSDT-2026091908 bug)."""
+    events = []
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 5.0
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(5.0))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: events.append('close') or {})
+    monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
+    monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
+
+    execution.on_bot_event(st, sig, {'kind': 'time', 'price': 101.0, 'text': ''})
+
+    assert events == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
+
+
+def test_market_close_now_cancels_strictly_before_closing_then_sweeps_after(monkeypatch):
+    events = []
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: events.append('close') or {})
+    monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
+    monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+
+    result = execution._market_close_now(sig, 'PEPEUSDT', 'SELL', f"{sig['id']}-SLNOW")
+
+    assert result is True
+    assert events == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
+
+
+def test_market_close_now_still_sweeps_after_a_failed_close(monkeypatch):
+    """Even when the close itself fails outright, the sweep still runs - cancelling is always
+    safe/idempotent, and a failed close is exactly when a stale order is most likely to still be
+    sitting there."""
+    events = []
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('rejected')))
+    monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
+    monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+
+    result = execution._market_close_now(sig, 'PEPEUSDT', 'SELL', f"{sig['id']}-SLNOW")
+
+    assert result is False
+    assert events == ['cancel', 'cancel', 'cancel', 'cancel']  # cancel-before AND sweep-after, both ran
 
 
 # ---------------- 5) timeout on entry: no double entry ----------------
@@ -702,6 +754,10 @@ def test_reconcile_retries_cleanly_on_the_next_pass_once_the_listing_call_recove
     sig = _signal(entry=100.0, atr=2.0)
     sig['exec_status'] = 'open'
     sig['exec_sl_client_algo_id'] = 'SIG-SL'
+    # Not 48h-overdue - this test is isolated to the SL-existence-check's own flaky/recovery
+    # behavior, decoupled from _maybe_retry_overdue_48h_exit's own separate cancel-before-close
+    # (which has its own dedicated tests elsewhere).
+    sig['entry_time'] = trades.utcnow().isoformat()
     st = {'open': [sig], 'closed': []}
 
     execution.reconcile(st)  # pass 1: listing fails -> no-op
@@ -777,14 +833,41 @@ def test_panic_closes_all_tracked_positions_and_cancels_orders(monkeypatch):
 
     assert set(closed) == {'AAAUSDT', 'BBBUSDT'}
     assert len(close_calls) == 2
-    # 2 symbols x (algo + plain) from panic() itself, then AGAIN from the reconcile() call at the
-    # end of panic() once it sees the now-closed positions and finalizes them - this is correct:
-    # /panic should fully finalize stats, not just flag the signal and leave exec_status='open'.
-    assert len(cancel_calls) == 8
+    # 2 symbols x (algo + plain) x 2 (CANCEL-before-close + SWEEP-after, within panic() itself)
+    # = 8, then AGAIN (x4) from the reconcile() call at the end of panic() once it sees the
+    # now-closed positions and finalizes them - this is correct: /panic should fully finalize
+    # stats, not just flag the signal and leave exec_status='open'.
+    assert len(cancel_calls) == 12
     assert sig1['exec_close_reason'] == 'panic'
     assert sig2['exec_close_reason'] == 'panic'
     assert sig1['exec_status'] == 'closed'
     assert sig2['exec_status'] == 'closed'
+
+
+def test_panic_cancels_strictly_before_closing_each_symbol_then_sweeps_after(monkeypatch):
+    events = []
+    closed_symbols = set()
+    monkeypatch.setattr(be, 'position_risk',
+                        lambda symbol=None: [] if symbol in closed_symbols else _position(3.0))
+
+    def fake_new_order(symbol, *a, **k):
+        events.append('close')
+        closed_symbols.add(symbol)
+        return {}
+    monkeypatch.setattr(be, 'new_order', fake_new_order)
+    monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
+    monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
+    monkeypatch.setattr(be, 'pnl_since', lambda symbol, start_ms, end_ms=None: 0.0)
+    sig = _signal(symbol='AAAUSDT', base='AAA', futures='AAAUSDT', entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_opened_at'] = trades.utcnow().isoformat()
+    st = {'open': [sig], 'closed': []}
+
+    execution.panic(st)
+
+    # panic()'s own cancel-close-sweep for this symbol, then reconcile() at the end sees it now
+    # flat and finalizes it (its own cancel pass, no further close).
+    assert events[:5] == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
 
 
 def test_panic_does_not_touch_a_manual_or_untracked_position(monkeypatch):
@@ -1030,6 +1113,19 @@ def test_maybe_retry_overdue_48h_exit_retries_when_deadline_passed_and_position_
     assert sig['exec_close_reason'] == 'time'
 
 
+def test_maybe_retry_overdue_48h_exit_cancels_strictly_before_closing_then_sweeps_after(monkeypatch):
+    events = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: events.append('close'))
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(5.0))
+    monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
+    monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)  # entry_time is 2026-01-01 - long overdue
+
+    execution._maybe_retry_overdue_48h_exit(sig, 'PEPEUSDT', 999.0)
+
+    assert events == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
+
+
 def test_maybe_retry_overdue_48h_exit_does_nothing_once_already_flat(monkeypatch):
     """The position already closed (e.g. _ensure_protective_orders_present's own SL -2021 branch
     fully closed it earlier in this SAME reconcile pass) - the stale remaining_amt the caller
@@ -1265,6 +1361,21 @@ def test_enforce_position_matches_signal_detects_a_flip_and_reduces_it_back_in_t
     assert close_calls[0]['reduce_only'] is True
     assert close_calls[0]['quantity'] == 2.0
     assert sig['exec_position_mismatch_alerted'] is True
+
+
+def test_enforce_position_matches_signal_cancels_strictly_before_correcting_then_sweeps_after(monkeypatch):
+    events = []
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_qty'] = 2.0
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: 1)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-2.0))  # flipped short!
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: events.append('close') or {})
+    monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
+    monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
+
+    execution._enforce_position_matches_signal(sig, 'PEPEUSDT', -2.0)
+
+    assert events == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
 
 
 def test_enforce_position_matches_signal_trims_an_oversized_same_side_position(monkeypatch):

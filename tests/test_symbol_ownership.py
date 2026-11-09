@@ -144,6 +144,11 @@ def test_symbol_occupied_fails_safe_treating_a_check_failure_as_occupied(monkeyp
 def test_reconcile_detaches_the_newer_of_two_signals_claiming_the_same_symbol(monkeypatch):
     older = _sig(exec_status='open', sig_id='LINKUSDT-OLD')
     older['exec_opened_at'] = datetime(2026, 1, 1).isoformat()
+    # Not 48h-overdue - isolates this test to the duplicate-ownership detection itself, decoupled
+    # from _maybe_retry_overdue_48h_exit's own separate cancel-before-close (dedicated tests
+    # elsewhere): the surviving `older` signal is genuinely still tracked and would otherwise
+    # legitimately trigger that unrelated path too, given _sig()'s default entry_time.
+    older['entry_time'] = trades.utcnow().isoformat()
     newer = _sig(exec_status='open', sig_id='LINKUSDT-NEW')
     newer['exec_opened_at'] = datetime(2026, 1, 2).isoformat()
     sent = []

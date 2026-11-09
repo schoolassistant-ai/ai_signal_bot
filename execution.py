@@ -363,8 +363,9 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
     exchange position can still be open (the documented "normal" bot-layer-vs-exchange timing gap
     - see trades.symbol_claimed_by_engine's docstring) - a leg that was genuinely CANCELLED here
     needs its protection RESTORED by the next reconcile pass, not left cancelled forever. Both
-    Binance's real GET /fapi/v1/order(/algoOrder) and query_order/query_algo_order's existence
-    checks return a CANCELED order by its id regardless of status (same reason _ensure_tp's own
+    Binance's real single-order GET endpoints (see binance_execution.py's own path comments) and
+    query_order/query_algo_order's existence checks return a CANCELED order by its id regardless
+    of status (same reason _ensure_tp's own
     id-versioning comment already calls out for the deliberate /plan-switch case) - clearing the
     stored id alone isn't enough, since _ensure_sl/_ensure_tp would just regenerate the SAME
     default id from sig['id']+label and find that same stale CANCELED order again. Bumping the
@@ -888,8 +889,18 @@ def _market_close_now(sig, fsym, opp_side, client_id, ctx=_TESTNET_CTX):
     """Closes the entire current position at market, right now, in the position's OWN actual
     direction (see _fresh_close_side_and_qty) - used when the SL's own trigger price has already
     been passed, so there is nothing left for a conditional stop to do. `opp_side` is accepted for
-    logging/signature compatibility only and never used to decide direction."""
+    logging/signature compatibility only and never used to decide direction.
+    CANCEL -> CLOSE -> SWEEP, always, in that order: every other resting bot order (TP legs, any
+    prior SL) is cancelled FIRST, before the reduceOnly close itself - a stale TP left resting
+    through the close could otherwise still cross its price level and fill against a position
+    that's about to have (or already has) nothing left to reduce, which is exactly the live
+    BTCUSDT-2026091908 bug (there it was a stale resting TP2 outliving an unrelated 48h close).
+    Cancelling first closes that window; the SWEEP afterward (same call again) is a second,
+    unconditional pass catching anything placed/left resting in the brief gap the first cancel
+    and the close itself couldn't see (a retry racing in, a fill landing mid-cancel) - so no
+    stale reduceOnly order can ever be left sitting on the real account once this returns."""
     be = ctx.be
+    _cancel_all_bot_orders(sig, fsym, ctx)
     try:
         close_side, amt = _fresh_close_side_and_qty(fsym, ctx)
     except Exception as e:
@@ -897,13 +908,15 @@ def _market_close_now(sig, fsym, opp_side, client_id, ctx=_TESTNET_CTX):
         # successful close (the caller marks the SL confirmed/protected on True), or a transient
         # failure right here could leave a still-open, unprotected real position looking safe.
         log.error('market-close-now: position_risk failed for %s: %s', fsym, e)
+        _cancel_all_bot_orders(sig, fsym, ctx)  # sweep anyway - cheap, and never harmful
         return False
     if close_side is None:
-        return True  # CONFIRMED already closed
+        _cancel_all_bot_orders(sig, fsym, ctx)  # sweep - CONFIRMED already closed
+        return True
     try:
         be.new_order(fsym, close_side, 'MARKET', quantity=amt, reduce_only=True,
                     new_client_order_id=client_id, new_order_resp_type='RESULT')
-        return True
+        result = True
     except be.BinanceAPIError as e:
         if e.code == be.ERR_DUPLICATE_ORDER:
             # This exact id already placed something (a prior attempt, possibly from a different
@@ -911,12 +924,15 @@ def _market_close_now(sig, fsym, opp_side, client_id, ctx=_TESTNET_CTX):
             # just proved it already happened, not that this attempt failed. Trust the NEXT
             # reconcile pass's own fresh read to decide if anything is still left to close.
             log.info('market-close-now for %s: %s already placed (duplicate) - not a failure', fsym, client_id)
-            return True
-        log.error('market-close-now failed for %s: %s', fsym, e)
-        return False
+            result = True
+        else:
+            log.error('market-close-now failed for %s: %s', fsym, e)
+            result = False
     except Exception as e:
         log.error('market-close-now failed for %s: %s', fsym, e)
-        return False
+        result = False
+    _cancel_all_bot_orders(sig, fsym, ctx)  # sweep - catches any leftover regardless of outcome
+    return result
 
 
 def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
@@ -1071,8 +1087,14 @@ def on_bot_event(st, sig, ev, ctx=_TESTNET_CTX):
 
 
 def _exit_at_48h(sig, fsym, ctx=_TESTNET_CTX):
+    """CANCEL -> CLOSE -> SWEEP (see _market_close_now's own docstring for why this exact order
+    matters): every other resting bot order is cancelled BEFORE the reduceOnly close, so a
+    resting TP can't outlive this exit and fill against a position with nothing left to reduce -
+    then cancelled again (the sweep) to catch anything placed/left resting in the gap around the
+    close itself."""
     be = ctx.be
     p = ctx.field_prefix
+    _cancel_all_bot_orders(sig, fsym, ctx)
     try:
         close_side, remaining = _fresh_close_side_and_qty(fsym, ctx)
     except Exception as e:
@@ -1089,7 +1111,7 @@ def _exit_at_48h(sig, fsym, ctx=_TESTNET_CTX):
                 log.error('48h reduceOnly close failed for %s: %s', fsym, e)
         except Exception as e:
             log.error('48h reduceOnly close failed for %s: %s', fsym, e)
-    _cancel_all_bot_orders(sig, fsym, ctx)
+    _cancel_all_bot_orders(sig, fsym, ctx)  # sweep
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'time'
     telegram.send(f"{ctx.telegram_prefix} ⌛ {fsym}: قفلنا الباقي بعد 48 ساعة")
 
@@ -1223,11 +1245,18 @@ def _enforce_position_matches_signal(sig, fsym, signed_amt, ctx=_TESTNET_CTX):
         qty = min(qty, abs(signed_amt) - intended_qty)  # same side, just trim the excess
         if qty <= 0:
             return
+    # CANCEL -> CLOSE -> SWEEP (see _market_close_now's own docstring) - any resting TP/SL was
+    # sized/directioned against whatever the bot THOUGHT the position was, which this check just
+    # proved wrong; cancelling before the correction avoids a stale one crossing its price level
+    # and fighting this exact fix. _ensure_protective_orders_present (called right after this, in
+    # the same reconcile pass) re-places fresh protection sized against the now-correct position.
+    _cancel_all_bot_orders(sig, fsym, ctx)
     try:
         ctx.be.new_order(fsym, close_side, 'MARKET', quantity=qty, reduce_only=True,
                          new_client_order_id=f"{sig['id']}-SAFETY-{int(trades.utcnow().timestamp())}")
     except Exception as e:
         log.error('%s: safety position-mismatch correction failed: %s', fsym, e)
+    _cancel_all_bot_orders(sig, fsym, ctx)  # sweep
 
 
 def _reconcile_one(sig, fsym, ctx=_TESTNET_CTX):
@@ -1416,6 +1445,10 @@ def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt, ctx=_TESTNET_CTX):
         return
     if close_side is None:
         return  # already flat - nothing left for this retry to do
+    # CANCEL -> CLOSE -> SWEEP (see _market_close_now's own docstring) - a TP that got restored
+    # by a reconcile pass since the original _exit_at_48h attempt must not be left able to
+    # outlive this retry's close either.
+    _cancel_all_bot_orders(sig, fsym, ctx)
     try:
         be.new_order(fsym, close_side, 'MARKET', quantity=remaining_amt, reduce_only=True,
                     new_client_order_id=f"{sig['id']}-T48", new_order_resp_type='RESULT')
@@ -1427,6 +1460,7 @@ def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt, ctx=_TESTNET_CTX):
             log.error('%s: 48h overdue close retry failed: %s', fsym, e)
     except Exception as e:
         log.error('%s: 48h overdue close retry failed: %s', fsym, e)
+    _cancel_all_bot_orders(sig, fsym, ctx)  # sweep
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'time'
 
 
@@ -1530,6 +1564,11 @@ def panic(st, ctx=_TESTNET_CTX):
     closed_syms = []
     for sig in _tracked_open(st, ctx):
         fsym = sig.get('futures') or sig['symbol']
+        # CANCEL -> CLOSE -> SWEEP (see _market_close_now's own docstring) - the pre-existing
+        # cancel below was the "sweep" half only; a resting TP must be cancelled BEFORE this
+        # close too, not just after, or it can still cross its price level and fill against a
+        # position that's about to have nothing left to reduce.
+        _cancel_all_bot_orders(sig, fsym, ctx)
         try:
             close_side, remaining = _fresh_close_side_and_qty(fsym, ctx)
         except Exception as e:
@@ -1546,7 +1585,7 @@ def panic(st, ctx=_TESTNET_CTX):
                     log.error('panic close failed for %s: %s', fsym, e)
             except Exception as e:
                 log.error('panic close failed for %s: %s', fsym, e)
-        _cancel_all_bot_orders(sig, fsym, ctx)
+        _cancel_all_bot_orders(sig, fsym, ctx)  # sweep
         sig[f'{p}_close_reason'] = 'panic'
         closed_syms.append(fsym)
     try:
