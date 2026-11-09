@@ -1925,3 +1925,166 @@ def test_reconcile_recovers_orphans_before_processing_tracked_signals(monkeypatc
     execution.reconcile(st)
 
     assert order[0] == 'recover'
+
+
+# ---------------- migration: orders placed by a pre-trades-plans deployment ----------------
+#
+# Real incident: after deploying trades-plans, a redeploy's reconcile pass logged UNIUSDT's SL,
+# TP2, and TP3 as all "missing" and began restoring them - right next to orders an OLDER
+# deployment had already placed and left resting on the real exchange, because that older
+# deployment's signal never had exec_sl_client_algo_id/exec_tp2_client_id/exec_tp3_client_id
+# persisted into state at all (whether from an older field-naming scheme, or a gap in what got
+# saved). _adopt_existing_by_prefix (see its own docstring) fixes this at BOTH layers: the crude
+# listing pre-check in _ensure_protective_orders_present/rebalance_tp_legs (which gates the
+# "missing"/"NO stop-loss" log lines and alerts themselves) and _ensure_sl/_ensure_tp's own
+# exact-id existence check (which gates the actual placement call).
+
+def test_migration_old_deployment_orders_are_recognized_not_duplicated(monkeypatch, caplog):
+    """State + exchange orders exactly as a pre-trades-plans deployment would have left them
+    (no stored client ids at all, real orders resting under the oldest unsuffixed id format
+    this module has ever used), then the current code reconciles. Expect NO missing-order log
+    lines, NO duplicate placement, and the real ids adopted into state."""
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 2.0
+    sig['exec_opened_at'] = trades.utcnow().isoformat()
+    sig['entry_time'] = trades.utcnow().isoformat()  # not 48h-overdue - isolates this to migration
+    # Deliberately NOT set: exec_sl_client_algo_id, exec_tp2_client_id, exec_tp3_client_id - the
+    # pre-trades-plans persistence gap this test reproduces.
+    st = {'open': [sig], 'closed': []}
+    old_sl_id = f"{sig['id']}-SL"
+    old_tp2_id = f"{sig['id']}-TP2"
+    old_tp3_id = f"{sig['id']}-TP3"
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [
+        {'clientAlgoId': old_sl_id, 'algoStatus': 'NEW', 'type': 'STOP_MARKET'}])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [
+        {'clientOrderId': old_tp2_id, 'status': 'NEW'},
+        {'clientOrderId': old_tp3_id, 'status': 'NEW'}])
+    algo_write_calls, order_write_calls = [], []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_write_calls.append(k))
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: order_write_calls.append(k))
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+
+    with caplog.at_level('WARNING'):
+        execution.reconcile(st)
+
+    assert algo_write_calls == []  # no duplicate SL placed
+    assert order_write_calls == []  # no duplicate TP placed
+    assert sent == []  # no false "NO stop loss"/"missing" alert sent
+    assert not any('NO stop-loss' in r.message or 'order missing' in r.message for r in caplog.records)
+    assert sig['exec_sl_client_algo_id'] == old_sl_id  # the REAL resting id, adopted
+    assert sig['exec_tp2_client_id'] == old_tp2_id
+    assert sig['exec_tp3_client_id'] == old_tp3_id
+
+
+def test_migration_still_detects_a_genuinely_missing_sl_with_no_stored_id(monkeypatch):
+    """The flip side: no stored id AND nothing resting under any prefix-matching id either -
+    this must still be caught and restored, not silently treated as fine."""
+    sig = _signal(side='LONG', entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 2.0
+    sig['exec_opened_at'] = trades.utcnow().isoformat()
+    sig['entry_time'] = trades.utcnow().isoformat()
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])  # genuinely nothing resting
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [])
+    algo_write_calls = []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: algo_write_calls.append(k) or {})
+
+    execution.reconcile(st)
+
+    assert len(algo_write_calls) == 1  # genuinely missing - correctly restored
+    assert sig['exec_sl_client_algo_id'] == f"{sig['id']}-SL"
+
+
+def test_adopt_existing_by_prefix_ignores_an_unrelated_orders_id():
+    sig = {'id': 'AAAUSDT-2026010100'}
+    listing = [{'clientAlgoId': 'BBBUSDT-2026010100-SL'}]  # a different signal's SL
+    found = execution._adopt_existing_by_prefix(sig, 'exec_sl_client_algo_id',
+                                                f"{sig['id']}-SL", listing, 'clientAlgoId')
+    assert found is None
+    assert 'exec_sl_client_algo_id' not in sig
+
+
+def test_adopt_existing_by_prefix_matches_any_old_suffix_variant():
+    sig = {'id': 'AAAUSDT-2026010100'}
+    old_id = f"{sig['id']}-SL-g3-oldscheme"  # any suffix this module has ever appended
+    listing = [{'clientAlgoId': old_id}]
+    found = execution._adopt_existing_by_prefix(sig, 'exec_sl_client_algo_id',
+                                                f"{sig['id']}-SL", listing, 'clientAlgoId')
+    assert found is not None
+    assert sig['exec_sl_client_algo_id'] == old_id
+
+
+# ---------------- /exec_debug: READ-ONLY diagnostic ----------------
+
+def test_debug_orders_text_never_places_or_cancels_anything(monkeypatch):
+    """The core safety guarantee: /exec_debug must be able to run on a REAL account without
+    ever risking a write. Every write-capable call raises if even attempted."""
+    def _boom(*a, **k):
+        raise AssertionError('debug_orders_text must never call a write-capable function')
+    for name in ('new_order', 'new_algo_order', 'cancel_order', 'cancel_all_open_orders',
+                'cancel_all_algo_open_orders', 'set_margin_type', 'set_leverage'):
+        monkeypatch.setattr(be, name, _boom)
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': 'X-TP2', 'status': 'NEW'}])
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': 'X-SL', 'algoStatus': 'NEW'}])
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    st = {'open': [sig], 'closed': []}
+
+    execution.debug_orders_text('PEPEUSDT', st)  # must not raise
+
+
+def test_debug_orders_text_recognizes_a_tracked_signals_own_orders(monkeypatch):
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    sig['exec_qty'] = 2.0
+    sl_id, tp2_id, tp3_id = f"{sig['id']}-SL", f"{sig['id']}-TP2", f"{sig['id']}-TP3"
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [
+        {'clientOrderId': tp2_id, 'status': 'NEW'}, {'clientOrderId': tp3_id, 'status': 'NEW'}])
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': sl_id, 'algoStatus': 'NEW'}])
+
+    text = execution.debug_orders_text('PEPEUSDT', st)
+
+    assert 'FOUND' in text
+    assert 'missing' not in text
+    assert 'Unrecognized' not in text
+    assert 'DUPLICATES' not in text
+    assert '✅ no unrecognized orders, no duplicates' in text
+
+
+def test_debug_orders_text_flags_an_unrecognized_order(monkeypatch):
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': 'SOME-MANUAL-ORDER', 'status': 'NEW'}])
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+
+    text = execution.debug_orders_text('PEPEUSDT', st)
+
+    assert 'Unrecognized orders (1)' in text
+    assert 'SOME-MANUAL-ORDER' in text
+
+
+def test_debug_orders_text_flags_a_duplicate_leg(monkeypatch):
+    """The exact UNIUSDT-class scenario: two TP2 orders both resting for the same signal."""
+    sig = _signal(entry=100.0, atr=2.0)
+    sig['exec_status'] = 'open'
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [
+        {'clientOrderId': f"{sig['id']}-TP2", 'status': 'NEW'},
+        {'clientOrderId': f"{sig['id']}-TP2-g1", 'status': 'NEW'}])
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+
+    text = execution.debug_orders_text('PEPEUSDT', st)
+
+    assert 'DUPLICATES (1)' in text
+    assert 'TP2' in text

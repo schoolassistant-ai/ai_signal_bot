@@ -161,6 +161,66 @@ def test_check_percent_price_never_raises_on_api_failure(monkeypatch):
     execution._check_percent_price('XUSDT', 100.0)  # must not raise
 
 
+# ---------------- PERCENT_PRICE: side-aware (the real UNIUSDT false alarm) ----------------
+#
+# Binance only ever enforces ONE side of the band depending on the order's OWN side: a BUY can
+# only ever risk paying too much (upper bound), a SELL can only ever risk selling too cheap
+# (lower bound) - the opposite bound is never checked by Binance for that side. Checking both
+# bounds regardless of side (the pre-fix behavior) produced a real false alarm: a perfectly
+# normal UNIUSDT SELL TP at 7.154 against mark 6.658 (up=1.05) warned "outside the band" purely
+# because 7.154 > 6.658*1.05 - a bound Binance never even applies to a SELL.
+
+def test_check_percent_price_side_aware_sell_above_upper_is_not_a_false_alarm(monkeypatch, caplog):
+    """The exact UNIUSDT case: price 7.154 is above mark*up (6.658*1.05 ~= 6.99), which WOULD
+    warn under the old side-blind check - but a SELL never risks that bound, so no warning."""
+    import binance_execution as be
+    monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {'multiplier_up': 1.05, 'multiplier_down': 0.95})
+    monkeypatch.setattr(be, 'ticker_price', lambda symbol: 6.658)
+    with caplog.at_level('WARNING'):
+        execution._check_percent_price('UNIUSDT', 7.154, side='SELL')
+    assert not any('PERCENT_PRICE' in r.message for r in caplog.records)
+
+
+def test_check_percent_price_side_aware_buy_above_upper_still_warns(monkeypatch, caplog):
+    import binance_execution as be
+    monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {'multiplier_up': 1.05, 'multiplier_down': 0.95})
+    monkeypatch.setattr(be, 'ticker_price', lambda symbol: 6.658)
+    with caplog.at_level('WARNING'):
+        execution._check_percent_price('UNIUSDT', 7.154, side='BUY')
+    assert any('PERCENT_PRICE' in r.message for r in caplog.records)
+
+
+def test_check_percent_price_side_aware_sell_below_lower_still_warns(monkeypatch, caplog):
+    import binance_execution as be
+    monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {'multiplier_up': 1.05, 'multiplier_down': 0.95})
+    monkeypatch.setattr(be, 'ticker_price', lambda symbol: 100.0)
+    with caplog.at_level('WARNING'):
+        execution._check_percent_price('XUSDT', 90.0, side='SELL')  # below mark*down (95.0)
+    assert any('PERCENT_PRICE' in r.message for r in caplog.records)
+
+
+def test_check_percent_price_side_aware_buy_below_lower_is_not_a_false_alarm(monkeypatch, caplog):
+    import binance_execution as be
+    monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {'multiplier_up': 1.05, 'multiplier_down': 0.95})
+    monkeypatch.setattr(be, 'ticker_price', lambda symbol: 100.0)
+    with caplog.at_level('WARNING'):
+        execution._check_percent_price('XUSDT', 90.0, side='BUY')  # below mark*down - irrelevant for BUY
+    assert not any('PERCENT_PRICE' in r.message for r in caplog.records)
+
+
+def test_round_price_for_order_passes_side_through_to_the_percent_price_check(monkeypatch, caplog):
+    """The real call sites (_ensure_sl/_ensure_tp) must thread their own order side all the way
+    through round_price_for_order - not just _check_percent_price in isolation."""
+    import binance_execution as be
+    monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {'tick_size': 0.001, 'min_price': None,
+                                                               'max_price': None, 'multiplier_up': 1.05,
+                                                               'multiplier_down': 0.95})
+    monkeypatch.setattr(be, 'ticker_price', lambda symbol: 6.658)
+    with caplog.at_level('WARNING'):
+        execution.round_price_for_order('UNIUSDT', 7.154, 6.5, side='SELL')
+    assert not any('PERCENT_PRICE' in r.message for r in caplog.records)
+
+
 # ---------------- resolve_price_filters: falls back gracefully ----------------
 
 def test_resolve_price_filters_falls_back_to_signal_tick_on_failure(monkeypatch):

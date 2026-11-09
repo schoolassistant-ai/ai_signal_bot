@@ -16,6 +16,7 @@ import pandas as pd
 
 import account_sync
 import binance
+import binance_execution as be
 import binance_live_execution as live_be
 import config
 import execution
@@ -27,6 +28,9 @@ import research
 import telegram
 import trades
 from model import Model
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'tools'))
+import testnet_e2e  # noqa: E402 - /e2e reuses its run_e2e() so there is exactly one place this logic lives
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s', stream=sys.stdout)
 log = logging.getLogger('bot')
@@ -825,6 +829,27 @@ def handle_callback(cq):
             telegram.edit_message(mid, 'تم الإلغاء - صفقات البوت الحقيقية لسه مفتوحة.', reply_markup=None)
         return
 
+    if action == 'e2e_confirm_yes':
+        symbol = sid
+        telegram.answer_callback(cq_id, 'تم - شغال...')
+        try:
+            ok, results = testnet_e2e.run_e2e(execution._TESTNET_CTX, be, symbol, printer=lambda *a, **k: None)
+            passed = sum(1 for r_ok, _, _ in results if r_ok)
+            lines = [f"🧪 /e2e {symbol}: {'ALL PASSED ✅' if ok else 'SOME FAILED ❌'} ({passed}/{len(results)})"]
+            for r_ok, label, detail in results:
+                lines.append(f"{'✅' if r_ok else '❌'} {label}" + (f' - {detail}' if detail else ''))
+            text = '\n'.join(lines)
+        except Exception as e:
+            log.exception('/e2e failed: %s', e)
+            text = f'⚠️ /e2e crashed: {str(e)[:300]}'
+        telegram.edit_message(mid, text, reply_markup=None)
+        return
+
+    if action == 'e2e_confirm_no':
+        telegram.answer_callback(cq_id, 'إلغاء')
+        telegram.edit_message(mid, 'تم الإلغاء.', reply_markup=None)
+        return
+
     if action == 'reset_baseline_confirm':
         if sid == 'yes':
             try:
@@ -1368,6 +1393,28 @@ def handle_message(m):
         telegram.send_long(account_sync.account_text(STATE))
     elif low.startswith('/orders'):
         telegram.send(execution.orders_text(STATE))
+    elif low.startswith('/exec_debug'):
+        parts = txt.split()[1:]
+        if not parts:
+            telegram.send('استخدم: /exec_debug SYMBOL [testnet|live]')
+            return
+        symbol = parts[0].upper()
+        engine = parts[1].lower() if len(parts) > 1 else 'testnet'
+        ctx = execution._LIVE_CTX if engine == 'live' else execution._TESTNET_CTX
+        with trades.LOCK:
+            text = execution.debug_orders_text(symbol, STATE, ctx)
+        telegram.send_long(text)
+    elif low.startswith('/e2e'):
+        if config.EXECUTION_MODE != 'testnet':
+            telegram.send(f"🧪 EXECUTION_MODE={config.EXECUTION_MODE!r} - /e2e بيشتغل بس لما يكون testnet. اتخطينا.")
+            return
+        parts = txt.split()[1:]
+        symbol = parts[0].upper() if parts else testnet_e2e.DEFAULT_SYMBOL
+        telegram.send(f"🧪 هيفتح صفقة تستنت صغيرة حقيقية على {symbol} عشان يتأكد من السلسلة كاملة "
+                      f"(دخول/SL/TP/قفل/تنضيف) وهيقفلها تاني فوراً. مؤكد؟",
+                      reply_markup={'inline_keyboard': [[
+                          {'text': '✅ شغله', 'callback_data': f'e2e_confirm_yes:{symbol}'},
+                          {'text': '❌ إلغاء', 'callback_data': 'e2e_confirm_no:x'}]]})
     elif low.startswith('/mode'):
         telegram.send(_mode_status_text(), reply_markup=_mode_buttons())
     elif low.startswith('/reset_baseline'):
@@ -1408,6 +1455,8 @@ def handle_message(m):
                       '/pause وقف الإشارات الجديدة فقط (التتبع مستمر)\n/resume رجع الإشارات الجديدة\n'
                       '/model بيانات الموديل الحالي\n/account حساب Binance (رصيد/صفقات مباشرة/يدوية)\n'
                       '/orders صفقات وأوامر Testnet المفتوحة\n/panic قفل كل صفقات Testnet فوراً (بتأكيد)\n'
+                      '/exec_debug SYMBOL [testnet|live] فحص قراءة فقط لأوامر العملة الحقيقية مقابل المتوقع\n'
+                      '/e2e [SYMBOL] فحص تكامل Testnet كامل (دخول/SL/TP/قفل/تنضيف) - بتأكيد\n'
                       '/trades [testnet] [week|month|all|N] سجل الصفقات المقفولة (حقيقي)\n'
                       '/export_trades تحميل كل الصفقات الحقيقية كـ CSV\n'
                       '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'

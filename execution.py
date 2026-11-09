@@ -199,17 +199,32 @@ def _clamp_price(price, min_price, max_price):
     return price
 
 
-def _check_percent_price(fsym, price, ctx=_TESTNET_CTX):
+def _check_percent_price(fsym, price, ctx=_TESTNET_CTX, side=None):
     """Best-effort PERCENT_PRICE awareness: logs a warning (never blocks - Binance enforces this
     server-side regardless of anything checked here) if a computed price looks like it would
-    fall outside the symbol's allowed band around the current mark price."""
+    fall outside the symbol's allowed band around the current mark price.
+    Side-aware, deliberately: Binance only ever enforces ONE side of the band depending on the
+    order's own side, not both - a BUY can only ever risk paying too much (price > mark*up
+    matters; price < mark*down is always fine, that's just a resting limit far below market), a
+    SELL can only ever risk selling too cheap (price < mark*down matters; price > mark*up is
+    always fine). Checking the IRRELEVANT bound too (the pre-this-fix behavior) produced a false
+    alarm on every single valid TP order on the far side of its own position - found via a real
+    UNIUSDT startup log flagging a perfectly normal SELL TP as "outside the band" purely because
+    it was above mark*up, which Binance never even checks for a SELL. `side` is optional - a
+    caller that can't supply it falls back to the old, more conservative (both-bounds) check."""
     try:
         f = ctx.be.symbol_filters(fsym)
         up, down = f.get('multiplier_up'), f.get('multiplier_down')
         if up is None or down is None:
             return
         mark = ctx.be.ticker_price(fsym)
-        if price > mark * up or price < mark * down:
+        if side == 'BUY':
+            violated = price > mark * up
+        elif side == 'SELL':
+            violated = price < mark * down
+        else:
+            violated = price > mark * up or price < mark * down
+        if violated:
             log.warning('%s: price %.6g looks outside the PERCENT_PRICE band (%.4g-%.4gx mark '
                         '%.6g) - Binance may reject it', fsym, price, down, up, mark)
     except Exception:
@@ -232,16 +247,17 @@ def resolve_price_filters(fsym, fallback_tick=None, ctx=_TESTNET_CTX):
         return fallback_tick, None, None
 
 
-def round_price_for_order(fsym, price, entry, fallback_tick=None, ctx=_TESTNET_CTX):
+def round_price_for_order(fsym, price, entry, fallback_tick=None, ctx=_TESTNET_CTX, side=None):
     """THE single shared helper for every price this module (or tools/testnet_e2e.py) ever sends
     to Binance: SL trigger, TP2/TP3, and any restored order - the -2021 immediate-close path uses
     a MARKET order, which carries no price field at all. Rounds to the symbol's REAL futures tick
     size, toward entry, Decimal-exact, then clamps to [min_price, max_price] and best-effort
-    checks PERCENT_PRICE."""
+    checks PERCENT_PRICE. `side` ('BUY'/'SELL') is the order's own side - passed through so the
+    PERCENT_PRICE check only looks at whichever bound actually applies (see _check_percent_price)."""
     tick, min_price, max_price = resolve_price_filters(fsym, fallback_tick, ctx)
     rounded = _round_price_toward_entry(price, tick, entry)
     clamped = _clamp_price(rounded, min_price, max_price)
-    _check_percent_price(fsym, clamped, ctx)
+    _check_percent_price(fsym, clamped, ctx, side=side)
     return clamped
 
 
@@ -794,6 +810,34 @@ def _sl_protection_deadline_exceeded(sig, ctx=_TESTNET_CTX):
     return (trades.utcnow() - anchor_dt).total_seconds() >= config.SL_PROTECTION_DEADLINE_SECONDS
 
 
+def _adopt_existing_by_prefix(sig, stored_id_field, prefix, listing, id_field):
+    """Backward-compatible order recognition - found the hard way: a real UNIUSDT redeploy
+    reported its SL/TP2/TP3 all 'missing' on startup and was about to place fresh duplicates
+    right next to orders an OLDER deployment had already placed and left resting. The single-
+    order existence check (query_order/query_algo_order) only ever matches ONE exact id - if
+    THIS pass's stored or freshly-computed id doesn't exactly match whatever an earlier version
+    of this code (a different suffix scheme, or a crash before the id was ever persisted to
+    state at all) actually placed it under, the exact-id check alone will always report
+    'missing', no matter how many retries follow.
+    Every client id this module has EVER generated for a given label, across its entire history
+    (whether or not a plan-version or order-gen suffix got appended), has always started with
+    the EXACT SAME prefix: f"{sig['id']}-SL" for the SL, f"{sig['id']}-{LABEL}" for each TP leg -
+    never anything else (see _place_entry_idempotent/_exit_at_48h/panic's own ids for the same
+    invariant elsewhere). This scans the real open-orders LISTING (open_orders/open_algo_orders -
+    NEVER query_order/query_algo_order's single-id lookup, which can return a long-dead CANCELED
+    order by id just as readily as a live one) for anything starting with that prefix, and if
+    found, ADOPTS its real id as the signal's own stored one - every later call (cancel,
+    idempotency checks) then targets the order that's ACTUALLY there, not a freshly-recomputed
+    id that would silently place a duplicate alongside it. These listing endpoints only ever
+    return currently-open orders, so anything found here is, by construction, never a dead one."""
+    for o in (listing or []):
+        oid = o.get(id_field) or ''
+        if oid.startswith(prefix):
+            sig[stored_id_field] = oid
+            return o
+    return None
+
+
 def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
     """Idempotent: a no-op if the SL already exists (checked by clientAlgoId), so this is safe to
     call again from reconcile()/recovery without ever double-placing. Retried on every reconcile
@@ -820,11 +864,24 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
     except Exception as e:
         log.warning('SL existence check failed for %s (%s) - attempting to place anyway', fsym, e)
         existing = None
+    if existing is None:
+        # Backward-compatible fallback - see _adopt_existing_by_prefix's own docstring: an
+        # exact-id miss here does NOT yet mean genuinely missing, only that THIS pass's id
+        # doesn't match whatever is actually resting (a prior deployment's own id format, or
+        # one never persisted to state at all).
+        try:
+            adopted = _adopt_existing_by_prefix(sig, f'{p}_sl_client_algo_id', f"{sig['id']}-SL",
+                                                be.open_algo_orders(fsym), 'clientAlgoId')
+        except Exception as e:
+            log.warning('SL backward-compatible listing scan failed for %s (%s)', fsym, e)
+            adopted = None
+        if adopted is not None:
+            existing = adopted
     if existing is not None and existing.get('algoStatus') not in _ORDER_DEAD_STATUSES:
         _mark_sl_confirmed(sig, ctx)
         return 'exists'
     entry = sig.get(f'{p}_entry_price') or sig['entry']
-    trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'), ctx)
+    trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'), ctx, side=opp_side)
     try:
         be.new_algo_order(fsym, opp_side, 'STOP_MARKET', trigger_price=trigger_price,
                           close_position=True, working_type='CONTRACT_PRICE', client_algo_id=sl_client_id)
@@ -970,10 +1027,21 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
     except Exception as e:
         log.warning('%s existence check failed for %s (%s) - attempting to place anyway', label, fsym, e)
         existing = None
+    if existing is None:
+        # Backward-compatible fallback - see _adopt_existing_by_prefix's own docstring.
+        try:
+            adopted = _adopt_existing_by_prefix(sig, f'{p}_{label}_client_id', f"{sig['id']}-{label.upper()}",
+                                                be.open_orders(fsym), 'clientOrderId')
+        except Exception as e:
+            log.warning('%s backward-compatible listing scan failed for %s (%s)', label, fsym, e)
+            adopted = None
+        if adopted is not None:
+            existing = adopted
+            client_id = sig[f'{p}_{label}_client_id']
     if existing is not None and existing.get('status') not in _ORDER_DEAD_STATUSES:
         return True
     entry = sig.get(f'{p}_entry_price') or sig['entry']
-    px_rounded = round_price_for_order(fsym, px, entry, sig.get('tick'), ctx)
+    px_rounded = round_price_for_order(fsym, px, entry, sig.get('tick'), ctx, side=opp_side)
     try:
         be.new_order(fsym, opp_side, 'LIMIT', quantity=qty, price=px_rounded, reduce_only=True,
                     time_in_force='GTC', new_client_order_id=client_id)
@@ -1302,6 +1370,14 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX):
     if algos is not None:
         _clear_gating_call_failure(sig, 'open_algo_orders', ctx)
         has_sl = any(a.get('clientAlgoId') == sig.get(f'{p}_sl_client_algo_id') for a in algos)
+        if not has_sl:
+            # Backward-compatible: an exact-id miss here does NOT yet mean genuinely missing -
+            # check by prefix (see _adopt_existing_by_prefix's own docstring) before logging/
+            # alerting "NO stop-loss order" for an SL that is actually sitting there under a
+            # DIFFERENT id (an older deployment's own format, or one never persisted to state at
+            # all) - found via a real UNIUSDT incident that logged exactly this false alarm.
+            has_sl = _adopt_existing_by_prefix(sig, f'{p}_sl_client_algo_id', f"{sig['id']}-SL",
+                                               algos, 'clientAlgoId') is not None
         if has_sl:
             _mark_sl_confirmed(sig, ctx)
         else:
@@ -1400,6 +1476,13 @@ def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None):
     for label, q, px in wanted:
         cid = sig.get(f'{p}_{label}_client_id')
         if cid and cid in open_ids:
+            continue
+        # Backward-compatible: an exact-id miss does NOT yet mean genuinely missing - check by
+        # prefix (see _adopt_existing_by_prefix's own docstring) before logging/alerting "order
+        # missing" for a TP that is actually sitting there under a DIFFERENT id (an older
+        # deployment's own format, or one never persisted to state at all).
+        if _adopt_existing_by_prefix(sig, f'{p}_{label}_client_id', f"{sig['id']}-{label.upper()}",
+                                     opens, 'clientOrderId') is not None:
             continue
         fail_key = f'{p}_{label}_restore_failures'
         if sig.get(fail_key, 0) >= MAX_TP_RESTORE_ATTEMPTS:
@@ -1593,6 +1676,108 @@ def panic(st, ctx=_TESTNET_CTX):
     except Exception as e:
         log.warning('post-panic reconcile failed: %s', e)
     return closed_syms
+
+
+# ---- /exec_debug: read-only diagnostic (never places/cancels anything) ----
+
+def debug_orders_text(symbol, st, ctx=_TESTNET_CTX):
+    """READ-ONLY diagnostic for the /exec_debug command - built after a real incident where a
+    redeploy's own 'missing order' detection was about to duplicate an SL/TPs an OLDER
+    deployment had already placed. Calls ONLY position_risk/open_orders/open_algo_orders (pure
+    GETs) - never new_order/new_algo_order/cancel_order/cancel_all_*; grep-provable, and a
+    dedicated test asserts it raises if any of those write calls are even attempted.
+    Shows the real exchange position/orders for `symbol`, what every signal this engine tracks
+    on it expects, and flags (a) any real order that doesn't match ANY tracked signal's own id
+    prefix ('unrecognized' - a manual order, or a genuine orphan) and (b) any real order group
+    matching the SAME signal+leg prefix more than once ('duplicate' - exactly the class of bug
+    this command exists to catch before it becomes a second real position on the exchange)."""
+    p = ctx.field_prefix
+    fsym = symbol.upper()
+    if not ctx.be.enabled():
+        return f'{ctx.telegram_prefix}\nمحرك التنفيذ متوقف - مفيش حاجة نجيبها لـ {fsym}.'
+    try:
+        positions = ctx.be.position_risk(fsym)
+    except Exception as e:
+        return f'{ctx.telegram_prefix} ⚠️ position_risk failed for {fsym}: {e}'
+    try:
+        orders = ctx.be.open_orders(fsym) or []
+        orders_err = None
+    except Exception as e:
+        orders, orders_err = [], str(e)
+    try:
+        algos = ctx.be.open_algo_orders(fsym) or []
+        algos_err = None
+    except Exception as e:
+        algos, algos_err = [], str(e)
+
+    tracked = [s for s in st['open'] + st['closed']
+              if (s.get('futures') or s['symbol']) == fsym and s.get(f'{p}_status') in ('entering', 'open')]
+
+    lines = [f'{ctx.telegram_prefix} 🔎 <b>/exec_debug {fsym}</b>']
+    pos = positions[0] if positions else None
+    if pos and pos.get('position_amt'):
+        lines.append(f"Position: {pos['position_amt']:+.6g} @ {pos.get('entry_price', 0):.6g}")
+    else:
+        lines.append('Position: flat (no open position)')
+    if orders_err:
+        lines.append(f'(open_orders failed: {orders_err})')
+    if algos_err:
+        lines.append(f'(open_algo_orders failed: {algos_err})')
+
+    lines.append(f'Tracked signals ({p}_status entering/open): {len(tracked)}')
+    for sig in tracked:
+        expected = {'SL': sig.get(f'{p}_sl_client_algo_id') or f"{sig['id']}-SL"}
+        # Only the legs THIS signal's own chosen exit_plan actually wants - a plain, unselected
+        # signal defaults to CURRENT (tp2+tp3 only), so flagging tp1 as "missing" for it would be
+        # noise, not a real problem (see trades.EXIT_PLAN_LEGS).
+        wanted_ns = {n for n, _ in trades.EXIT_PLAN_LEGS[trades.exit_plan(sig)]}
+        for n in sorted(wanted_ns):
+            label = f'TP{n}'
+            expected[label] = sig.get(f'{p}_{label.lower()}_client_id') or f"{sig['id']}-{label}"
+        lines.append(f"  • {sig['id']} status={sig.get(f'{p}_status')} qty={sig.get(f'{p}_qty', 0):.6g} "
+                     f"plan={trades.exit_plan(sig)}")
+        for label, cid in expected.items():
+            if label == 'SL':
+                found = any((a.get('clientAlgoId') or '').startswith(f"{sig['id']}-SL") for a in algos)
+            else:
+                found = any((o.get('clientOrderId') or '').startswith(f"{sig['id']}-{label}") for o in orders)
+            lines.append(f"      {label}: expected~{cid} -> {'FOUND' if found else 'missing'}")
+
+    sig_ids = [s['id'] for s in tracked]
+
+    def _owner(order_id):
+        return next((sid for sid in sig_ids if order_id.startswith(sid + '-')), None)
+
+    unrecognized = []
+    by_owner_label = {}
+    for a in algos:
+        oid = a.get('clientAlgoId') or ''
+        owner = _owner(oid)
+        if owner is None:
+            unrecognized.append(('algo', oid, a.get('algoStatus')))
+        else:
+            by_owner_label.setdefault((owner, 'SL'), []).append(oid)
+    for o in orders:
+        oid = o.get('clientOrderId') or ''
+        owner = _owner(oid)
+        if owner is None:
+            unrecognized.append(('order', oid, o.get('status')))
+        else:
+            label = next((lbl for lbl in ('TP1', 'TP2', 'TP3') if f'-{lbl}' in oid), '?')
+            by_owner_label.setdefault((owner, label), []).append(oid)
+
+    duplicates = [(k, v) for k, v in by_owner_label.items() if len(v) > 1]
+    if unrecognized:
+        lines.append(f'⚠️ Unrecognized orders ({len(unrecognized)}) - no tracked signal owns this id:')
+        for kind, oid, status in unrecognized[:10]:
+            lines.append(f'  - {kind} {oid} ({status})')
+    if duplicates:
+        lines.append(f'🚨 DUPLICATES ({len(duplicates)}) - more than one real order for the same leg:')
+        for (owner, label), ids in duplicates:
+            lines.append(f'  - {owner} {label}: {ids}')
+    if not unrecognized and not duplicates:
+        lines.append('✅ no unrecognized orders, no duplicates')
+    return '\n'.join(lines)
 
 
 # ---- /orders, /stats text ----
