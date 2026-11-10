@@ -151,6 +151,17 @@ def test_live_exposure_count_never_double_counts_a_signal_thats_both_open_and_ta
     assert execution._LIVE_CTX.open_count_fn(st, execution._LIVE_CTX) == 1  # not 2
 
 
+def test_live_exposure_count_counts_a_repaired_bot_live_signal_exactly_once():
+    """account_sync's phantom-close repair sets user_status='bot_live', never 'taken' - confirms
+    MAX_OPEN_LIVE's own count (via live_status alone) is unaffected by that choice and still
+    counts the position exactly once, not zero (user_status isn't 'taken') and not twice."""
+    sig = _signal('XPLUSDT')
+    sig['live_status'] = 'open'
+    sig['user_status'] = 'bot_live'
+    st = {'open': [sig], 'closed': [], 'manual_positions': []}
+    assert execution._LIVE_CTX.open_count_fn(st, execution._LIVE_CTX) == 1
+
+
 def test_live_exposure_count_still_counts_manual_positions_and_taken_signals():
     sig = _signal('PEPEUSDT')  # still pending, no live_status at all
     sig['user_status'] = 'taken'

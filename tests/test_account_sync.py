@@ -594,7 +594,9 @@ def test_migration_a_phantom_binance_close_is_reverted_while_the_live_engine_sti
     guessed wrong, and left the user layer permanently 'closed via Binance' at a provisional
     $0.00 while the real position was (and still is) open and fully managed by the live engine.
     The very next sync() pass after this fix deploys must self-heal it - without ever touching
-    any live_*/exec_* field."""
+    any live_*/exec_* field, and WITHOUT reopening it as a 'taken' (manual) trade - see
+    account_sync._repair_phantom_binance_closes's own docstring for why 'taken' would be wrong
+    too (it would double-count the eventual real close under both 🤖 and 👤)."""
     sig = _signal(status='closed')
     sig['user_exit_reason'] = 'binance'
     sig['user_exit_price'] = 0.05176
@@ -613,13 +615,60 @@ def test_migration_a_phantom_binance_close_is_reverted_while_the_live_engine_sti
 
     account_sync.sync(st)
 
-    assert trades.status(sig) == 'taken', 'the phantom close must be reverted'
+    assert sig['user_status'] == 'bot_live', 'the phantom close must be reverted to a NEUTRAL status, never taken'
+    assert trades.status(sig) != 'taken', 'must never be claimed as a manual/taken trade'
     assert 'user_exit_reason' not in sig and 'user_exit_price' not in sig and 'user_closed_at' not in sig
     assert 'real_pnl_usdt' not in sig and 'user_R' not in sig
     assert sig['live_status'] == 'open' and sig['live_entry_price'] == 0.05176 and sig['live_qty'] == 396.0, \
         'live_* fields must never be touched by the repair'
-    assert st['binance_matched'] == {'1000PEPEUSDT|LONG': sig['id']}, 'the match must be re-established'
     assert any('اتصحح' in t for t in sent), 'the repair must be reported, not silently applied'
+
+
+def test_repaired_signal_is_never_an_auto_take_candidate_or_counted_as_manual_taken(monkeypatch):
+    """A 'bot_live' signal must behave as fully inert to every status(sig)=='taken'-gated path in
+    this module - real_open_count, auto-take candidacy - even once the owned-symbol gate itself
+    is no longer the thing protecting it (e.g. a later sync() pass, belt-and-suspenders)."""
+    sig = _signal(status='closed')
+    sig['live_status'] = 'open'
+    sig['user_status'] = 'bot_live'
+    st = {'open': [sig], 'closed': []}
+
+    assert account_sync.real_open_count(st) == 0, 'a bot_live signal must not inflate the legacy MAX_OPEN count'
+    assert account_sync._candidate_signals(st, '1000PEPEUSDT', 'LONG') == [], \
+        'must never be picked up again as an auto-take candidate'
+
+
+def test_after_repair_the_live_engine_closing_it_produces_no_manual_close(monkeypatch):
+    """Item 3 of the correction: once the live engine itself later closes a repaired position
+    (live_status -> 'closed', its own real PnL fields set), account_sync must never produce a
+    SECOND, manual close record - _finish_binance_close's own 'taken' guard makes this
+    structural, not timing-dependent: a 'bot_live' signal can never re-enter 'taken'."""
+    sig = _signal(status='closed')
+    sig['user_exit_reason'] = 'binance'
+    sig['real_pnl_usdt'] = 0.0
+    sig['user_R'] = 0.0
+    sig['live_status'] = 'open'
+    sig['live_entry_price'] = 0.05176
+    sig['live_qty'] = 396.0
+    st = {'open': [sig], 'closed': [], 'binance_matched': {}}
+    monkeypatch.setattr(account_sync.telegram, 'send', lambda text, reply_markup=None: 1)
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+    account_sync.sync(st)  # repairs it: user_status -> 'bot_live'
+    assert sig['user_status'] == 'bot_live'
+
+    # the live engine itself later closes the real position for good
+    sig['live_status'] = 'closed'
+    sig['live_closed_at'] = trades.utcnow().isoformat()
+    sig['live_realized_pnl_usdt'] = 12.34
+    sig['live_realized_R'] = 1.1
+    monkeypatch.setattr(ba, 'position_risk', lambda: [])  # genuinely gone now
+
+    account_sync.sync(st)
+
+    assert sig['user_status'] == 'bot_live', 'must never flip to taken/closed - no manual close path exists for it'
+    assert 'user_closed_at' not in sig and sig.get('real_pnl_usdt') is None, \
+        'no manual close record must ever be produced for a bot_live signal'
 
 
 def test_a_manual_position_and_a_live_bot_position_on_different_symbols_are_each_attributed_correctly(monkeypatch):

@@ -285,32 +285,40 @@ def _repair_phantom_binance_closes(st, matched, by_key, owned):
     module's own _finish_binance_close, from an OLDER deployment that predates the owned-symbol
     gate above) while its OWN live engine still reports the position entering/open is
     definitionally wrong - the real position was never actually gone, sync() just raced its own
-    attribute_live_fill call and guessed wrong. Reverts the user layer back to 'taken' and
-    re-establishes the binance_matched link so the live engine's own eventual real close (now the
-    ONLY thing allowed to finalize it, per the gate above) finalizes this signal normally instead
-    of leaving it permanently stuck as a phantom close.
+    attribute_live_fill call and guessed wrong.
 
-    Never touches any live_*/exec_* field - those were never wrong; only the user_status/
-    real_pnl_usdt/journal fields _finish_binance_close itself had set are corrected here. Sends
-    one Telegram alert per repair so a past occurrence of this bug is visible, not silently
-    patched over."""
+    Clears every user_*/journal field _finish_binance_close itself had set, and sets user_status
+    to 'bot_live' - NEVER 'taken'. 'taken' would reopen this as a user-layer MANUAL trade, which
+    then gets double-counted the moment the live engine later closes it for real: once under 🤖
+    (the engine's own live_realized_pnl_usdt/live_realized_R) and a second time under 👤 يدوي,
+    because 'taken' is exactly the status _finish_binance_close itself waits for to fire again.
+    'bot_live' is a neutral, non-'taken' marker meaning "this position is executed and owned by
+    the live engine - the user layer must never claim it as its own open OR closed trade" (see
+    trades.py's user_status enum comment). Every status(sig)=='taken' check in this codebase
+    (auto-take candidacy, /status's taken section, user_stats_text, real_open_count, the
+    close-button flow, and _finish_binance_close's own guard) therefore permanently leaves this
+    signal alone - it only ever shows up via live_status, in the engine's own 🤖 views.
+
+    Deliberately does NOT re-establish a binance_matched link either - matched/manual_positions
+    are the owned-symbol gate's business now (it already excludes this symbol from both
+    regardless of binance_matched's contents), not this signal's.
+
+    Never touches any live_*/exec_* field - those were never wrong. Sends one Telegram alert per
+    repair so a past occurrence of this bug is visible, not silently patched over."""
     for sig in st['open']:
         if sig.get('user_status') != 'closed' or sig.get('user_exit_reason') != 'binance':
             continue
         fsym = sig.get('futures') or sig.get('symbol')
         if fsym not in owned:
             continue
-        for key, pos in by_key.items():
-            if pos['symbol'] == fsym:
-                matched[key] = sig['id']
-                break
         for field in ('user_exit_reason', 'user_exit_price', 'user_closed_at', 'real_pnl_usdt', 'user_R'):
             sig.pop(field, None)
-        sig['user_status'] = 'taken'
+        sig['user_status'] = 'bot_live'
         log.warning('%s: reverted a phantom Binance-close on signal %s - the live engine still '
-                    'owns this position (live_status=%s)', fsym, sig['id'], sig.get('live_status'))
+                    'owns this position (live_status=%s); the user layer no longer claims it at '
+                    'all', fsym, sig['id'], sig.get('live_status'))
         telegram.send(f"⚠️ {fsym}: اتصحح خطأ قديم - الصفقة كانت باينة 'مقفولة' غلط وهي لسه شغالة فعلياً "
-                      f"على الحساب الحقيقي. رجّعناها 'مفتوحة' تاني.")
+                      f"على الحساب الحقيقي كصفقة بوت. مش هتتابع تاني كصفقة يدوية.")
 
 
 def real_open_count(st):

@@ -135,7 +135,7 @@ def test_status_shows_a_dedicated_section_for_open_live_and_testnet_bot_position
     bot.STATE['open'] = []
     bot.STATE['closed'] = []
     live_sig = _make_sig('XPLUSDT', side='SHORT', entry=0.05176, atr=0.001)
-    live_sig['user_status'] = 'taken'
+    live_sig['user_status'] = 'bot_live'  # account_sync's own correction: never 'taken'
     live_sig['live_status'] = 'open'
     live_sig['live_entry_price'] = 0.05176
     live_sig['live_qty'] = 396.0
@@ -162,13 +162,15 @@ def test_status_shows_a_dedicated_section_for_open_live_and_testnet_bot_position
     _assert_clean(text, '/status[live+testnet sections]')
     assert 'صفقات البوت الحقيقية' in text and 'XPLUSDT' in text and '+3.21' in text
     assert 'Testnet' in text and 'ETHUSDT' in text and '-1.50' in text
+    assert 'صفقات داخلها' not in text, \
+        "a 'bot_live' signal must never also appear under the generic taken/manual section"
 
 
 def test_status_live_section_degrades_pnl_gracefully_when_position_risk_fails(monkeypatch):
     bot.STATE['open'] = []
     bot.STATE['closed'] = []
     live_sig = _make_sig('XPLUSDT', side='SHORT', entry=0.05176, atr=0.001)
-    live_sig['user_status'] = 'taken'
+    live_sig['user_status'] = 'bot_live'
     live_sig['live_status'] = 'open'
     live_sig['live_entry_price'] = 0.05176
     live_sig['live_qty'] = 396.0

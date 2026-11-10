@@ -249,6 +249,51 @@ def test_trades_text_bot_section_never_double_counted_with_manual():
     assert len(bot_rows) == 1 and len(manual_rows) == 0
 
 
+def _repaired_bot_live_sig(sym='XPLUSDT'):
+    """Mirrors account_sync._repair_phantom_binance_closes's output (the XPLUSDT incident's
+    correction): user_status='bot_live', no user_exit_*/user_R/real_pnl_usdt fields at all - the
+    user layer makes no claim on this signal, open or closed; it only exists via live_status."""
+    sig = trades.new_signal(sym, sym.replace('USDT', ''), 0.0001, 'SHORT', T0, 0.05176, 0.001, 0.5, sym)
+    sig['user_status'] = 'bot_live'
+    sig['live_status'] = 'open'
+    sig['live_entry_price'] = 0.05176
+    sig['live_qty'] = 396.0
+    sig['live_opened_at'] = T0.isoformat()
+    return sig
+
+
+def test_a_repaired_bot_live_signal_is_invisible_to_trades_and_stats_while_still_open():
+    """account_sync correction: right after repair (still open), it must show up ONLY via
+    /status's own live-engine section (bot.py, tested separately) - never in /trades or /stats,
+    which only ever render CLOSED trades anyway."""
+    sig = _repaired_bot_live_sig()
+    st = {'open': [sig], 'closed': []}
+    bot_rows, manual_rows = journal._rows_for_scope(st, 'real')
+    assert bot_rows == [] and manual_rows == [], 'not closed yet - must not appear in /trades at all'
+    assert 'لسه مفيش صفقات دخلتها وقفلت' in trades.user_stats_text(st), '/stats must show it as empty, not claimed'
+
+
+def test_a_repaired_bot_live_signal_closes_only_under_bot_never_under_manual():
+    """Item 3 of the correction: once the live engine itself closes the real position for good,
+    exactly ONE closed record must exist (bot) - no manual close record, ever, structurally (a
+    'bot_live' signal can never become user_status=='closed' - see
+    account_sync._finish_binance_close's own 'taken' guard)."""
+    sig = _repaired_bot_live_sig()
+    sig['live_status'] = 'closed'
+    sig['live_closed_at'] = (T0 + timedelta(hours=5)).isoformat()
+    sig['live_realized_pnl_usdt'] = 12.34
+    sig['live_realized_R'] = 1.1
+    sig['live_pnl_source'] = 'binance'
+    st = {'open': [], 'closed': [sig]}
+
+    bot_rows, manual_rows = journal._rows_for_scope(st, 'real')
+
+    assert len(bot_rows) == 1 and bot_rows[0]['symbol'] == 'XPLUSDT'
+    assert manual_rows == [], 'no manual close row must ever be produced for a bot_live signal'
+    assert 'لسه مفيش صفقات دخلتها وقفلت' in trades.user_stats_text(st), \
+        '/stats (my own manual trades) must never include it either, even after it closes'
+
+
 def test_trades_text_manual_section_includes_pure_button_and_account_sync_matched():
     pure = _manual_closed_sig(sym='YUSDT')
     matched = _manual_closed_sig(sym='WUSDT', real_entry=100.0)

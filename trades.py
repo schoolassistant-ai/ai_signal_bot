@@ -3,8 +3,13 @@
 Two layers are tracked per signal:
   A) bot layer (virtual): price-based TP/SL/48h tracking, unchanged from the original logic.
      Every sent signal is tracked this way regardless of what the user does.
-  B) user layer (real): user_status ('pending'/'taken'/'skipped'/'expired'/'closed') plus
-     user_exit_price/user_exit_reason/user_R/timestamps, reflecting what the user actually traded.
+  B) user layer (real): user_status ('pending'/'taken'/'skipped'/'expired'/'closed'/'bot_live')
+     plus user_exit_price/user_exit_reason/user_R/timestamps, reflecting what the user actually
+     traded. 'bot_live' (set only by account_sync.py's phantom-close repair) is deliberately NOT
+     'taken' - it marks a position the live execution engine itself executes and owns, which this
+     layer must never claim as its own open or closed trade (no auto-take candidacy, no /status
+     "taken" listing, no user_stats_text entry, no real_open_count contribution) - it only ever
+     shows up via live_status, in the engine's own bookkeeping/views.
 Old signals saved before this layer existed have no 'user_status' key; status() treats that as
 'taken' (the only behavior that existed back then), so old open trades keep working unchanged.
 """
