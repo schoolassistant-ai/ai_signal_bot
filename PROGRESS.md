@@ -1,0 +1,100 @@
+# PROGRESS — Smart Bot roadmap
+
+Rules: update after every task and every batch. One section per task. Newest notes at the bottom of each
+section. Never delete history. If interrupted, write "RESUME FROM:" with the exact next step.
+
+## Status board
+| Task | Title | Status | Branch | Last update |
+|---|---|---|---|---|
+| T0.1 | Verification tooling | DONE (Ahmed approved 2026-11-10; push pending) | rm/T0.1-verify-tooling | 2026-11-10 |
+| T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | TODO (next) | | |
+| T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | TODO (after T0.1b) | | |
+| T0.2 | Mode survives planned restarts | TODO | | |
+| T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
+| T0.4 | Health line + real cost logging + resource baseline | TODO | | |
+| T1.1 | Futures dataset + training pipeline | TODO | | |
+| T1.2 | Model registry + champion/challenger | TODO | | |
+| T1.3 | Futures challenger + /shadow | TODO | | |
+| T1.4 | Promotion flow | TODO | | |
+| T1.5 | Monthly retraining job | TODO | | |
+| T1.6 | Research: monthly refit, 4H model | TODO | | |
+| T2.0 | Exit potential (research) | TODO | | |
+| T2.1 | Simple exit rules (research) | TODO | | |
+| T2.2 | Exit model (research) | TODO | | |
+| T2.3 | Exit shadow in bot | TODO | | |
+| T2.4 | SMART exit plan | TODO | | |
+| T3.1–T3.5 | Self-awareness | TODO | | |
+| T4.1–T4.4 | Strategy by regime | TODO (≈ March 2027) | | |
+
+Status values: TODO · IN PROGRESS · DONE · BLOCKED · NEEDS DECISION
+
+## Baselines (fill in T0.4)
+- Hourly cycle on Railway: RAM peak __ MB, duration p50 __ s / max __ s
+- Live model: xs1-ref (spot, 64 coins), thr_L 0.1768 / thr_S 0.2402
+- Simulation (origin/master df89f46 code, 3%, 2026-11-10, 12m41s): bot-closed 346, testnet opened 282/closed 278/never-finalized 0
+  (exec_status: closed 278, error 38, skipped_symbol_occupied 25, skipped_limit 7, open 4), live opened 112/closed 112,
+  20 save/reload, 52 faults fired, max s without SL 10, flips 0, max open live 5, phantom 0, realized_R -15.34,
+  per-plan bot-closed CURRENT 106 / TP1 89 / TP2 76 / TP3 75. Fingerprint SIGNALS=edaa45aebd8ac58d OUTCOMES=d29b26230b3a1602 (n=352).
+  (HANDOFF.md quoted 348-350 on the older trades-plans tip; 346 is the current-master number.)
+- Simulation stress 10%: FAILS on origin/master code (see T0.1 evidence).
+
+## Decisions log (Ahmed)
+| Date | Decision |
+|---|---|
+| 2026-11-09 | Live AUTO trading started; exit plan TP1; leverage 10x; MAX_OPEN_LIVE 5 |
+| 2026-11-10 | Roadmap approved; current bot keeps trading during all work |
+| 2026-11-10 | T0.1 approved as is (SIM_FAULT_RATE env + fingerprints OK); ROADMAP.md/PROGRESS.md committed to the branch. Order: T0.1 push -> T0.1b -> T0.1c -> T0.2 -> T0.3 |
+| 2026-11-10 | T0.1b: check git history for the Nov 4 SL-watchdog-in-sim work (lost?); targeted per-cycle/per-tick replay of ADAUSDT-2026100100; root cause; deterministic regression test; no grace-window change; 10% stress must pass with watchdog running; report max seconds without SL |
+| 2026-11-10 | T0.1c: (1) revert to paper only on a SUCCESSFUL fetch with definitively zero relevant rows, errors/timeouts/429 = retry later; (2) 'paper' upgrades to real if income appears after deadline; (3) 'already checked' marker; (4) batch alerts into one message; tests incl. break-even real trade during a 429 |
+| 2026-11-10 | T0.3 backup target = Telegram: daily archive (state, models, journal; no secrets) as a document to a separate private group (BACKUP_CHAT_ID); research data weekly in parts if >45MB; /restore = reply to a backup file, two-step confirm, only TELEGRAM_CHAT_ID, refuse while live positions open, keep pre-restore copy; Ahmed needs instructions to get the group chat ID |
+
+## Task notes
+
+### T0.1 — Verification tooling
+Design (written 2026-11-10 BEFORE coding; branch rm/T0.1-verify-tooling from origin/master df89f46):
+- What: 4 project-level files under .claude/ — skills/verify-change/SKILL.md, skills/research-walkforward/SKILL.md,
+  agents/safety-reviewer.md, agents/no-lookahead-reviewer.md. No production code (bot/execution/trades/...) is touched.
+- Finding 1: .gitignore has `.claude/*` with only settings.json and hooks/ un-ignored, so the new files would be
+  silently NOT committed. Fix: add `!.claude/skills` and `!.claude/agents` to .gitignore (tooling only).
+- Finding 2 (needs a tiny test-harness change, flagged for Ahmed): the G2 stress rate (10%) currently requires a manual
+  2-line edit of tests/test_long_run_simulation.py (HANDOFF.md), and the harness prints no fingerprint although
+  ROADMAP G2 requires a "bot-layer signals identical to origin/master (fingerprint compare)". Plan: in that test file
+  ONLY, (a) read the fault rate from env SIM_FAULT_RATE (default 0.03 = unchanged behaviour), (b) print two sha256
+  fingerprints at the end: SIGNALS (id, side, entry, sl of every bot-layer signal) and OUTCOMES (+ realized_R, exit
+  plan). No invariant, grace window or assertion is changed or loosened. The skill then uses env var instead of editing.
+- Chunks for G1: derived from the 4-chunk list in AUDIT_V3_REPORT section 6, extended with every test file added since
+  (listed by the skill with a completeness check: any tests/test_*.py not in a chunk fails the check), fuzz file split
+  into its own two tests run separately.
+- Baseline: with the harness change, run the sim on this branch (production code identical to origin/master) and record
+  the numbers + fingerprints in Baselines below = the origin/master baseline for G2 comparisons.
+- Dry-run (acceptance): run safety-reviewer and no-lookahead-reviewer on the last merged change (git diff 6718a11..df89f46
+  approx., commit df89f46) and paste their output here.
+- Risks: none to live (no production file touched). Agents are read-only reviewers (tools: Read, Grep, Glob, Bash for
+  git diff only). The hook block_model_files only blocks paths containing a `models` dir — not affected.
+Pre-registered criteria: (1) all 4 files exist, are tracked by git (git ls-files), frontmatter valid; (2) harness change keeps default behaviour: default-rate sim passes with identical invariants; (3) both reviewers produce ranked file:line findings on the dry-run diff; (4) full suite 0 failures.
+Evidence (2026-11-10):
+- Files: .claude/skills/verify-change/{SKILL.md,chunks.py}, .claude/skills/research-walkforward/SKILL.md,
+  .claude/agents/{safety-reviewer,no-lookahead-reviewer}.md, .gitignore (+!.claude/skills, !.claude/agents),
+  tests/test_long_run_simulation.py (SIM_FAULT_RATE env, default 0.03; fingerprint print; no invariant touched).
+  No production file changed: `git diff origin/master -- <non-test, non-.claude files>` is empty.
+- G1: c1 195 | c2 175 | c3 102 | c4 117 | c5 154 | c6 112 | c7 0 (empty) | fuzz-fast 1 (255s) + fuzz-slow 1 (43s) = 857 passed, 0 failed.
+  chunks.py --check: 55 test files, all chunked or explicitly excluded (replay, long_run_simulation, state_machine_fuzz).
+- G2 normal 3%: PASS (numbers in Baselines). G2 stress 10%: FAIL. Violation (only one):
+  "2026-10-01 03:00:00: ADAUSDT (ADAUSDT-2026100100) exec_status=open with NO live SL algo order for 3 consecutive cycles (grace: 2)".
+  Repro: `SIM_FAULT_RATE=0.10 python -m pytest -m replay -s tests/test_long_run_simulation.py -q`. Production code is identical to
+  origin/master, so this is not caused by this task; I did NOT loosen the grace window. Root cause NOT yet established
+  (the log has no per-cycle timestamps; needs a targeted replay of that signal's life). Per ROADMAP 0.8 -> NEEDS DECISION.
+- Dry-run reviewers on df89f46 (last merged change, journal/reporting only):
+  no-lookahead-reviewer: NO LEAKS (diff has no feature/label/model code).
+  safety-reviewer: NO BLOCKERS, 4 findings in deployed journal.py (NOT fixed here, per 0.8):
+   1 HIGH journal.py:~183 _repair_phantom_zero_binance_pnl: a FAILED income fetch returns (None, False) and is treated like
+     "confirmed empty" (only `found` is checked) -> a genuine break-even real close can be reverted to 'paper' with its R
+     overwritten during a Binance 429/timeout. I verified this in the source. Fix: revert only if pnl is not None and not found.
+   2 MEDIUM journal.py:~226 deadline branch marks a real trade 'paper' forever if income posts late (old behaviour kept an estimate).
+   3 MEDIUM repair does network + telegram calls under trades.LOCK every hourly cycle for every source='binance' pnl==0.0 record, no cache marker.
+   4 LOW one Telegram message per reverted record (spam on bulk revert).
+- Process note: I once started the 3% sim with `&` by mistake, killed it within seconds, reran in the foreground. The harness
+  auto-moves >600s foreground commands to the background; I waited for the completion notification (no polling).
+Open question for T0.3 (ROADMAP asks it here): which off-Railway BACKUP_TARGET do you want (S3/B2/Google Drive/SFTP...)?
+DONE 2026-11-10 after Ahmed's decisions A-D. Stress failure -> T0.1b, journal findings -> T0.1c (not part of T0.1).
+RESUME FROM: start T0.1b (next session, after Ahmed pushes T0.1).
