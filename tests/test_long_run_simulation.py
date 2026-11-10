@@ -467,7 +467,11 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     fault_rng = random.Random(777)
     fault_log = []
     prices = {s: float(history[s].close.iloc[0]) for s in SYMBOLS}
-    fake = FakeExchange(prices, fault_rate=0.03)
+    # fault rate: 3% by default (the committed normal rate); SIM_FAULT_RATE=0.10 runs the manual
+    # stress pass without editing this file (ROADMAP G2). Only the RATE is configurable - no
+    # invariant, grace window or assertion depends on it.
+    SIM_FAULT_RATE = float(os.environ.get('SIM_FAULT_RATE', '0.03'))
+    fake = FakeExchange(prices, fault_rate=SIM_FAULT_RATE)
     live_fake = FakeExchange(prices, fault_rate=0.0, seed=20261102, api_module=live_be)  # shares `prices`, own positions/orders
     _patch_fake_exchange(monkeypatch, fake)
     _patch_fake_live_exchange(monkeypatch, live_fake)
@@ -488,7 +492,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # harness's fake credentials.
     monkeypatch.setattr(account_sync.binance_account, 'income_paginated', lambda **k: live_fake.income_paginated(**k))
     monkeypatch.setattr(account_sync.binance_account, 'INCOME_TYPES_FOR_PNL', live_fake.INCOME_TYPES_FOR_PNL)
-    _patch_fake_telegram(monkeypatch, fault_rate=0.03, rng=fault_rng, log=fault_log)
+    _patch_fake_telegram(monkeypatch, fault_rate=SIM_FAULT_RATE, rng=fault_rng, log=fault_log)
     _patch_fake_model(monkeypatch, SYMBOLS)
     monkeypatch.setattr(account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
     monkeypatch.setattr(research, 'log_cycle', lambda *a, **k: None)
@@ -858,7 +862,16 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
             violations.append(f'stats_by_plan_text accounted for {counted} trades, expected {len(user_closed)}')
     print(f'exit plans exercised: {sorted(plans_seen)}')
 
+    # ROADMAP G2 fingerprints: SIGNALS = which bot-layer signals exist (must be identical to
+    # origin/master when every new flag is off); OUTCOMES also covers how each one ended.
+    import hashlib
+    _all = sorted(bot.STATE['closed'] + bot.STATE['open'], key=lambda c: c['id'])
+    sig_fp = hashlib.sha256(repr([(c['id'], c['side'], round(c['entry'], 8), round(c['sl'], 8))
+                                  for c in _all]).encode()).hexdigest()[:16]
+    out_fp = hashlib.sha256(repr([(c['id'], round(c.get('realized_R', 0.0), 6), trades.exit_plan(c))
+                                  for c in _all]).encode()).hexdigest()[:16]
     print(f'\n--- long-run simulation summary ---')
+    print(f'fault rate: {SIM_FAULT_RATE}  fingerprint SIGNALS={sig_fp} OUTCOMES={out_fp} (n={len(_all)})')
     print(f'hours simulated: {len(hours) - 20} ({(len(hours) - 20) / 24:.0f} days)')
     print(f'signals closed (bot layer): {len(bot.STATE["closed"])}  '
           f'(testnet opened: {n_exec_opened}, closed: {n_exec_closed}, never finalized: {len(never_finalized_exec)})')
