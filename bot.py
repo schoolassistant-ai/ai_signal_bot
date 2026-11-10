@@ -1217,6 +1217,34 @@ def _entry_keyboard_for_mode(sig):
     return kb
 
 
+def _open_positions_section(header, sigs, p, ctx, now):
+    """/status's per-engine section (live or testnet): symbol, side, entry, SL, exit plan, qty,
+    hours open, unrealized PnL - read-only (ctx.be.position_risk is a GET), built fresh on every
+    call rather than reused from account_sync's/execution's own last-sync snapshot so it can never
+    show a stale PnL. A position_risk failure degrades to '؟' for PnL only - never hides the
+    position itself, since the engine-side fields (entry/SL/qty/hours) don't depend on it."""
+    pnl_by_symbol = {}
+    try:
+        for row in ctx.be.position_risk():
+            pnl_by_symbol[row['symbol']] = row['unrealized_pnl']
+    except Exception as e:
+        log.warning('/status: position_risk fetch failed for the %s section: %s', p, e)
+    lines = [header]
+    for o in sigs:
+        fsym = o.get('futures') or o['symbol']
+        entry = o.get(f'{p}_entry_price', o['entry'])
+        qty = o.get(f'{p}_qty')
+        opened_at = o.get(f'{p}_opened_at') or o['entry_time']
+        hrs = (now - datetime.fromisoformat(opened_at)).total_seconds() / 3600
+        plan = trades.EXIT_PLAN_LABELS[trades.exit_plan(o)]
+        pnl = pnl_by_symbol.get(fsym)
+        pnl_txt = f"{pnl:+,.2f}$" if pnl is not None else '؟'
+        qty_txt = f"{qty:g}" if qty is not None else '؟'
+        lines.append(f"• {fsym} {o['side']} | دخول {entry:.6g} | SL {o['sl']:.6g} | {plan} | "
+                     f"qty {qty_txt} | {hrs:.1f} ساعة | PnL {pnl_txt}")
+    return '\n'.join(lines)
+
+
 def handle_message(m):
     txt = (m.get('text') or '').strip()
     low = txt.lower()
@@ -1224,13 +1252,15 @@ def handle_message(m):
         with trades.LOCK:
             taken = [o for o in STATE['open'] if trades.status(o) == 'taken']
             pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
+            live_open = [o for o in STATE['open'] if o.get('live_status') == 'open']
+            testnet_open = [o for o in STATE['open'] if o.get('exec_status') == 'open']
             paused_note = _pause_status_text()
             mode = STATE.get('mode', 'MANUAL')
         lines = [f'⚙️ وضع التنفيذ الحقيقي: {MODE_LABELS.get(mode, mode)}']
         if paused_note:
             lines.append(paused_note)
         lines.append(_liq_status_line())
-        if not taken and not pending:
+        if not taken and not pending and not live_open and not testnet_open:
             lines.append('مفيش صفقات مفتوحة دلوقتي.')
             telegram.send('\n'.join(lines))
             return
@@ -1250,6 +1280,16 @@ def handle_message(m):
             for o in pending:
                 mins = max(0, (datetime.fromisoformat(o['entry_deadline']) - now).total_seconds() / 60)
                 lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | باقي {mins:.0f} دقيقة للدخول")
+        if live_open:
+            if lines:
+                lines.append('')
+            lines.append(_open_positions_section('🤖 <b>صفقات البوت الحقيقية</b>', live_open, 'live',
+                                                  execution._LIVE_CTX, now))
+        if testnet_open:
+            if lines:
+                lines.append('')
+            lines.append(_open_positions_section('🧪 <b>صفقات Testnet</b>', testnet_open, 'exec',
+                                                  execution._TESTNET_CTX, now))
         telegram.send('\n'.join(lines))
     elif low.startswith('/stats'):
         def section(fn, **kw):

@@ -250,6 +250,69 @@ def attribute_live_fill(st, sig, fsym, position_side='BOTH'):
     matched[key] = sig['id']
 
 
+def _live_engine_owned_symbols(st):
+    """Every futures symbol currently owned by THIS process's own live execution engine - a
+    signal with live_status 'entering' (order placed, not yet confirmed filled) or 'open' (a real
+    position exists). sync() must NEVER guess at (auto-take, auto-close, or list as manual) a
+    position on one of these symbols - execution.py's own attribute_live_fill is the sole,
+    deterministic authority for them, called the instant it knows about a fill (see that
+    function's docstring).
+
+    This closes a real production race: attribute_live_fill runs OUTSIDE trades.LOCK, a few
+    hundred ms to a few seconds after the entry order is confirmed filled (SL/TP placement
+    happens first) - but Binance's user-data stream can push the fill's ORDER_TRADE_UPDATE event,
+    and this process's background thread can react to it (handle_user_stream_event -> debounced
+    sync()), before that call ever runs. Without this gate, sync()'s own heuristic matcher
+    (_try_auto_take, keyed only on the USER layer's status, which is still 'pending' at that
+    point even though the live engine already owns the symbol) can claim the position itself, or
+    - if a stale read briefly disagrees with binance_matched - immediately "close" it at a
+    provisional $0.00 while the real position is still open on Binance. Checking live_status
+    (set to 'entering' BEFORE the entry order is even placed, well before any fill is possible)
+    instead of user_status closes the window entirely: sync() does nothing for this symbol for as
+    long as the live engine is entering or holding it, full stop.
+
+    Scans BOTH st['open'] and st['closed'] via trades.symbol_claimed_by_engine - the bot layer's
+    own candle-based close can land before the live engine's real position actually closes (see
+    that function's own docstring), so a signal already moved to 'closed' can still legitimately
+    own a real, still-open live position."""
+    syms = {sig.get('futures') or sig.get('symbol') for sig in st['open'] + st['closed']}
+    return {s for s in syms if s and trades.symbol_claimed_by_engine(st, s, 'live')}
+
+
+def _repair_phantom_binance_closes(st, matched, by_key, owned):
+    """Self-healing migration, called at the top of every sync() pass (under trades.LOCK, same as
+    the rest of sync()'s mutations): a signal whose USER layer shows 'closed via Binance' (this
+    module's own _finish_binance_close, from an OLDER deployment that predates the owned-symbol
+    gate above) while its OWN live engine still reports the position entering/open is
+    definitionally wrong - the real position was never actually gone, sync() just raced its own
+    attribute_live_fill call and guessed wrong. Reverts the user layer back to 'taken' and
+    re-establishes the binance_matched link so the live engine's own eventual real close (now the
+    ONLY thing allowed to finalize it, per the gate above) finalizes this signal normally instead
+    of leaving it permanently stuck as a phantom close.
+
+    Never touches any live_*/exec_* field - those were never wrong; only the user_status/
+    real_pnl_usdt/journal fields _finish_binance_close itself had set are corrected here. Sends
+    one Telegram alert per repair so a past occurrence of this bug is visible, not silently
+    patched over."""
+    for sig in st['open']:
+        if sig.get('user_status') != 'closed' or sig.get('user_exit_reason') != 'binance':
+            continue
+        fsym = sig.get('futures') or sig.get('symbol')
+        if fsym not in owned:
+            continue
+        for key, pos in by_key.items():
+            if pos['symbol'] == fsym:
+                matched[key] = sig['id']
+                break
+        for field in ('user_exit_reason', 'user_exit_price', 'user_closed_at', 'real_pnl_usdt', 'user_R'):
+            sig.pop(field, None)
+        sig['user_status'] = 'taken'
+        log.warning('%s: reverted a phantom Binance-close on signal %s - the live engine still '
+                    'owns this position (live_status=%s)', fsym, sig['id'], sig.get('live_status'))
+        telegram.send(f"⚠️ {fsym}: اتصحح خطأ قديم - الصفقة كانت باينة 'مقفولة' غلط وهي لسه شغالة فعلياً "
+                      f"على الحساب الحقيقي. رجّعناها 'مفتوحة' تاني.")
+
+
 def real_open_count(st):
     """Total REAL concurrent exposure right now: bot-tracked taken signals (whether taken via the
     Telegram button or auto-detected here from a real Binance position) PLUS real positions never
@@ -288,15 +351,22 @@ def sync(st):
     with trades.LOCK:
         matched = st.setdefault('binance_matched', {})
         _migrate_matched_keys(matched, by_key)
+        owned = _live_engine_owned_symbols(st)
+        _repair_phantom_binance_closes(st, matched, by_key, owned)
         for key in list(matched.keys()):
             if key in by_key:
                 continue
+            if key.split('|', 1)[0] in owned:
+                continue  # still entering/open on the live engine - not sync()'s call yet
             sig_id = matched.pop(key)
             sig = next((s for s in st['open'] if s.get('id') == sig_id), None)
             if sig is not None:
                 _finish_binance_close(st, sig, key.split('|', 1)[0])
         any_new_take = False
         for key, pos in by_key.items():
+            if pos['symbol'] in owned:
+                continue  # the live engine already owns (or is about to own) this position -
+                          # attribute_live_fill is the sole authority for it, never sync()'s guess
             sig_id = matched.get(key)
             sig = next((s for s in st['open'] if s.get('id') == sig_id), None) if sig_id else None
             if sig is None:
@@ -306,7 +376,8 @@ def sync(st):
                     any_new_take = True
             if sig is not None:
                 _check_partial_close(sig, pos)
-        st['manual_positions'] = [p for key, p in by_key.items() if key not in matched]
+        st['manual_positions'] = [p for key, p in by_key.items()
+                                   if key not in matched and p['symbol'] not in owned]
         try:
             st['dual_side_position'] = binance_account.position_mode()
         except Exception as e:

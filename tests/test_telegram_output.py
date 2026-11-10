@@ -128,6 +128,63 @@ def test_status_with_20_open_trades_stays_under_4096_chars(monkeypatch):
     assert 'صفقات داخلها' in sent[0] and 'منتظرة قرارك' in sent[0]
 
 
+def test_status_shows_a_dedicated_section_for_open_live_and_testnet_bot_positions(monkeypatch):
+    """Item 4 of the XPLUSDT incident follow-up: /status must show open LIVE bot positions in
+    their own section (symbol/side/entry/SL/plan/qty/hours/unrealized PnL), and the same for
+    testnet - distinct from the generic 'taken' section, which doesn't carry SL/plan/qty/PnL."""
+    bot.STATE['open'] = []
+    bot.STATE['closed'] = []
+    live_sig = _make_sig('XPLUSDT', side='SHORT', entry=0.05176, atr=0.001)
+    live_sig['user_status'] = 'taken'
+    live_sig['live_status'] = 'open'
+    live_sig['live_entry_price'] = 0.05176
+    live_sig['live_qty'] = 396.0
+    live_sig['live_opened_at'] = datetime(2026, 11, 10, 4, 1).isoformat()
+    bot.STATE['open'].append(live_sig)
+    testnet_sig = _make_sig('ETHUSDT', side='LONG', entry=2000.0, atr=10.0)
+    testnet_sig['exec_status'] = 'open'
+    testnet_sig['exec_entry_price'] = 2000.0
+    testnet_sig['exec_qty'] = 1.5
+    testnet_sig['exec_opened_at'] = datetime(2026, 11, 10, 3, 0).isoformat()
+    bot.STATE['open'].append(testnet_sig)
+
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(bot.execution._LIVE_CTX.be, 'position_risk',
+                        lambda: [{'symbol': 'XPLUSDT', 'unrealized_pnl': 3.21}])
+    monkeypatch.setattr(bot.execution._TESTNET_CTX.be, 'position_risk',
+                        lambda: [{'symbol': 'ETHUSDT', 'unrealized_pnl': -1.5}])
+    monkeypatch.setattr(bot.trades, 'utcnow', lambda: datetime(2026, 11, 10, 7, 1))
+    bot.handle_message({'text': '/status'})
+
+    assert len(sent) == 1
+    text = sent[0]
+    _assert_clean(text, '/status[live+testnet sections]')
+    assert 'صفقات البوت الحقيقية' in text and 'XPLUSDT' in text and '+3.21' in text
+    assert 'Testnet' in text and 'ETHUSDT' in text and '-1.50' in text
+
+
+def test_status_live_section_degrades_pnl_gracefully_when_position_risk_fails(monkeypatch):
+    bot.STATE['open'] = []
+    bot.STATE['closed'] = []
+    live_sig = _make_sig('XPLUSDT', side='SHORT', entry=0.05176, atr=0.001)
+    live_sig['user_status'] = 'taken'
+    live_sig['live_status'] = 'open'
+    live_sig['live_entry_price'] = 0.05176
+    live_sig['live_qty'] = 396.0
+    bot.STATE['open'].append(live_sig)
+
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(bot.execution._LIVE_CTX.be, 'position_risk',
+                        lambda: (_ for _ in ()).throw(RuntimeError('down')))
+    bot.handle_message({'text': '/status'})  # must not raise
+
+    assert len(sent) == 1
+    _assert_clean(sent[0], '/status[position_risk failure]')
+    assert 'XPLUSDT' in sent[0]
+
+
 def test_account_with_many_manual_positions_is_chunked_under_4096_chars_each(monkeypatch):
     """AUDIT v3 / Layer 7: unlike every other message in this bot, /account's manual_positions
     list is bounded only by however many real positions the user actually has open on Binance

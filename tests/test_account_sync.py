@@ -490,3 +490,191 @@ def test_account_text_handles_balance_fetch_failure_gracefully(monkeypatch):
     monkeypatch.setattr(ba, 'balance', lambda: (_ for _ in ()).throw(RuntimeError('down')))
     text = account_sync.account_text({'open': []})
     assert 'فشل جلب الرصيد' in text
+
+
+# ---------------- real production bug: account_sync vs. the live execution engine on the SAME
+# account (XPLUSDT, 2026-11-10) - sync()'s own heuristic matcher raced attribute_live_fill and
+# produced a phantom Binance-close while the real position was still open. See account_sync.py's
+# _live_engine_owned_symbols/_repair_phantom_binance_closes docstrings for the exact race. ------
+
+def test_sync_never_auto_takes_a_symbol_the_live_engine_is_still_entering(monkeypatch):
+    """The exact race: the live engine has already set live_status='entering' (done BEFORE the
+    entry order is even placed) but attribute_live_fill hasn't run yet, so user_status is still
+    'pending'. A stream-triggered sync() landing in this window must do nothing at all - no
+    auto-take, no phantom manual listing - leaving attribute_live_fill as the sole authority."""
+    sig = _signal(status='pending')
+    sig['live_status'] = 'entering'
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])  # the fill already landed on Binance
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'pending', 'sync() must not guess at a live-engine-owned symbol'
+    assert st.get('binance_matched', {}) == {}
+    assert st.get('manual_positions', []) == [], 'must not appear as a phantom manual position either'
+
+
+def test_sync_never_auto_takes_a_symbol_the_live_engine_already_opened(monkeypatch):
+    """Same race, slightly later: the entry has already filled (live_status='open') but
+    attribute_live_fill still hasn't run on the main thread yet."""
+    sig = _signal(status='pending')
+    sig['live_status'] = 'open'
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'pending'
+    assert st.get('manual_positions', []) == []
+
+
+def test_attribute_live_fill_still_works_normally_right_after_the_race_window(monkeypatch):
+    """Once the main thread catches up and calls attribute_live_fill (the deterministic path),
+    the signal must end up correctly 'taken' and matched - the gate above only blocks sync()'s
+    OWN guesswork, never the real attribution call."""
+    sig = _signal(status='pending')
+    sig['live_status'] = 'open'
+    sig['live_entry_price'] = 0.05176
+    sig['live_qty'] = 396.0
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+    account_sync.sync(st)  # races in first, must be a no-op (previous two tests)
+
+    account_sync.attribute_live_fill(st, sig, '1000PEPEUSDT')
+
+    assert trades.status(sig) == 'taken'
+    assert sig['real_entry_price'] == 0.05176
+    assert st['binance_matched'] == {'1000PEPEUSDT|BOTH': sig['id']}
+
+
+def test_sync_never_closes_a_symbol_the_live_engine_still_holds_open(monkeypatch):
+    """Even once matched (attribute_live_fill already ran), a sync() pass must never finalize a
+    'Binance close' for a symbol the live engine still reports as entering/open - that decision
+    belongs exclusively to the live engine's own real-close flow, which flips live_status to a
+    terminal state FIRST, under the lock, before any slower finalization (see execution.py's
+    comment on that status flip). Simulated here as a position that has (for whatever reason -
+    a stale/incomplete read, in production) disappeared from this one position_risk() snapshot
+    while live_status is still 'open'."""
+    sig = _signal(status='taken')
+    sig['user_taken_at'] = trades.utcnow().isoformat()
+    sig['live_status'] = 'open'
+    st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT|LONG': sig['id']}}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [])  # position missing from THIS snapshot
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'taken', 'must not be falsely closed while the live engine still owns it'
+    assert st['binance_matched'] == {'1000PEPEUSDT|LONG': sig['id']}, 'the match must be preserved, not popped'
+
+
+def test_sync_resumes_normal_closing_once_the_live_engine_marks_the_position_closed(monkeypatch):
+    """Once the live engine itself flips live_status to a terminal state (its own real close
+    confirmed), sync() must resume its normal role and finalize the user layer with the real
+    USDT result on the very next pass - this is the intended, correct continuation, not a bug."""
+    sig = _signal(status='taken')
+    sig['user_taken_at'] = trades.utcnow().isoformat()
+    sig['live_status'] = 'closed'  # the live engine already confirmed the real close
+    st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT|LONG': sig['id']}}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [])  # genuinely gone now
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: 12.0)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'closed'
+    assert st['binance_matched'] == {}
+
+
+def test_migration_a_phantom_binance_close_is_reverted_while_the_live_engine_still_owns_it(monkeypatch):
+    """The exact production incident: an OLDER deployment's sync() raced attribute_live_fill,
+    guessed wrong, and left the user layer permanently 'closed via Binance' at a provisional
+    $0.00 while the real position was (and still is) open and fully managed by the live engine.
+    The very next sync() pass after this fix deploys must self-heal it - without ever touching
+    any live_*/exec_* field."""
+    sig = _signal(status='closed')
+    sig['user_exit_reason'] = 'binance'
+    sig['user_exit_price'] = 0.05176
+    sig['user_closed_at'] = trades.utcnow().isoformat()
+    sig['real_pnl_usdt'] = 0.0
+    sig['user_R'] = 0.0
+    sig['live_status'] = 'open'  # the live engine never actually closed it
+    sig['live_entry_price'] = 0.05176
+    sig['live_qty'] = 396.0
+    sig['message_text'] = 'ORIGINAL'
+    st = {'open': [sig], 'closed': [], 'binance_matched': {}}
+    sent = []
+    monkeypatch.setattr(account_sync.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])  # still open on Binance
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(sig) == 'taken', 'the phantom close must be reverted'
+    assert 'user_exit_reason' not in sig and 'user_exit_price' not in sig and 'user_closed_at' not in sig
+    assert 'real_pnl_usdt' not in sig and 'user_R' not in sig
+    assert sig['live_status'] == 'open' and sig['live_entry_price'] == 0.05176 and sig['live_qty'] == 396.0, \
+        'live_* fields must never be touched by the repair'
+    assert st['binance_matched'] == {'1000PEPEUSDT|LONG': sig['id']}, 'the match must be re-established'
+    assert any('اتصحح' in t for t in sent), 'the repair must be reported, not silently applied'
+
+
+def test_a_manual_position_and_a_live_bot_position_on_different_symbols_are_each_attributed_correctly(monkeypatch):
+    """Item 6, bullet 3: a manual position and a bot live position on DIFFERENT symbols at the
+    same time must each be attributed correctly - the owned-symbol gate must only ever apply to
+    the symbol the live engine actually owns, never bleed into an unrelated symbol."""
+    bot_sig = _signal(symbol='PEPEUSDT', base='PEPE', futures='1000PEPEUSDT', side='LONG', status='taken')
+    bot_sig['user_taken_at'] = trades.utcnow().isoformat()
+    bot_sig['live_status'] = 'open'
+    st = {'open': [bot_sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT|LONG': bot_sig['id']}}
+    bot_pos = _position(symbol='1000PEPEUSDT', amt=500.0)
+    manual_pos = _position(symbol='ETHUSDT', amt=2.0)
+    monkeypatch.setattr(ba, 'position_risk', lambda: [bot_pos, manual_pos])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(bot_sig) == 'taken', 'the bot-owned symbol must be left exactly as-is'
+    assert len(st['manual_positions']) == 1 and st['manual_positions'][0]['symbol'] == 'ETHUSDT', \
+        'only the genuinely unmatched, different symbol must be listed as manual'
+
+
+def test_stream_event_arriving_before_the_engine_records_the_fill_is_a_noop(monkeypatch):
+    """Drives the race through its real entrypoint (handle_user_stream_event -> debounced sync())
+    instead of calling sync() directly - the ORDER_TRADE_UPDATE push can reach this process before
+    execution.py's own _fire_on_fill call (which runs AFTER the fill, before SL/TP placement)."""
+    sig = _signal(status='pending')
+    sig['live_status'] = 'entering'
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+    account_sync._last_stream_sync['t'] = 0.0
+
+    account_sync.handle_user_stream_event(st, json.dumps({'e': 'ORDER_TRADE_UPDATE'}))
+
+    assert trades.status(sig) == 'pending'
+    assert st.get('manual_positions', []) == []
+
+
+def test_an_older_stale_pending_signal_on_the_same_symbol_is_not_misattributed_during_the_race(monkeypatch):
+    """Even with a DIFFERENT, genuinely-stale pending signal sitting on the exact same symbol+side
+    (the pre-existing misattribution risk _try_auto_take's own docstring already warns about), the
+    owned-symbol gate is keyed on the symbol itself, not on which signal happens to be the
+    candidate - so it protects the real entering signal regardless of what else is pending."""
+    stale_sig = _signal(symbol='PEPEUSDT', base='PEPE', futures='1000PEPEUSDT', side='LONG', status='pending')
+    stale_sig['id'] = 'stale-old-signal'
+    entering_sig = _signal(symbol='PEPEUSDT', base='PEPE', futures='1000PEPEUSDT', side='LONG', status='pending')
+    entering_sig['id'] = 'entering-new-signal'
+    entering_sig['live_status'] = 'entering'
+    st = {'open': [stale_sig, entering_sig], 'closed': []}
+    monkeypatch.setattr(ba, 'position_risk', lambda: [_position()])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert trades.status(stale_sig) == 'pending'
+    assert trades.status(entering_sig) == 'pending'
+    assert st.get('manual_positions', []) == []

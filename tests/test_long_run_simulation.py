@@ -471,6 +471,23 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     live_fake = FakeExchange(prices, fault_rate=0.0, seed=20261102, api_module=live_be)  # shares `prices`, own positions/orders
     _patch_fake_exchange(monkeypatch, fake)
     _patch_fake_live_exchange(monkeypatch, live_fake)
+    # Batch 10: account_sync enabled on the SAME live account/FakeExchange the live engine
+    # itself trades against - the real XPLUSDT incident (account_sync racing attribute_live_fill)
+    # can only be exercised end-to-end when sync() actually runs every cycle, not skipped as
+    # disabled. One-way mode (position_mode False), matching execution._LIVE_CTX's own hedge
+    # check above.
+    monkeypatch.setattr(account_sync.binance_account, 'enabled', lambda: True)
+    monkeypatch.setattr(account_sync.binance_account, 'position_risk', lambda: live_fake.position_risk())
+    monkeypatch.setattr(account_sync.binance_account, 'position_mode', lambda: False)
+    # journal.resolve_close(sig, 'real', fsym) - reachable now that sync() actually runs and can
+    # finalize a signal via _finish_binance_close - uses binance_account.income_paginated/
+    # INCOME_TYPES_FOR_PNL directly (journal._RESOLVERS['real']['client'] = binance_account, a
+    # SEPARATE module reference from live_be even though it's the same real account). Same
+    # reasoning as _patch_fake_live_exchange's own income_paginated patch: without this, a real
+    # (fault-free but slow and noisy) network call fires on every sync()-driven close using this
+    # harness's fake credentials.
+    monkeypatch.setattr(account_sync.binance_account, 'income_paginated', lambda **k: live_fake.income_paginated(**k))
+    monkeypatch.setattr(account_sync.binance_account, 'INCOME_TYPES_FOR_PNL', live_fake.INCOME_TYPES_FOR_PNL)
     _patch_fake_telegram(monkeypatch, fault_rate=0.03, rng=fault_rng, log=fault_log)
     _patch_fake_model(monkeypatch, SYMBOLS)
     monkeypatch.setattr(account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
@@ -722,6 +739,22 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         if len(open_syms_list_live) != len(set(open_syms_list_live)):
             violations.append(f'{t}: duplicate live-open entries for the same symbol: {open_syms_list_live}')
 
+        # Batch 10 (XPLUSDT incident): account_sync (enabled on the SAME live account/FakeExchange
+        # above) must never list a live-engine-owned symbol as a manual position, and must never
+        # leave a signal's user layer stuck "closed via Binance" while live_status still says the
+        # engine owns the position - see account_sync.py's _live_engine_owned_symbols/
+        # _repair_phantom_binance_closes docstrings for the exact race this guards against.
+        manual_syms_now = {p.get('symbol') for p in (bot.STATE.get('manual_positions') or [])}
+        phantom_manual = manual_syms_now & tracked_syms_live
+        if phantom_manual:
+            violations.append(f'{t}: live-engine-owned symbol(s) {phantom_manual} listed as manual_positions')
+        for o in all_sigs:
+            if o.get('user_status') == 'closed' and o.get('user_exit_reason') == 'binance' \
+                    and o.get('live_status') in ('entering', 'open'):
+                violations.append(f"{t}: signal {o['id']} ({o.get('symbol')}) has a phantom Binance-close "
+                                  f"(user_status=closed, user_exit_reason=binance) while live_status="
+                                  f"{o.get('live_status')!r} still active")
+
         # invariant: mode flips actually gate live execution - a signal sent THIS cycle only ever
         # has live_status set at all if the mode was AUTO when it was sent (CONFIRM attaches a
         # button nobody clicks in this simulation; MANUAL does nothing) - checked on brand-new
@@ -844,6 +877,10 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     print(f'flips (position sign reversed in a single fill - must be 0): {total_flips}  '
           f'(testnet: {fake.flip_log}, live: {live_fake.flip_log})')
     print(f'max open live seen this run (must be <= MAX_OPEN_LIVE={config.MAX_OPEN_LIVE}): {max_live_open_seen["v"]}')
+    phantom_binance_closes_final = sum(1 for s in all_sigs_final if s.get('user_status') == 'closed'
+                                       and s.get('user_exit_reason') == 'binance'
+                                       and s.get('live_status') in ('entering', 'open'))
+    print(f'account_sync phantom Binance-closes while still live-engine-owned (must be 0): {phantom_binance_closes_final}')
 
     # per-plan closed-trade counts (bot layer = every closed signal, regardless of user/engine
     # status; testnet/live = this plan's share of each engine's OWN closed count).
