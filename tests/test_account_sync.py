@@ -153,7 +153,7 @@ def test_full_close_pulls_real_income_and_computes_real_r(monkeypatch):
     assert trades.status(sig) == 'taken'
     # second sync: position gone -> fully closed
     monkeypatch.setattr(ba, 'position_risk', lambda: [])
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: 25.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: (25.0, True))
     account_sync.sync(st)
 
     assert trades.status(sig) == 'closed'
@@ -172,7 +172,7 @@ def test_income_fetch_failure_still_closes_with_a_fallback_r(monkeypatch):
     monkeypatch.setattr(ba, 'position_risk', lambda: [])
     # _real_pnl_window itself never raises on a fetch failure (see journal.py) - it returns None,
     # which is exactly the "pending" signal this test exercises.
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: None)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (None, False))
     monkeypatch.setattr(ba, 'position_mode', lambda: False)
 
     account_sync.sync(st)  # must not raise
@@ -192,7 +192,7 @@ def test_a_signal_already_closed_manually_is_not_reprocessed_when_the_position_d
     sig['message_text'] = 'MANUALLY CLOSED TEXT'
     st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT': sig['id']}}
     monkeypatch.setattr(ba, 'position_risk', lambda: [])
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: 999.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (999.0, True))
     monkeypatch.setattr(ba, 'position_mode', lambda: False)
 
     account_sync.sync(st)
@@ -273,7 +273,7 @@ def test_hedge_mode_closing_one_side_does_not_affect_the_other(monkeypatch):
 
     # second pass: only the SHORT side closes on Binance
     monkeypatch.setattr(ba, 'position_risk', lambda: [long_pos])
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: -10.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: (-10.0, True))
     account_sync.sync(st)
 
     assert trades.status(short_sig) == 'closed', 'the closed SHORT side must be finalized'
@@ -486,6 +486,66 @@ def test_account_text_shows_balance_and_manual_positions(monkeypatch):
     assert 'ETHUSDT' in text
 
 
+# ---- item 3 of the XPLUSDT follow-up: /account's own "🤖 صفقات البوت" section ----
+
+def test_sync_populates_live_bot_positions_for_account_text(monkeypatch):
+    """sync() itself must expose the live-engine-owned positions it deliberately excludes from
+    matched/manual_positions - otherwise they're invisible to /account entirely."""
+    sig = _signal(symbol='XPLUSDT', base='XPL', futures='XPLUSDT', side='SHORT', status='taken')
+    sig['live_status'] = 'open'
+    st = {'open': [sig], 'closed': []}
+    bot_pos = _position(symbol='XPLUSDT', amt=-396.0, entry=0.05176, pnl=3.21)
+    monkeypatch.setattr(ba, 'position_risk', lambda: [bot_pos])
+    monkeypatch.setattr(ba, 'position_mode', lambda: False)
+
+    account_sync.sync(st)
+
+    assert len(st['live_bot_positions']) == 1 and st['live_bot_positions'][0]['symbol'] == 'XPLUSDT'
+    assert st['manual_positions'] == [], 'a bot position must never also appear as manual'
+
+
+def test_account_text_shows_bot_positions_in_their_own_section(monkeypatch):
+    monkeypatch.setattr(ba, 'balance', lambda: {'wallet_balance': 1000.0, 'available_balance': 900.0,
+                                                 'unrealized_pnl': 3.21})
+    bot_pos = _position(symbol='XPLUSDT', amt=-396.0, entry=0.05176, pnl=3.21)
+    st = {'open': [], 'manual_positions': [], 'live_bot_positions': [bot_pos], 'binance_matched': {},
+          'dual_side_position': False}
+
+    text = account_sync.account_text(st)
+
+    assert 'صفقات البوت' in text and 'XPLUSDT' in text
+    assert '396' in text  # qty shown
+    assert '+3.21' in text  # the bot position's own unrealized PnL
+    assert 'مفيش صفقات بوت' not in text
+
+
+def test_account_text_shows_no_bot_positions_message_when_there_are_none(monkeypatch):
+    monkeypatch.setattr(ba, 'balance', lambda: {'wallet_balance': 1000.0, 'available_balance': 900.0,
+                                                 'unrealized_pnl': 0.0})
+    st = {'open': [], 'manual_positions': [], 'live_bot_positions': [], 'binance_matched': {},
+          'dual_side_position': False}
+
+    text = account_sync.account_text(st)
+
+    assert 'مفيش صفقات بوت حقيقية مفتوحة' in text
+
+
+def test_account_text_unrealized_pnl_total_is_the_whole_account_figure_not_recomputed(monkeypatch):
+    """The balance line's 'PnL غير محقق' must be the real, whole-account figure straight from
+    Binance - already inclusive of bot positions - never something summed from the lists below
+    it (which could silently drift if a position were missing from either list)."""
+    monkeypatch.setattr(ba, 'balance', lambda: {'wallet_balance': 1000.0, 'available_balance': 900.0,
+                                                 'unrealized_pnl': 99.99})
+    bot_pos = _position(symbol='XPLUSDT', amt=-396.0, entry=0.05176, pnl=3.21)
+    manual_pos = _position(symbol='ETHUSDT', amt=2.0, pnl=1.0)
+    st = {'open': [], 'manual_positions': [manual_pos], 'live_bot_positions': [bot_pos],
+          'binance_matched': {}, 'dual_side_position': False}
+
+    text = account_sync.account_text(st)
+
+    assert '99.99' in text  # the real account-wide figure, not 3.21+1.0=4.21
+
+
 def test_account_text_handles_balance_fetch_failure_gracefully(monkeypatch):
     monkeypatch.setattr(ba, 'balance', lambda: (_ for _ in ()).throw(RuntimeError('down')))
     text = account_sync.account_text({'open': []})
@@ -581,7 +641,7 @@ def test_sync_resumes_normal_closing_once_the_live_engine_marks_the_position_clo
     st = {'open': [sig], 'closed': [], 'binance_matched': {'1000PEPEUSDT|LONG': sig['id']}}
     monkeypatch.setattr(ba, 'position_risk', lambda: [])  # genuinely gone now
     monkeypatch.setattr(ba, 'position_mode', lambda: False)
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: 12.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: (12.0, True))
 
     account_sync.sync(st)
 

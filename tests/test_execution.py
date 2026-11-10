@@ -52,7 +52,7 @@ def _setup(monkeypatch):
     monkeypatch.setattr(be, 'pnl_since', lambda symbol, start_ms, end_ms=None: 0.0)
     # _finalize_close now resolves real PnL via journal.resolve_close (pagination/window-aware) -
     # not be.pnl_since directly anymore (still mocked above for anything that calls it directly).
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: 0.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: (0.0, True))
     # No real exchangeInfo filters by default - every test falls back to the signal's own
     # tick/step_size exactly as before this was added (dedicated tests below override this).
     monkeypatch.setattr(be, 'symbol_filters', lambda symbol: {
@@ -434,7 +434,7 @@ def test_happy_path_entry_then_tp3_close(monkeypatch):
 
     # TP3 fires on testnet: position goes to 0
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: 30.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: (30.0, True))
 
     execution.reconcile(st)
 
@@ -470,7 +470,7 @@ def test_sl_immediately_after_entry_finalizes_with_negative_pnl(monkeypatch):
 
     execution.on_bot_event(st, sig, {'kind': 'sl', 'price': 96.0, 'text': ''})
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [])
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: -10.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda client, fsym, start_dt, end_dt, **k: (-10.0, True))
     execution.reconcile(st)
 
     assert sig['exec_status'] == 'closed'
@@ -1894,7 +1894,7 @@ def test_finalize_close_sends_exactly_one_message_under_concurrent_callers(monke
     sig['exec_opened_at'] = trades.utcnow().isoformat()
     pnl_calls = []
     monkeypatch.setattr(journal, '_real_pnl_window',
-                        lambda client, fsym, start_dt, end_dt, **k: pnl_calls.append(1) or 5.0)
+                        lambda client, fsym, start_dt, end_dt, **k: pnl_calls.append(1) or (5.0, True))
     cancel_calls = []
     monkeypatch.setattr(execution, '_cancel_all_bot_orders', lambda s, f, ctx=execution._TESTNET_CTX: cancel_calls.append(1))
     sent = []

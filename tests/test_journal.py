@@ -51,8 +51,9 @@ def test_real_pnl_window_sums_only_pnl_income_types_within_the_window():
         {'symbol': 'PEPEUSDT', 'time': _ms(T0 + timedelta(minutes=8)), 'incomeType': 'TRANSFER', 'income': '1000'},
     ]
     client = FakeClient(rows)
-    result = journal._real_pnl_window(client, 'PEPEUSDT', T0, T0 + timedelta(hours=1))
-    assert result == pytest.approx(8.5)
+    pnl, found = journal._real_pnl_window(client, 'PEPEUSDT', T0, T0 + timedelta(hours=1))
+    assert pnl == pytest.approx(8.5)
+    assert found is True
 
 
 def test_real_pnl_window_never_absorbs_a_later_trades_income_on_the_same_symbol():
@@ -65,14 +66,32 @@ def test_real_pnl_window_never_absorbs_a_later_trades_income_on_the_same_symbol(
     ]
     client = FakeClient(rows)
     a_start, a_end = T0, T0 + timedelta(minutes=35)
-    result = journal._real_pnl_window(client, 'PEPEUSDT', a_start, a_end, buffer_minutes=10)
-    assert result == pytest.approx(5.0)
+    pnl, found = journal._real_pnl_window(client, 'PEPEUSDT', a_start, a_end, buffer_minutes=10)
+    assert pnl == pytest.approx(5.0)
+    assert found is True
 
 
 def test_real_pnl_window_ignores_a_different_symbol():
+    """Real incident (ZECUSDT): zero relevant rows in the window must be reported as NOT found
+    (pnl=0.0, found=False) - not treated as 'the real PnL is confirmed zero'."""
     rows = [{'symbol': 'ETHUSDT', 'time': _ms(T0), 'incomeType': 'REALIZED_PNL', 'income': '100'}]
     client = FakeClient(rows)
-    assert journal._real_pnl_window(client, 'PEPEUSDT', T0, T0 + timedelta(hours=1)) == 0.0
+    pnl, found = journal._real_pnl_window(client, 'PEPEUSDT', T0, T0 + timedelta(hours=1))
+    assert pnl == 0.0
+    assert found is False
+
+
+def test_real_pnl_window_a_real_trade_that_breaks_exactly_even_is_still_found(monkeypatch):
+    """A genuine real trade whose rows happen to sum to exactly 0.0 (e.g. a tiny instant open+
+    close) must be distinguished from 'no rows at all' via found=True, not conflated with it."""
+    rows = [
+        {'symbol': 'PEPEUSDT', 'time': _ms(T0 + timedelta(minutes=5)), 'incomeType': 'REALIZED_PNL', 'income': '1'},
+        {'symbol': 'PEPEUSDT', 'time': _ms(T0 + timedelta(minutes=6)), 'incomeType': 'COMMISSION', 'income': '-1'},
+    ]
+    client = FakeClient(rows)
+    pnl, found = journal._real_pnl_window(client, 'PEPEUSDT', T0, T0 + timedelta(hours=1))
+    assert pnl == 0.0
+    assert found is True
 
 
 def test_real_pnl_window_returns_none_on_fetch_failure_not_zero():
@@ -81,7 +100,9 @@ def test_real_pnl_window_returns_none_on_fetch_failure_not_zero():
 
         def income_paginated(self, **k):
             raise RuntimeError('API down')
-    assert journal._real_pnl_window(Failing(), 'PEPEUSDT', T0, T0 + timedelta(hours=1)) is None
+    pnl, found = journal._real_pnl_window(Failing(), 'PEPEUSDT', T0, T0 + timedelta(hours=1))
+    assert pnl is None
+    assert found is False
 
 
 # ---- resolve_close / resolve_pending: pending/retry bookkeeping ----
@@ -100,7 +121,7 @@ def _sig(prefix):
 
 @pytest.mark.parametrize('prefix', ['journal', 'real', 'exec', 'live'])
 def test_resolve_close_succeeds_sets_pnl_and_r_and_clears_pending(monkeypatch, prefix):
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: 25.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (25.0, True))
     sig = _sig(prefix)
     cfg = journal._RESOLVERS[prefix]
     found = journal.resolve_close(sig, prefix, 'PEPEUSDT')
@@ -114,7 +135,7 @@ def test_resolve_close_succeeds_sets_pnl_and_r_and_clears_pending(monkeypatch, p
 
 @pytest.mark.parametrize('prefix', ['journal', 'real', 'exec', 'live'])
 def test_resolve_close_pending_marks_estimate_and_starts_the_clock(monkeypatch, prefix):
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: None)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (None, False))
     sig = _sig(prefix)
     cfg = journal._RESOLVERS[prefix]
     found = journal.resolve_close(sig, prefix, 'PEPEUSDT')
@@ -127,28 +148,45 @@ def test_resolve_pending_retries_and_upgrades_to_binance_once_found(monkeypatch)
     sig = _sig('journal')
     sig['journal_pnl_source'] = 'estimate'
     sig['journal_pnl_pending_since'] = trades.utcnow().isoformat()
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: 7.0)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (7.0, True))
     journal.resolve_pending({'open': [], 'closed': [sig]})
     assert sig['journal_pnl_source'] == 'binance'
     assert sig['journal_pnl_usdt'] == 7.0
 
 
-def test_resolve_pending_gives_up_after_the_deadline(monkeypatch):
+def test_resolve_pending_gives_up_as_estimate_final_when_the_last_attempt_errors(monkeypatch):
+    """At the deadline, resolve_pending makes ONE final attempt (not zero, as it used to) - if
+    THAT attempt is a genuine fetch failure (not a confirmed-empty fetch), it still can't
+    conclude 'no real trade ever existed', so it falls back to 'estimate_final' same as before."""
     sig = _sig('journal')
     sig['journal_pnl_source'] = 'estimate'
     sig['journal_pnl_pending_since'] = (trades.utcnow() - timedelta(hours=journal.PENDING_MATCH_DEADLINE_HOURS + 1)).isoformat()
     calls = []
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: calls.append(1) or None)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: calls.append(1) or (None, False))
     journal.resolve_pending({'open': [], 'closed': [sig]})
     assert sig['journal_pnl_source'] == 'estimate_final'
-    assert calls == []  # gave up BEFORE even trying again
+    assert calls == [1]  # one final, real attempt was made before giving up
+
+
+def test_resolve_pending_resolves_to_paper_when_the_deadline_attempt_confirms_zero_rows(monkeypatch):
+    """ZECUSDT-class fix: if the final, deadline attempt's fetch SUCCEEDS but finds zero
+    relevant rows (confirmed - not an error), resolve_pending must conclude 'no real trade ever
+    existed' -> 'paper', not the old 'estimate_final'."""
+    sig = _sig('real')
+    sig['real_pnl_source'] = 'estimate'
+    sig['real_pnl_pending_since'] = (trades.utcnow() - timedelta(hours=journal.PENDING_MATCH_DEADLINE_HOURS + 1)).isoformat()
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (0.0, False))
+    journal.resolve_pending({'open': [], 'closed': [sig]})
+    assert sig['real_pnl_source'] == 'paper'
+    assert 'real_pnl_pending_since' not in sig
+    assert 'real_pnl_usdt' not in sig
 
 
 def test_resolve_pending_keeps_retrying_before_the_deadline(monkeypatch):
     sig = _sig('journal')
     sig['journal_pnl_source'] = 'estimate'
     sig['journal_pnl_pending_since'] = (trades.utcnow() - timedelta(hours=1)).isoformat()
-    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: None)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (None, False))
     journal.resolve_pending({'open': [], 'closed': [sig]})
     assert sig['journal_pnl_source'] == 'estimate'  # still trying, not given up
 
@@ -166,6 +204,120 @@ def test_resolve_pending_never_raises_on_a_resolve_failure(monkeypatch):
     sig['journal_pnl_pending_since'] = trades.utcnow().isoformat()
     monkeypatch.setattr(journal, 'resolve_close', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('boom')))
     journal.resolve_pending({'open': [], 'closed': [sig]})  # must not raise
+
+
+# ---- mark_paper (item 2: a pure button close with no real position at all) ----
+
+def test_mark_paper_sets_paper_source_clears_pnl_and_pending_leaves_r_alone():
+    sig = _sig('journal')
+    sig['user_R'] = 1.23  # already set by trades.manual_close before this is ever called
+    sig['journal_pnl_usdt'] = 999.0  # must never happen in practice, but prove it's cleared anyway
+    sig['journal_pnl_pending_since'] = T0.isoformat()
+    journal.mark_paper(sig, 'journal')
+    assert sig['journal_pnl_source'] == 'paper'
+    assert 'journal_pnl_usdt' not in sig
+    assert 'journal_pnl_pending_since' not in sig
+    assert sig['user_R'] == 1.23, "R tracking must stay untouched - 'their R stays as estimated tracking'"
+
+
+def test_bot_resolve_journal_pnl_marks_a_pure_button_trade_as_paper_without_calling_binance(monkeypatch):
+    """Integration: bot.py's own close-time hook for a pure button trade (no real_entry_price at
+    all) must go straight to 📝 paper and never even attempt the Binance income lookup - there's
+    structurally no real position behind it to look up."""
+    sig = trades.new_signal('ZUSDT', 'Z', 0.01, 'LONG', T0, 100.0, 1.0, 0.5, 'ZUSDT')
+    sig['user_status'] = 'closed'
+    sig['user_R'] = 1.0
+    calls = []
+    monkeypatch.setattr(journal, 'resolve_close', lambda *a, **k: calls.append(a) or True)
+
+    bot._resolve_journal_pnl(sig)
+
+    assert sig['journal_pnl_source'] == 'paper'
+    assert calls == [], 'a pure button trade with no real position must never call the Binance income API'
+
+
+def test_bot_resolve_journal_pnl_still_queries_binance_for_an_account_sync_matched_trade(monkeypatch):
+    sig = trades.new_signal('ZUSDT', 'Z', 0.01, 'LONG', T0, 100.0, 1.0, 0.5, 'ZUSDT')
+    sig['user_status'] = 'closed'
+    sig['user_R'] = 1.0
+    sig['real_entry_price'] = 100.0  # account_sync DID match a real position
+    calls = []
+    monkeypatch.setattr(journal, 'resolve_close', lambda *a, **k: calls.append(a) or True)
+
+    bot._resolve_journal_pnl(sig)
+
+    assert len(calls) == 1 and calls[0][1] == 'real'
+
+
+# ---- _repair_phantom_zero_binance_pnl (the ZECUSDT incident) ----
+
+def _zec_like_sig():
+    """A SHORT trade conflated as a confirmed real '+0.00$' by the old bug - real entry/exit
+    prices reconstructed from the actual incident (1300.48 -> 1195.04, a real win)."""
+    sig = _sig('real')
+    sig['id'] = 'ZECUSDT-2026110913'
+    sig['side'] = 'SHORT'
+    sig['entry'] = 1300.48
+    sig['sl'] = 1320.0
+    sig['hits'] = 0
+    sig['user_exit_price'] = 1195.04
+    sig['real_pnl_usdt'] = 0.0
+    sig['real_pnl_source'] = 'binance'
+    sig['user_R'] = 0.0  # clobbered by the old bug's own `real / risk_usd` = 0.0 / risk_usd
+    return sig
+
+
+def test_repair_phantom_zero_binance_pnl_reverts_zec_to_paper_and_recomputes_r(monkeypatch):
+    sig = _zec_like_sig()
+    st = {'open': [sig], 'closed': []}
+    sent = []
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (0.0, False))  # re-check: still zero rows
+
+    journal._repair_phantom_zero_binance_pnl(st)
+
+    assert sig['real_pnl_source'] == 'paper'
+    assert 'real_pnl_usdt' not in sig
+    expected_r = trades.user_close_r(sig, 1195.04)
+    assert expected_r > 2.0, 'sanity: this really was a real win on price, not a breakeven'
+    assert sig['user_R'] == pytest.approx(expected_r), 'the clobbered 0.0 must be replaced with the real price-based R'
+    assert any('اتصحح' in t for t in sent), 'the repair must be reported, not silently applied'
+
+
+def test_repair_phantom_zero_binance_pnl_leaves_a_genuinely_real_zero_alone(monkeypatch):
+    """If re-checking now finds actual income rows (even summing to 0.0 - a real breakeven),
+    the record must be left exactly as it was - this migration must never touch a real trade."""
+    sig = _zec_like_sig()
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (0.0, True))  # genuinely real, found=True
+
+    journal._repair_phantom_zero_binance_pnl(st)
+
+    assert sig['real_pnl_source'] == 'binance'
+    assert sig['real_pnl_usdt'] == 0.0
+    assert sig['user_R'] == 0.0
+
+
+def test_repair_phantom_zero_binance_pnl_ignores_a_genuinely_nonzero_real_record(monkeypatch):
+    sig = _zec_like_sig()
+    sig['real_pnl_usdt'] = 42.0  # not zero - never a candidate for this migration at all
+    st = {'open': [sig], 'closed': []}
+    calls = []
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: calls.append(1) or (0.0, False))
+
+    journal._repair_phantom_zero_binance_pnl(st)
+
+    assert calls == [], 'must not even re-check a nonzero real record'
+    assert sig['real_pnl_usdt'] == 42.0 and sig['real_pnl_source'] == 'binance'
+
+
+def test_resolve_pending_runs_the_phantom_zero_repair_every_cycle(monkeypatch):
+    sig = _zec_like_sig()
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: 1)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (0.0, False))
+    journal.resolve_pending(st)
+    assert sig['real_pnl_source'] == 'paper'
 
 
 # ---- roi_pct / account_pct ----
@@ -328,6 +480,34 @@ def test_trades_text_marks_an_estimate_clearly_and_separates_totals():
     text = journal.trades_text(st)
     assert 'تقديري' in text
     assert 'التقديري:' in text
+
+
+def test_trades_text_shows_a_paper_trade_as_labelled_not_a_dollar_figure_and_excluded_from_totals():
+    """Item 2: a manual trade with no real Binance position at all must be labelled 📝 ورقية,
+    excluded from both the real-$ and estimated-$ totals, and counted separately."""
+    real_sig = _manual_closed_sig(sym='YUSDT', real_entry=100.0)
+    real_sig['real_pnl_usdt'] = 20.0
+    real_sig['real_pnl_source'] = 'binance'
+    paper_sig = _manual_closed_sig(sym='PAPERUSDT')
+    paper_sig['journal_pnl_source'] = 'paper'
+    st = {'open': [], 'closed': [real_sig, paper_sig]}
+
+    text = journal.trades_text(st)
+
+    assert '📝 ورقية (مفيش صفقة على Binance)' in text
+    assert 'PAPERUSDT' in text
+    assert 'حقيقي/تقديري: 1' in text and '📝 ورقي (مفيش صفقة): 1' in text  # 1 real, 1 paper
+    # the real total must reflect ONLY the real trade's $20 - the paper trade contributes nothing
+    assert '+20.00$' in text
+
+
+def test_section_text_omits_the_paper_count_line_when_there_are_no_paper_trades():
+    sig = _manual_closed_sig(sym='YUSDT', real_entry=100.0)
+    sig['real_pnl_usdt'] = 5.0
+    sig['real_pnl_source'] = 'binance'
+    rows = [journal._manual_row(sig)]
+    text = journal._section_text(rows, '👤 يدوي')
+    assert 'ورقي' not in text
 
 
 # ---- period filtering (_apply_period) ----

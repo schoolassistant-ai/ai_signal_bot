@@ -32,6 +32,7 @@ import binance_account
 import binance_execution as be
 import binance_live_execution as live_be
 import config
+import telegram
 import trades
 
 log = logging.getLogger('journal')
@@ -70,36 +71,69 @@ def _real_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes=MATCH_BUFFER
     [start_dt, end_dt + buffer], via `client`'s own income_paginated (binance_account/
     binance_execution/binance_live_execution all expose the same shape) - paginated so a long
     "all" export isn't silently truncated at Binance's 1000-row-per-call cap, and end-bounded so
-    a LATER, unrelated trade on the same symbol is never absorbed into this window. Returns None
-    on fetch failure (distinct from a legitimate 0.0 PnL)."""
+    a LATER, unrelated trade on the same symbol is never absorbed into this window.
+
+    Returns (pnl, found): found=False with pnl=None on fetch failure (transient - the caller
+    should keep retrying). found=False with pnl=0.0 when the fetch SUCCEEDED but matched zero
+    relevant rows in the window - this means no real trade/position ever existed here, NOT that
+    the real PnL is legitimately zero (a real production incident: ZECUSDT's account_sync-
+    matched close was recorded as a confirmed real "+0.00$" from exactly this conflation -
+    Binance's income history for that window had nothing in it at all). found=True means at
+    least one relevant row was found and `pnl` is a genuine, confirmed sum - occasionally itself
+    exactly 0.0 too (e.g. a real trade that broke even), correctly distinguished here from "no
+    trade was ever found" by the found flag, not by the pnl value."""
     start_ms = int(start_dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
     end_ms = int((end_dt + timedelta(minutes=buffer_minutes)).replace(tzinfo=timezone.utc).timestamp() * 1000)
     try:
         rows = client.income_paginated(symbol=fsym, start_ms=start_ms, end_ms=end_ms)
     except Exception as e:
         log.warning('income fetch failed for %s: %s', fsym, e)
-        return None
-    return sum(float(r['income']) for r in rows if r.get('incomeType') in client.INCOME_TYPES_FOR_PNL)
+        return None, False
+    relevant = [r for r in rows if r.get('incomeType') in client.INCOME_TYPES_FOR_PNL]
+    if not relevant:
+        return 0.0, False
+    return sum(float(r['income']) for r in relevant), True
 
 
 def _resolve(sig, prefix, fsym, start_dt, end_dt):
     """One real-income match attempt for `prefix`. On success: stores the real $ figure and
     recomputes this prefix's own R field from it, clears any pending marker. On failure/no match:
     starts (or leaves) the pending-retry marker, marks the source 'estimate' - the caller's own
-    estimate (already on the R field from whatever closed this trade) is left untouched."""
+    estimate (already on the R field from whatever closed this trade) is left untouched.
+
+    Returns (resolved, confirmed_empty): resolved=True means a genuine figure was found and
+    stored (confirmed_empty is then meaningless, always False). confirmed_empty is only
+    meaningful when resolved is False - True means THIS attempt's fetch succeeded but matched
+    zero relevant rows (resolve_pending's deadline branch uses this to conclude "no real trade
+    ever existed" -> 'paper', instead of the safer-but-wrong-here 'estimate_final' it would fall
+    back to on a genuine fetch failure, where we truly don't know)."""
     cfg = _RESOLVERS[prefix]
-    real = _real_pnl_window(cfg['client'], fsym, start_dt, end_dt)
-    if real is None:
-        sig.setdefault(cfg['pending_field'], trades.utcnow().isoformat())
-        sig[cfg['source_field']] = 'estimate'
-        return False
-    sig[cfg['pnl_field']] = real
-    sig[cfg['source_field']] = 'binance'
+    real, found = _real_pnl_window(cfg['client'], fsym, start_dt, end_dt)
+    if found:
+        sig[cfg['pnl_field']] = real
+        sig[cfg['source_field']] = 'binance'
+        sig.pop(cfg['pending_field'], None)
+        risk_usd = cfg['risk_fn'](sig)
+        if risk_usd:
+            sig[cfg['r_field']] = real / risk_usd
+        return True, False
+    sig.setdefault(cfg['pending_field'], trades.utcnow().isoformat())
+    sig[cfg['source_field']] = 'estimate'
+    return False, real is not None  # real is 0.0 (never None) exactly on the confirmed-empty path
+
+
+def mark_paper(sig, prefix):
+    """For a close that structurally never had a real Binance position at all (the caller
+    already knows this - e.g. bot.py's 'journal' prefix, a pure button/command close with no
+    account_sync match) - there's no point calling Binance's income API or waiting through the
+    pending/retry window for a trade that was never going to have real income behind it. Marks
+    it 'paper' (📝 ورقية) immediately; the R field (already set by whatever closed the trade -
+    trades.manual_close/auto_close_from_bot always set it) is left exactly as it is - "their R
+    stays as estimated tracking"."""
+    cfg = _RESOLVERS[prefix]
+    sig[cfg['source_field']] = 'paper'
     sig.pop(cfg['pending_field'], None)
-    risk_usd = cfg['risk_fn'](sig)
-    if risk_usd:
-        sig[cfg['r_field']] = real / risk_usd
-    return True
+    sig.pop(cfg['pnl_field'], None)
 
 
 def resolve_close(sig, prefix, fsym):
@@ -111,15 +145,69 @@ def resolve_close(sig, prefix, fsym):
     start, end = sig.get(cfg['start_field']), sig.get(cfg['end_field'])
     if not start or not end:
         return False
-    return _resolve(sig, prefix, fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
+    resolved, _ = _resolve(sig, prefix, fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
+    return resolved
+
+
+def _repair_phantom_zero_binance_pnl(st):
+    """Self-healing migration (same pattern as account_sync's phantom-close repair): an OLDER
+    deployment's _resolve conflated "Binance income lookup found zero rows" with "the real PnL
+    is confirmed zero", marking a 'real'/'journal' close's pnl_field=0.0 with source='binance' -
+    and, in the SAME call, clobbering the r_field with 0.0/risk_usd too (0.0 either way). The
+    real production incident: ZECUSDT SHORT (~+2.5R on price) was shown as a confirmed real
+    "+0.00$" / "ROI +0.0%".
+
+    Re-runs the SAME income lookup for any already-'binance'-sourced 'real'/'journal' record
+    whose stored pnl is exactly 0.0. If it STILL finds zero relevant rows (confirmed, not a
+    fetch error), reverts it to 'paper' and recomputes the R field from the signal's own stored
+    exit price (trades.user_close_r) instead of leaving it at the clobbered 0.0 - this is what
+    restores ZECUSDT's own ~+2.5R. A genuinely real $0.00 trade (the lookup now finds actual
+    rows) is left exactly as it is; this never touches a record that has real income behind it.
+
+    Scoped to 'real'/'journal' only (button/account_sync-driven closes, where
+    trades.user_close_r's exit-price-based recompute applies) - 'exec'/'live' (the execution
+    engine's own real testnet/live fills) are not realistic candidates for this specific
+    conflation: a genuinely-executed order on a real exchange always has at least a COMMISSION
+    row, so "confirmed zero rows" essentially never happens for them, and they have no
+    equivalent price-based R fallback to recompute from here anyway."""
+    for sig in st['open'] + st['closed']:
+        for prefix in ('real', 'journal'):
+            cfg = _RESOLVERS[prefix]
+            if sig.get(cfg['source_field']) != 'binance' or sig.get(cfg['pnl_field']) != 0.0:
+                continue
+            start, end = sig.get(cfg['start_field']), sig.get(cfg['end_field'])
+            if not start or not end:
+                continue
+            fsym = sig.get('futures') or sig['symbol']
+            try:
+                _, found = _real_pnl_window(cfg['client'], fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
+            except Exception as e:
+                log.warning('phantom-zero re-check failed for %s/%s: %s', fsym, prefix, e)
+                continue
+            if found:
+                continue  # genuinely real, re-confirmed - leave it exactly as it is
+            sig.pop(cfg['pnl_field'], None)
+            sig[cfg['source_field']] = 'paper'
+            exit_price = sig.get('user_exit_price')
+            if exit_price is not None:
+                sig[cfg['r_field']] = trades.user_close_r(sig, exit_price)
+            log.warning('%s: reverted a phantom real-$0.00 close on signal %s (prefix=%s) to '
+                        'paper - Binance income history has no matching rows for this window',
+                        fsym, sig['id'], prefix)
+            telegram.send(f"⚠️ {fsym}: اتصحح خطأ قديم - الصفقة كانت باينة 'ربح/خسارة حقيقي +0.00$' غلط، "
+                          f"ومفيش صفقة حقيقية على Binance في التوقيت ده أصلاً. اتحولت لـ 📝 ورقية.")
 
 
 def resolve_pending(st):
     """Called once per hourly cycle (bot.run_cycle, wrapped in try/except like account_sync.sync()
     - a failure here must never affect the signal loop). Retries every signal with a pending
     real-pnl match (any of the 4 kinds) that hasn't yet given up, for up to
-    PENDING_MATCH_DEADLINE_HOURS since the close - past that, flips the source to
-    'estimate_final' (stop retrying, stays an estimate permanently)."""
+    PENDING_MATCH_DEADLINE_HOURS since the close - past that, makes one final attempt and
+    resolves permanently: 'paper' (📝 ورقية - no real trade ever existed, confirmed via that
+    final attempt finding zero relevant rows on a SUCCESSFUL fetch) or, if that final attempt
+    itself failed/errored (genuinely unknown either way), the old 'estimate_final' (stop
+    retrying, stays an estimate permanently)."""
+    _repair_phantom_zero_binance_pnl(st)
     now = trades.utcnow()
     for sig in st['open'] + st['closed']:
         fsym = sig.get('futures') or sig['symbol']
@@ -134,7 +222,19 @@ def resolve_pending(st):
             except Exception:
                 continue
             if (now - since_dt).total_seconds() > PENDING_MATCH_DEADLINE_HOURS * 3600:
-                sig[cfg['source_field']] = 'estimate_final'
+                start, end = sig.get(cfg['start_field']), sig.get(cfg['end_field'])
+                confirmed_empty = False
+                if start and end:
+                    try:
+                        resolved, confirmed_empty = _resolve(sig, prefix, fsym,
+                                                             datetime.fromisoformat(start), datetime.fromisoformat(end))
+                    except Exception as e:
+                        log.warning('final resolve attempt failed for %s/%s: %s', fsym, prefix, e)
+                        resolved = False
+                    if resolved:
+                        continue  # the final attempt itself found a real figure - already stored
+                sig[cfg['source_field']] = 'paper' if confirmed_empty else 'estimate_final'
+                sig.pop(cfg['pending_field'], None)
                 continue
             try:
                 resolve_close(sig, prefix, fsym)
@@ -287,7 +387,9 @@ def _fmt_row(row):
         date_txt = trades.local(datetime.fromisoformat(row['date'])) if row['date'] else '؟'
     except Exception:
         date_txt = '؟'
-    if row['pnl'] is None:
+    if row['source'] == 'paper':
+        pnl_txt = '📝 ورقية (مفيش صفقة على Binance)'
+    elif row['pnl'] is None:
         pnl_txt = 'قيد التأكيد (هيتحدث لاحقاً)'
     else:
         pnl_txt = f"{row['pnl']:+.2f}$"
@@ -313,12 +415,19 @@ def _section_text(rows, title):
     avg_r = (sum(r_vals) / len(r_vals)) if r_vals else 0.0
     real_total = sum(r['pnl'] for r in rows if r['pnl'] is not None and r['source'] == 'binance')
     est_total = sum(r['pnl'] for r in rows if r['pnl'] is not None and r['source'] in ('estimate', 'estimate_final'))
+    # 'paper' rows (no real Binance position ever existed) are deliberately excluded from BOTH
+    # totals above - counted separately instead, so a paper trade can never masquerade as money
+    # actually made/lost on the real account.
+    paper_n = sum(1 for r in rows if r['source'] == 'paper')
     totals = f'الحقيقي: {real_total:+.2f}$'
     if est_total:
         totals += f' | التقديري: {est_total:+.2f}$'
     lines = [f'{title} ({n})',
              f'كسبانة: {wins}/{len(r_vals)} ({(wins / len(r_vals) * 100) if r_vals else 0:.0f}%) | متوسط: {avg_r:+.3f}R',
-             totals, '']
+             totals]
+    if paper_n:
+        lines.append(f'حقيقي/تقديري: {n - paper_n} | 📝 ورقي (مفيش صفقة): {paper_n}')
+    lines.append('')
     lines += [_fmt_row(r) for r in rows]
     return '\n'.join(lines)
 

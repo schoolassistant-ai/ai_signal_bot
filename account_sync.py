@@ -386,6 +386,12 @@ def sync(st):
                 _check_partial_close(sig, pos)
         st['manual_positions'] = [p for key, p in by_key.items()
                                    if key not in matched and p['symbol'] not in owned]
+        # /account's own "🤖 صفقات البوت" section (feature request after the XPLUSDT incident):
+        # the live engine's real positions are deliberately excluded from manual_positions/
+        # matched above (the owned-symbol gate), so without this they'd be entirely invisible to
+        # /account - not listed as compatible, not listed as manual, just gone. This is the same
+        # position_risk() snapshot already fetched this pass, filtered the other way around.
+        st['live_bot_positions'] = [p for key, p in by_key.items() if p['symbol'] in owned]
         try:
             st['dual_side_position'] = binance_account.position_mode()
         except Exception as e:
@@ -409,16 +415,29 @@ def account_text(st):
         mode = st.get('dual_side_position')
         matched = dict(st.get('binance_matched') or {})
         manual = list(st.get('manual_positions') or [])
+        bot_positions = list(st.get('live_bot_positions') or [])
         open_by_id = {s['id']: s for s in st['open']}
 
     lines = ['👤 <b>الحساب (Binance Futures)</b>']
     if bal:
+        # bal['unrealized_pnl'] is the REAL, whole-account figure straight from Binance's own
+        # /fapi/v3/balance (crossUnPnl) - not recomputed from the lists below, so it already
+        # includes bot positions' contribution regardless of whether they're listed separately.
         lines.append(f"الرصيد: {bal['wallet_balance']:,.2f}$ | المتاح: {bal['available_balance']:,.2f}$ | "
-                     f"PnL غير محقق: {bal['unrealized_pnl']:+,.2f}$")
+                     f"PnL غير محقق (الحساب كله): {bal['unrealized_pnl']:+,.2f}$")
     else:
         lines.append(f'⚠️ فشل جلب الرصيد: {bal_err}')
     if mode is not None:
         lines.append(f"وضع المراكز: {'Hedge (ثنائي)' if mode else 'One-way'}")
+
+    lines.append('')
+    if bot_positions:
+        lines.append(f'🤖 <b>صفقات البوت</b> ({len(bot_positions)})')
+        for p in bot_positions:
+            lines.append(f"• {p['symbol']} {p['position_side']} | qty {abs(p['position_amt']):g} | "
+                         f"دخول {p['entry_price']:.6g} | PnL {p['unrealized_pnl']:+,.2f}$")
+    else:
+        lines.append('🤖 مفيش صفقات بوت حقيقية مفتوحة.')
 
     lines.append('')
     if matched:

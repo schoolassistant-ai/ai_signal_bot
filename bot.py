@@ -725,11 +725,19 @@ def _resolve_journal_pnl(sig):
     """Tries the real-Binance-income match for a layer-B close (manual button/command, the
     plan-driven auto-close, or the bot-layer mirror) - 'real' if account_sync had already matched
     this signal to a live position, else 'journal' (a pure button/paper trade with no real
-    position at all). Never raises - a failure here must never affect the close itself."""
+    position at all). A 'journal' close is marked 📝 paper immediately (journal.mark_paper) -
+    there's structurally no real position behind it (real_entry_price was never set), so asking
+    Binance's income API and waiting through the pending/retry window would only ever find
+    nothing, the exact conflation that produced the ZECUSDT "+0.00$ real" incident for the
+    'real' prefix (see journal._repair_phantom_zero_binance_pnl). Never raises - a failure here
+    must never affect the close itself."""
     prefix = 'real' if sig.get('real_entry_price') is not None else 'journal'
     fsym = sig.get('futures') or sig['symbol']
     try:
-        journal.resolve_close(sig, prefix, fsym)
+        if prefix == 'journal':
+            journal.mark_paper(sig, prefix)
+        else:
+            journal.resolve_close(sig, prefix, fsym)
     except Exception as e:
         log.warning('journal real-pnl resolution failed for %s: %s', fsym, e)
 
