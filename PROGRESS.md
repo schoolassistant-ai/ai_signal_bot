@@ -7,7 +7,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | Task | Title | Status | Branch | Last update |
 |---|---|---|---|---|
 | T0.1 | Verification tooling | DONE (Ahmed approved 2026-11-10; push pending) | rm/T0.1-verify-tooling | 2026-11-10 |
-| T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | TODO (next) | | |
+| T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | DONE (awaiting Ahmed review) | rm/T0.1b-stress-sl-gap | 2026-11-10 |
 | T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | TODO (after T0.1b) | | |
 | T0.2 | Mode survives planned restarts | TODO | | |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
@@ -98,3 +98,17 @@ Evidence (2026-11-10):
 Open question for T0.3 (ROADMAP asks it here): which off-Railway BACKUP_TARGET do you want (S3/B2/Google Drive/SFTP...)?
 DONE 2026-11-10 after Ahmed's decisions A-D. Stress failure -> T0.1b, journal findings -> T0.1c (not part of T0.1).
 RESUME FROM: start T0.1b (next session, after Ahmed pushes T0.1).
+
+### T0.1b — Stress-sim SL gap
+- Watchdog history: NOT lost. Commit 61cc72d (Nov 4) added the 10s SL-watchdog bursts + 'max seconds without SL' metric; both run in the sim today.
+- Per-cycle replay (new env SIM_TRACE_SIGNAL=<id>, diagnostics only): ADAUSDT-2026100100 was open with its SL resting at 00:00; at 01:00 the
+  position was already flat (SL fired, algo consumed). position_risk faulted in the 01:00, 02:00 and 03:00 reconciles (fail-safe by design), so
+  exec_status stayed 'open' until 04:00 finalized it. exec_sl_missing was False throughout. No exposure ever existed.
+- Root cause: test-invariant false positive. The cycle-level 'no SL' check iterated tracked-open signals, not real positions. Stale-but-flat
+  is the tracked-vs-real invariant's job (grace 3, not exceeded: streak 3). Production code NOT changed.
+- Fix (tests only): sl_gap_candidates() restricts the SL-gap invariant to signals with a really non-zero fake position (testnet + live).
+  Grace windows and all other invariants unchanged. Regression: tests/test_sim_sl_invariant.py (4 deterministic tests); added to chunk 5.
+- Evidence: 10% stress PASSES (max s without SL 20, flips 0, 111/111 live closed, 0 never finalized). 3% fingerprints identical to baseline
+  (SIGNALS edaa45aebd8ac58d, OUTCOMES d29b26230b3a1602), max s without SL 10. chunks.py --check OK.
+- Caveat: full G1 chunk run not repeated (only test files changed; new test passes).
+RESUME FROM: Ahmed reviews/pushes T0.1b, then T0.1c.

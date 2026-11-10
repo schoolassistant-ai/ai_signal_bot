@@ -347,6 +347,22 @@ def _patch_fake_live_exchange(monkeypatch, fake):
     monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 1000.0, 'unrealized_pnl': 0.0})
 
 
+def sl_gap_candidates(open_sigs, fake_exchange):
+    """Signals the cycle-level 'no exchange position without an SL' invariant applies to: tracked
+    as open AND with a really non-zero position on the (fake) exchange. A tracked-open signal whose
+    real position is already flat has no exposure to protect - its SL legitimately fired and was
+    consumed (ADAUSDT-2026100100 at 10% faults: SL filled 01:00, position_risk faulted on three
+    consecutive reconciles so exec_status stayed 'open' until 04:00 while exec_sl_missing was False
+    the whole time). That stale-status case is the tracked-vs-real invariant's job (own grace
+    below); counting it here as 'unprotected' was a false positive. The grace windows are unchanged."""
+    out = []
+    for o in open_sigs:
+        fsym = o.get('futures') or o['symbol']
+        if abs(fake_exchange.positions.get(fsym, {}).get('amt', 0) or 0) > 0:
+            out.append(o)
+    return out
+
+
 def _patch_fake_telegram(monkeypatch, fault_rate, rng, log):
     def maybe_fault(where):
         if rng.random() < fault_rate:
@@ -471,6 +487,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # stress pass without editing this file (ROADMAP G2). Only the RATE is configurable - no
     # invariant, grace window or assertion depends on it.
     SIM_FAULT_RATE = float(os.environ.get('SIM_FAULT_RATE', '0.03'))
+    TRACE_SIGNAL = os.environ.get('SIM_TRACE_SIGNAL', '')
     fake = FakeExchange(prices, fault_rate=SIM_FAULT_RATE)
     live_fake = FakeExchange(prices, fault_rate=0.0, seed=20261102, api_module=live_be)  # shares `prices`, own positions/orders
     _patch_fake_exchange(monkeypatch, fake)
@@ -666,7 +683,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         # consecutive cycles - see the constant's own comment above for exactly why that grace
         # exists and why 2 is the right number here, not 1.
         still_missing_sl = set()
-        for o in exec_open_sigs:
+        for o in sl_gap_candidates(exec_open_sigs, fake):
             fsym = o.get('futures') or o['symbol']
             has_sl = any(a['symbol'] == fsym and a['type'] == 'STOP_MARKET' and a['_open']
                         for a in fake.algo_orders.values())
@@ -680,6 +697,16 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         for sid in list(missing_sl_streak):
             if sid not in still_missing_sl:
                 del missing_sl_streak[sid]
+
+        if TRACE_SIGNAL:  # SIM_TRACE_SIGNAL=<id>: per-cycle life of one signal (diagnostics only)
+            for o in all_sigs:
+                if o['id'] == TRACE_SIGNAL:
+                    fs = o.get('futures') or o['symbol']
+                    algos = [(a['type'], a.get('_open')) for a in fake.algo_orders.values() if a['symbol'] == fs]
+                    print(f"TRACE {t} exec_status={o.get('exec_status')} sl_missing={o.get('exec_sl_missing')} "
+                          f"pos={fake.positions.get(fs, {}).get('amt')} algos={algos} "
+                          f"faults_so_far={len(fake.fault_log)} last_faults={fake.fault_log[-4:]} "
+                          f"restore_attempts={ {k: v for k, v in o.items() if 'restore' in k or 'sl_' in k} }")
 
         # invariant: every bot-opened (exec_status=open) position has a matching real fake
         # position - see TRACKED_SYMS_MISMATCH_GRACE_CYCLES's own comment above for the grace
@@ -710,7 +737,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
             violations.append(f'{t}: live_open {len(live_open_sigs)} > MAX_OPEN_LIVE {config.MAX_OPEN_LIVE}')
 
         still_missing_sl_live = set()
-        for o in live_open_sigs:
+        for o in sl_gap_candidates(live_open_sigs, live_fake):
             fsym = o.get('futures') or o['symbol']
             has_sl = any(a['symbol'] == fsym and a['type'] == 'STOP_MARKET' and a['_open']
                         for a in live_fake.algo_orders.values())
