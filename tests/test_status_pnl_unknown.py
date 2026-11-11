@@ -118,3 +118,8 @@ def test_reconcile_still_uses_the_per_symbol_call(monkeypatch):
 def test_full_line_format_unchanged(monkeypatch):
     out = _section(monkeypatch, Exchange([_row()]))
     assert out == 'H' + chr(10) + '• ENAUSDT LONG | دخول 0.1501 | SL 0.14314 | 🎯 TP1 | qty 410 | 23.7 ساعة | PnL +2.67$'
+
+
+def test_account_wide_failed_and_per_symbol_empty_stays_unknown_not_no_position(monkeypatch):
+    out = _section(monkeypatch, Exchange([], account_exc=RuntimeError('429'), per_symbol=[]))
+    assert out.endswith('PnL ؟')

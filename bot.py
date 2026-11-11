@@ -1589,7 +1589,7 @@ def _open_positions_section(header, sigs, p, ctx, now):
                     pnl_txt = f"{pnl:+,.2f}$"
                     log.warning('/status: %s missing from the account-wide %s positionRisk (%s rows) but found '
                                 'by the per-symbol call', fsym, p, 'n/a' if acct_rows is None else len(acct_rows))
-                else:
+                elif acct_rows is not None:  # both calls succeeded and agree: no position (a lone empty per-symbol answer stays '؟')
                     pnl_txt = PNL_NO_POSITION_TEXT
                     log.warning('/status: %s has no %s position on the exchange (account-wide rows: %s)',
                                 fsym, p, 'n/a' if acct_rows is None else len(acct_rows))
