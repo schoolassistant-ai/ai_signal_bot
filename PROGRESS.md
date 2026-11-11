@@ -6,9 +6,9 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 ## Status board
 | Task | Title | Status | Branch | Last update |
 |---|---|---|---|---|
-| T0.1 | Verification tooling | DONE (Ahmed approved 2026-11-10; push pending) | rm/T0.1-verify-tooling | 2026-11-10 |
-| T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | DONE (awaiting Ahmed review) | rm/T0.1b-stress-sl-gap | 2026-11-10 |
-| T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE except guard-test re-run (killed for low memory) - awaiting Ahmed | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
+| T0.1 | Verification tooling | DONE (Ahmed approved 2026-11-10) | rm/T0.1-verify-tooling | 2026-11-11 |
+| T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | DONE (Ahmed accepted 2026-11-11) | rm/T0.1b-stress-sl-gap | 2026-11-11 |
+| T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE (final head 9c4066d; guard tests 23 pass; safety review clean) | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
 | T0.2 | Mode survives planned restarts | TODO | | |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
 | T0.4 | Health line + real cost logging + resource baseline | TODO | | |
@@ -152,3 +152,10 @@ RESUME FROM: when memory is free, run ONE sim at a time: `SIM_FAULT_RATE=0 pytho
   G4 greps: 0 live-write hits, 0 secrets hits. NOT RE-RUN after the last edits: tests/test_execution_guard.py test_telegram_secrets.py
   test_symbol_ownership.py (the command was killed for low memory; they passed before A/B edits). RUN THEM FIRST on resume.
 RESUME FROM: python -m pytest tests/test_execution_guard.py tests/test_telegram_secrets.py tests/test_symbol_ownership.py -q (when memory allows).
+
+### Follow-ups logged 2026-11-11 (from the T0.1c safety reviews)
+- (a) TESTS: three serve-mode `_NotPrefetched` tests with empty `results` for the repair, late-recheck and plain-pending paths (assert record
+  unchanged and client.calls == 0). First commit of the T0.2 branch (tests only).
+- (b) SEPARATE TASK, needs its own review: `execution._finalize_close` (execution.py:1651-1662, also account_sync.py:217, bot.py:748) mutates
+  the signal and calls journal.resolve_close OUTSIDE trades.LOCK; the hourly journal deep copy under the lock can race it ("dictionary changed
+  size", caught by bot.py's except, retried next hour). Pre-existing, not worsened by T0.1c. Do not fix inside another task.
