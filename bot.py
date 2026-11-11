@@ -1154,18 +1154,22 @@ def _try_resume_mode(prev_mode, reason, stamp_iso):
     safety gate re-passes RIGHT NOW. Returns (resumed: bool, why_not: str|None). why_not is None when
     the restart simply wasn't a planned one (crash/unknown/old marker: the existing MANUAL + alert
     path), and a human-readable reason when a planned restart was refused. Never raises: any failure
-    to verify is a refusal (fail closed). On success sets STATE['mode'] and saves."""
+    to verify is a refusal (fail closed). On success sets STATE['mode'] and saves.
+    MUST be called before main() starts the Telegram command thread: it makes several network calls
+    and then assigns the mode, and an operator /panic_live or /mode MANUAL arriving in between would
+    otherwise be silently overwritten (the mode is already MANUAL at that point, so there is nothing
+    to compare against). Nothing else is running yet, so no lock-free state access either."""
     if reason != 'deploy' or prev_mode not in ('CONFIRM', 'AUTO'):
         return False, None
     if not config.RESUME_MODE_AFTER_PLANNED_RESTART:
         return False, 'الرجوع التلقائي مقفول (RESUME_MODE_AFTER_PLANNED_RESTART=false).'
     try:
         stamp = datetime.fromisoformat(stamp_iso) if stamp_iso else None
+        age = (trades.utcnow() - stamp).total_seconds() if stamp is not None else None
     except Exception:
-        stamp = None
-    if stamp is None:
-        return False, None  # no usable timestamp = not provably a fresh planned restart: treat as unknown
-    age = (trades.utcnow() - stamp).total_seconds()
+        age = None  # unparseable / timezone-aware / hand-edited: not provably a fresh planned restart
+    if age is None:
+        return False, None  # no usable timestamp = unknown restart
     if age > config.SHUTDOWN_MARKER_MAX_AGE_SECONDS or age < -60:
         return False, None  # stale (or from the future): not THIS restart's marker
     try:
@@ -1656,6 +1660,24 @@ def main():
     log.info('DATA_DIR=%s  /data mounted=%s  state.json exists=%s  open=%d closed=%d',
              config.DATA_DIR, os.path.isdir('/data'), os.path.exists(trades.PATH),
              len(STATE['open']), len(STATE['closed']))
+    # T0.2: persist the CONSUMED shutdown marker (and the forced-MANUAL mode) right away. The pops at import
+    # time only changed memory; without this a crash before the first save would leave the old
+    # 'deploy' marker + a fresh stamp on disk and the NEXT restart would mistake that crash for a
+    # planned one. Single-threaded here (the command thread isn't up yet).
+    try:
+        with trades.LOCK:
+            _safe_save()
+    except Exception as e:
+        log.exception('persisting the consumed shutdown marker failed: %s', e)
+    # T0.2: decide the mode resume BEFORE the command thread exists - no operator command can interleave
+    # with the gate checks (see _try_resume_mode). Mode stays MANUAL until every gate passes.
+    _resume_result = (False, None)
+    if _STARTUP_MODE_RESET:
+        try:
+            _resume_result = _try_resume_mode(_STARTUP_MODE_RESET[0], _STARTUP_MODE_RESET[1], _STARTUP_SHUTDOWN_AT)
+        except Exception as e:
+            log.exception('planned-restart mode resume crashed - staying MANUAL: %s', e)
+            _resume_result = (False, f'فشل غير متوقع ({str(e)[:120]}).')
     # start the Telegram command thread first so /help etc. work even if the steps below fail
     threading.Thread(target=commands, daemon=True).start()
     research.start_liquidation_stream()
@@ -1702,7 +1724,7 @@ def main():
         # Same reasoning as LOAD_WARNING above: _pop_startup_mode_reset ran at module-import
         # time, too early for Telegram - send the "mode silently came back MANUAL" alert now.
         try:
-            resumed, why = _try_resume_mode(_STARTUP_MODE_RESET[0], _STARTUP_MODE_RESET[1], _STARTUP_SHUTDOWN_AT)
+            resumed, why = _resume_result
             if resumed:
                 telegram.send(_planned_resume_text(_STARTUP_MODE_RESET[0]))
             else:

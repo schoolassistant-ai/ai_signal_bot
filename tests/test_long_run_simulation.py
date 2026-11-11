@@ -566,6 +566,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     SL_WATCHDOG_MAX_TICKS = 12  # 120s of simulated watchdog time - comfortably past the 60s+1-tick
                                  # threshold below even allowing for a compounding-fault retry chain
     just_restarted = False
+    expected_mode_after_restart = {'v': 'MANUAL'}
+    restart_kinds = Counter()  # T0.2: planned (resumed / refused) vs crash restarts actually exercised
     # SL_MISSING_GRACE_CYCLES: forensically confirmed (see commit history around this constant)
     # that a single 3%-chance fault landing on the entry-time SL placement, immediately followed
     # by a SEPARATE 3%-chance fault on the very next reconcile pass's gating call
@@ -623,9 +625,9 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         # invariant: a simulated restart (below) must always come back up in MANUAL, per batch 3's
         # design, BEFORE this cycle's schedule reasserts whatever mode the schedule calls for -
         # this is the one point in the run that actually observes the reset, not just trusts it.
-        if just_restarted and bot.STATE.get('mode') != 'MANUAL':
+        if just_restarted and bot.STATE.get('mode') != expected_mode_after_restart['v']:
             violations.append(f'{t}: mode was {bot.STATE.get("mode")!r} right after a simulated '
-                              f'restart, expected MANUAL')
+                              f'restart, expected {expected_mode_after_restart["v"]!r}')
         just_restarted = False
         # mode flips (batch 9): cycles MANUAL -> AUTO -> CONFIRM over the run, reasserted every
         # cycle (not just when it changes) so it survives the restart-reset above unaffected.
@@ -825,14 +827,48 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                                   f"{wrongly_executed} got a live_status anyway")
 
         if i % 72 == 0 and i > 0:  # roughly every 3 simulated days: save, then reload fresh (crash+restart)
+            # T0.2: restarts alternate between PLANNED (graceful SIGTERM: marker + fresh stamp, exactly
+            # what bot._shutdown_cleanup writes) and CRASH (no marker; the pre-T0.2 behaviour).
+            prior_mode = bot.STATE.get('mode', 'MANUAL')
+            planned = (save_reload_count % 2 == 0)
+            if planned:
+                bot.STATE['_last_shutdown_reason'] = 'deploy'
+                bot.STATE['_last_shutdown_at'] = trades.utcnow().isoformat()
             trades.save(bot.STATE)
             bot.STATE.clear()
             bot.STATE.update(trades.load())
-            # bot.py's real module-level startup does `STATE['mode'] = 'MANUAL'` right after
-            # trades.load() - a one-time import side effect that never re-runs on its own within
-            # a single long-lived process, so this simulated restart (same process) has to apply
-            # it explicitly too, exactly like main() would after a REAL restart.
+            # bot.py's real module-level startup pops the markers, then does `STATE['mode'] = 'MANUAL'`
+            # right after trades.load() - a one-time import side effect that never re-runs on its own
+            # within a single long-lived process, so this simulated restart (same process) has to
+            # apply the same steps explicitly, exactly like a REAL restart, and then main()'s
+            # _try_resume_mode (the only thing that may put CONFIRM/AUTO back).
+            prev = bot._pop_startup_mode_reset(bot.STATE)
+            stamp = bot.STATE.pop('_last_shutdown_at', None)
             bot.STATE['mode'] = 'MANUAL'
+            resumed, why = False, None
+            if prev is not None:
+                # equity baseline gate is unit-tested; the sim never configures a baseline (setting one
+                # would switch the equity-stop on for every cycle), so supply one for this call only.
+                with monkeypatch.context() as _m:
+                    _m.setattr(execution, 'live_equity_baseline', lambda st: 1000.0)
+                    resumed, why = bot._try_resume_mode(prev[0], prev[1], stamp)
+            if resumed:
+                expected_mode_after_restart['v'] = prior_mode
+                restart_kinds['planned_resumed'] += 1
+                if not planned or prior_mode not in ('CONFIRM', 'AUTO'):
+                    violations.append(f'{t}: resumed {prior_mode} after a non-planned/MANUAL restart')
+            else:
+                expected_mode_after_restart['v'] = 'MANUAL'
+                if prev is None:
+                    restart_kinds['was_manual'] += 1
+                elif not planned:
+                    restart_kinds['crash'] += 1
+                    if why is not None:
+                        violations.append(f'{t}: a crash restart reported a resume refusal reason: {why!r}')
+                else:
+                    restart_kinds['planned_refused'] += 1
+                    if not why:
+                        violations.append(f'{t}: planned restart from {prior_mode} stayed MANUAL with NO reason')
             save_reload_count += 1
             just_restarted = True
 
@@ -854,6 +890,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     if not all_closed_have_fields:
         violations.append('some closed signals are missing exit/realized_R/last_checked')
 
+    assert restart_kinds['planned_resumed'] >= 1 and restart_kinds['crash'] >= 1, (
+        f'T0.2: restart scenarios not exercised: {dict(restart_kinds)}')
     assert save_reload_count >= 5, f'only {save_reload_count} save/reload cycles ran - test ran too short to be meaningful'
     assert len(bot.STATE['closed']) > 0, 'no signals ever closed - the fixed-edge generator or warm-up window is miscalibrated'
     assert fault_log or SIM_FAULT_RATE == 0, 'fault injection never actually fired - the harness is not exercising failure paths'
@@ -931,6 +969,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     print(f'live-execution: {n_live_opened} positions genuinely opened, {n_live_closed} closed, '
           f'{len(never_finalized_live)} never finalized')
     print(f'save/reload (simulated crash+restart) cycles: {save_reload_count}')
+    print(f'restart kinds exercised (T0.2): {dict(restart_kinds)}')
     print(f'fault injections that actually fired: {len(fault_log)}')
     print(f'final state.json size: {os.path.getsize(trades.PATH)} bytes')
     print(f'realized_R total (bot layer): {sum(c["realized_R"] for c in bot.STATE["closed"]):+.2f}')

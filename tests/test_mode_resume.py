@@ -255,3 +255,67 @@ def test_main_after_a_crash_is_the_old_manual_plus_alert(gates, monkeypatch):
     assert bot.STATE['mode'] == 'MANUAL'
     assert any('رجع يدوي' in t and 'منع الرجوع' not in t for t in texts)
     assert calls == []
+
+
+# ---------------- review fixes (safety-reviewer on T0.2) ----------------
+
+def test_main_persists_the_consumed_marker_first_and_resumes_before_the_command_thread_exists(gates, monkeypatch):
+    """Finding 1 (an operator command must not interleave with the resume) and finding 2 (a crash before
+    the first save must not leave a fresh 'deploy' marker on disk)."""
+    calls, saved = gates
+    order = []
+    monkeypatch.setattr(bot, '_safe_save', lambda: order.append('save'))
+    monkeypatch.setattr(bot, '_live_gate_check', lambda: order.append('gate') or (True, None))
+    _mock_main_startup(monkeypatch)
+
+    class _Recorder:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            order.append('thread_start')
+    monkeypatch.setattr(bot.threading, 'Thread', _Recorder)
+    _capture_telegram(monkeypatch)
+    monkeypatch.setattr(bot, '_STARTUP_MODE_RESET', ('AUTO', 'deploy'))
+    monkeypatch.setattr(bot, '_STARTUP_SHUTDOWN_AT', fresh_stamp())
+    bot.SHUTDOWN.set()
+    bot.main()
+    assert order[0] == 'save', 'the consumed marker must be persisted before anything else'
+    assert order.index('gate') < order.index('thread_start'), 'resume gates must finish before commands can run'
+    assert bot.STATE['mode'] == 'AUTO'
+
+
+def test_main_persists_the_consumed_marker_even_when_there_is_nothing_to_resume(gates, monkeypatch):
+    order = []
+    monkeypatch.setattr(bot, '_safe_save', lambda: order.append('save'))
+    _mock_main_startup(monkeypatch)
+    _capture_telegram(monkeypatch)
+    monkeypatch.setattr(bot, '_STARTUP_MODE_RESET', ('AUTO', 'crash'))
+    bot.SHUTDOWN.set()
+    bot.main()
+    assert order and order[0] == 'save'
+
+
+def test_a_timezone_aware_or_odd_stamp_never_raises_and_is_treated_as_unknown(gates):
+    calls, _ = gates
+    aware = datetime.fromisoformat('2026-11-11T10:00:00+00:00').isoformat()
+    for bad in (aware, '2026-13-45T99:99', 12345):
+        assert bot._try_resume_mode('AUTO', 'deploy', bad) == (False, None)
+    assert bot.STATE['mode'] == 'MANUAL' and calls == []
+
+
+def test_refused_through_the_REAL_one_way_check_when_the_position_mode_call_fails(gates, monkeypatch):
+    """The fixture mocks live_startup_check; this goes through the real one (blocked['hedge'] is
+    set True on any failure to verify)."""
+    monkeypatch.undo()
+    monkeypatch.setattr(config, 'RESUME_MODE_AFTER_PLANNED_RESTART', True)
+    monkeypatch.setattr(bot, '_live_gate_check', lambda: (True, None))
+    monkeypatch.setattr(bot, '_safe_save', lambda: None)
+    monkeypatch.setattr(execution.live_be, 'enabled', lambda: True)
+
+    def boom():
+        raise RuntimeError('timeout')
+    monkeypatch.setattr(execution.live_be, 'position_mode', boom)
+    monkeypatch.setattr(execution.telegram, 'send', lambda *a, **k: 1)
+    monkeypatch.setitem(execution._LIVE_CTX.blocked, 'hedge', False)
+    _refused('One-way')
