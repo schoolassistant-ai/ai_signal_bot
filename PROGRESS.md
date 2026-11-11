@@ -275,3 +275,12 @@ full G1; G2 fingerprints equal the 2026-11-11 baseline (backup not scheduled in 
   (3) the restore reply only handles the main archive (<=20 MB bot download limit); research restore via tools/restore_backup.py. Manual restore on a copy: covered by test_cli_check_and_restore / round-trip test; Ahmed can also run it on a downloaded file.
 - T0.3 follow-up (Ahmed, 2026-11-11): in-bot /restore now behind RESTORE_VIA_TELEGRAM (default OFF; one-line disabled reply; confirm tap also refused when off). /backup, /restore and the restore confirm
   tap check the SENDER's user id (message.from / callback.from) == TELEGRAM_CHAT_ID; non-owner = silence (before this change they checked only the chat). No Telegram retention/deletion (keep all history; open item 1 closed).
+
+### T0.3c - /status 'PnL ؟' for a live position (ENAUSDT, 2026-11-12) - branch rm/T0.3c-status-pnl-fix (from origin/master b7142c9)
+- Incident: the account-wide positionRisk call SUCCEEDED (no 'fetch failed' line in the logs) yet ENAUSDT was absent from the map -> '؟'. Root cause of the missing row on Binance's side NOT proven from code
+  (both clients use identical v2 parsing; amt==0 filter, symbol key, hedge dedupe all checked). Code facts: reconcile/SL watchdog use the PER-SYMBOL call (execution.py _reconcile_one), equity stop uses balance(),
+  so only /status depended on the account-wide response; an absent row is silent (no log) in the old code.
+- Fix (bot.py _open_positions_section only, read-only GETs): a signal missing from the account-wide map is looked up with the per-symbol call reconcile uses; hedge mode counts only the signal's own side;
+  '؟' only when lookups failed; PNL_NO_POSITION_TEXT when both calls succeed and agree there is no position; a warning logs symbol, section and account-wide row count whenever the fallback is needed.
+- Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 95 | fuzz 1+1, failed=0; guard files 23. G2 3% and 10% == baseline fingerprints (3881c6d1.../14161981..., 39769db1.../5aa9f4d8...), max s w/o SL 20, flips 0, phantom 0.
+  G4: 0 order/cancel hits in added lines. Safety review: no blockers; LOW 1 fixed (lone empty per-symbol answer stays '؟').
