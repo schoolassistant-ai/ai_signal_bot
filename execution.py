@@ -1441,8 +1441,9 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
                     log.error('%s: giving up restoring SL (%s) - closing the position at market '
                               'instead of leaving it unprotected indefinitely', fsym, trigger)
                     sig[f'{p}_sl_restore_failures'] = 0
-                    health.record('watchdog', ctx=p, action='sl_giveup_close', symbol=fsym)
-                    if _market_close_now(sig, fsym, opp_side, f"{sig['id']}-SLGIVEUP", ctx):
+                    _closed_ok = _market_close_now(sig, fsym, opp_side, f"{sig['id']}-SLGIVEUP", ctx)
+                    health.record('watchdog', ctx=p, action='sl_giveup_close', symbol=fsym)  # after the close: I/O never delays it
+                    if _closed_ok:
                         sig[f'{p}_sl_restore_alerted'] = False
                         telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع الـ Stop Loss ({trigger}) - "
                                       f"قفلنا الصفقة فوراً بالسعر الحالي للحماية")
