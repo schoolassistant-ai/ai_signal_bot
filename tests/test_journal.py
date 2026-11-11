@@ -912,3 +912,35 @@ def test_t01c_correction_alert_arabic_exact(monkeypatch):
     _use_client(monkeypatch, _Client429(rows=_rows(('REALIZED_PNL', -4.2))))
     journal.resolve_pending({'open': [], 'closed': [s1, s2]})
     assert sent == ["⚠️ اتصحح الربح/الخسارة الحقيقي في 2 صفقة (AUSDT، BUSDT) - كان متسجل +0.00$ غلط."]
+
+
+# ---- follow-up (a): serve mode with NOTHING prefetched must leave every path's record untouched ----
+
+def _serve_with_nothing_prefetched(monkeypatch, sig):
+    import copy
+    client = _Client429(rows=_rows(('REALIZED_PNL', 9.0)))  # would change the record if it were ever read
+    _use_client(monkeypatch, client)
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: 1)
+    before = copy.deepcopy(sig)
+    journal.resolve_pending_prefetched({'open': [], 'closed': [sig]}, {}, send=False)
+    assert client.calls == 0, 'serve mode must never touch the network'
+    assert sig == before, 'an unprefetched window must leave the record exactly as it was'
+
+
+def test_serve_unprefetched_repair_path_leaves_the_record_untouched(monkeypatch):
+    _serve_with_nothing_prefetched(monkeypatch, _zec_like_sig())
+
+
+def test_serve_unprefetched_late_recheck_path_leaves_the_record_untouched(monkeypatch):
+    sig = _deadline_sig()
+    sig['real_pnl_source'] = 'paper'
+    sig.pop('real_pnl_pending_since', None)
+    sig['real_late_check_until'] = (trades.utcnow() + timedelta(hours=3)).isoformat()
+    _serve_with_nothing_prefetched(monkeypatch, sig)
+
+
+def test_serve_unprefetched_plain_pending_path_leaves_the_record_untouched(monkeypatch):
+    sig = _sig('real')
+    sig['real_pnl_source'] = 'estimate'
+    sig['real_pnl_pending_since'] = (trades.utcnow() - timedelta(hours=1)).isoformat()  # well inside the window
+    _serve_with_nothing_prefetched(monkeypatch, sig)
