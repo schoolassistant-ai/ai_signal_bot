@@ -291,3 +291,27 @@ full G1; G2 fingerprints equal the 2026-11-11 baseline (backup not scheduled in 
   '؟' only when lookups failed; PNL_NO_POSITION_TEXT when both calls succeed and agree there is no position; a warning logs symbol, section and account-wide row count whenever the fallback is needed.
 - Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 95 | fuzz 1+1, failed=0; guard files 23. G2 3% and 10% == baseline fingerprints (3881c6d1.../14161981..., 39769db1.../5aa9f4d8...), max s w/o SL 20, flips 0, phantom 0.
   G4: 0 order/cancel hits in added lines. Safety review: no blockers; LOW 1 fixed (lone empty per-symbol answer stays '؟').
+
+
+### T0.4 - Health line + real cost logging + resource baseline (design written 2026-11-12 BEFORE coding; branch rm/T0.4-health-costs from origin/master 7d68303)
+Baseline FOUND in Railway logs (read-only `railway logs -d <deployment>`): the bot already logs "cycle ...: Ns". 37 hourly cycles 2026-11-10 11:00 -> 2026-11-11 15:00 UTC:
+duration p50 24 s, mean 25.1 s, min 20 s, max 35 s (the max cycles are the ones that SENT a signal; open positions 0-3). RAM is NOT logged anywhere -> cannot be read from logs;
+T0.4 adds it (peak RSS in the cycle log line), Ahmed reads it after deploy; Baselines is filled with what exists and the RAM line says so.
+What (new health.py; small hooks elsewhere; ALL read/record-only, no order path touched):
+1. health.py: append-only event file DATA_DIR/health_events.jsonl (own lock, never raises, pruned to 8 days, capped lines). Kinds: reject (an order POST that Binance
+   REJECTED with an API error, tagged exec/live, code; hooked once in each of binance_execution/binance_live_execution `_request` - benign duplicate-order code excluded),
+   watchdog (sl_watchdog_tick re-reconcile of a missing SL; SL give-up forced market close), fetch_fail (klines per symbol in bot.fetch_all), cycle (seconds + peak RSS).
+2. SL placement latency: execution._mark_sl_confirmed stores `{p}_sl_latency_s` ONCE (fill -> first confirmed SL) on the signal record. Report: p50/max over fills in the window.
+3. Skipped entries by reason: derived from the signal records themselves (`{p}_status` skipped_* ) - no new hook.
+4. Daily report: trades.daily_report_text gets an optional `health_text`; bot appends "🩺 صحة البوت" block (rejected orders, skipped by reason, SL latency p50/max, watchdog
+   actions, data-fetch failures, cycle p50/max + RSS). A failure building it never blocks the report.
+5. Cost logging per engine fill (testnet 'exec' and 'live'): at entry `{p}_signal_entry` + `{p}_entry_slippage_bps` (adverse = positive); at journal resolution
+   `{p}_commission_usdt` and `{p}_funding_usdt` from the SAME income rows already fetched for the PnL (journal `_fetch_pnl_window` returns a 2-tuple subclass carrying
+   `.costs`, so every existing (pnl, found) unpack and mock keeps working). Exported as extra CSV columns appended at the END of the journal CSV.
+6. `/health [N]` (owner chat): last N (default 20) closed LIVE trades: expected R (the bot-layer signal's realized_R under the same exit plan) vs actual live_realized_R,
+   gap, mean entry slippage bps, total commission/funding. Read-only; no trades -> one-line text.
+Not changed: risk settings, SL/TP logic, order flow, model stats. Live impact: extra jsonl appends + one Arabic block in the daily report + one new command.
+Risks: _request hook sits in the order client (guarded by try/except, record only); journal return-type subclass (mitigated: tuple subclass, unpack-compatible, tests).
+Pre-registered criteria: failing-first tests for each event kind, SL latency stored once, slippage sign for LONG/SHORT, costs extraction (incl. no COMMISSION rows),
+daily-report block exact Arabic strings, /health exact strings + empty case, health.record never raises (read-only dir), prune; full G1; G2 3% and 10% fingerprints ==
+2026-11-11 baseline (health must not change bot behaviour); G4 greps; G5 cycle overhead measured.
