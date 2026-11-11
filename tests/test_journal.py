@@ -251,6 +251,12 @@ def test_bot_resolve_journal_pnl_still_queries_binance_for_an_account_sync_match
 
 # ---- _repair_phantom_zero_binance_pnl (the ZECUSDT incident) ----
 
+def _repair_and_send(st):
+    """The repair returns its (batched) alert texts; resolve_pending sends them. Mirror that."""
+    for m in journal._repair_phantom_zero_binance_pnl(st):
+        journal.telegram.send_long(m)
+
+
 def _zec_like_sig():
     """A SHORT trade conflated as a confirmed real '+0.00$' by the old bug - real entry/exit
     prices reconstructed from the actual incident (1300.48 -> 1195.04, a real win)."""
@@ -274,7 +280,7 @@ def test_repair_phantom_zero_binance_pnl_reverts_zec_to_paper_and_recomputes_r(m
     monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
     monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (0.0, False))  # re-check: still zero rows
 
-    journal._repair_phantom_zero_binance_pnl(st)
+    _repair_and_send(st)
 
     assert sig['real_pnl_source'] == 'paper'
     assert 'real_pnl_usdt' not in sig
@@ -665,7 +671,7 @@ def test_repair_alerts_are_batched_into_one_message(monkeypatch):
     sent = []
     monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
     monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (0.0, False))
-    journal._repair_phantom_zero_binance_pnl({'open': [], 'closed': sigs})
+    _repair_and_send({'open': [], 'closed': sigs})
     assert all(s['real_pnl_source'] == 'paper' for s in sigs)
     assert len(sent) == 1 and all(f'S{i}USDT' in sent[0] for i in range(3))
 
@@ -732,7 +738,7 @@ def test_t01c_arabic_alert_strings_exact(monkeypatch):
     a['symbol'] = a['futures'] = 'AUSDT'
     b['symbol'] = b['futures'] = 'BUSDT'
     monkeypatch.setattr(journal, '_real_pnl_window', lambda *a_, **k: (0.0, False))
-    journal._repair_phantom_zero_binance_pnl({'open': [], 'closed': [a, b]})
+    _repair_and_send({'open': [], 'closed': [a, b]})
     assert sent == ["⚠️ اتصحح خطأ قديم في 2 صفقة (AUSDT، BUSDT) - كانت باينة 'ربح/خسارة حقيقي +0.00$' غلط، "
                     "ومفيش صفقة حقيقية على Binance في التوقيت ده أصلاً. اتحولت لـ 📝 ورقية."]
 
@@ -743,3 +749,103 @@ def test_t01c_arabic_alert_strings_exact(monkeypatch):
     monkeypatch.setattr(journal, '_real_pnl_window', lambda *a_, **k: (4.0, True))
     journal.resolve_pending({'open': [], 'closed': [s]})
     assert sent == ["✅ ظهر الربح/الخسارة الحقيقي متأخر لـ 1 صفقة (PEPEUSDT) - اتحولت من ورقية/تقديرية لحقيقية."]
+
+
+# ---- T0.1c decisions A1 / A4 / A2 ----
+
+def _rows(*types_amounts):
+    return [{'incomeType': t, 'income': str(a)} for t, a in types_amounts]
+
+
+def test_lone_funding_fee_is_not_a_real_trade_in_the_window():
+    c = _Client429(rows=_rows(('FUNDING_FEE', -0.02)))
+    assert journal._real_pnl_window(c, 'XUSDT', T0, T0 + timedelta(hours=1)) == (0.0, False)
+
+
+def test_commission_only_fill_counts_as_real_and_sums_all_types():
+    c = _Client429(rows=_rows(('COMMISSION', -0.05), ('FUNDING_FEE', 0.01)))
+    pnl, found = journal._real_pnl_window(c, 'XUSDT', T0, T0 + timedelta(hours=1))
+    assert found is True and pnl == pytest.approx(-0.04)
+    c = _Client429(rows=_rows(('REALIZED_PNL', 2.0)))
+    assert journal._real_pnl_window(c, 'XUSDT', T0, T0 + timedelta(hours=1)) == (2.0, True)
+
+
+def test_lone_funding_keeps_a_deadline_paper_record_paper(monkeypatch):
+    sig = _deadline_sig()
+    st = {'open': [], 'closed': [sig]}
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: 1)
+    _use_client(monkeypatch, _Client429(rows=_rows(('FUNDING_FEE', -0.02))))
+    journal.resolve_pending(st)
+    assert sig['real_pnl_source'] == 'paper'
+    journal.resolve_pending(st)  # late re-check also sees only funding
+    assert sig['real_pnl_source'] == 'paper' and 'real_pnl_usdt' not in sig
+
+
+def test_commission_only_late_income_upgrades_to_real(monkeypatch):
+    sig = _deadline_sig()
+    st = {'open': [], 'closed': [sig]}
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: 1)
+    client = _Client429(rows=[])
+    _use_client(monkeypatch, client)
+    journal.resolve_pending(st)
+    assert sig['real_pnl_source'] == 'paper'
+    client.rows = _rows(('COMMISSION', -0.1))
+    journal.resolve_pending(st)
+    assert sig['real_pnl_source'] == 'binance' and sig['real_pnl_usdt'] == pytest.approx(-0.1)
+
+
+def test_repair_corrects_a_stored_zero_when_rows_sum_to_nonzero(monkeypatch):
+    sig = _zec_like_sig()
+    st = {'open': [sig], 'closed': []}
+    sent = []
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    _use_client(monkeypatch, _Client429(rows=_rows(('REALIZED_PNL', -4.2))))
+    journal.resolve_pending(st)
+    assert sig['real_pnl_usdt'] == pytest.approx(-4.2) and sig['real_pnl_source'] == 'binance'
+    assert sig['user_R'] == pytest.approx(-4.2 / journal._account_risk_fn(sig))
+    assert sig['real_zero_checked_at'] and len(sent) == 1
+
+
+def test_prefetched_flow_does_no_network_under_the_lock_and_matches_the_plain_flow(monkeypatch):
+    """collect (lock) -> fetch (no lock) -> apply (lock) must equal plain resolve_pending, and the
+    apply step must never call the client."""
+    def build():
+        a, b = _deadline_sig(), _zec_like_sig()
+        a['id'] = 'A-1'
+        late = _deadline_sig()
+        late['id'] = 'L-1'
+        late['real_pnl_source'] = 'paper'
+        late['real_late_check_until'] = (trades.utcnow() + timedelta(hours=2)).isoformat()
+        return {'open': [], 'closed': [a, b, late]}
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: 1)
+    rows = _rows(('REALIZED_PNL', 3.0))
+
+    plain = build()
+    _use_client(monkeypatch, _Client429(rows=rows))
+    journal.resolve_pending(plain)
+
+    split = build()
+    client = _Client429(rows=rows)
+    _use_client(monkeypatch, client)
+    import copy
+    snapshot = copy.deepcopy(split)
+    queries = journal.collect_pending_queries(split)
+    assert client.calls == 0, 'the recording pass must not fetch'
+    assert split == snapshot, 'the recording pass must not mutate the real state'
+    results = journal.fetch_queries(queries)
+    n = client.calls
+    assert n == len(queries) > 0
+    journal.resolve_pending_prefetched(split, results, send=False)
+    assert client.calls == n, 'the apply step must not touch the network'
+    def stable(st):  # drop wall-clock stamps (they differ between the two runs by microseconds)
+        return [{k: v for k, v in c.items() if not k.endswith(('_at', '_until', '_since'))} for c in st['closed']]
+    assert stable(split) == stable(plain)
+
+
+def test_prefetched_apply_treats_an_unfetched_window_as_unknown_not_a_network_call(monkeypatch):
+    sig = _deadline_sig()
+    client = _Client429(rows=[])
+    _use_client(monkeypatch, client)
+    journal.resolve_pending_prefetched({'open': [], 'closed': [sig]}, {}, send=False)
+    assert client.calls == 0
+    assert sig['real_pnl_source'] == 'estimate_final'  # same as a failed fetch at the deadline

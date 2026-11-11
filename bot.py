@@ -500,10 +500,18 @@ def run_cycle():
     # Trade journal: retries any closed trade still waiting on a real Binance income match
     # (resolve_close attempted once, eagerly, at close time - this just catches up on whatever
     # hadn't posted yet) - never allowed to affect the signal loop.
+    # T0.1c: the income fetches run OUTSIDE trades.LOCK (snapshot under the lock -> fetch with no
+    # lock -> re-lock and apply, re-checking each record's current state) and the Telegram alerts
+    # are sent after the lock is released.
     try:
         with trades.LOCK:
-            journal.resolve_pending(STATE)
+            _jq = journal.collect_pending_queries(STATE)
+        _jr = journal.fetch_queries(_jq)
+        with trades.LOCK:
+            _jmsgs = journal.resolve_pending_prefetched(STATE, _jr, send=False)
             _safe_save()
+        for _m in _jmsgs:
+            telegram.send_long(_m)
     except Exception as e:
         log.warning('journal resolve_pending failed: %s', e)
 

@@ -39,6 +39,7 @@ log = logging.getLogger('journal')
 
 PENDING_MATCH_DEADLINE_HOURS = 24
 MATCH_BUFFER_MINUTES = 10
+TRADE_INCOME_TYPES = {'REALIZED_PNL', 'COMMISSION'}
 # T0.1c: after the deadline gives up ('paper' / 'estimate_final'), real income can still post late
 # (Binance 429s, delayed settlement). Keep re-checking for this long, once per hourly cycle, and
 # upgrade to a real figure if it appears. Bounded so old records don't cost an API call forever.
@@ -83,9 +84,21 @@ def _real_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes=MATCH_BUFFER
     the real PnL is legitimately zero (a real production incident: ZECUSDT's account_sync-
     matched close was recorded as a confirmed real "+0.00$" from exactly this conflation -
     Binance's income history for that window had nothing in it at all). found=True means at
-    least one relevant row was found and `pnl` is a genuine, confirmed sum - occasionally itself
+    least one REALIZED_PNL/COMMISSION row was found (T0.1c: a lone FUNDING_FEE row does not count) and `pnl` is a genuine, confirmed sum - occasionally itself
     exactly 0.0 too (e.g. a real trade that broke even), correctly distinguished here from "no
     trade was ever found" by the found flag, not by the pnl value."""
+    if _CTX['mode'] is not None:
+        key = _query_key(client, fsym, start_dt, end_dt, buffer_minutes)
+        if _CTX['mode'] == 'record':
+            _CTX['queries'][key] = (client, fsym, start_dt, end_dt, buffer_minutes)
+            return None, False  # recording pass: outcome unknown, nothing is ever mutated on it
+        # 'serve': answer from what was fetched OUTSIDE trades.LOCK. A window that wasn't
+        # prefetched is "unknown" (retry next cycle) - never a network call under the lock.
+        return _CTX['results'].get(key, (None, False))
+    return _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes)
+
+
+def _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes):
     start_ms = int(start_dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
     end_ms = int((end_dt + timedelta(minutes=buffer_minutes)).replace(tzinfo=timezone.utc).timestamp() * 1000)
     try:
@@ -94,9 +107,51 @@ def _real_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes=MATCH_BUFFER
         log.warning('income fetch failed for %s: %s', fsym, e)
         return None, False
     relevant = [r for r in rows if r.get('incomeType') in client.INCOME_TYPES_FOR_PNL]
-    if not relevant:
+    # T0.1c: a lone FUNDING_FEE row is NOT proof of a real trade (funding accrues on any position
+    # the symbol has, e.g. a manual one overlapping this window). A trade of ours always leaves
+    # its own REALIZED_PNL or COMMISSION row.
+    if not any(r.get('incomeType') in TRADE_INCOME_TYPES for r in relevant):
         return 0.0, False
     return sum(float(r['income']) for r in relevant), True
+
+
+# ---- T0.1c: keep the network OUT of trades.LOCK ----
+# bot.run_cycle used to call resolve_pending (one income fetch per pending/late/zero record)
+# while holding trades.LOCK. Now: (1) under the lock, a RECORDING pass over a deep copy collects
+# exactly the windows the logic would query; (2) the fetches run with no lock held; (3) under the
+# lock the real logic runs again, answered from those results, and every record's current state
+# is re-checked by the same predicates (a record that changed in between simply doesn't match).
+_CTX = {'mode': None, 'queries': {}, 'results': {}}
+
+
+def _query_key(client, fsym, start_dt, end_dt, buffer_minutes):
+    return (getattr(client, '__name__', repr(client)), fsym, start_dt.isoformat(), end_dt.isoformat(), buffer_minutes)
+
+
+def collect_pending_queries(st):
+    """Call under trades.LOCK. Returns the income windows resolve_pending would fetch right now.
+    Works on a deep copy and sends nothing; the real state is untouched."""
+    import copy
+    _CTX.update(mode='record', queries={}, results={})
+    try:
+        resolve_pending(copy.deepcopy(st), send=False)
+        return dict(_CTX['queries'])
+    finally:
+        _CTX.update(mode=None, queries={}, results={})
+
+
+def fetch_queries(queries):
+    """Run the collected fetches. Call with NO lock held."""
+    return {key: _fetch_pnl_window(*args) for key, args in queries.items()}
+
+
+def resolve_pending_prefetched(st, results, send=True):
+    """Call under trades.LOCK: resolve_pending, answered from `results` (never the network)."""
+    _CTX.update(mode='serve', queries={}, results=results)
+    try:
+        return resolve_pending(st, send=send)
+    finally:
+        _CTX.update(mode=None, queries={}, results={})
 
 
 def _resolve(sig, prefix, fsym, start_dt, end_dt):
@@ -175,6 +230,8 @@ def _repair_phantom_zero_binance_pnl(st):
     row, so "confirmed zero rows" essentially never happens for them, and they have no
     equivalent price-based R fallback to recompute from here anyway."""
     reverted = []
+    corrected = []
+    msgs = []
     for sig in st['open'] + st['closed']:
         for prefix in ('real', 'journal'):
             cfg = _RESOLVERS[prefix]
@@ -198,6 +255,15 @@ def _repair_phantom_zero_binance_pnl(st):
                 continue
             if found:
                 sig[checked_field] = trades.utcnow().isoformat()  # genuinely real, re-confirmed
+                if pnl != 0.0:
+                    # T0.1c: the stored 0.0 is WRONG - real rows sum to something else. Correct it.
+                    sig[cfg['pnl_field']] = pnl
+                    risk_usd = cfg['risk_fn'](sig)
+                    if risk_usd:
+                        sig[cfg['r_field']] = pnl / risk_usd
+                    log.warning('%s: corrected a stored real-$0.00 to %+.4f for signal %s (prefix=%s)',
+                                fsym, pnl, sig['id'], prefix)
+                    corrected.append(fsym)
                 continue
             sig.pop(cfg['pnl_field'], None)
             sig[cfg['source_field']] = 'paper'
@@ -211,8 +277,12 @@ def _repair_phantom_zero_binance_pnl(st):
     if reverted:
         # T0.1c: ONE message for the whole batch (was one per record).
         syms = '، '.join(dict.fromkeys(reverted))
-        telegram.send_long(f"⚠️ اتصحح خطأ قديم في {len(reverted)} صفقة ({syms}) - كانت باينة 'ربح/خسارة حقيقي +0.00$' غلط، "
-                           f"ومفيش صفقة حقيقية على Binance في التوقيت ده أصلاً. اتحولت لـ 📝 ورقية.")
+        msgs.append(f"⚠️ اتصحح خطأ قديم في {len(reverted)} صفقة ({syms}) - كانت باينة 'ربح/خسارة حقيقي +0.00$' غلط، "
+                    f"ومفيش صفقة حقيقية على Binance في التوقيت ده أصلاً. اتحولت لـ 📝 ورقية.")
+    if corrected:
+        syms = '، '.join(dict.fromkeys(corrected))
+        msgs.append(f"⚠️ اتصحح الربح/الخسارة الحقيقي في {len(corrected)} صفقة ({syms}) - كان متسجل +0.00$ غلط.")
+    return msgs
 
 
 def _recheck_late_income(st):
@@ -254,7 +324,7 @@ def _recheck_late_income(st):
     return upgraded
 
 
-def resolve_pending(st):
+def resolve_pending(st, send=True):
     """Called once per hourly cycle (bot.run_cycle, wrapped in try/except like account_sync.sync()
     - a failure here must never affect the signal loop). Retries every signal with a pending
     real-pnl match (any of the 4 kinds) that hasn't yet given up, for up to
@@ -263,11 +333,19 @@ def resolve_pending(st):
     final attempt finding zero relevant rows on a SUCCESSFUL fetch) or, if that final attempt
     itself failed/errored (genuinely unknown either way), the old 'estimate_final' (stop
     retrying, stays an estimate permanently)."""
-    _repair_phantom_zero_binance_pnl(st)
+    msgs = _repair_phantom_zero_binance_pnl(st)
     upgraded = _recheck_late_income(st)
     if upgraded:
         syms = '، '.join(dict.fromkeys(upgraded))
-        telegram.send_long(f"✅ ظهر الربح/الخسارة الحقيقي متأخر لـ {len(upgraded)} صفقة ({syms}) - اتحولت من ورقية/تقديرية لحقيقية.")
+        msgs.append(f"✅ ظهر الربح/الخسارة الحقيقي متأخر لـ {len(upgraded)} صفقة ({syms}) - اتحولت من ورقية/تقديرية لحقيقية.")
+    _resolve_pending_core(st)
+    if send:
+        for m in msgs:
+            telegram.send_long(m)
+    return msgs
+
+
+def _resolve_pending_core(st):
     now = trades.utcnow()
     for sig in st['open'] + st['closed']:
         fsym = sig.get('futures') or sig['symbol']
