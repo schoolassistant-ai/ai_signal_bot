@@ -19,6 +19,7 @@ already covered by test_replay.py and Layer 2's parity_check.
 
 Run explicitly with: pytest -m replay -s tests/test_long_run_simulation.py
 """
+import hashlib
 import os
 import pickle
 import random
@@ -63,6 +64,28 @@ def _load_history():
 
 # ---------------- a minimal, stateful, price-driven fake of binance_execution's testnet API ----
 
+class IndependentFaults:
+    """T0.1c: fault decisions that cannot shift when unrelated code makes more or fewer calls.
+    Each decision is a pure function of (run seed, label, METHOD NAME, that method's own call
+    index) - hashed, not drawn from one shared random stream. Before this, FakeExchange and the
+    fake Telegram consumed ONE random stream, so a change that added/removed a single
+    income_paginated call (journal.py) re-rolled every later fault in the run and moved the
+    fingerprints without any behavioural change (proved by the SIM_FAULT_RATE=0 run: identical
+    fingerprints, old vs new code). Adding calls to one method now only affects that method's
+    later indices."""
+
+    def __init__(self, seed, label):
+        self.seed, self.label, self.counts = seed, label, {}
+
+    def fires(self, where, rate):
+        n = self.counts.get(where, 0)
+        self.counts[where] = n + 1
+        if rate <= 0:
+            return False
+        h = hashlib.sha256(f'{self.seed}|{self.label}|{where}|{n}'.encode()).digest()
+        return int.from_bytes(h[:8], 'big') / 2**64 < rate
+
+
 class FakeExchange:
     """Tracks positions/orders in memory, keyed off a shared {symbol: price} dict the simulation
     loop updates every tick - fills MARKET orders instantly at the current price, and resolves
@@ -78,7 +101,7 @@ class FakeExchange:
         self.algo_orders = {}
         self.leverage = {}
         self.margin_type = {}
-        self.rng = random.Random(seed)
+        self._faults = IndependentFaults(seed, 'exchange')
         self.fault_rate = fault_rate
         self.fault_log = []
         self._next_id = 1
@@ -92,7 +115,7 @@ class FakeExchange:
         self.flip_log = []
 
     def _fault(self, where):
-        if self.rng.random() < self.fault_rate:
+        if self._faults.fires(where, self.fault_rate):
             self.fault_log.append(where)
             raise RuntimeError(f'injected fault at {where}')
 
@@ -364,8 +387,10 @@ def sl_gap_candidates(open_sigs, fake_exchange):
 
 
 def _patch_fake_telegram(monkeypatch, fault_rate, rng, log):
+    ids = {'n': 0}
+
     def maybe_fault(where):
-        if rng.random() < fault_rate:
+        if rng.fires(where, fault_rate):
             log.append(where)
             return True
         return False
@@ -373,7 +398,8 @@ def _patch_fake_telegram(monkeypatch, fault_rate, rng, log):
     def fake_send(text, reply_markup=None):
         if maybe_fault('telegram.send'):
             return None
-        return rng.randint(1, 10**9)
+        ids['n'] += 1
+        return 1000 + ids['n']
 
     def fake_edit(mid, text, reply_markup=None):
         return not maybe_fault('telegram.edit_message')
@@ -480,7 +506,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     PLAN_SCHEDULE = ['CURRENT', 'TP1', 'TP2', 'TP3']
     PLAN_FLIP_EVERY = 168  # roughly every 7 simulated days
 
-    fault_rng = random.Random(777)
+    fault_rng = IndependentFaults(777, 'telegram')
     fault_log = []
     prices = {s: float(history[s].close.iloc[0]) for s in SYMBOLS}
     # fault rate: 3% by default (the committed normal rate); SIM_FAULT_RATE=0.10 runs the manual
@@ -830,7 +856,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
 
     assert save_reload_count >= 5, f'only {save_reload_count} save/reload cycles ran - test ran too short to be meaningful'
     assert len(bot.STATE['closed']) > 0, 'no signals ever closed - the fixed-edge generator or warm-up window is miscalibrated'
-    assert fault_log, 'fault injection never actually fired - the harness is not exercising failure paths'
+    assert fault_log or SIM_FAULT_RATE == 0, 'fault injection never actually fired - the harness is not exercising failure paths'
 
     all_sigs_final = bot.STATE['open'] + bot.STATE['closed']
     by_id_final = {s['id']: s for s in all_sigs_final}

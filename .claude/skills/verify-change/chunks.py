@@ -32,7 +32,7 @@ CHUNKS = {
     '4': ['features_meta', 'futures_scaling', 'model', 'model_version', 'no_lookahead', 'signal_levels',
           'sizing', 'time_boundaries', 'trades_update', 'user_layer', 'xs_reference_population',
           'migrate_predictions_csv'],
-    '5': ['binance_live_execution', 'duplicate_order_safety', 'sim_sl_invariant', 'fake_exchange_reduce_only',
+    '5': ['binance_live_execution', 'duplicate_order_safety', 'sim_sl_invariant', 'sim_fault_streams', 'fake_exchange_reduce_only',
           'symbol_ownership', 'journal', 'mode'],
     '6': ['exit_plans', 'exit_plans_execution', 'live_check', 'live_confirm_auto', 'live_risk_limits',
           'exec_debug_and_e2e_commands', 'testnet_e2e', 'live_account_smoke'],
