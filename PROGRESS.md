@@ -63,6 +63,9 @@ Status values: TODO · IN PROGRESS · DONE · BLOCKED · NEEDS DECISION
 - Local branch rm/T0.3b-status-pnl-diagnosis was NOT deleted: it is NOT fully contained in master (commit 31ce349, characterization tests of the OLD '?' behaviour, is
   not an ancestor of master and `git cherry` shows it unmerged; the fix commits replaced that test file). Superseded in practice; delete with `git branch -D` if you agree.
 
+- FOLLOW-UP (Ahmed, 2026-11-12): log EXIT slippage on SL/TP fills (fill price vs trigger/limit price, bps) - needed before the Stage 2 exit research (T2.0+). T0.4 logs entry slippage, commission, funding only.
+- Branch rm/T0.3b-status-pnl-diagnosis deleted by Ahmed's decision (2026-11-12); the earlier note about it above is resolved.
+
 ## Task notes
 
 ### T0.1 — Verification tooling

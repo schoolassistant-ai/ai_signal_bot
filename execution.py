@@ -2017,11 +2017,11 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
         if not sig.get(f'{p}_sl_missing'):
             continue
         fsym = sig.get('futures') or sig['symbol']
-        health.record('watchdog', ctx=p, action='sl_retry', symbol=fsym)
         try:
             _reconcile_one(sig, fsym, ctx)
         except Exception as e:
             log.warning('SL watchdog reconcile failed for %s: %s', fsym, e)
+        health.record('watchdog', ctx=p, action='sl_retry', symbol=fsym)  # after the retry: I/O never delays it
 
 
 def _sl_watchdog_loop(st, ctx=_TESTNET_CTX):
