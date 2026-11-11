@@ -9,7 +9,8 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.1 | Verification tooling | DONE (Ahmed approved 2026-11-10) | rm/T0.1-verify-tooling | 2026-11-11 |
 | T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | DONE (Ahmed accepted 2026-11-11) | rm/T0.1b-stress-sl-gap | 2026-11-11 |
 | T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE (final head 9c4066d; guard tests 23 pass; safety review clean) | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
-| T0.2 | Mode survives planned restarts | DONE (awaiting Ahmed review; flag default needs a decision) | rm/T0.2-mode-survives-restart (from origin/master 9c4066d) | 2026-11-11 |
+| T0.2 | Mode survives planned restarts | DONE (pushed to master, verified on Railway 2026-11-11: bot came back in AUTO after a planned restart; kill switch default ON accepted) | rm/T0.2-mode-survives-restart (from origin/master 9c4066d) | 2026-11-11 |
+| T0.2c | Load state AFTER the instance lock (follow-up (c)) | IN PROGRESS | rm/T0.2c-load-state-after-lock (from origin/master 5d3448c) | 2026-11-11 |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
 | T0.4 | Health line + real cost logging + resource baseline | TODO | | |
 | T1.1 | Futures dataset + training pipeline | TODO | | |
@@ -52,6 +53,8 @@ Status values: TODO · IN PROGRESS · DONE · BLOCKED · NEEDS DECISION
 | 2026-11-10 | T0.1b: check git history for the Nov 4 SL-watchdog-in-sim work (lost?); targeted per-cycle/per-tick replay of ADAUSDT-2026100100; root cause; deterministic regression test; no grace-window change; 10% stress must pass with watchdog running; report max seconds without SL |
 | 2026-11-10 | T0.1c: (1) revert to paper only on a SUCCESSFUL fetch with definitively zero relevant rows, errors/timeouts/429 = retry later; (2) 'paper' upgrades to real if income appears after deadline; (3) 'already checked' marker; (4) batch alerts into one message; tests incl. break-even real trade during a 429 |
 | 2026-11-10 | T0.3 backup target = Telegram: daily archive (state, models, journal; no secrets) as a document to a separate private group (BACKUP_CHAT_ID); research data weekly in parts if >45MB; /restore = reply to a backup file, two-step confirm, only TELEGRAM_CHAT_ID, refuse while live positions open, keep pre-restore copy; Ahmed needs instructions to get the group chat ID |
+| 2026-11-11 | T0.2 decisions: kill switch RESUME_MODE_AFTER_PLANNED_RESTART default ON (accepted); 600 s marker window OK. T0.1, T0.1b, T0.1c, T0.2 pushed to master and verified on Railway |
+| 2026-11-11 | Ahmed changed RISK_PCT from 0.25% to 1.0% (Railway env). Trades before this date were sized at 0.25%; compare results in R, not $ |
 
 ## Task notes
 
@@ -197,4 +200,26 @@ Design:
   Accepted: if the process dies between the early save and the startup alert, the "mode came back MANUAL" alert is lost (info only).
   Final gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 0 | fuzz 1+1, failed=0; guard files 23 pass; G2 3% and 10% fingerprints
   equal the master baseline; restart kinds {'was_manual': 8, 'crash': 6, 'planned_resumed': 6}.
-  DECISION NEEDED (Ahmed): RESUME_MODE_AFTER_PLANNED_RESTART defaults to TRUE (the task's purpose). ROADMAP convention is flag-off for risky changes.
+  DECIDED (Ahmed, 2026-11-11): RESUME_MODE_AFTER_PLANNED_RESTART stays default TRUE; 600 s window OK. Status DONE, deployed and verified on Railway.
+
+### Follow-ups logged 2026-11-11 (after T0.2) - each a SEPARATE task with its own review, not bundled
+- (a) Call `live_recover_orphaned_entries` at startup (today a resumed AUTO relies on the live SL watchdog only).
+- (b) Pre-existing race: `_finalize_close` (execution.py:~1651, account_sync.py:~217, bot.py:~748) mutates a record outside trades.LOCK
+  (same item as follow-up (b) above; the hourly journal deep copy can race it).
+- (c) STARTUP ORDER (found while answering the restart-marker question): `STATE = trades.load()` runs at import (bot.py:70), BEFORE
+  `instance_lock.acquire` in __main__ (bot.py:1822). If an old instance ever overlapped and the new one waited on the lock, it would keep
+  the state it read BEFORE the old one's final save. For T0.2 this only fails safe (no marker -> MANUAL), but the stale STATE would then
+  be saved over the old instance's final state. Railway guarantees no volume overlap, so low probability; fix = load state after the lock.
+
+### T0.2c - Load state after taking the instance lock (design written 2026-11-11 BEFORE coding)
+- Problem: `STATE = trades.load()` runs at import (bot.py:70); `instance_lock.acquire` runs later in __main__ (bot.py:1822). If an old instance overlaps and
+  the new one waits on the lock (up to 60 s), the new one keeps the state it read BEFORE the old one's final save (+ shutdown marker) and later saves over it.
+- Change (bot.py only): new `_reload_state_after_lock()` re-reads state.json IN PLACE (same dict object, so nothing holding a reference goes stale),
+  re-pops `_last_shutdown_at`/`_last_shutdown_reason`, recomputes `_STARTUP_SHUTDOWN_AT`/`_STARTUP_MODE_RESET`, resets `trades.LOAD_WARNING`, forces mode MANUAL.
+  New `_startup_under_lock()` = acquire lock, then reload; __main__ calls it. Import-time load stays (tests and module-level code rely on STATE existing);
+  it is only a placeholder until the lock is held. Nothing runs between import and the reload (no threads/streams/Telegram before main()).
+- Not changed: lock timeout/exit-on-failure, T0.2 resume gates, any risk setting. No exchange/Telegram call added.
+- Tests (failing-first): the state file changes while acquire() is "waiting" -> after startup the in-memory STATE has the new file's open signals and the
+  marker; mode still MANUAL; same dict object; stale LOAD_WARNING cleared; lock failure -> no reload and no state touched; crash/absent marker unchanged.
+- Risk: none to live trading logic; startup-only. Pre-registered criteria: new tests fail on origin/master and pass here; full G1-G7 unchanged; G2 fingerprints
+  equal the 2026-11-11 baseline.

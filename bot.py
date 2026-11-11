@@ -1795,6 +1795,33 @@ def main():
     log.info('SHUTDOWN set - leaving main() to save state and release the instance lock')
 
 
+def _reload_state_after_lock():
+    """T0.2c: re-read state.json now that the single-instance lock is HELD. The import-time
+    `STATE = trades.load()` is only a placeholder: if an old instance overlapped and we waited on the
+    lock, it saved its final state (and the shutdown marker) after we imported. Reloaded IN PLACE so
+    every reference to the STATE dict stays valid; markers are consumed again and the mode is forced
+    back to MANUAL exactly as at import. Nothing runs between import and here (no threads, streams
+    or Telegram), so no work is lost."""
+    global _STARTUP_SHUTDOWN_AT, _STARTUP_MODE_RESET
+    trades.LOAD_WARNING = None  # the import-time warning described the import-time read
+    fresh = trades.load()
+    with trades.LOCK:
+        STATE.clear()
+        STATE.update(fresh)
+        _STARTUP_SHUTDOWN_AT = STATE.pop('_last_shutdown_at', None)
+        _STARTUP_MODE_RESET = _pop_startup_mode_reset(STATE)
+        STATE['mode'] = 'MANUAL'
+
+
+def _startup_under_lock():
+    """Acquire the single-instance lock, THEN load the state. Returns the lock handle, or None if the
+    lock could not be taken (the caller must exit without touching anything)."""
+    handle = instance_lock.acquire(timeout_seconds=60)
+    if handle is not None:
+        _reload_state_after_lock()
+    return handle
+
+
 def _shutdown_cleanup(lock_handle, clean_exit=True):
     """The real cleanup __main__'s `finally` runs on the way out - pulled into its own function
     (rather than living as bare code under `if __name__ == '__main__':`) so tests can exercise it
@@ -1819,7 +1846,7 @@ if __name__ == '__main__':
     # AUDIT v3: at most one instance may ever run cycles/send Telegram/hold streams/write state -
     # see instance_lock.py for why. Must happen before ANYTHING else (including main()'s own
     # startup Telegram message and stream starts), so acquire it right here, not inside main().
-    _lock_handle = instance_lock.acquire(timeout_seconds=60)
+    _lock_handle = _startup_under_lock()
     if _lock_handle is None:
         log.error('could not acquire the single-instance lock within 60s - another instance is '
                   'still running (e.g. an overlapping redeploy) - exiting so Railway restarts us')

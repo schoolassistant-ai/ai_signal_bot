@@ -37,7 +37,7 @@ CHUNKS = {
     '6': ['exit_plans', 'exit_plans_execution', 'live_check', 'live_confirm_auto', 'live_risk_limits',
           'exec_debug_and_e2e_commands', 'testnet_e2e', 'live_account_smoke'],
     # new test files added by later roadmap tasks go into chunk 7 (or a new chunk) - --check enforces it
-    '7': [],
+    '7': ['state_load_after_lock'],
 }
 # the fuzz file is run as two separate invocations (one test each), never as one file
 FUZZ = {'fuzz-fast': 'tests/test_state_machine_fuzz.py::test_fast_fuzz_layer',
