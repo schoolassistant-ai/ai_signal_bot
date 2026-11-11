@@ -1543,16 +1543,32 @@ def _entry_keyboard_for_mode(sig):
     return kb
 
 
+PNL_NO_POSITION_TEXT = '⚠️ مفيش مركز على البورصة'
+
+
+def _pnl_from_rows(rows, side):
+    """Unrealized PnL of this signal's side out of position_risk rows (already non-zero only).
+    One-way rows have position_side BOTH; in hedge mode only the row on the signal's own side counts
+    (a manual opposite-side position on the same symbol must not be shown as the bot's PnL).
+    None = no matching row."""
+    mine = [r['unrealized_pnl'] for r in rows if r.get('position_side', 'BOTH') in ('BOTH', side)]
+    return sum(mine) if mine else None
+
+
 def _open_positions_section(header, sigs, p, ctx, now):
     """/status's per-engine section (live or testnet): symbol, side, entry, SL, exit plan, qty,
-    hours open, unrealized PnL - read-only (ctx.be.position_risk is a GET), built fresh on every
-    call rather than reused from account_sync's/execution's own last-sync snapshot so it can never
-    show a stale PnL. A position_risk failure degrades to '؟' for PnL only - never hides the
-    position itself, since the engine-side fields (entry/SL/qty/hours) don't depend on it."""
-    pnl_by_symbol = {}
+    hours open, unrealized PnL - read-only (position_risk is a GET), built fresh on every call.
+    One account-wide position_risk() call; a signal missing from it is looked up with the SAME
+    per-symbol call reconcile uses (the account-wide response can lack a position that really exists -
+    seen live: ENAUSDT, no failure logged). PnL text: a number; '؟' only when the lookup itself FAILED;
+    PNL_NO_POSITION_TEXT when the exchange confirms no position (tracking and exchange disagree).
+    Never hides the position itself - entry/SL/qty/hours don't depend on it."""
+    rows_by_symbol = {}
+    acct_rows = None
     try:
-        for row in ctx.be.position_risk():
-            pnl_by_symbol[row['symbol']] = row['unrealized_pnl']
+        acct_rows = ctx.be.position_risk()
+        for row in acct_rows:
+            rows_by_symbol.setdefault(row['symbol'], []).append(row)
     except Exception as e:
         log.warning('/status: position_risk fetch failed for the %s section: %s', p, e)
     lines = [header]
@@ -1563,8 +1579,22 @@ def _open_positions_section(header, sigs, p, ctx, now):
         opened_at = o.get(f'{p}_opened_at') or o['entry_time']
         hrs = (now - datetime.fromisoformat(opened_at)).total_seconds() / 3600
         plan = trades.EXIT_PLAN_LABELS[trades.exit_plan(o)]
-        pnl = pnl_by_symbol.get(fsym)
+        pnl = _pnl_from_rows(rows_by_symbol.get(fsym, []), o['side'])
         pnl_txt = f"{pnl:+,.2f}$" if pnl is not None else '؟'
+        if pnl is None:
+            try:
+                own = ctx.be.position_risk(fsym)
+                pnl = _pnl_from_rows(own, o['side'])
+                if pnl is not None:
+                    pnl_txt = f"{pnl:+,.2f}$"
+                    log.warning('/status: %s missing from the account-wide %s positionRisk (%s rows) but found '
+                                'by the per-symbol call', fsym, p, 'n/a' if acct_rows is None else len(acct_rows))
+                else:
+                    pnl_txt = PNL_NO_POSITION_TEXT
+                    log.warning('/status: %s has no %s position on the exchange (account-wide rows: %s)',
+                                fsym, p, 'n/a' if acct_rows is None else len(acct_rows))
+            except Exception as e:
+                log.warning('/status: per-symbol position_risk failed for %s (%s): %s', fsym, p, e)
         qty_txt = f"{qty:g}" if qty is not None else '؟'
         lines.append(f"• {fsym} {o['side']} | دخول {entry:.6g} | SL {o['sl']:.6g} | {plan} | "
                      f"qty {qty_txt} | {hrs:.1f} ساعة | PnL {pnl_txt}")
