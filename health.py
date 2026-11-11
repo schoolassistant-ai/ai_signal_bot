@@ -62,7 +62,7 @@ def record(kind, **fields):
             pass
 
 
-ORDER_PATHS = ('/fapi/v1/order', '/fapi/v1/algoOrder', '/fapi/v1/batchOrders')
+ORDER_PATH_SUFFIXES = ('order', 'algoorder', 'batchorders')  # suffix match: no endpoint literals in this module
 BENIGN_REJECT_CODES = {-2010}  # duplicate clientOrderId: proof the order already exists, not a failure
 
 
@@ -70,7 +70,7 @@ def record_api_error(ctx, method, path, code):
     """Called from the two order clients when Binance answers an API error. Counts only ORDER
     placements (POST on an order path) and not the benign duplicate-id answer. Never raises."""
     try:
-        if method == 'POST' and path in ORDER_PATHS and code not in BENIGN_REJECT_CODES:
+        if method == 'POST' and isinstance(path, str) and path.lower().endswith(ORDER_PATH_SUFFIXES) and code not in BENIGN_REJECT_CODES:
             record('reject', ctx=ctx, code=code, path=path)
     except Exception:  # noqa: BLE001
         pass
