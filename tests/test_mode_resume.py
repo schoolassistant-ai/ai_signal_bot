@@ -411,3 +411,26 @@ def test_unexpected_crash_of_the_resume_in_main_is_reported_exactly(gates, monke
     bot.main()
     assert bot.STATE['mode'] == 'MANUAL'
     assert bot._startup_mode_reset_text('AUTO', 'deploy', why='فشل غير متوقع (kaboom).') in [t for t, _ in sent]
+
+
+def test_explicit_manual_tap_while_already_manual_vetoes_a_resume_still_checking(gates, monkeypatch):
+    """Safety-reviewer finding: 'stay MANUAL' pressed during a planned restart must not be undone."""
+    _, edited, answered = _capture_telegram(monkeypatch)
+    gen0 = bot._MODE_GEN['v']
+    from test_mode import cq
+    bot.handle_callback(cq('MANUAL', 'mode_select'))
+    assert bot._MODE_GEN['v'] == gen0 + 1
+    resumed, why = bot._try_resume_mode('AUTO', 'deploy', fresh_stamp(), gen0)
+    assert resumed is False and bot.STATE['mode'] == 'MANUAL'
+
+
+def test_failed_early_save_on_a_crash_restart_does_not_blame_the_disk_in_the_alert(gates, monkeypatch):
+    monkeypatch.setattr(bot, '_safe_save', lambda: False)
+    _mock_main_startup(monkeypatch)
+    sent, _, _ = _capture_telegram(monkeypatch)
+    monkeypatch.setattr(bot, '_STARTUP_MODE_RESET', ('AUTO', 'crash'))
+    bot.SHUTDOWN.set()
+    bot.main()
+    texts = [t for t, _ in sent]
+    assert bot._startup_mode_reset_text('AUTO', 'crash') in texts
+    assert not any('مقدرناش نحفظ' in t for t in texts)

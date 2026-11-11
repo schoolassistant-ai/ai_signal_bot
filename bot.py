@@ -922,6 +922,8 @@ def handle_callback(cq):
             return
         current = STATE.get('mode', 'MANUAL')
         if target == current:
+            if target == 'MANUAL':
+                _set_mode('MANUAL')  # an explicit "stay MANUAL" must also veto a startup resume still checking its gates
             telegram.answer_callback(cq_id, 'أنت فعلاً في الوضع ده')
             return
         if target == 'MANUAL':
@@ -1731,7 +1733,8 @@ def main():
         # time, too early for Telegram - send the "mode silently came back MANUAL" alert now.
         try:
             if not _marker_persisted:
-                resumed, why = False, 'مقدرناش نحفظ حالة البوت على الديسك.'
+                resumed, why = False, ('مقدرناش نحفظ حالة البوت على الديسك.'
+                                       if _STARTUP_MODE_RESET[1] == 'deploy' else None)
             else:
                 try:
                     resumed, why = _try_resume_mode(_STARTUP_MODE_RESET[0], _STARTUP_MODE_RESET[1],
