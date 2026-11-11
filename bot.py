@@ -1818,7 +1818,11 @@ def _startup_under_lock():
     lock could not be taken (the caller must exit without touching anything)."""
     handle = instance_lock.acquire(timeout_seconds=60)
     if handle is not None:
-        _reload_state_after_lock()
+        try:
+            _reload_state_after_lock()
+        except BaseException:
+            instance_lock.release(handle)  # never leave the lock held by a process that is about to die
+            raise
     return handle
 
 

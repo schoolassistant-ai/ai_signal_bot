@@ -97,3 +97,20 @@ def test_main_block_uses_startup_under_lock_before_signal_handler_and_main():
     src = open(bot.__file__, encoding='utf-8').read().split("if __name__ == '__main__':")[-1]
     assert src.index('_startup_under_lock()') < src.index('signal.signal') < src.rindex('main()')
     assert 'instance_lock.acquire' not in src  # acquire only via the helper, so the reload can't be skipped
+
+
+def test_a_failing_reload_releases_the_lock_and_leaves_the_state_alone(monkeypatch, tmp_path):
+    import pytest
+    monkeypatch.setattr(trades, 'PATH', str(tmp_path / 'state.json'))
+    snap = _restore(monkeypatch)
+    try:
+        handle, released = object(), []
+        before = dict(bot.STATE)
+        monkeypatch.setattr(instance_lock, 'acquire', lambda timeout_seconds=60, **kw: handle)
+        monkeypatch.setattr(instance_lock, 'release', lambda h: released.append(h))
+        monkeypatch.setattr(trades, 'load', lambda: (_ for _ in ()).throw(OSError('disk')))
+        with pytest.raises(OSError):
+            bot._startup_under_lock()
+        assert released == [handle] and dict(bot.STATE) == before
+    finally:
+        bot.STATE.clear(); bot.STATE.update(snap)
