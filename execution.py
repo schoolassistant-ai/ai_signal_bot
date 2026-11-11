@@ -45,6 +45,7 @@ import account_sync
 import binance_execution as be
 import binance_live_execution as live_be
 import config
+import health
 import journal
 import telegram
 import trades
@@ -739,6 +740,7 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     sig[f'{p}_qty'] = filled_qty
     sig[f'{p}_opened_at'] = trades.utcnow().isoformat()
     sig[f'{p}_status'] = 'open'
+    _record_entry_slippage(sig, p, e_disp, fill_price)
     account_sync.capture_entry_context(sig)
     _fire_on_fill(st, sig, fsym, ctx)
     # AUDIT v3: save right here, before placing protective orders - a real position now exists
@@ -757,6 +759,19 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
 
     _place_protective_orders(sig, fsym, opp_side, filled_qty, sl_disp, tp_disp, ctx)
     telegram.send(f"{ctx.telegram_prefix} ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
+
+
+def _record_entry_slippage(sig, p, signal_price, fill_price):
+    """T0.4: planned (futures-anchored) entry vs the real fill, in basis points; POSITIVE = worse
+    for us (paid more on a LONG, received less on a SHORT). Record-only."""
+    try:
+        if not signal_price or not fill_price:
+            return
+        adverse = (fill_price - signal_price) if sig['side'] == 'LONG' else (signal_price - fill_price)
+        sig[f'{p}_signal_entry'] = signal_price
+        sig[f'{p}_entry_slippage_bps'] = round(adverse / signal_price * 1e4, 2)
+    except Exception as e:  # noqa: BLE001
+        log.debug('entry slippage not recorded: %s', e)
 
 
 def _place_entry_idempotent(symbol, side, qty, client_id, ctx=_TESTNET_CTX):
@@ -782,6 +797,18 @@ def _place_entry_idempotent(symbol, side, qty, client_id, ctx=_TESTNET_CTX):
             return None
 
 
+def _record_sl_latency(sig, p):
+    """T0.4: seconds from the entry fill to the FIRST moment the SL was positively known to protect
+    the position. Stored once per position; record-only (never affects any order decision)."""
+    try:
+        if f'{p}_sl_latency_s' in sig or not sig.get(f'{p}_opened_at'):
+            return
+        opened = datetime.fromisoformat(sig[f'{p}_opened_at'])
+        sig[f'{p}_sl_latency_s'] = round(max(0.0, (trades.utcnow() - opened).total_seconds()), 2)
+    except Exception as e:  # noqa: BLE001
+        log.debug('sl latency not recorded: %s', e)
+
+
 def _mark_sl_confirmed(sig, ctx=_TESTNET_CTX):
     """Called every time the SL is positively known to be protecting the position (found
     present, freshly placed, or the position was closed at market in lieu of it) - anchors
@@ -791,6 +818,7 @@ def _mark_sl_confirmed(sig, ctx=_TESTNET_CTX):
     p = ctx.field_prefix
     sig[f'{p}_sl_missing'] = False
     sig[f'{p}_sl_last_confirmed_at'] = trades.utcnow().isoformat()
+    _record_sl_latency(sig, p)
 
 
 def _sl_protection_deadline_exceeded(sig, ctx=_TESTNET_CTX):
@@ -1413,6 +1441,7 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
                     log.error('%s: giving up restoring SL (%s) - closing the position at market '
                               'instead of leaving it unprotected indefinitely', fsym, trigger)
                     sig[f'{p}_sl_restore_failures'] = 0
+                    health.record('watchdog', ctx=p, action='sl_giveup_close', symbol=fsym)
                     if _market_close_now(sig, fsym, opp_side, f"{sig['id']}-SLGIVEUP", ctx):
                         sig[f'{p}_sl_restore_alerted'] = False
                         telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع الـ Stop Loss ({trigger}) - "
@@ -1987,6 +2016,7 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
         if not sig.get(f'{p}_sl_missing'):
             continue
         fsym = sig.get('futures') or sig['symbol']
+        health.record('watchdog', ctx=p, action='sl_retry', symbol=fsym)
         try:
             _reconcile_one(sig, fsym, ctx)
         except Exception as e:

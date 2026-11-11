@@ -115,7 +115,29 @@ def _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes):
     # its own REALIZED_PNL or COMMISSION row.
     if not any(r.get('incomeType') in TRADE_INCOME_TYPES for r in relevant):
         return 0.0, False
-    return sum(float(r['income']) for r in relevant), True
+    res = _PnlResult((sum(float(r['income']) for r in relevant), True))
+    res.costs = _cost_breakdown(relevant)
+    return res
+
+
+class _PnlResult(tuple):
+    """T0.4: a plain (pnl, found) 2-tuple - every existing unpack, comparison and mock keeps working -
+    that also carries `.costs` = (commission_usdt, funding_usdt) from the SAME income rows."""
+    costs = None
+
+
+def _cost_breakdown(rows):
+    comm = sum(float(r['income']) for r in rows if r.get('incomeType') == 'COMMISSION')
+    fund = sum(float(r['income']) for r in rows if r.get('incomeType') == 'FUNDING_FEE')
+    return round(comm, 8), round(fund, 8)
+
+
+def _store_costs(prefix, sig, res):
+    """T0.4: keep the real commission and funding of an engine fill (exec/live) next to its PnL.
+    Record-only; silently skipped for results without a breakdown (mocks, other prefixes)."""
+    costs = getattr(res, 'costs', None)
+    if prefix in ('exec', 'live') and costs:
+        sig[f'{prefix}_commission_usdt'], sig[f'{prefix}_funding_usdt'] = costs
 
 
 # ---- T0.1c: keep the network OUT of trades.LOCK ----
@@ -190,8 +212,10 @@ def _resolve(sig, prefix, fsym, start_dt, end_dt):
     ever existed" -> 'paper', instead of the safer-but-wrong-here 'estimate_final' it would fall
     back to on a genuine fetch failure, where we truly don't know)."""
     cfg = _RESOLVERS[prefix]
-    real, found = _real_pnl_window(cfg['client'], fsym, start_dt, end_dt)
+    res = _real_pnl_window(cfg['client'], fsym, start_dt, end_dt)
+    real, found = res
     if found:
+        _store_costs(prefix, sig, res)
         sig[cfg['pnl_field']] = real
         sig[cfg['source_field']] = 'binance'
         sig.pop(cfg['pending_field'], None)
@@ -328,12 +352,14 @@ def _recheck_late_income(st):
                 start, end = sig.get(cfg['start_field']), sig.get(cfg['end_field'])
                 if not start or not end:
                     continue
-                real, found = _real_pnl_window(cfg['client'], fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
+                res = _real_pnl_window(cfg['client'], fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
+                real, found = res
             except Exception as e:
                 log.warning('late-income re-check failed for %s/%s: %s', fsym, prefix, e)
                 continue
             if not found:
                 continue  # fetch failed (None) or still empty - leave as is
+            _store_costs(prefix, sig, res)
             sig[cfg['pnl_field']] = real
             sig[cfg['source_field']] = 'binance'
             sig.pop(cfg['pending_field'], None)
@@ -444,7 +470,7 @@ def account_pct(sig, pnl_usdt):
 CSV_PATH = os.path.join(config.DATA_DIR, 'trades_export.csv')
 _CSV_COLUMNS = ('section', 'date_local', 'symbol', 'side', 'entry', 'avg_exit', 'exit_plan',
                 'pnl_usd', 'pnl_source', 'roi_pct', 'account_pct', 'r', 'duration_hours',
-                'signal_id', 'order_ids')
+                'signal_id', 'order_ids', 'entry_slippage_bps', 'commission_usd', 'funding_usd')
 
 
 def _duration_hours(sig, start_field, end_field):
@@ -495,7 +521,9 @@ def _engine_row(sig, p, section):
                pnl=pnl, source=source, roi=roi_pct(sig, p, pnl) if pnl is not None else None,
                acct=account_pct(sig, pnl) if pnl is not None else None, r=sig.get(f'{p}_realized_R'),
                duration=_duration_hours(sig, f'{p}_opened_at', f'{p}_closed_at'),
-               signal_id=sig['id'], order_ids=_order_ids_for(sig, p))
+               signal_id=sig['id'], order_ids=_order_ids_for(sig, p),
+               slippage_bps=sig.get(f'{p}_entry_slippage_bps'), commission=sig.get(f'{p}_commission_usdt'),
+               funding=sig.get(f'{p}_funding_usdt'))
 
 
 def _manual_row(sig):
@@ -622,5 +650,6 @@ def export_csv(st):
             date_local = trades.local_dt(r['date']).isoformat() if r['date'] else ''
             writer.writerow([r['section'], date_local, r['symbol'], r['side'], r['entry'], r['avg_exit'],
                             r['plan'], r['pnl'], r['source'], r['roi'], r['acct'], r['r'], r['duration'],
-                            r['signal_id'], r['order_ids']])
+                            r['signal_id'], r['order_ids'], r.get('slippage_bps'), r.get('commission'),
+                            r.get('funding')])
     return CSV_PATH

@@ -1,0 +1,257 @@
+"""T0.4: bot health - a tiny append-only event log + the daily "صحة البوت" block.
+
+Record-only and fail-safe: nothing here can place/cancel/modify an order, change a risk setting, or
+raise into the caller (record() swallows everything). Events live in DATA_DIR/health_events.jsonl,
+one JSON object per line: {"t": <UTC iso>, "k": <kind>, ...}. Kinds:
+  reject    an order POST that Binance rejected with an API error (ctx 'exec'|'live', code, path)
+  watchdog  an SL-watchdog action (ctx, action 'sl_retry'|'sl_giveup_close')
+  fetch_fail a market-data fetch that failed (what = e.g. 'klines')
+  cycle     one hourly cycle: seconds + peak RSS in MB (None where the OS can't tell)
+Skipped entries and SL placement latency are NOT events: they are read from the signal records."""
+import json
+import logging
+import os
+import threading
+from datetime import datetime, timedelta, timezone
+
+import config
+
+log = logging.getLogger('health')
+
+PATH = os.path.join(config.DATA_DIR, 'health_events.jsonl')
+KEEP_DAYS = 8
+MAX_BYTES = 3_000_000  # hard cap: past this a prune is forced even inside the 8-day window
+_LOCK = threading.Lock()
+_appends = 0
+CTX_LABELS = (('live', 'لايف'), ('exec', 'تجريبي'))
+
+
+def _now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC, like trades.utcnow()
+
+
+def _needs_newline():
+    """True if the file ends mid-line (a crash tore the last write): the next record must start on
+    its own line, or it would be glued to the torn one and lost with it."""
+    try:
+        with open(PATH, 'rb') as f:
+            f.seek(-1, os.SEEK_END)
+            return f.read(1) != b'\n'
+    except OSError:
+        return False
+
+
+def record(kind, **fields):
+    """Append one event. Never raises, never blocks on anything but its own tiny lock."""
+    global _appends
+    try:
+        ev = {'t': _now().isoformat(), 'k': kind}
+        ev.update(fields)
+        line = json.dumps(ev, ensure_ascii=False, separators=(',', ':'), default=str)
+        with _LOCK:
+            os.makedirs(os.path.dirname(PATH), exist_ok=True)
+            with open(PATH, 'a', encoding='utf-8') as f:
+                f.write(('\n' if _needs_newline() else '') + line + '\n')
+            _appends += 1
+            if _appends % 200 == 0 and os.path.getsize(PATH) > MAX_BYTES:
+                _prune_locked(_now() - timedelta(days=KEEP_DAYS), keep_last=2000)
+    except Exception as e:  # noqa: BLE001 - health logging must never break trading code
+        try:
+            log.debug('health.record(%s) failed: %s', kind, e)
+        except Exception:
+            pass
+
+
+ORDER_PATHS = ('/fapi/v1/order', '/fapi/v1/algoOrder', '/fapi/v1/batchOrders')
+BENIGN_REJECT_CODES = {-2010}  # duplicate clientOrderId: proof the order already exists, not a failure
+
+
+def record_api_error(ctx, method, path, code):
+    """Called from the two order clients when Binance answers an API error. Counts only ORDER
+    placements (POST on an order path) and not the benign duplicate-id answer. Never raises."""
+    try:
+        if method == 'POST' and path in ORDER_PATHS and code not in BENIGN_REJECT_CODES:
+            record('reject', ctx=ctx, code=code, path=path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_locked():
+    out = []
+    try:
+        with open(PATH, encoding='utf-8') as f:
+            for line in f:
+                try:
+                    ev = json.loads(line)
+                    if isinstance(ev, dict) and 'k' in ev and 't' in ev:
+                        out.append(ev)
+                except ValueError:
+                    continue  # a torn/garbled line is skipped, never fatal
+    except OSError:
+        pass
+    return out
+
+
+def _prune_locked(cutoff, keep_last=None):
+    evs = [e for e in _read_locked() if e['t'] >= cutoff.isoformat()]
+    if keep_last is not None:
+        evs = evs[-keep_last:]
+    tmp = PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        for e in evs:
+            f.write(json.dumps(e, ensure_ascii=False, separators=(',', ':'), default=str) + '\n')
+    os.replace(tmp, PATH)
+
+
+def prune(now=None):
+    """Drop events older than KEEP_DAYS. Never raises."""
+    try:
+        with _LOCK:
+            _prune_locked((now or _now()) - timedelta(days=KEEP_DAYS))
+    except Exception as e:  # noqa: BLE001
+        log.debug('health.prune failed: %s', e)
+
+
+def events(since, until, kind=None):
+    """Events with since <= t < until (naive UTC datetimes)."""
+    try:
+        with _LOCK:
+            evs = _read_locked()
+    except Exception:  # noqa: BLE001
+        return []
+    lo, hi = since.isoformat(), until.isoformat()
+    return [e for e in evs if lo <= e['t'] < hi and (kind is None or e['k'] == kind)]
+
+
+def peak_rss_mb():
+    """Peak resident set of this process in MB (Linux /proc VmHWM; None where unavailable)."""
+    try:
+        with open('/proc/self/status') as f:
+            for line in f:
+                if line.startswith('VmHWM:'):
+                    return round(int(line.split()[1]) / 1024, 1)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def percentile(values, q):
+    """Percentile (q in 0..100, linear interpolation) of a non-empty list; q=50 is the median."""
+    s = sorted(values)
+    pos = max(0.0, min(1.0, q / 100)) * (len(s) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (pos - lo)
+
+
+# ---- reading the signal records ----
+
+def _parse(iso):
+    try:
+        dt = datetime.fromisoformat(iso)
+    except Exception:  # noqa: BLE001
+        return None
+    return dt.replace(tzinfo=None) if dt.tzinfo is None else dt.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _in_window(iso, since, until):
+    dt = _parse(iso) if iso else None
+    return dt is not None and since <= dt < until
+
+
+def skipped_by_reason(st, since, until, prefix):
+    """{reason: count} of entries the `prefix` engine skipped for signals sent in the window."""
+    out = {}
+    key = f'{prefix}_status'
+    for s in st.get('open', []) + st.get('closed', []):
+        status = s.get(key)
+        if not isinstance(status, str) or not status.startswith('skipped'):
+            continue
+        if _in_window(s.get('entry_time') or s.get('signal_time'), since, until):
+            reason = status[len('skipped_'):] if status.startswith('skipped_') else status
+            out[reason] = out.get(reason, 0) + 1
+    return out
+
+
+def sl_latencies(st, since, until, prefix):
+    """SL placement latencies (seconds) of `prefix` fills opened in the window."""
+    out = []
+    for s in st.get('open', []) + st.get('closed', []):
+        v = s.get(f'{prefix}_sl_latency_s')
+        if isinstance(v, (int, float)) and _in_window(s.get(f'{prefix}_opened_at'), since, until):
+            out.append(float(v))
+    return out
+
+
+# ---- the daily block ----
+
+def _fmt_reasons(d):
+    return '، '.join(f'{k} {v}' for k, v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def report_block(st, since, until):
+    """The "🩺 صحة البوت" text for the window [since, until) (naive UTC). Arabic stays in logical order."""
+    evs = events(since, until)
+    lines = ['🩺 <b>صحة البوت</b>']
+    for kind, title in (('reject', 'أوامر اترفضت'), ('watchdog', 'تدخلات الـ watchdog')):
+        parts = []
+        for ctx, label in CTX_LABELS:
+            parts.append(f"{label} {sum(1 for e in evs if e['k'] == kind and e.get('ctx') == ctx)}")
+        lines.append(f"• {title}: {' | '.join(parts)}")
+    live_skips = skipped_by_reason(st, since, until, 'live')
+    test_skips = sum(skipped_by_reason(st, since, until, 'exec').values())
+    lines.append(f"• دخول اتخطى (لايف): {sum(live_skips.values())}"
+                 + (f" ({_fmt_reasons(live_skips)})" if live_skips else '') + f" | تجريبي {test_skips}")
+    for prefix, label in CTX_LABELS:
+        lat = sl_latencies(st, since, until, prefix)
+        if lat:
+            lines.append(f"• زمن وضع الـ SL ({label}): p50 {percentile(lat, 50):.1f}ث | أقصى {max(lat):.1f}ث ({len(lat)} صفقة)")
+        elif prefix == 'live':
+            lines.append(f"• زمن وضع الـ SL ({label}): مفيش دخول")
+    fails = {}
+    for e in evs:
+        if e['k'] == 'fetch_fail':
+            fails[e.get('what', '?')] = fails.get(e.get('what', '?'), 0) + 1
+    lines.append(f"• فشل جلب بيانات: {sum(fails.values())}" + (f" ({_fmt_reasons(fails)})" if fails else ''))
+    cyc = [e for e in evs if e['k'] == 'cycle' and isinstance(e.get('s'), (int, float))]
+    if cyc:
+        secs = [e['s'] for e in cyc]
+        rss = [e['rss'] for e in cyc if isinstance(e.get('rss'), (int, float))]
+        lines.append(f"• الدورة: p50 {percentile(secs, 50):.0f}ث | أقصى {max(secs):.0f}ث ({len(cyc)} دورة)"
+                     + (f" | RAM {max(rss):.0f}MB" if rss else ''))
+    return '\n'.join(lines)
+
+
+# ---- /health ----
+
+HEALTH_DEFAULT_N = 20
+HEALTH_NO_TRADES_TEXT = 'لسه مفيش صفقات لايف مقفولة أقارنها.'
+
+
+def health_command_text(st, n=HEALTH_DEFAULT_N):
+    """Expected vs actual R over the last `n` closed LIVE trades. Expected = the bot-layer signal's
+    realized_R under the same exit plan (what the signal tracker says the trade should have made);
+    actual = what the live account got (live_realized_R, real income when resolved). Read-only."""
+    rows = [s for s in st.get('closed', []) + st.get('open', [])
+            if s.get('live_status') == 'closed' and isinstance(s.get('live_realized_R'), (int, float))
+            and isinstance(s.get('realized_R'), (int, float))]
+    rows.sort(key=lambda s: s.get('live_closed_at') or '')
+    rows = rows[-n:]
+    if not rows:
+        return HEALTH_NO_TRADES_TEXT
+    k = len(rows)
+    exp = sum(s['realized_R'] for s in rows) / k
+    act = sum(s['live_realized_R'] for s in rows) / k
+    real = sum(1 for s in rows if s.get('live_pnl_source') == 'binance')
+    lines = [f"🩺 <b>صحة التنفيذ</b> - آخر {k} صفقة لايف",
+             f"متوقع (تتبع الإشارة): {exp:+.3f}R",
+             f"فعلي (لايف): {act:+.3f}R",
+             f"الفرق: {act - exp:+.3f}R لكل صفقة | أرقام حقيقية من Binance: {real}/{k}"]
+    slip = [s['live_entry_slippage_bps'] for s in rows if isinstance(s.get('live_entry_slippage_bps'), (int, float))]
+    if slip:
+        lines.append(f"فرق سعر الدخول عن الإشارة: متوسط {sum(slip) / len(slip):+.1f} نقطة أساس ({len(slip)} صفقة، + = أسوأ)")
+    comm = [s['live_commission_usdt'] for s in rows if isinstance(s.get('live_commission_usdt'), (int, float))]
+    fund = [s['live_funding_usdt'] for s in rows if isinstance(s.get('live_funding_usdt'), (int, float))]
+    if comm or fund:
+        lines.append(f"عمولات: {sum(comm):+.2f}$ | تمويل: {sum(fund):+.2f}$ ({max(len(comm), len(fund))} صفقة)")
+    return '\n'.join(lines)

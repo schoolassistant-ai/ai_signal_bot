@@ -62,6 +62,7 @@ from urllib.parse import urlencode
 
 import requests
 import config
+import health
 
 log = logging.getLogger('binance_execution')
 S = requests.Session()
@@ -145,6 +146,7 @@ def _request(method, path, params=None, base=None, signed=True, tries=3):
                 except Exception:
                     body = None
                 if isinstance(body, dict) and 'code' in body:
+                    health.record_api_error('exec', method, path, body['code'])  # T0.4: record-only
                     raise BinanceAPIError(body['code'], body.get('msg', ''))
                 r.raise_for_status()
             return r.json() if r.text else {}

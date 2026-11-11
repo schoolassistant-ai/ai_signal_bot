@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -25,6 +25,7 @@ import binance_execution as be
 import binance_live_execution as live_be
 import config
 import execution
+import health
 import features as F
 import healthcheck
 import instance_lock
@@ -196,6 +197,7 @@ def fetch_all(symbols):
             return s, binance.klines(s, config.WINDOW_BARS)
         except Exception as e:
             log.warning('klines %s failed: %s', s, e)
+            health.record('fetch_fail', what='klines', symbol=s)
             return s, None
     with ThreadPoolExecutor(8) as ex:
         for s, df in ex.map(job, symbols):
@@ -373,8 +375,14 @@ def maybe_send_daily_report():
         if STATE.get('last_daily_report_date') == today.isoformat():
             return
         text = trades.daily_report_text(STATE, today, MODEL.model_version)
+        try:  # T0.4: a failure building the health block must never cost the daily report
+            _day0 = datetime.combine(today, datetime.min.time(), tzinfo=trades.TZ).astimezone(timezone.utc).replace(tzinfo=None)
+            text += '\n\n' + health.report_block(STATE, _day0, trades.utcnow())
+        except Exception as e:  # noqa: BLE001
+            log.warning('health block skipped: %s', e)
         STATE['last_daily_report_date'] = today.isoformat()
         _safe_save()
+    health.prune()
     telegram.send(text)
 
 
@@ -946,8 +954,11 @@ def run_cycle():
     except Exception as e:
         log.warning('research logging failed: %s', e)
 
-    log.info('cycle %s: scanned %d, reference %d, candidates %d, sent %d, skipped(limit) %d, open %d, %.0fs',
-             last_closed, len(X), len(ref_frames), len(cand), sent, max(0, skipped), len(STATE['open']), time.time() - t0)
+    _secs, _rss = time.time() - t0, health.peak_rss_mb()
+    health.record('cycle', s=round(_secs, 1), rss=_rss)
+    log.info('cycle %s: scanned %d, reference %d, candidates %d, sent %d, skipped(limit) %d, open %d, %.0fs, peak RSS %s',
+             last_closed, len(X), len(ref_frames), len(cand), sent, max(0, skipped), len(STATE['open']), _secs,
+             f'{_rss:.0f}MB' if _rss is not None else 'n/a')
 
 
 def maybe_retrain():
@@ -1856,6 +1867,7 @@ def handle_message(m):
                       '/trades [testnet] [week|month|all|N] سجل الصفقات المقفولة (حقيقي)\n'
                       '/export_trades تحميل كل الصفقات الحقيقية كـ CSV\n'
                       '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'
+                      '/health [N] متوقع مقابل فعلي لآخر N صفقة لايف (تأخير الدخول/عمولات)\n'
                       '/backup نسخة احتياطية دلوقتي لجروب BACKUP_CHAT_ID\n'
                       '/restore (ردّ على ملف نسخة احتياطية) استرجاع الحالة - بتأكيد، ومش وقت صفقات مفتوحة\n'
                       '/chatid (في أي جروب) رقم الجروب - ليك إنت بس\n'
@@ -1883,6 +1895,12 @@ def handle_message(m):
         with trades.LOCK:
             path = journal.export_csv(STATE)
         telegram.send_document(path, caption='كل الصفقات الحقيقية (بوت + يدوي)')
+    elif low.startswith('/health'):
+        _arg = low.split()[1:2]
+        _n = int(_arg[0]) if _arg and _arg[0].isdigit() and 0 < int(_arg[0]) <= 200 else health.HEALTH_DEFAULT_N
+        with trades.LOCK:
+            _txt = health.health_command_text(STATE, _n)
+        telegram.send_long(_txt)
     elif low.startswith('/backup'):
         if _sender_is_owner(m):
             _cmd_backup()
