@@ -8,7 +8,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 |---|---|---|---|---|
 | T0.1 | Verification tooling | DONE (Ahmed approved 2026-11-10; push pending) | rm/T0.1-verify-tooling | 2026-11-10 |
 | T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | DONE (awaiting Ahmed review) | rm/T0.1b-stress-sl-gap | 2026-11-10 |
-| T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | TODO (after T0.1b) | | |
+| T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | IN PROGRESS - code+tests done, G2 fingerprint question OPEN | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
 | T0.2 | Mode survives planned restarts | TODO | | |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
 | T0.4 | Health line + real cost logging + resource baseline | TODO | | |
@@ -112,3 +112,24 @@ RESUME FROM: start T0.1b (next session, after Ahmed pushes T0.1).
   (SIGNALS edaa45aebd8ac58d, OUTCOMES d29b26230b3a1602), max s without SL 10. chunks.py --check OK.
 - Caveat: full G1 chunk run not repeated (only test files changed; new test passes).
 RESUME FROM: Ahmed reviews/pushes T0.1b, then T0.1c.
+
+### T0.1c — Journal findings (branch rm/T0.1c-journal-safe-repair, from rm/T0.1b-stress-sl-gap; ship both together)
+- Code (journal.py only): repair reverts to paper ONLY when the fetch succeeded with zero rows (pnl is None = failed fetch = leave, retry);
+  `<prefix>_zero_checked_at` marker after a successful found-rows fetch (no network every cycle); `_recheck_late_income` upgrades
+  'paper'/'estimate_final' to real for LATE_INCOME_RECHECK_HOURS=24 after the deadline (marker `<prefix>_late_check_until`; structural
+  mark_paper never rechecked); repair alerts and upgrade alerts are each ONE batched message (telegram.send_long).
+- Tests: 8 new in tests/test_journal.py (break-even real trade during 429 via real _real_pnl_window + fake client, failed-fetch no revert,
+  batching, deadline->late upgrade, estimate_final upgrade, window expiry/structural paper, exact Arabic strings). Failing-first verified:
+  6 of them fail on the T0.1b journal.py.
+- Safety-reviewer: no blockers. Open: (1) late upgrade accepts any income row incl. lone FUNDING_FEE (same rule as _resolve); (4) repair
+  marks a 0.0 record checked when rows found with NONZERO sum without correcting it (proposed follow-up, outside the 4 asked items);
+  (2)(3) low: network+alert under trades.LOCK, duplicate alert after a crash before save.
+- Gate so far: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 165 | c6 112 | c7 0 | fuzz 1+1 (all failed=0); guard tests pass.
+  G2 3%: all invariants pass but fingerprint SIGNALS=353a678bab65cc93 OUTCOMES=e5d8773d50306900 n=353 (baseline edaa45aebd8ac58d /
+  d29b26230b3a1602 n=352), faults 57 vs 52, 771s. G2 10%: invariants pass, SIGNALS=4596ee1e2532367d n=347, max s w/o SL 10, 710s.
+  NOT YET EXPLAINED. Hypothesis: FakeExchange._fault draws rng on every income_paginated call; the journal now makes a different number of
+  income calls, shifting the fault stream. Needs proof, not assumption.
+- Killed: the controlled check (SIM_FAULT_RATE=0, new vs old journal.py in worktree ../t01c_old_wt at a06afac) was stopped by the harness for
+  low system memory. Not restarted.
+RESUME FROM: when memory is free, run ONE sim at a time: `SIM_FAULT_RATE=0 python -m pytest -m replay -s tests/test_long_run_simulation.py -q`
+  on this branch and in ../t01c_old_wt; fingerprints must be equal if the hypothesis holds. Then G4 greps, G7 grep, STOP report. Remove the worktree after.

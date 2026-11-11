@@ -39,6 +39,10 @@ log = logging.getLogger('journal')
 
 PENDING_MATCH_DEADLINE_HOURS = 24
 MATCH_BUFFER_MINUTES = 10
+# T0.1c: after the deadline gives up ('paper' / 'estimate_final'), real income can still post late
+# (Binance 429s, delayed settlement). Keep re-checking for this long, once per hourly cycle, and
+# upgrade to a real figure if it appears. Bounded so old records don't cost an API call forever.
+LATE_INCOME_RECHECK_HOURS = 24
 
 
 def _account_risk_fn(sig):
@@ -170,22 +174,31 @@ def _repair_phantom_zero_binance_pnl(st):
     conflation: a genuinely-executed order on a real exchange always has at least a COMMISSION
     row, so "confirmed zero rows" essentially never happens for them, and they have no
     equivalent price-based R fallback to recompute from here anyway."""
+    reverted = []
     for sig in st['open'] + st['closed']:
         for prefix in ('real', 'journal'):
             cfg = _RESOLVERS[prefix]
             if sig.get(cfg['source_field']) != 'binance' or sig.get(cfg['pnl_field']) != 0.0:
                 continue
+            checked_field = f'{prefix}_zero_checked_at'
+            if sig.get(checked_field):
+                continue  # T0.1c: already settled by a SUCCESSFUL fetch - no network call every cycle
             start, end = sig.get(cfg['start_field']), sig.get(cfg['end_field'])
             if not start or not end:
                 continue
             fsym = sig.get('futures') or sig['symbol']
             try:
-                _, found = _real_pnl_window(cfg['client'], fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
+                pnl, found = _real_pnl_window(cfg['client'], fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
             except Exception as e:
                 log.warning('phantom-zero re-check failed for %s/%s: %s', fsym, prefix, e)
                 continue
+            if pnl is None:
+                # T0.1c: the fetch FAILED (429/timeout/API down) - we do not know. Never revert a
+                # possibly-real close on an unknown; leave it untouched and retry next cycle.
+                continue
             if found:
-                continue  # genuinely real, re-confirmed - leave it exactly as it is
+                sig[checked_field] = trades.utcnow().isoformat()  # genuinely real, re-confirmed
+                continue
             sig.pop(cfg['pnl_field'], None)
             sig[cfg['source_field']] = 'paper'
             exit_price = sig.get('user_exit_price')
@@ -194,8 +207,51 @@ def _repair_phantom_zero_binance_pnl(st):
             log.warning('%s: reverted a phantom real-$0.00 close on signal %s (prefix=%s) to '
                         'paper - Binance income history has no matching rows for this window',
                         fsym, sig['id'], prefix)
-            telegram.send(f"⚠️ {fsym}: اتصحح خطأ قديم - الصفقة كانت باينة 'ربح/خسارة حقيقي +0.00$' غلط، "
-                          f"ومفيش صفقة حقيقية على Binance في التوقيت ده أصلاً. اتحولت لـ 📝 ورقية.")
+            reverted.append(fsym)
+    if reverted:
+        # T0.1c: ONE message for the whole batch (was one per record).
+        syms = '، '.join(dict.fromkeys(reverted))
+        telegram.send_long(f"⚠️ اتصحح خطأ قديم في {len(reverted)} صفقة ({syms}) - كانت باينة 'ربح/خسارة حقيقي +0.00$' غلط، "
+                           f"ومفيش صفقة حقيقية على Binance في التوقيت ده أصلاً. اتحولت لـ 📝 ورقية.")
+
+
+def _recheck_late_income(st):
+    """T0.1c: a record the deadline gave up on ('paper' on confirmed-empty, 'estimate_final' on a
+    failed final fetch) gets re-checked once per cycle until its `<prefix>_late_check_until` passes.
+    If real income has appeared, upgrade to the real figure (same fields _resolve writes). A failed
+    fetch or still-empty result changes nothing. Returns the list of upgraded symbols."""
+    upgraded = []
+    now = trades.utcnow()
+    for sig in st['open'] + st['closed']:
+        fsym = sig.get('futures') or sig['symbol']
+        for prefix, cfg in _RESOLVERS.items():
+            until = sig.get(f'{prefix}_late_check_until')
+            if not until or sig.get(cfg['source_field']) not in ('paper', 'estimate_final'):
+                continue
+            try:
+                if now > datetime.fromisoformat(until):
+                    sig.pop(f'{prefix}_late_check_until', None)  # window over - done
+                    continue
+                start, end = sig.get(cfg['start_field']), sig.get(cfg['end_field'])
+                if not start or not end:
+                    continue
+                real, found = _real_pnl_window(cfg['client'], fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
+            except Exception as e:
+                log.warning('late-income re-check failed for %s/%s: %s', fsym, prefix, e)
+                continue
+            if not found:
+                continue  # fetch failed (None) or still empty - leave as is
+            sig[cfg['pnl_field']] = real
+            sig[cfg['source_field']] = 'binance'
+            sig.pop(cfg['pending_field'], None)
+            sig.pop(f'{prefix}_late_check_until', None)
+            risk_usd = cfg['risk_fn'](sig)
+            if risk_usd:
+                sig[cfg['r_field']] = real / risk_usd
+            log.warning('%s: late real income found for signal %s (prefix=%s) - upgraded to real',
+                        fsym, sig.get('id'), prefix)
+            upgraded.append(fsym)
+    return upgraded
 
 
 def resolve_pending(st):
@@ -208,6 +264,10 @@ def resolve_pending(st):
     itself failed/errored (genuinely unknown either way), the old 'estimate_final' (stop
     retrying, stays an estimate permanently)."""
     _repair_phantom_zero_binance_pnl(st)
+    upgraded = _recheck_late_income(st)
+    if upgraded:
+        syms = '، '.join(dict.fromkeys(upgraded))
+        telegram.send_long(f"✅ ظهر الربح/الخسارة الحقيقي متأخر لـ {len(upgraded)} صفقة ({syms}) - اتحولت من ورقية/تقديرية لحقيقية.")
     now = trades.utcnow()
     for sig in st['open'] + st['closed']:
         fsym = sig.get('futures') or sig['symbol']
@@ -235,6 +295,8 @@ def resolve_pending(st):
                         continue  # the final attempt itself found a real figure - already stored
                 sig[cfg['source_field']] = 'paper' if confirmed_empty else 'estimate_final'
                 sig.pop(cfg['pending_field'], None)
+                # T0.1c: income may still post late - keep re-checking for a bounded window.
+                sig[f'{prefix}_late_check_until'] = (now + timedelta(hours=LATE_INCOME_RECHECK_HOURS)).isoformat()
                 continue
             try:
                 resolve_close(sig, prefix, fsym)

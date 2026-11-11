@@ -592,3 +592,154 @@ def test_export_csv_writes_every_closed_real_trade(tmp_path, monkeypatch):
     assert len(rows) == 3  # header + 2 trades
     symbols = {r[2] for r in rows[1:]}
     assert symbols == {'XUSDT', 'YUSDT'}
+
+
+# ---- T0.1c: safe phantom-zero repair, late-income upgrade, checked marker, batched alerts ----
+
+class _Client429:
+    INCOME_TYPES_FOR_PNL = ('REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE')
+
+    def __init__(self, rows=None, fail=False):
+        self.rows, self.fail, self.calls = rows or [], fail, 0
+
+    def income_paginated(self, **k):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError('HTTP 429 Too Many Requests')
+        return self.rows
+
+
+def _use_client(monkeypatch, client):
+    for key in ('real', 'journal'):
+        monkeypatch.setitem(journal._RESOLVERS[key], 'client', client)
+
+
+def test_breakeven_real_trade_survives_a_429_then_is_confirmed_and_never_rechecked(monkeypatch):
+    """Safety-reviewer finding 1: a genuine break-even real close must not be reverted to paper
+    while Binance is failing; once a fetch succeeds with rows it is marked checked (finding 3)."""
+    sig = _zec_like_sig()
+    sig['real_pnl_usdt'] = 0.0
+    st = {'open': [], 'closed': [sig]}
+    sent = []
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    client = _Client429(fail=True)
+    _use_client(monkeypatch, client)
+    r_before = sig['user_R']
+
+    journal.resolve_pending(st)  # 429
+    journal.resolve_pending(st)  # 429 again
+    assert sig['real_pnl_source'] == 'binance' and sig['real_pnl_usdt'] == 0.0
+    assert sig['user_R'] == r_before and sent == []
+    assert 'real_zero_checked_at' not in sig  # unknown -> still to be retried
+
+    client.fail = False
+    client.rows = [{'incomeType': 'REALIZED_PNL', 'income': '1.5'}, {'incomeType': 'COMMISSION', 'income': '-1.5'}]
+    journal.resolve_pending(st)  # success, rows found, sums to 0.0
+    assert sig['real_pnl_source'] == 'binance' and sig['real_pnl_usdt'] == 0.0
+    assert sig['real_zero_checked_at'] and sent == []
+    n = client.calls
+    journal.resolve_pending(st)
+    journal.resolve_pending(st)
+    assert client.calls == n, 'a settled record must not cost a network call every cycle'
+
+
+def test_repair_reverts_only_on_a_successful_empty_fetch(monkeypatch):
+    sig = _zec_like_sig()
+    st = {'open': [sig], 'closed': []}
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: 1)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (None, False))  # failed fetch
+    journal._repair_phantom_zero_binance_pnl(st)
+    assert sig['real_pnl_source'] == 'binance'
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (0.0, False))  # confirmed empty
+    journal._repair_phantom_zero_binance_pnl(st)
+    assert sig['real_pnl_source'] == 'paper'
+
+
+def test_repair_alerts_are_batched_into_one_message(monkeypatch):
+    sigs = []
+    for i in range(3):
+        s = _zec_like_sig()
+        s['id'] = f'S{i}USDT-1'
+        s['symbol'] = s['futures'] = f'S{i}USDT'
+        sigs.append(s)
+    sent = []
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (0.0, False))
+    journal._repair_phantom_zero_binance_pnl({'open': [], 'closed': sigs})
+    assert all(s['real_pnl_source'] == 'paper' for s in sigs)
+    assert len(sent) == 1 and all(f'S{i}USDT' in sent[0] for i in range(3))
+
+
+def _deadline_sig():
+    sig = _sig('real')
+    sig['real_pnl_source'] = 'estimate'
+    sig['real_pnl_pending_since'] = (trades.utcnow() - timedelta(hours=journal.PENDING_MATCH_DEADLINE_HOURS + 1)).isoformat()
+    return sig
+
+
+def test_deadline_paper_sets_a_bounded_late_check_window_and_late_income_upgrades_it(monkeypatch):
+    sig = _deadline_sig()
+    st = {'open': [], 'closed': [sig]}
+    sent = []
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (0.0, False))
+    journal.resolve_pending(st)
+    assert sig['real_pnl_source'] == 'paper' and sig['real_late_check_until']
+
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (None, False))  # 429: nothing changes
+    journal.resolve_pending(st)
+    assert sig['real_pnl_source'] == 'paper'
+
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (12.0, True))  # income finally posted
+    journal.resolve_pending(st)
+    assert sig['real_pnl_source'] == 'binance' and sig['real_pnl_usdt'] == 12.0
+    assert sig['user_R'] == pytest.approx(12.0 / journal._account_risk_fn(sig))
+    assert 'real_late_check_until' not in sig
+    assert len(sent) == 1  # one upgrade alert
+
+
+def test_failed_final_fetch_estimate_final_can_also_upgrade_late(monkeypatch):
+    sig = _deadline_sig()
+    st = {'open': [], 'closed': [sig]}
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: 1)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (None, False))
+    journal.resolve_pending(st)
+    assert sig['real_pnl_source'] == 'estimate_final'
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: (-3.0, True))
+    journal.resolve_pending(st)
+    assert sig['real_pnl_source'] == 'binance' and sig['real_pnl_usdt'] == -3.0
+
+
+def test_late_check_window_expires_and_structural_paper_is_never_rechecked(monkeypatch):
+    sig = _deadline_sig()
+    sig['real_pnl_source'] = 'paper'
+    sig['real_late_check_until'] = (trades.utcnow() - timedelta(minutes=1)).isoformat()
+    structural = _sig('journal')
+    journal.mark_paper(structural, 'journal')
+    calls = []
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: 1)
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a, **k: calls.append(1) or (5.0, True))
+    journal.resolve_pending({'open': [], 'closed': [sig, structural]})
+    assert calls == [] and sig['real_pnl_source'] == 'paper' and 'real_late_check_until' not in sig
+    assert structural['journal_pnl_source'] == 'paper'
+
+
+def test_t01c_arabic_alert_strings_exact(monkeypatch):
+    """G7: exact text of the two T0.1c alerts (logical order, no drift)."""
+    sent = []
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    a, b = _zec_like_sig(), _zec_like_sig()
+    a['symbol'] = a['futures'] = 'AUSDT'
+    b['symbol'] = b['futures'] = 'BUSDT'
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a_, **k: (0.0, False))
+    journal._repair_phantom_zero_binance_pnl({'open': [], 'closed': [a, b]})
+    assert sent == ["⚠️ اتصحح خطأ قديم في 2 صفقة (AUSDT، BUSDT) - كانت باينة 'ربح/خسارة حقيقي +0.00$' غلط، "
+                    "ومفيش صفقة حقيقية على Binance في التوقيت ده أصلاً. اتحولت لـ 📝 ورقية."]
+
+    sent.clear()
+    s = _deadline_sig()
+    s['real_pnl_source'] = 'paper'
+    s['real_late_check_until'] = (trades.utcnow() + timedelta(hours=1)).isoformat()
+    monkeypatch.setattr(journal, '_real_pnl_window', lambda *a_, **k: (4.0, True))
+    journal.resolve_pending({'open': [], 'closed': [s]})
+    assert sent == ["✅ ظهر الربح/الخسارة الحقيقي متأخر لـ 1 صفقة (PEPEUSDT) - اتحولت من ورقية/تقديرية لحقيقية."]
