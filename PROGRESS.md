@@ -10,7 +10,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | DONE (Ahmed accepted 2026-11-11) | rm/T0.1b-stress-sl-gap | 2026-11-11 |
 | T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE (final head 9c4066d; guard tests 23 pass; safety review clean) | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
 | T0.2 | Mode survives planned restarts | DONE (pushed to master, verified on Railway 2026-11-11: bot came back in AUTO after a planned restart; kill switch default ON accepted) | rm/T0.2-mode-survives-restart (from origin/master 9c4066d) | 2026-11-11 |
-| T0.2c | Load state AFTER the instance lock (follow-up (c)) | IN PROGRESS | rm/T0.2c-load-state-after-lock (from origin/master 5d3448c) | 2026-11-11 |
+| T0.2c | Load state AFTER the instance lock (follow-up (c)) | DONE (awaiting Ahmed push) | rm/T0.2c-load-state-after-lock (from origin/master 5d3448c) | 2026-11-11 |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
 | T0.4 | Health line + real cost logging + resource baseline | TODO | | |
 | T1.1 | Futures dataset + training pipeline | TODO | | |
@@ -223,3 +223,13 @@ Design:
   marker; mode still MANUAL; same dict object; stale LOAD_WARNING cleared; lock failure -> no reload and no state touched; crash/absent marker unchanged.
 - Risk: none to live trading logic; startup-only. Pre-registered criteria: new tests fail on origin/master and pass here; full G1-G7 unchanged; G2 fingerprints
   equal the 2026-11-11 baseline.
+- T0.2c EVIDENCE (head 259fffd; branch rm/T0.2c-load-state-after-lock from origin/master 5d3448c): bot.py +`_reload_state_after_lock`, `_startup_under_lock` (releases the lock if the reload raises),
+  __main__ calls the helper; tests/test_state_load_after_lock.py (6 tests, failing-first verified on old bot.py); chunk 7 registered.
+  Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 6 | fuzz 1+1, failed=0. G2 3%: SIGNALS=3881c6d15d574b7d OUTCOMES=141619813409cde7 n=353 (== baseline),
+  testnet 268/264, live 113/113, max s w/o SL 20, flips 0, phantom 0. G2 10%: SIGNALS=39769db1e8ab6cdc OUTCOMES=5aa9f4d819b5f210 n=344 (== baseline), testnet 147/145, live 109/109,
+  max s w/o SL 20, flips 0, phantom 0. Restart kinds {'was_manual': 8, 'crash': 6, 'planned_resumed': 6}. Guard files + chunk 7 pass. G4: 0 live-write/secret-env hits in added lines.
+  G3/G7: no feature/label/Arabic change. G5: one extra state.json read at startup. G6: no execution code changed.
+  Safety-reviewer: NO BLOCKERS; LOW 1 (lock not released if reload raises) FIXED with a test; LOW 2 (source-order test is brittle) kept as a guard.
+  Note: the 3% sim ran on d1a386e; 259fffd only adds the except/release path in startup code that the sim never executes (10% ran on 259fffd, same fingerprints).
+RESUME FROM: Ahmed pushes T0.2c. Then T0.3 in a NEW session (answers recorded: /chatid checks the SENDER's user id vs owner, replies chat id only, never logs it; backup right after the
+  00:00 UTC cycle, missed -> next cycle, one per UTC day; test that backup files contain no secrets).
