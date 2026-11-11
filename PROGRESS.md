@@ -9,7 +9,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.1 | Verification tooling | DONE (Ahmed approved 2026-11-10) | rm/T0.1-verify-tooling | 2026-11-11 |
 | T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | DONE (Ahmed accepted 2026-11-11) | rm/T0.1b-stress-sl-gap | 2026-11-11 |
 | T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE (final head 9c4066d; guard tests 23 pass; safety review clean) | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
-| T0.2 | Mode survives planned restarts | IN PROGRESS | rm/T0.2-mode-survives-restart (from origin/master 9c4066d) | 2026-11-11 |
+| T0.2 | Mode survives planned restarts | DONE (awaiting Ahmed review; flag default needs a decision) | rm/T0.2-mode-survives-restart (from origin/master 9c4066d) | 2026-11-11 |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
 | T0.4 | Health line + real cost logging + resource baseline | TODO | | |
 | T1.1 | Futures dataset + training pipeline | TODO | | |
@@ -180,3 +180,13 @@ Design:
   restarts; invariant: planned restart => mode resumes to what it was; crash => MANUAL. This changes sim numbers on purpose (mode persists
   across planned restarts) - each differing number must be explained.
 - Risk: this makes AUTO survive deploys (the point of the task). Kill switch + fail-closed gates + 10-min marker window bound it.
+- T0.2 evidence (2026-11-11): bot.py `_try_resume_mode` (+ marker `_last_shutdown_at`, `clean_exit`), config RESUME_MODE_AFTER_PLANNED_RESTART
+  (default True) and SHUTDOWN_MARKER_MAX_AGE_SECONDS=600. Safety review findings fixed: resume runs BEFORE the command thread starts (no operator
+  /panic_live or /mode can interleave), consumed marker persisted by an early save in main(), tz-aware stamp can't raise; accepted: rollback
+  within 10 min of a graceful shutdown could pass the age check (gates still run); live_recover_orphaned_entries is not called at startup
+  (pre-existing; a resumed AUTO relies on the live SL watchdog).
+  Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 215 | c6 112 | c7 0 | fuzz 1+1, failed=0. Guard files 3+4+16=23 pass.
+  G2 3% and 10%: fingerprints UNCHANGED vs the 2026-11-11 master baseline (3881c6d15d574b7d/141619813409cde7 and 39769db1e8ab6cdc/5aa9f4d819b5f210):
+  expected, because the sim re-asserts the mode schedule every cycle. Restarts exercised (both rates): {'was_manual': 8, 'crash': 6, 'planned_resumed': 6},
+  20 save/reload cycles, 0 flips, 0 phantom, max s without SL 20. Refusal paths are unit-tested (not hit in the sim: gates always pass there).
+  G4: 0 live-write hits, 0 secrets hits, no handler/command/callback touched. G7: every new Arabic string asserted with ==.

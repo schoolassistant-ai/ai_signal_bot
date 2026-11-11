@@ -319,3 +319,54 @@ def test_refused_through_the_REAL_one_way_check_when_the_position_mode_call_fail
     monkeypatch.setattr(execution.telegram, 'send', lambda *a, **k: 1)
     monkeypatch.setitem(execution._LIVE_CTX.blocked, 'hedge', False)
     _refused('One-way')
+
+
+# ---------------- G7: exact text of every refusal reason ----------------
+
+def _why(gates_fixture, monkeypatch, **patches):
+    for name, value in patches.items():
+        obj, attr = name.split('__')
+        monkeypatch.setattr({'bot': bot, 'execution': execution, 'config': config}[obj], attr, value)
+    resumed, why = bot._try_resume_mode('AUTO', 'deploy', fresh_stamp())
+    assert resumed is False
+    return why
+
+
+def test_refusal_texts_exact(gates, monkeypatch):
+    assert _why(gates, monkeypatch, config__RESUME_MODE_AFTER_PLANNED_RESTART=False) ==         'الرجوع التلقائي مقفول (RESUME_MODE_AFTER_PLANNED_RESTART=false).'
+    monkeypatch.setattr(config, 'RESUME_MODE_AFTER_PLANNED_RESTART', True)
+
+    monkeypatch.setitem(execution._LIVE_CTX.blocked, 'hedge', True)
+    assert bot._try_resume_mode('AUTO', 'deploy', fresh_stamp())[1] ==         'حساب Binance الحقيقي مش في One-way Mode (أو معرفناش نتحقق).'
+    monkeypatch.setitem(execution._LIVE_CTX.blocked, 'hedge', False)
+
+    monkeypatch.setattr(execution, 'live_equity_baseline', lambda st: None)
+    assert bot._try_resume_mode('AUTO', 'deploy', fresh_stamp())[1] == 'نقطة بداية رأس المال مش متحددة.'
+    monkeypatch.setattr(execution, 'live_equity_baseline', lambda st: 1000.0)
+
+    monkeypatch.setattr(execution, 'live_risk_check', lambda st: {
+        'daily_loss_blocked': False, 'daily_loss_reason': None, 'force_manual': True, 'force_manual_reason': 'R1'})
+    assert bot._try_resume_mode('AUTO', 'deploy', fresh_stamp())[1] == 'حد أمان متفعّل: R1'
+
+    monkeypatch.setattr(execution, 'live_risk_check', lambda st: {
+        'daily_loss_blocked': True, 'daily_loss_reason': 'R2', 'force_manual': False, 'force_manual_reason': None})
+    assert bot._try_resume_mode('AUTO', 'deploy', fresh_stamp())[1] == 'حد الخسارة اليومي متفعّل: R2'
+
+    def boom(st):
+        raise RuntimeError('boom')
+    monkeypatch.setattr(execution, 'live_risk_check', boom)
+    assert bot._try_resume_mode('AUTO', 'deploy', fresh_stamp())[1] == 'فشل التحقق من شروط الأمان (boom).'
+
+
+def test_unexpected_crash_of_the_resume_in_main_is_reported_exactly(gates, monkeypatch):
+    _mock_main_startup(monkeypatch)
+    sent, _, _ = _capture_telegram(monkeypatch)
+
+    def boom(*a):
+        raise RuntimeError('kaboom')
+    monkeypatch.setattr(bot, '_try_resume_mode', boom)
+    monkeypatch.setattr(bot, '_STARTUP_MODE_RESET', ('AUTO', 'deploy'))
+    bot.SHUTDOWN.set()
+    bot.main()
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert bot._startup_mode_reset_text('AUTO', 'deploy', why='فشل غير متوقع (kaboom).') in [t for t, _ in sent]
