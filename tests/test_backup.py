@@ -382,7 +382,7 @@ def test_research_goes_weekly_and_a_research_failure_does_not_undo_the_daily(mon
 def test_manual_backup_command_does_not_move_the_schedule(monkeypatch, live_state):
     monkeypatch.setenv('BACKUP_CHAT_ID', '-100777')
     sent = Sent(monkeypatch)
-    bot.handle_message({'text': '/backup', 'chat': {'id': 555}})
+    bot.handle_message({'text': '/backup', 'from': {'id': 555}, 'chat': {'id': 555}})
     assert sent.docs and 'last_backup_date' not in live_state
     assert sent.msgs[-1].startswith('✅ النسخة الاحتياطية اتبعتت')
 
@@ -390,7 +390,7 @@ def test_manual_backup_command_does_not_move_the_schedule(monkeypatch, live_stat
 def test_manual_backup_without_chat_id_says_so(monkeypatch, live_state):
     monkeypatch.delenv('BACKUP_CHAT_ID', raising=False)
     sent = Sent(monkeypatch)
-    bot.handle_message({'text': '/backup', 'chat': {'id': 555}})
+    bot.handle_message({'text': '/backup', 'from': {'id': 555}, 'chat': {'id': 555}})
     assert sent.msgs == [bot.BACKUP_UNCONFIGURED_TEXT] and not sent.docs
 
 
@@ -497,6 +497,7 @@ def test_send_document_defaults_to_the_owner_chat_and_honours_chat_id(monkeypatc
 @pytest.fixture
 def restore_env(monkeypatch, live_state, data_dir, tmp_path, secrets_env):
     sent = Sent(monkeypatch)
+    monkeypatch.setattr(config, 'RESTORE_VIA_TELEGRAM', True)
     edits, toasts = [], []
     monkeypatch.setattr(telegram, 'edit_message', lambda mid, text, reply_markup=None: edits.append(text) or True)
     monkeypatch.setattr(telegram, 'answer_callback', lambda cid, text=None, show_alert=False: toasts.append(text) or True)
@@ -515,12 +516,12 @@ def restore_env(monkeypatch, live_state, data_dir, tmp_path, secrets_env):
 
 
 def _restore_msg():
-    return {'text': '/restore', 'chat': {'id': 555}, 'reply_to_message': {'document': {'file_id': 'F1', 'file_name': 'b.tar.gz'}}}
+    return {'text': '/restore', 'from': {'id': 555}, 'chat': {'id': 555}, 'reply_to_message': {'document': {'file_id': 'F1', 'file_name': 'b.tar.gz'}}}
 
 
 def _tap(answer, keyboards):
     token = keyboards[-1]['inline_keyboard'][0][0]['callback_data'].split('|')[1]
-    bot.handle_callback({'id': 'cq', 'message': {'chat': {'id': 555}, 'message_id': 9}, 'data': f'restore_confirm:{answer}|{token}'})
+    bot.handle_callback({'id': 'cq', 'from': {'id': 555}, 'message': {'chat': {'id': 555}, 'message_id': 9}, 'data': f'restore_confirm:{answer}|{token}'})
 
 
 def test_restore_step_one_changes_nothing(restore_env, live_state, data_dir):
@@ -603,7 +604,7 @@ def test_restore_rejects_a_bad_file_without_touching_anything(restore_env, live_
 
 def test_restore_without_a_replied_file_shows_usage(restore_env):
     sent, *_ = restore_env
-    bot.handle_message({'text': '/restore', 'chat': {'id': 555}})
+    bot.handle_message({'text': '/restore', 'from': {'id': 555}, 'chat': {'id': 555}})
     assert sent.msgs[-1] == 'ردّ بـ /restore على ملف النسخة الاحتياطية (smartbot_backup_*.tar.gz).'
 
 
@@ -692,3 +693,57 @@ def test_backup_runs_in_a_worker_thread_and_does_not_overlap(monkeypatch):
     gate.set(); bot._BACKUP_THREAD['t'].join(2)
     bot._start_backup_thread(); bot._BACKUP_THREAD['t'].join(2)
     assert started == [1, 1]
+
+
+# ------------------------------------------------------------------------------ sender gate + RESTORE_VIA_TELEGRAM flag
+
+def test_restore_flag_defaults_off():
+    src = open(config.__file__, encoding='utf-8').read()
+    assert "RESTORE_VIA_TELEGRAM = _b('RESTORE_VIA_TELEGRAM', False)" in src
+
+
+def test_restore_disabled_replies_one_line_and_does_nothing(restore_env, live_state, data_dir, monkeypatch):
+    sent, edits, toasts, keyboards, _ = restore_env
+    monkeypatch.setattr(config, 'RESTORE_VIA_TELEGRAM', False)
+    downloads = []
+    monkeypatch.setattr(telegram, 'download_file', lambda *a: downloads.append(a))
+    before = (data_dir / 'state.json').read_bytes()
+    n = len(sent.msgs)
+    bot.handle_message(_restore_msg())
+    assert sent.msgs[n:] == ['⛔ الاسترجاع من تليجرام مقفول (RESTORE_VIA_TELEGRAM). استخدم tools/restore_backup.py.']
+    assert bot.RESTORE_DISABLED_TEXT == sent.msgs[-1]
+    assert not downloads and not bot._RESTORE_PENDING and (data_dir / 'state.json').read_bytes() == before
+
+
+def test_restore_confirm_tap_is_refused_when_the_flag_is_off(restore_env, live_state, monkeypatch):
+    sent, edits, toasts, keyboards, _ = restore_env
+    bot.handle_message(_restore_msg())
+    monkeypatch.setattr(config, 'RESTORE_VIA_TELEGRAM', False)
+    _tap('yes', keyboards)
+    assert edits[-1] == bot.RESTORE_DISABLED_TEXT and live_state['open'][0]['id'] == 'LIVE-1'
+
+
+def test_restore_enabled_still_works(restore_env, live_state):
+    sent, edits, toasts, keyboards, _ = restore_env
+    bot.handle_message(_restore_msg())
+    _tap('yes', keyboards)
+    assert edits[-1].startswith('✅ اتسترجعت النسخة')
+
+
+@pytest.mark.parametrize('cmd', ['/backup', '/restore'])
+def test_non_owner_sender_gets_silence_even_in_the_owner_chat(restore_env, live_state, monkeypatch, cmd):
+    sent, edits, toasts, keyboards, _ = restore_env
+    monkeypatch.setenv('BACKUP_CHAT_ID', '-100777')
+    n_msgs, n_docs = len(sent.msgs), len(sent.docs)
+    base = {'text': cmd, 'chat': {'id': 555}, 'reply_to_message': {'document': {'file_id': 'F1'}}}
+    bot.handle_message({**base, 'from': {'id': 999}})
+    bot.handle_message(base)                                   # no sender at all
+    assert len(sent.msgs) == n_msgs and len(sent.docs) == n_docs and not bot._RESTORE_PENDING
+
+
+def test_restore_confirm_from_a_non_owner_sender_is_ignored(restore_env, live_state):
+    sent, edits, toasts, keyboards, _ = restore_env
+    bot.handle_message(_restore_msg())
+    token = keyboards[-1]['inline_keyboard'][0][0]['callback_data'].split('|')[1]
+    bot.handle_callback({'id': 'cq', 'from': {'id': 999}, 'message': {'chat': {'id': 555}, 'message_id': 9}, 'data': f'restore_confirm:yes|{token}'})
+    assert live_state['open'][0]['id'] == 'LIVE-1' and token in bot._RESTORE_PENDING and not edits

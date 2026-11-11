@@ -46,6 +46,9 @@ BUNDLED_MODEL_DIR = os.path.join(os.path.dirname(__file__), 'models')
 RETRAIN_DAYS = _i('RETRAIN_DAYS', 90)
 AUTO_RETRAIN = _b('AUTO_RETRAIN', True)
 
+# T0.3: in-bot /restore (Telegram) is OFF unless explicitly enabled; tools/restore_backup.py is always available.
+RESTORE_VIA_TELEGRAM = _b('RESTORE_VIA_TELEGRAM', False)
+
 # Performance guard: auto-pause new signals if the current model's recent bot-layer trades are
 # losing on average. /resume always overrides (clears the pause regardless of why it triggered).
 PERF_GUARD_THRESHOLD = _f('PERF_GUARD_THRESHOLD', -0.15)   # avg realized_R over the window

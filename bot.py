@@ -455,6 +455,17 @@ def _start_backup_thread():
     _BACKUP_THREAD['t'].start()
 
 
+RESTORE_DISABLED_TEXT = '⛔ الاسترجاع من تليجرام مقفول (RESTORE_VIA_TELEGRAM). استخدم tools/restore_backup.py.'
+
+
+def _sender_is_owner(m):
+    """The SENDER's user id (message.from / callback.from), not just the chat, must be the owner's.
+    Non-owners get silence."""
+    sender = (m.get('from') or {}).get('id')
+    owner = str(config.TELEGRAM_CHAT_ID or '').strip()
+    return sender is not None and bool(owner) and str(sender) == owner
+
+
 def _cmd_backup():
     """/backup: send a main backup now. Does NOT move the daily schedule (last_backup_date)."""
     if not (os.getenv('BACKUP_CHAT_ID') or '').strip():
@@ -492,6 +503,9 @@ _CYCLE_RUNNING = {'v': False}
 def _cmd_restore(m):
     """/restore as a REPLY to a backup .tar.gz. Step 1 only validates and asks for confirmation; nothing
     on disk or in memory changes until the owner taps the confirm button (_restore_confirm)."""
+    if not config.RESTORE_VIA_TELEGRAM:
+        telegram.send(RESTORE_DISABLED_TEXT)
+        return
     doc = ((m.get('reply_to_message') or {}).get('document')) or {}
     if not doc.get('file_id'):
         telegram.send('ردّ بـ /restore على ملف النسخة الاحتياطية (smartbot_backup_*.tar.gz).')
@@ -533,6 +547,10 @@ def _cmd_restore(m):
 
 def _restore_confirm(cq_id, mid, sid):
     """Step 2 of /restore (owner-gated by handle_callback). Re-checks everything at tap time."""
+    if not config.RESTORE_VIA_TELEGRAM:
+        telegram.answer_callback(cq_id, 'مقفول', show_alert=True)
+        telegram.edit_message(mid, RESTORE_DISABLED_TEXT, reply_markup=None)
+        return
     answer, _, token = sid.partition('|')
     pending = _RESTORE_PENDING.pop(token, None)
     if answer != 'yes':
@@ -1061,7 +1079,8 @@ def handle_callback(cq):
         return
 
     if action == 'restore_confirm':
-        _restore_confirm(cq_id, mid, sid)
+        if _sender_is_owner(cq):
+            _restore_confirm(cq_id, mid, sid)
         return
 
     if action == 'panic_live_confirm':
@@ -1835,9 +1854,11 @@ def handle_message(m):
             path = journal.export_csv(STATE)
         telegram.send_document(path, caption='كل الصفقات الحقيقية (بوت + يدوي)')
     elif low.startswith('/backup'):
-        _cmd_backup()
+        if _sender_is_owner(m):
+            _cmd_backup()
     elif low.startswith('/restore'):
-        _cmd_restore(m)
+        if _sender_is_owner(m):
+            _cmd_restore(m)
     elif low.startswith('/export_research'):
         paths = [p for p in (research.PREDICTIONS_CSV, research.FUTURES_CSV, research.LIQUIDATIONS_CSV)
                 if os.path.exists(p)]
