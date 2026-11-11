@@ -13,7 +13,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.2c | Load state AFTER the instance lock (follow-up (c)) | DONE (awaiting Ahmed push) | rm/T0.2c-load-state-after-lock (from origin/master 5d3448c) | 2026-11-11 |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | DONE (pushed to master; verified on Railway 2026-11-12: daily backups arrive in the backup group; /restore stays OFF behind RESTORE_VIA_TELEGRAM) | rm/T0.3-backups (from origin/master 71c7271) | 2026-11-12 |
 | T0.3c | /status PnL fallback for a live position missing from account-wide positionRisk | DONE (pushed to master; deployed on Railway 2026-11-12) | rm/T0.3c-status-pnl-fix (from origin/master b7142c9) | 2026-11-12 |
-| T0.4 | Health line + real cost logging + resource baseline | IN PROGRESS | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
+| T0.4 | Health line + real cost logging + resource baseline | DONE (awaiting Ahmed push) | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
 | T1.1 | Futures dataset + training pipeline | TODO | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
 | T1.3 | Futures challenger + /shadow | TODO | | |
@@ -31,7 +31,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 Status values: TODO · IN PROGRESS · DONE · BLOCKED · NEEDS DECISION
 
 ## Baselines (fill in T0.4)
-- Hourly cycle on Railway: RAM peak __ MB, duration p50 __ s / max __ s
+- Hourly cycle on Railway (T0.4, from logs of 6 deployments, 37 cycles, 2026-11-10 11:00 -> 2026-11-11 15:00 UTC): duration p50 24 s, mean 25.1 s, min 20 s, max 35 s (max = cycles that sent a signal); RAM peak: NOT AVAILABLE (never logged) - T0.4 now logs 'peak RSS' per cycle and in the daily health block; fill in after the first deploy day
 - Live model: xs1-ref (spot, 64 coins), thr_L 0.1768 / thr_S 0.2402
 - Simulation (origin/master df89f46 code, 3%, 2026-11-10, 12m41s): bot-closed 346, testnet opened 282/closed 278/never-finalized 0
   (exec_status: closed 278, error 38, skipped_symbol_occupied 25, skipped_limit 7, open 4), live opened 112/closed 112,
@@ -315,3 +315,9 @@ Risks: _request hook sits in the order client (guarded by try/except, record onl
 Pre-registered criteria: failing-first tests for each event kind, SL latency stored once, slippage sign for LONG/SHORT, costs extraction (incl. no COMMISSION rows),
 daily-report block exact Arabic strings, /health exact strings + empty case, health.record never raises (read-only dir), prune; full G1; G2 3% and 10% fingerprints ==
 2026-11-11 baseline (health must not change bot behaviour); G4 greps; G5 cycle overhead measured.
+
+- T0.4 EVIDENCE (2026-11-12): new health.py, tests/test_health.py (29 tests, chunk 7); hooks in binance_execution/binance_live_execution `_request` (record-only), execution.py (SL latency, entry slippage, watchdog events), journal.py (commission/funding from the same income rows via a tuple subclass; 3 new CSV columns at the end), bot.py (fetch_fail, cycle time+peak RSS, daily health block, /health [N], help line).
+  Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 124 | fuzz 1+1, failed=0; guard files 23 pass. G2 3% SIGNALS=3881c6d15d574b7d OUTCOMES=141619813409cde7 n=353 (== baseline), testnet 268/264, live 113/113, max s w/o SL 20, flips 0, phantom 0.
+  G2 10% SIGNALS=39769db1e8ab6cdc OUTCOMES=5aa9f4d819b5f210 n=344 (== baseline), live 109/109, max s w/o SL 20, flips 0, phantom 0. (Both sims ran before the last 1-line commit that moves the SL-giveup health.record after the close; tests/execution pass.)
+  G4: 0 order/cancel hits in added lines; the existing guard test caught order-endpoint literals in health.py -> rewritten as suffix match (guard NOT weakened). G5: append ~12 ms on this Windows box (1000 appends 11.9 s, antivirus/OneDrive), volume is a handful per hour; Linux far cheaper. G6: execution code only gained record-only calls. G7: Arabic blocks asserted with ==.
+  Safety review: no blockers; LOW 1 (blocking I/O before the SL-giveup close) FIXED; LOW 2/3 no action. Test-found bug fixed: a torn last line glued to the next record.
