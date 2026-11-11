@@ -1,6 +1,7 @@
 """AI 1H crypto signal bot -> Telegram.
 Every hour after the candle closes: scan all liquid USDT coins, run the LightGBM long/short models,
 send the strongest signals (entry / SL / TP1-3 / leverage sizing) and follow up on open signals."""
+import json
 import logging
 import os
 import signal
@@ -436,6 +437,24 @@ def maybe_run_backup(now=None):
         telegram.send(_backup_failed_text(detail))
 
 
+_BACKUP_THREAD = {'t': None}
+
+
+def _start_backup_thread():
+    """The upload can take minutes; never block the hourly loop on it (state is snapshotted under the lock)."""
+    t = _BACKUP_THREAD['t']
+    if t is not None and t.is_alive():
+        return
+
+    def job():
+        try:
+            maybe_run_backup()
+        except Exception as e:
+            log.exception('maybe_run_backup failed: %s', e)
+    _BACKUP_THREAD['t'] = threading.Thread(target=job, daemon=True, name='backup')
+    _BACKUP_THREAD['t'].start()
+
+
 def _cmd_backup():
     """/backup: send a main backup now. Does NOT move the daily schedule (last_backup_date)."""
     if not (os.getenv('BACKUP_CHAT_ID') or '').strip():
@@ -456,10 +475,18 @@ RESTORE_PENDING_TTL = timedelta(minutes=10)
 _RESTORE_PENDING = {}  # token -> {'manifest', 'files', 'at'}; in memory only, one entry per /restore
 
 
+def _status_is_terminal(v):
+    return v in (None, '', 'closed', 'blocked_hedge') or str(v).startswith('skipped')
+
+
 def _open_exchange_positions():
-    """Signals with a live/testnet position (or an entry in flight). Caller holds trades.LOCK."""
+    """Signals that may have a live/testnet position or order (anything not in an explicit terminal
+    status - 'open', 'entering', 'error', unknown values all count). Caller holds trades.LOCK."""
     return [o.get('futures') or o.get('symbol') or '?' for o in STATE['open']
-            if o.get('live_status') in ('open', 'entering') or o.get('exec_status') in ('open', 'entering')]
+            if not (_status_is_terminal(o.get('live_status')) and _status_is_terminal(o.get('exec_status')))]
+
+
+_CYCLE_RUNNING = {'v': False}
 
 
 def _cmd_restore(m):
@@ -516,13 +543,22 @@ def _restore_confirm(cq_id, mid, sid):
         telegram.answer_callback(cq_id, 'انتهت المهلة', show_alert=True)
         telegram.edit_message(mid, 'انتهت مهلة التأكيد - ابعت /restore تاني.', reply_markup=None)
         return
+    pre = None
     try:
         with trades.LOCK:
             busy = _open_exchange_positions()
             if busy:
                 text = f"⛔ مش هينفع استرجاع وفيه صفقات مفتوحة على البورصة: {', '.join(busy)}"
+            elif _CYCLE_RUNNING['v']:
+                text = '⏳ فيه دورة شغالة دلوقتي - ابعت /restore تاني بعد ما تخلص.'
             else:
-                pre = backup.apply_restore(pending['manifest'], pending['files'], config.DATA_DIR, trades.utcnow())
+                files = dict(pending['files'])
+                st = json.loads(files['state.json'].decode('utf-8'))
+                st['mode'] = 'MANUAL'  # on disk too: a crash right after the restore must not resume the backup's AUTO
+                for k in ('_last_shutdown_at', '_last_shutdown_reason'):
+                    st.pop(k, None)
+                files['state.json'] = json.dumps(st, indent=1).encode('utf-8')
+                pre = backup.apply_restore(pending['manifest'], files, config.DATA_DIR, trades.utcnow())
                 fresh = trades.load()
                 STATE.clear()
                 STATE.update(fresh)
@@ -537,7 +573,17 @@ def _restore_confirm(cq_id, mid, sid):
     except Exception as e:
         log.exception('restore failed: %s', e)
         telegram.answer_callback(cq_id, 'فشل', show_alert=True)
-        text = f'⚠️ فشل الاسترجاع: {str(e)[:200]}'
+        rolled = False
+        if pre:
+            try:  # put the pre-restore files back on disk; in-memory STATE was never replaced before load() succeeded
+                for root, _, names in os.walk(pre):
+                    for n in names:
+                        rel = os.path.relpath(os.path.join(root, n), pre)
+                        shutil.copy2(os.path.join(root, n), os.path.join(config.DATA_DIR, rel))
+                rolled = True
+            except Exception as e2:
+                log.exception('restore rollback failed: %s', e2)
+        text = f"⚠️ فشل الاسترجاع ({e.__class__.__name__})" + (' - رجّعنا الملفات القديمة.' if rolled else ' - راجع الملفات يدوي.')
     telegram.edit_message(mid, text, reply_markup=None)
 
 
@@ -1861,6 +1907,7 @@ def _run_hourly_cycle():
     (healthcheck.ping_ok()/ping_fail() - no-op unless HEALTHCHECK_URL is set). Extracted out of
     the while-loop so it's unit-testable without driving main()'s infinite loop."""
     try:
+        _CYCLE_RUNNING['v'] = True
         run_cycle()
         healthcheck.ping_ok()
     except Exception as e:
@@ -1870,6 +1917,8 @@ def _run_hourly_cycle():
         except Exception:
             pass
         healthcheck.ping_fail(str(e)[:200])
+    finally:
+        _CYCLE_RUNNING['v'] = False
 
 
 def main():
@@ -1990,10 +2039,7 @@ def main():
             maybe_send_daily_report()
         except Exception as e:
             log.exception('maybe_send_daily_report failed: %s', e)
-        try:
-            maybe_run_backup()
-        except Exception as e:
-            log.exception('maybe_run_backup failed: %s', e)
+        _start_backup_thread()
     log.info('SHUTDOWN set - leaving main() to save state and release the instance lock')
 
 

@@ -605,3 +605,90 @@ def test_restore_without_a_replied_file_shows_usage(restore_env):
     sent, *_ = restore_env
     bot.handle_message({'text': '/restore', 'chat': {'id': 555}})
     assert sent.msgs[-1] == 'ردّ بـ /restore على ملف النسخة الاحتياطية (smartbot_backup_*.tar.gz).'
+
+
+# ------------------------------------------------------------------------------ safety-review follow-ups
+
+@pytest.mark.parametrize('live,exe,busy', [('closed', 'closed', False), (None, None, False), ('skipped_limit', 'skipped_symbol_occupied', False),
+                                           ('error', None, True), (None, 'error', True), ('partially_filled', None, True), ('weird', 'closed', True)])
+def test_restore_guard_refuses_unless_every_status_is_known_terminal(restore_env, live_state, live, exe, busy):
+    sent, edits, toasts, keyboards, _ = restore_env
+    live_state['open'][0]['live_status'] = live
+    live_state['open'][0]['exec_status'] = exe
+    with trades.LOCK:
+        assert bool(bot._open_exchange_positions()) is busy
+
+
+def test_restore_writes_manual_to_disk_before_loading(restore_env, live_state, data_dir, monkeypatch):
+    sent, edits, toasts, keyboards, _ = restore_env
+    seen = {}
+    real_load = trades.load
+
+    def spy_load():
+        seen['disk'] = json.loads((data_dir / 'state.json').read_text(encoding='utf-8'))
+        return real_load()
+    monkeypatch.setattr(trades, 'load', spy_load)
+    bot.handle_message(_restore_msg())
+    _tap('yes', keyboards)
+    assert seen['disk']['mode'] == 'MANUAL' and '_last_shutdown_at' not in seen['disk']
+
+
+def test_restore_load_failure_rolls_the_files_back_and_keeps_memory(restore_env, live_state, data_dir, monkeypatch):
+    sent, edits, toasts, keyboards, _ = restore_env
+    before = (data_dir / 'state.json').read_bytes()
+    monkeypatch.setattr(trades, 'load', lambda: (_ for _ in ()).throw(ValueError('boom')))
+    bot.handle_message(_restore_msg())
+    _tap('yes', keyboards)
+    assert (data_dir / 'state.json').read_bytes() == before and live_state['open'][0]['id'] == 'LIVE-1'
+    assert edits[-1] == '⚠️ فشل الاسترجاع (ValueError) - رجّعنا الملفات القديمة.'
+
+
+def test_restore_refused_while_a_cycle_is_running(restore_env, live_state, data_dir):
+    sent, edits, toasts, keyboards, _ = restore_env
+    bot.handle_message(_restore_msg())
+    bot._CYCLE_RUNNING['v'] = True
+    try:
+        _tap('yes', keyboards)
+    finally:
+        bot._CYCLE_RUNNING['v'] = False
+    assert edits[-1].startswith('⏳') and live_state['open'][0]['id'] == 'LIVE-1'
+
+
+def test_apply_restore_rolls_back_if_a_write_fails(tmp_path, data_dir, secrets_env, monkeypatch):
+    p = backup.build_main_archive(str(tmp_path), None, str(data_dir))
+    manifest, files = backup.read_archive(p)
+    dest = tmp_path / 'copy'; (dest / 'models').mkdir(parents=True)
+    (dest / 'models' / 'model_L.txt').write_text('OLD', encoding='utf-8')
+    (dest / 'state.json').write_text('{"open": [], "closed": [], "old": 1}', encoding='utf-8')
+    real = backup._atomic_write
+    def flaky(path, data):
+        if path.endswith('state.json'):
+            raise OSError('disk full')
+        real(path, data)
+    monkeypatch.setattr(backup, '_atomic_write', flaky)
+    with pytest.raises(OSError):
+        backup.apply_restore(manifest, files, str(dest))
+    assert (dest / 'models' / 'model_L.txt').read_text(encoding='utf-8') == 'OLD'
+    assert json.loads((dest / 'state.json').read_text(encoding='utf-8'))['old'] == 1
+
+
+def test_pickle_model_files_are_not_backed_up_or_restorable(tmp_path, data_dir, secrets_env):
+    (data_dir / 'models' / 'evil.pkl').write_bytes(b'pickle')
+    p = backup.build_main_archive(str(tmp_path), None, str(data_dir))
+    assert 'models/evil.pkl' not in _names(p)
+    q = _craft(tmp_path, [('state.json', GOOD_STATE), ('models/evil.pkl', b'x')])
+    with pytest.raises(backup.BackupError):
+        backup.read_archive(q)
+
+
+def test_backup_runs_in_a_worker_thread_and_does_not_overlap(monkeypatch):
+    import threading
+    gate, started = threading.Event(), []
+    monkeypatch.setattr(bot, 'maybe_run_backup', lambda: (started.append(1), gate.wait(5)))
+    bot._BACKUP_THREAD['t'] = None
+    bot._start_backup_thread(); bot._start_backup_thread()
+    import time; time.sleep(0.2)
+    assert started == [1]                       # second call saw a live thread
+    gate.set(); bot._BACKUP_THREAD['t'].join(2)
+    bot._start_backup_thread(); bot._BACKUP_THREAD['t'].join(2)
+    assert started == [1, 1]

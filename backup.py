@@ -30,7 +30,7 @@ MAX_RESTORE_BYTES = 20 * 1024 * 1024       # Telegram bot DOWNLOAD limit (getFil
 MAX_UNPACKED_BYTES = 400 * 1024 * 1024     # decompression-bomb guard on restore
 _SECRET_WORDS = ('KEY', 'SECRET', 'TOKEN', 'PASSWORD', 'PASSWD', 'HEALTHCHECK')
 _MIN_SECRET_LEN = 8
-_MODEL_EXT = ('.txt', '.json', '.pkl', '.joblib', '.csv')
+_MODEL_EXT = ('.txt', '.json')   # LightGBM text models + meta only (no pickles: restore must never deserialize code)
 
 # archive-relative names that a MAIN backup may contain / a restore may write
 MAIN_FILES = ('state.json', 'trades_export.csv')
@@ -365,21 +365,29 @@ def apply_restore(manifest, files, dest_dir, now=None):
             tgt = os.path.join(pre, *name.split('/'))
             os.makedirs(os.path.dirname(tgt), exist_ok=True)
             shutil.copy2(cur, tgt)
-    if manifest['kind'] == 'main':
-        # state.json.bak would otherwise hold the pre-restore state and win if state.json is later damaged
-        cur_state = os.path.join(dest_dir, 'state.json')
-        for extra in (cur_state + '.bak',):
-            if os.path.isfile(extra):
-                shutil.copy2(extra, os.path.join(pre, os.path.basename(extra)))
-    for name, data in files.items():
-        if name == 'state.json':
-            continue  # last: it is the file everything else is consistent with
-        _atomic_write(os.path.join(dest_dir, *name.split('/')), data)
-    if 'state.json' in files:
-        _atomic_write(os.path.join(dest_dir, 'state.json'), files['state.json'])
-        bak = os.path.join(dest_dir, 'state.json.bak')
-        if os.path.isfile(bak):
-            os.remove(bak)
+    try:
+        if manifest['kind'] == 'main':
+            # state.json.bak would otherwise hold the pre-restore state and win if state.json is later damaged
+            cur_state = os.path.join(dest_dir, 'state.json')
+            for extra in (cur_state + '.bak',):
+                if os.path.isfile(extra):
+                    shutil.copy2(extra, os.path.join(pre, os.path.basename(extra)))
+        for name, data in files.items():
+            if name == 'state.json':
+                continue  # last: it is the file everything else is consistent with
+            _atomic_write(os.path.join(dest_dir, *name.split('/')), data)
+        if 'state.json' in files:
+            _atomic_write(os.path.join(dest_dir, 'state.json'), files['state.json'])
+            bak = os.path.join(dest_dir, 'state.json.bak')
+            if os.path.isfile(bak):
+                os.remove(bak)
+    except BaseException:
+        # a half-applied restore must not stay on disk: put every replaced file back, then re-raise
+        for root, _, names in os.walk(pre):
+            for n in names:
+                rel = os.path.relpath(os.path.join(root, n), pre)
+                shutil.copy2(os.path.join(root, n), os.path.join(dest_dir, rel))
+        raise
     return pre
 
 
