@@ -11,7 +11,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE (final head 9c4066d; guard tests 23 pass; safety review clean) | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
 | T0.2 | Mode survives planned restarts | DONE (pushed to master, verified on Railway 2026-11-11: bot came back in AUTO after a planned restart; kill switch default ON accepted) | rm/T0.2-mode-survives-restart (from origin/master 9c4066d) | 2026-11-11 |
 | T0.2c | Load state AFTER the instance lock (follow-up (c)) | DONE (awaiting Ahmed push) | rm/T0.2c-load-state-after-lock (from origin/master 5d3448c) | 2026-11-11 |
-| T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
+| T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | IN PROGRESS | rm/T0.3-backups (from origin/master 71c7271) | 2026-11-11 |
 | T0.4 | Health line + real cost logging + resource baseline | TODO | | |
 | T1.1 | Futures dataset + training pipeline | TODO | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
@@ -233,3 +233,33 @@ Design:
   Note: the 3% sim ran on d1a386e; 259fffd only adds the except/release path in startup code that the sim never executes (10% ran on 259fffd, same fingerprints).
 RESUME FROM: Ahmed pushes T0.2c. Then T0.3 in a NEW session (answers recorded: /chatid checks the SENDER's user id vs owner, replies chat id only, never logs it; backup right after the
   00:00 UTC cycle, missed -> next cycle, one per UTC day; test that backup files contain no secrets).
+
+
+### T0.3 - Daily backups via Telegram (design written 2026-11-11 BEFORE coding; branch rm/T0.3-backups from origin/master 71c7271)
+What (new `backup.py`, `tools/restore_backup.py`; small hooks in bot.py / telegram.py / config.py):
+- ALLOWLIST (not denylist) of what goes in an archive: state.json, trades_export.csv (journal), models/ (DATA_DIR/models if a retrain exists). NEVER bot.lock,
+  *.tmp, models_new/. A `manifest.json` (format version, UTC time, per-file sha256 + size). Research files (research/*.csv, liq_partial.json) go in a separate WEEKLY
+  archive, split into parts <= 45 MB compressed (Telegram bot upload limit is 50 MB).
+- No-secrets: (1) the allowlist means no env/config file can enter; (2) before sending, every member's bytes are scanned for every secret VALUE in the process env
+  (any variable whose name contains a credential word, plus HEALTHCHECK_URL and the config token/keys, length >= 8). A hit aborts that backup with an alert naming only the
+  FILE; (3) a test builds an archive from a DATA_DIR seeded with sentinel secret values and asserts none appear in any member, that member names are exactly the allowlist,
+  and that a secret planted inside state.json makes the backup REFUSE.
+- Schedule: `maybe_run_backup()` runs in main()'s hourly loop right AFTER run_cycle (+retrain/daily report). Condition: current UTC date != STATE['last_backup_date']:
+  the first cycle of each UTC day = the 00:00 cycle; if missed (restart/failure) it runs on the next cycle. The date is stored ONLY after a successful upload, so a failed
+  upload retries next cycle; the FAILURE alert is sent once per UTC day (STATE['backup_fail_alert_date']). Research weekly: first successful daily backup of a new ISO week
+  (STATE['last_research_backup_week']). Never raises into the loop. state.json is copied under trades.LOCK; the upload happens outside it.
+- BACKUP_CHAT_ID unset: ONE alert (persisted flag STATE['backup_unconfigured_alerted']), no failure, no retries, nothing built. Flag cleared once it is set.
+- `/chatid` (works in ANY chat, since the backup group is not the owner chat): handled in commands() BEFORE the owner-chat filter; replies ONLY if the SENDER's user id
+  (message.from.id) == TELEGRAM_CHAT_ID (the owner's private chat id equals their user id). Reply = the chat id only. Not owner -> silent. The id is never logged.
+- `/backup` (owner chat): run now (does not move the daily schedule), report success/failure.
+- `/restore` (owner chat, reply to a backup .tar.gz document): step 1 downloads (getFile, 20 MB bot download limit), verifies manifest + sha256 + safe member paths, shows a
+  summary + confirm buttons; step 2 (callback, owner only) re-checks, REFUSES while any live/testnet position is open (live_status / exec_status == 'open'), saves a
+  pre-restore copy under DATA_DIR/pre_restore_<ts>/, writes files atomically, reloads STATE IN PLACE under trades.LOCK (mode forced MANUAL, shutdown marker dropped).
+  Restored models take effect after the next restart (said in the message). `tools/restore_backup.py ARCHIVE [--dest DIR]` = the same logic offline.
+- Safe extraction: reject absolute paths, `..`, links, anything outside the allowlist; sha256 must match the manifest.
+- Retention: "keep 30" cannot apply to Telegram messages without deleting history; NOT implemented (open question for Ahmed). Local temp archives are deleted after upload.
+Risks: backup work runs on the main loop thread AFTER the cycle (measured in G5); restore touches state -> hence the position refusal + pre-restore copy + two-step.
+No exchange call, no order path, no risk setting touched. Live impact: none unless BACKUP_CHAT_ID is set (then one daily Telegram upload).
+Pre-registered criteria: every new behaviour covered by failing-first tests (schedule incl. missed/restart/once-per-day, unset-chat alert once, failure alert once/day + loop
+unaffected, /chatid owner vs non-owner vs group, no id in logs, secrets test, restore round-trip incl. traversal / sha mismatch / open-position refusal / pre-restore copy);
+full G1; G2 fingerprints equal the 2026-11-11 baseline (backup not scheduled in the sim); G4 greps clean; G5 backup time/RAM on a representative DATA_DIR.
