@@ -8,7 +8,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 |---|---|---|---|---|
 | T0.1 | Verification tooling | DONE (Ahmed approved 2026-11-10; push pending) | rm/T0.1-verify-tooling | 2026-11-10 |
 | T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | DONE (awaiting Ahmed review) | rm/T0.1b-stress-sl-gap | 2026-11-10 |
-| T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | IN PROGRESS - code+tests done, G2 fingerprint question OPEN | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
+| T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE except guard-test re-run (killed for low memory) - awaiting Ahmed | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
 | T0.2 | Mode survives planned restarts | TODO | | |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
 | T0.4 | Health line + real cost logging + resource baseline | TODO | | |
@@ -36,7 +36,12 @@ Status values: TODO · IN PROGRESS · DONE · BLOCKED · NEEDS DECISION
   20 save/reload, 52 faults fired, max s without SL 10, flips 0, max open live 5, phantom 0, realized_R -15.34,
   per-plan bot-closed CURRENT 106 / TP1 89 / TP2 76 / TP3 75. Fingerprint SIGNALS=edaa45aebd8ac58d OUTCOMES=d29b26230b3a1602 (n=352).
   (HANDOFF.md quoted 348-350 on the older trades-plans tip; 346 is the current-master number.)
-- Simulation stress 10%: FAILS on origin/master code (see T0.1 evidence).
+- Simulation stress 10%: FAILS on origin/master code (see T0.1 evidence) - NOTE: that was the T0.1b invariant false positive; fixed there.
+- NEW BASELINE (2026-11-11, harness with independent per-(method, call index) fault streams, origin/master ff7c25c production code, fixtures
+  md5 9919d175..., verified identical): 3%: SIGNALS=3881c6d15d574b7d OUTCOMES=141619813409cde7 n=353, bot-closed 346, testnet 268/264,
+  live 113/113, max s without SL 20, flips 0, phantom 0, 779s. 10%: SIGNALS=39769db1e8ab6cdc OUTCOMES=5aa9f4d819b5f210 n=344, bot-closed 338,
+  testnet 147/145, live 109/109, max s without SL 20, flips 0, phantom 0, 684s. The older edaa45aebd8ac58d/d29b26230b3a1602 baseline above is
+  from the old shared-RNG harness and is SUPERSEDED (not comparable).
 
 ## Decisions log (Ahmed)
 | Date | Decision |
@@ -133,3 +138,17 @@ RESUME FROM: Ahmed reviews/pushes T0.1b, then T0.1c.
   low system memory. Not restarted.
 RESUME FROM: when memory is free, run ONE sim at a time: `SIM_FAULT_RATE=0 python -m pytest -m replay -s tests/test_long_run_simulation.py -q`
   on this branch and in ../t01c_old_wt; fingerprints must be equal if the hypothesis holds. Then G4 greps, G7 grep, STOP report. Remove the worktree after.
+- T0.1c final (2026-11-11): Ahmed's decisions A1 (lone FUNDING_FEE is not a trade: both _resolve and late upgrade; commission-only counts),
+  A4 (nonzero re-check CORRECTS the stored value), A2 (collect under lock on a deep copy -> fetch with no lock -> apply under lock from the
+  prefetched results; unfetched window = unknown, never a network call under the lock; alerts sent after the lock), 24h window kept.
+  Lock references: execution.py takes trades.LOCK only at _finalize_close (execution.py:1651, short status flip, reached from
+  _reconcile_one:1341 only for an already-FLAT position); the SL restore path (_ensure_protective_orders_present/_ensure_sl, sl_watchdog_tick)
+  never takes it, so a slow income fetch could never delay restoring an SL.
+- Fingerprint investigation: 0% faults, SAME directory, old journal.py+bot.py vs new -> IDENTICAL (SIGNALS=55fee732fe27cf28 OUTCOMES=406db6216355db74
+  n=356): the journal change does not alter bot behaviour. The 3% shift was the shared fault RNG (journal makes a different number of
+  income_paginated calls). An earlier worktree comparison was INVALID: its tests/fixtures dir did not exist, the cp failed, and the sim
+  downloaded fresh Binance data. Fixed by B2 (IndependentFaults) and re-baselined on master; branch == master at 3% and 10% exactly.
+- Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 175 | c6 112 | c7 0 | fuzz 1+1, failed=0. G2 3%/10% == master baseline exactly.
+  G4 greps: 0 live-write hits, 0 secrets hits. NOT RE-RUN after the last edits: tests/test_execution_guard.py test_telegram_secrets.py
+  test_symbol_ownership.py (the command was killed for low memory; they passed before A/B edits). RUN THEM FIRST on resume.
+RESUME FROM: python -m pytest tests/test_execution_guard.py tests/test_telegram_secrets.py tests/test_symbol_ownership.py -q (when memory allows).
