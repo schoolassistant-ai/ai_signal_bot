@@ -11,8 +11,9 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE (final head 9c4066d; guard tests 23 pass; safety review clean) | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
 | T0.2 | Mode survives planned restarts | DONE (pushed to master, verified on Railway 2026-11-11: bot came back in AUTO after a planned restart; kill switch default ON accepted) | rm/T0.2-mode-survives-restart (from origin/master 9c4066d) | 2026-11-11 |
 | T0.2c | Load state AFTER the instance lock (follow-up (c)) | DONE (awaiting Ahmed push) | rm/T0.2c-load-state-after-lock (from origin/master 5d3448c) | 2026-11-11 |
-| T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | DONE (awaiting Ahmed push + decisions below) | rm/T0.3-backups (from origin/master 71c7271) | 2026-11-11 |
-| T0.4 | Health line + real cost logging + resource baseline | TODO | | |
+| T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | DONE (pushed to master; verified on Railway 2026-11-12: daily backups arrive in the backup group; /restore stays OFF behind RESTORE_VIA_TELEGRAM) | rm/T0.3-backups (from origin/master 71c7271) | 2026-11-12 |
+| T0.3c | /status PnL fallback for a live position missing from account-wide positionRisk | DONE (pushed to master; deployed on Railway 2026-11-12) | rm/T0.3c-status-pnl-fix (from origin/master b7142c9) | 2026-11-12 |
+| T0.4 | Health line + real cost logging + resource baseline | IN PROGRESS | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
 | T1.1 | Futures dataset + training pipeline | TODO | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
 | T1.3 | Futures challenger + /shadow | TODO | | |
@@ -55,6 +56,12 @@ Status values: TODO · IN PROGRESS · DONE · BLOCKED · NEEDS DECISION
 | 2026-11-10 | T0.3 backup target = Telegram: daily archive (state, models, journal; no secrets) as a document to a separate private group (BACKUP_CHAT_ID); research data weekly in parts if >45MB; /restore = reply to a backup file, two-step confirm, only TELEGRAM_CHAT_ID, refuse while live positions open, keep pre-restore copy; Ahmed needs instructions to get the group chat ID |
 | 2026-11-11 | T0.2 decisions: kill switch RESUME_MODE_AFTER_PLANNED_RESTART default ON (accepted); 600 s marker window OK. T0.1, T0.1b, T0.1c, T0.2 pushed to master and verified on Railway |
 | 2026-11-11 | Ahmed changed RISK_PCT from 0.25% to 1.0% (Railway env). Trades before this date were sized at 0.25%; compare results in R, not $ |
+
+## Open follow-ups (need Ahmed's choice)
+- AUTO-mode signal-tracking messages (e.g. "reached TP1, hold the full position") are confusing because the live trade uses a different exit plan. Either label them
+  clearly as signal tracking (not your live trade), or mute them in AUTO. Needs Ahmed's choice. (logged 2026-11-12)
+- Local branch rm/T0.3b-status-pnl-diagnosis was NOT deleted: it is NOT fully contained in master (commit 31ce349, characterization tests of the OLD '?' behaviour, is
+  not an ancestor of master and `git cherry` shows it unmerged; the fix commits replaced that test file). Superseded in practice; delete with `git branch -D` if you agree.
 
 ## Task notes
 
