@@ -5,7 +5,10 @@ import logging
 import os
 import signal
 import subprocess
+import secrets as _secrets
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 import account_sync
+import backup
 import binance
 import binance_execution as be
 import binance_live_execution as live_be
@@ -371,6 +375,170 @@ def maybe_send_daily_report():
         STATE['last_daily_report_date'] = today.isoformat()
         _safe_save()
     telegram.send(text)
+
+
+BACKUP_UNCONFIGURED_TEXT = ('⚠️ النسخ الاحتياطي اليومي مش شغال: BACKUP_CHAT_ID مش متحدد.\n'
+                            'اعمل جروب خاص، ضيف البوت فيه، ابعت فيه /chatid وحط الرقم اللي يرجع في BACKUP_CHAT_ID.')
+
+
+def _backup_failed_text(detail):
+    return f'⚠️ فشل النسخ الاحتياطي اليومي: {detail}\nهنحاول تاني في الدورة الجاية.'
+
+
+def _backup_send(path, caption, chat_id):
+    return telegram.send_document(path, caption=caption, chat_id=chat_id, timeout=120)
+
+
+def maybe_run_backup(now=None):
+    """T0.3: one backup per UTC day, right after the hourly cycle (so the first cycle of a new UTC day =
+    the 00:00 cycle; if that one was missed the next cycle does it). The date is stored only after a
+    SUCCESSFUL upload, so a failure retries next cycle but alerts once per UTC day. Unset
+    BACKUP_CHAT_ID = one alert ever, never a failure. Research data is sent once per ISO week. Never
+    raises; the upload runs outside trades.LOCK."""
+    now = now or trades.utcnow()
+    today = backup.utc_today(now)
+    week = backup.iso_week(now)
+    if not (os.getenv('BACKUP_CHAT_ID') or '').strip():
+        with trades.LOCK:
+            if STATE.get('last_backup_date') == today or STATE.get('backup_unconfigured_alerted'):
+                return
+            STATE['backup_unconfigured_alerted'] = True
+            _safe_save()
+        telegram.send(BACKUP_UNCONFIGURED_TEXT)
+        return
+    with trades.LOCK:
+        if STATE.get('last_backup_date') == today:
+            return
+        STATE.pop('backup_unconfigured_alerted', None)  # configured now: a later removal alerts again
+        research_due = STATE.get('last_research_backup_week') != week
+        _safe_save()
+        try:
+            with open(trades.PATH, 'rb') as f:
+                state_bytes = f.read()
+        except OSError:
+            state_bytes = None  # run_backup then falls back to reading it / reports the error
+    ok, detail = backup.run_backup(_backup_send, now=now, kind='main', state_bytes=state_bytes)
+    research_ok = None
+    if ok and research_due:
+        research_ok, research_detail = backup.run_backup(_backup_send, now=now, kind='research')
+        if not research_ok:
+            detail = f'نسخة البحث الأسبوعية: {research_detail}'
+    with trades.LOCK:
+        if ok:
+            STATE['last_backup_date'] = today
+            if research_ok:
+                STATE['last_research_backup_week'] = week
+        alert = (not ok or research_ok is False) and STATE.get('backup_fail_alert_date') != today
+        if alert:
+            STATE['backup_fail_alert_date'] = today
+        _safe_save()
+    if alert:
+        telegram.send(_backup_failed_text(detail))
+
+
+def _cmd_backup():
+    """/backup: send a main backup now. Does NOT move the daily schedule (last_backup_date)."""
+    if not (os.getenv('BACKUP_CHAT_ID') or '').strip():
+        telegram.send(BACKUP_UNCONFIGURED_TEXT)
+        return
+    with trades.LOCK:
+        _safe_save()
+        try:
+            with open(trades.PATH, 'rb') as f:
+                state_bytes = f.read()
+        except OSError:
+            state_bytes = None
+    ok, detail = backup.run_backup(_backup_send, kind='main', state_bytes=state_bytes)
+    telegram.send(f'✅ النسخة الاحتياطية اتبعتت: {detail}' if ok else _backup_failed_text(detail).split('\n')[0])
+
+
+RESTORE_PENDING_TTL = timedelta(minutes=10)
+_RESTORE_PENDING = {}  # token -> {'manifest', 'files', 'at'}; in memory only, one entry per /restore
+
+
+def _open_exchange_positions():
+    """Signals with a live/testnet position (or an entry in flight). Caller holds trades.LOCK."""
+    return [o.get('futures') or o.get('symbol') or '?' for o in STATE['open']
+            if o.get('live_status') in ('open', 'entering') or o.get('exec_status') in ('open', 'entering')]
+
+
+def _cmd_restore(m):
+    """/restore as a REPLY to a backup .tar.gz. Step 1 only validates and asks for confirmation; nothing
+    on disk or in memory changes until the owner taps the confirm button (_restore_confirm)."""
+    doc = ((m.get('reply_to_message') or {}).get('document')) or {}
+    if not doc.get('file_id'):
+        telegram.send('ردّ بـ /restore على ملف النسخة الاحتياطية (smartbot_backup_*.tar.gz).')
+        return
+    with trades.LOCK:
+        busy = _open_exchange_positions()
+    if busy:
+        telegram.send(f"⛔ مش هينفع استرجاع وفيه صفقات مفتوحة على البورصة: {', '.join(busy)}")
+        return
+    data = telegram.download_file(doc['file_id'], backup.MAX_RESTORE_BYTES)
+    if data is None:
+        telegram.send('⚠️ مقدرتش أنزّل الملف (الحد 20MB للبوت) - جرّب تاني أو استخدم tools/restore_backup.py.')
+        return
+    tmp = tempfile.mkdtemp(prefix='smartbot_rs_')
+    try:
+        path = os.path.join(tmp, 'backup.tar.gz')
+        with open(path, 'wb') as f:
+            f.write(data)
+        manifest, files = backup.read_archive(path)
+    except backup.BackupError as e:
+        telegram.send(f'⛔ الملف ده مش نسخة احتياطية سليمة: {e}')
+        return
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if manifest['kind'] != 'main':
+        telegram.send('⛔ ده ملف بيانات بحث - الاسترجاع من تليجرام للنسخة الرئيسية بس (استخدم tools/restore_backup.py).')
+        return
+    now = trades.utcnow()
+    _RESTORE_PENDING.clear()  # only the latest /restore can be confirmed
+    token = _secrets.token_hex(4)
+    _RESTORE_PENDING[token] = {'manifest': manifest, 'files': files, 'at': now}
+    telegram.send('⚠️ <b>استرجاع نسخة احتياطية</b>\n' + backup.describe(manifest, files) +
+                  '\nهيستبدل state.json والموديلات والجورنال الحاليين (بعد حفظ نسخة قبل الاسترجاع)، '
+                  'والوضع هيرجع MANUAL. الموديلات الجديدة بتشتغل بعد إعادة التشغيل الجاية.\nتأكيد؟',
+                  reply_markup={'inline_keyboard': [[
+                      {'text': '✅ استرجع', 'callback_data': f'restore_confirm:yes|{token}'},
+                      {'text': '❌ إلغاء', 'callback_data': f'restore_confirm:no|{token}'}]]})
+
+
+def _restore_confirm(cq_id, mid, sid):
+    """Step 2 of /restore (owner-gated by handle_callback). Re-checks everything at tap time."""
+    answer, _, token = sid.partition('|')
+    pending = _RESTORE_PENDING.pop(token, None)
+    if answer != 'yes':
+        telegram.answer_callback(cq_id, 'إلغاء')
+        telegram.edit_message(mid, 'تم الإلغاء - مفيش حاجة اتغيرت.', reply_markup=None)
+        return
+    if pending is None or trades.utcnow() - pending['at'] > RESTORE_PENDING_TTL:
+        telegram.answer_callback(cq_id, 'انتهت المهلة', show_alert=True)
+        telegram.edit_message(mid, 'انتهت مهلة التأكيد - ابعت /restore تاني.', reply_markup=None)
+        return
+    try:
+        with trades.LOCK:
+            busy = _open_exchange_positions()
+            if busy:
+                text = f"⛔ مش هينفع استرجاع وفيه صفقات مفتوحة على البورصة: {', '.join(busy)}"
+            else:
+                pre = backup.apply_restore(pending['manifest'], pending['files'], config.DATA_DIR, trades.utcnow())
+                fresh = trades.load()
+                STATE.clear()
+                STATE.update(fresh)
+                for k in ('_last_shutdown_at', '_last_shutdown_reason'):
+                    STATE.pop(k, None)
+                _set_mode('MANUAL')
+                _safe_save()
+                text = (f"✅ اتسترجعت النسخة: {len(STATE['open'])} مفتوحة، {len(STATE['closed'])} مقفولة. "
+                        f"الوضع MANUAL. النسخة القديمة محفوظة في {os.path.basename(pre)}. "
+                        f"راجع /status، وأعد تشغيل البوت علشان الموديلات المسترجعة تشتغل.")
+        telegram.answer_callback(cq_id, 'تم')
+    except Exception as e:
+        log.exception('restore failed: %s', e)
+        telegram.answer_callback(cq_id, 'فشل', show_alert=True)
+        text = f'⚠️ فشل الاسترجاع: {str(e)[:200]}'
+    telegram.edit_message(mid, text, reply_markup=None)
 
 
 def expire_pending():
@@ -844,6 +1012,10 @@ def handle_callback(cq):
         else:
             telegram.answer_callback(cq_id, 'إلغاء')
             telegram.edit_message(mid, 'تم الإلغاء - صفقات التستنت لسه مفتوحة.', reply_markup=None)
+        return
+
+    if action == 'restore_confirm':
+        _restore_confirm(cq_id, mid, sid)
         return
 
     if action == 'panic_live_confirm':
@@ -1589,6 +1761,9 @@ def handle_message(m):
                       '/trades [testnet] [week|month|all|N] سجل الصفقات المقفولة (حقيقي)\n'
                       '/export_trades تحميل كل الصفقات الحقيقية كـ CSV\n'
                       '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'
+                      '/backup نسخة احتياطية دلوقتي لجروب BACKUP_CHAT_ID\n'
+                      '/restore (ردّ على ملف نسخة احتياطية) استرجاع الحالة - بتأكيد، ومش وقت صفقات مفتوحة\n'
+                      '/chatid (في أي جروب) رقم الجروب - ليك إنت بس\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
     elif low.startswith('/trades'):
         parts = txt.split()[1:]
@@ -1613,6 +1788,10 @@ def handle_message(m):
         with trades.LOCK:
             path = journal.export_csv(STATE)
         telegram.send_document(path, caption='كل الصفقات الحقيقية (بوت + يدوي)')
+    elif low.startswith('/backup'):
+        _cmd_backup()
+    elif low.startswith('/restore'):
+        _cmd_restore(m)
     elif low.startswith('/export_research'):
         paths = [p for p in (research.PREDICTIONS_CSV, research.FUTURES_CSV, research.LIQUIDATIONS_CSV)
                 if os.path.exists(p)]
@@ -1642,6 +1821,23 @@ def handle_message(m):
         telegram.send_long('\n'.join(lines))
 
 
+def _is_chatid_command(m):
+    first = ((m.get('text') or '').strip().split() or [''])[0].lower()
+    return first.split('@', 1)[0] == '/chatid'
+
+
+def _handle_chatid(m):
+    """T0.3: reply with the id of the chat the command was sent in - ONLY when the SENDER (message.from,
+    not the chat) is the owner. Anyone else gets silence (no hint that the command exists). The id goes
+    in the reply and nowhere else: it is never logged."""
+    sender = (m.get('from') or {}).get('id')
+    owner = str(config.TELEGRAM_CHAT_ID or '').strip()
+    chat_id = (m.get('chat') or {}).get('id')
+    if sender is None or chat_id is None or not owner or str(sender) != owner:
+        return
+    telegram.send_to(chat_id, str(chat_id))
+
+
 def commands():
     offset = 0
     while True:
@@ -1652,7 +1848,9 @@ def commands():
                     handle_callback(u['callback_query'])
                 else:
                     m = u.get('message') or {}
-                    if str(m.get('chat', {}).get('id')) == str(config.TELEGRAM_CHAT_ID):
+                    if _is_chatid_command(m):
+                        _handle_chatid(m)  # works in ANY chat (the backup group), owner-only by SENDER id
+                    elif str(m.get('chat', {}).get('id')) == str(config.TELEGRAM_CHAT_ID):
                         handle_message(m)
             except Exception as e:
                 log.exception('update handling failed: %s', e)
@@ -1792,6 +1990,10 @@ def main():
             maybe_send_daily_report()
         except Exception as e:
             log.exception('maybe_send_daily_report failed: %s', e)
+        try:
+            maybe_run_backup()
+        except Exception as e:
+            log.exception('maybe_run_backup failed: %s', e)
     log.info('SHUTDOWN set - leaving main() to save state and release the instance lock')
 
 

@@ -100,24 +100,63 @@ def edit_message(message_id, text, reply_markup=None):
     return False
 
 
-def send_document(path, caption=None):
-    """Sends a local file as a Telegram document (/export_research). Returns True on success."""
+def send_document(path, caption=None, chat_id=None, timeout=30):
+    """Sends a local file as a Telegram document (/export_research, T0.3 backups). `chat_id` defaults
+    to the owner chat; backups pass BACKUP_CHAT_ID. Returns True on success. Never logs the chat id."""
     if config.DRY_RUN or not config.TELEGRAM_BOT_TOKEN:
         print(f'[doc] {path}', flush=True)
         return True
     try:
         with open(path, 'rb') as f:
-            data = {'chat_id': config.TELEGRAM_CHAT_ID}
+            data = {'chat_id': chat_id or config.TELEGRAM_CHAT_ID}
             if caption:
                 data['caption'] = caption
             r = requests.post(API.format(config.TELEGRAM_BOT_TOKEN, 'sendDocument'), data=data,
-                              files={'document': (os.path.basename(path), f)}, timeout=30)
+                              files={'document': (os.path.basename(path), f)}, timeout=timeout)
             if r.status_code == 200:
                 return True
             log.warning('telegram send_document %s %s', r.status_code, r.text[:200])
     except Exception as e:
         log.warning('telegram send_document error %s', _redact(e))
     return False
+
+
+def send_to(chat_id, text):
+    """One plain-text message to an ARBITRARY chat (used only by /chatid). No parse_mode, no retries,
+    and the chat id is never logged. Returns True on success."""
+    if config.DRY_RUN or not config.TELEGRAM_BOT_TOKEN:
+        print(f'[send_to] {text}', flush=True)
+        return True
+    try:
+        r = requests.post(API.format(config.TELEGRAM_BOT_TOKEN, 'sendMessage'),
+                          json={'chat_id': chat_id, 'text': text}, timeout=15)
+        if r.status_code == 200:
+            return True
+        log.warning('telegram send_to %s', r.status_code)
+    except Exception as e:
+        log.warning('telegram send_to error %s', _redact(e))
+    return False
+
+
+def download_file(file_id, max_bytes):
+    """Downloads a file the bot can see (getFile; Telegram caps bot downloads at 20 MB). Returns the
+    bytes, or None on any failure / if it is larger than max_bytes. Never logs the token or URL."""
+    if config.DRY_RUN or not config.TELEGRAM_BOT_TOKEN:
+        return None
+    try:
+        r = requests.get(API.format(config.TELEGRAM_BOT_TOKEN, 'getFile'), params={'file_id': file_id}, timeout=15)
+        if r.status_code != 200:
+            return None
+        info = r.json().get('result') or {}
+        if info.get('file_size', 0) > max_bytes or not info.get('file_path'):
+            return None
+        url = f'https://api.telegram.org/file/bot{config.TELEGRAM_BOT_TOKEN}/{info["file_path"]}'
+        d = requests.get(url, timeout=60)
+        if d.status_code == 200 and len(d.content) <= max_bytes:
+            return d.content
+    except Exception as e:
+        log.warning('telegram download_file error %s', _redact(e))
+    return None
 
 
 def answer_callback(callback_id, text=None, show_alert=False):
