@@ -9,7 +9,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.1 | Verification tooling | DONE (Ahmed approved 2026-11-10) | rm/T0.1-verify-tooling | 2026-11-11 |
 | T0.1b | Stress-sim SL gap (ADAUSDT-2026100100): watchdog in sim, root cause, fix | DONE (Ahmed accepted 2026-11-11) | rm/T0.1b-stress-sl-gap | 2026-11-11 |
 | T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE (final head 9c4066d; guard tests 23 pass; safety review clean) | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
-| T0.2 | Mode survives planned restarts | TODO | | |
+| T0.2 | Mode survives planned restarts | IN PROGRESS | rm/T0.2-mode-survives-restart (from origin/master 9c4066d) | 2026-11-11 |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | TODO (target decided) | | |
 | T0.4 | Health line + real cost logging + resource baseline | TODO | | |
 | T1.1 | Futures dataset + training pipeline | TODO | | |
@@ -159,3 +159,24 @@ RESUME FROM: python -m pytest tests/test_execution_guard.py tests/test_telegram_
 - (b) SEPARATE TASK, needs its own review: `execution._finalize_close` (execution.py:1651-1662, also account_sync.py:217, bot.py:748) mutates
   the signal and calls journal.resolve_close OUTSIDE trades.LOCK; the hourly journal deep copy under the lock can race it ("dictionary changed
   size", caught by bot.py's except, retried next hour). Pre-existing, not worsened by T0.1c. Do not fix inside another task.
+
+### T0.2 — Mode survives planned restarts (design written 2026-11-11 BEFORE coding)
+Existing: import-time `STATE['mode']='MANUAL'` always; `_shutdown_cleanup` writes `_last_shutdown_reason` ('deploy' if SIGTERM else 'crash');
+`_pop_startup_mode_reset` returns (prev_mode, reason) for CONFIRM/AUTO and main() sends the "رجع يدوي" alert. A hard kill leaves no marker = unknown.
+Design:
+- Marker: `_shutdown_cleanup` also writes `_last_shutdown_at` (UTC iso), and tags 'deploy' only if SIGTERM was received AND main() returned
+  normally (new `clean_exit` arg, default True so existing callers/tests are unchanged; __main__ passes the real value).
+- Import time is UNCHANGED: mode is still forced MANUAL (safe default); the stamp is popped into `_STARTUP_SHUTDOWN_AT`.
+- In main(), after the startup checks and BEFORE the first cycle, `_try_resume_mode(prev, reason, stamp)` restores CONFIRM/AUTO only if ALL hold:
+  reason=='deploy'; stamp present, parseable, not in the future (>60s) and <= SHUTDOWN_MARKER_MAX_AGE_SECONDS (600) old (a stale marker left by a
+  crash right after a previous restart must not count); env kill-switch RESUME_MODE_AFTER_PLANNED_RESTART not off; `_live_gate_check()` (env +
+  FRESH live key restriction check) passes; live hedge/one-way check passes; `live_be.balance()` succeeds (live_risk_check swallows a failed
+  balance fetch and would skip the equity stop - so resume fails CLOSED on it); live_risk_check: not force_manual and not daily_loss_blocked;
+  an equity baseline exists. Any exception => stay MANUAL. Result: resumed -> one message saying so; otherwise MANUAL + the existing alert
+  plus the exact reason the resume was refused.
+- Crash / unknown / stale / missing stamp: unchanged behaviour (MANUAL + existing alert).
+- Tests: every path above (resume AUTO, resume CONFIRM, each refusal reason, stale/future/missing stamp, crash, unknown, kill switch, exception,
+  clean_exit=False tags crash). Sim: planned restarts (marker+stamp, resume through the real gate with the fake exchange) alternate with crash
+  restarts; invariant: planned restart => mode resumes to what it was; crash => MANUAL. This changes sim numbers on purpose (mode persists
+  across planned restarts) - each differing number must be explained.
+- Risk: this makes AUTO survive deploys (the point of the task). Kill switch + fail-closed gates + 10-min marker window bound it.
