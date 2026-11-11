@@ -82,12 +82,14 @@ def isolate_bot_state():
         bot.STATE['mode'] = 'MANUAL'  # phase 3: never sticky across tests either, same as a restart
         bot.STATE.pop('default_exit_plan', None)  # exit plans: same reasoning, never sticky across tests
         bot.STATE.pop('_last_shutdown_reason', None)
+        bot.STATE.pop('_last_shutdown_at', None)
         bot.STATE.pop('live_equity_baseline', None)
         bot.STATE.pop('live_equity_baseline_set_at_ms', None)
         bot.STATE.pop('live_equity_baseline_source', None)
         bot.SHUTDOWN.clear()  # a test that simulates SIGTERM must not leak it into the next test
         bot._SIGTERM_RECEIVED['v'] = False
         bot._STARTUP_MODE_RESET = None
+        bot._STARTUP_SHUTDOWN_AT = None
         bot._save_failed_alerted['v'] = False
     except Exception:
         pass

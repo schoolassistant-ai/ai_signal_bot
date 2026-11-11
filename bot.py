@@ -50,18 +50,25 @@ def _pop_startup_mode_reset(state):
     return None
 
 
-def _startup_mode_reset_text(prev_mode, reason):
+def _startup_mode_reset_text(prev_mode, reason, why=None):
     reason_line = {
         'deploy': 'السبب: تم عمل deploy/إعادة تشغيل عادية.',
         'crash': 'السبب: البوت حصل له crash (exception) قبل الـ restart - شيك على اللوجز.',
     }.get(reason, 'السبب: مش معروف (احتمال كبير crash مفاجئ زي OOM) - شيك على اللوجز.')
     label = MODE_LABELS.get(prev_mode, prev_mode)
+    why_line = f"\nمنع الرجوع التلقائي للوضع: {why}" if why else ''
     return (f"⚠️ البوت اتعمله restart والوضع رجع يدوي (كان: {label}).\n"
-            f"{reason_line}\nاستخدم /mode لو عايز ترجّعه.")
+            f"{reason_line}{why_line}\nاستخدم /mode لو عايز ترجّعه.")
+
+
+def _planned_resume_text(mode):
+    return (f"✅ البوت اتعمله restart عادي (deploy) والوضع رجع زي ما كان: {MODE_LABELS.get(mode, mode)}.\n"
+            f"كل شروط الأمان اتفحصت من جديد وعدّت.")
 
 
 MODEL = Model()
 STATE = trades.load()
+_STARTUP_SHUTDOWN_AT = STATE.pop('_last_shutdown_at', None)  # T0.2: one-shot, like the reason marker
 _STARTUP_MODE_RESET = _pop_startup_mode_reset(STATE)
 # Phase 3: the live-execution mode is NEVER sticky across a deploy/restart - always starts
 # MANUAL regardless of whatever was persisted, so a crash/redeploy can never silently come back
@@ -1142,6 +1149,49 @@ def _live_gate_check():
     return True, None
 
 
+def _try_resume_mode(prev_mode, reason, stamp_iso):
+    """T0.2: after a PLANNED restart (graceful SIGTERM), put CONFIRM/AUTO back - but only if every
+    safety gate re-passes RIGHT NOW. Returns (resumed: bool, why_not: str|None). why_not is None when
+    the restart simply wasn't a planned one (crash/unknown/old marker: the existing MANUAL + alert
+    path), and a human-readable reason when a planned restart was refused. Never raises: any failure
+    to verify is a refusal (fail closed). On success sets STATE['mode'] and saves."""
+    if reason != 'deploy' or prev_mode not in ('CONFIRM', 'AUTO'):
+        return False, None
+    if not config.RESUME_MODE_AFTER_PLANNED_RESTART:
+        return False, 'الرجوع التلقائي مقفول (RESUME_MODE_AFTER_PLANNED_RESTART=false).'
+    try:
+        stamp = datetime.fromisoformat(stamp_iso) if stamp_iso else None
+    except Exception:
+        stamp = None
+    if stamp is None:
+        return False, None  # no usable timestamp = not provably a fresh planned restart: treat as unknown
+    age = (trades.utcnow() - stamp).total_seconds()
+    if age > config.SHUTDOWN_MARKER_MAX_AGE_SECONDS or age < -60:
+        return False, None  # stale (or from the future): not THIS restart's marker
+    try:
+        gate_ok, gate_reason = _live_gate_check()
+        if not gate_ok:
+            return False, gate_reason
+        execution.live_startup_check()
+        if execution._LIVE_CTX.blocked.get('hedge'):
+            return False, 'حساب Binance الحقيقي مش في One-way Mode (أو معرفناش نتحقق).'
+        live_be.balance()  # must succeed: live_risk_check swallows a failed balance fetch and would skip the equity stop
+        if execution.live_equity_baseline(STATE) is None:
+            return False, 'نقطة بداية رأس المال مش متحددة.'
+        risk = execution.live_risk_check(STATE)
+        if risk.get('force_manual'):
+            return False, f"حد أمان متفعّل: {risk.get('force_manual_reason')}"
+        if risk.get('daily_loss_blocked'):
+            return False, f"حد الخسارة اليومي متفعّل: {risk.get('daily_loss_reason')}"
+    except Exception as e:
+        log.exception('planned-restart mode resume check failed - staying MANUAL: %s', e)
+        return False, f'فشل التحقق من شروط الأمان ({str(e)[:120]}).'
+    with trades.LOCK:
+        STATE['mode'] = prev_mode
+        _safe_save()
+    return True, None
+
+
 def _equity_baseline_status_line():
     """'نقطة البداية: X$ — الحد: Y$' - resolved via execution.live_equity_baseline (config
     override, else the auto-snapshotted baseline kept current against wallet transfers), or a
@@ -1652,7 +1702,11 @@ def main():
         # Same reasoning as LOAD_WARNING above: _pop_startup_mode_reset ran at module-import
         # time, too early for Telegram - send the "mode silently came back MANUAL" alert now.
         try:
-            telegram.send(_startup_mode_reset_text(*_STARTUP_MODE_RESET))
+            resumed, why = _try_resume_mode(_STARTUP_MODE_RESET[0], _STARTUP_MODE_RESET[1], _STARTUP_SHUTDOWN_AT)
+            if resumed:
+                telegram.send(_planned_resume_text(_STARTUP_MODE_RESET[0]))
+            else:
+                telegram.send(_startup_mode_reset_text(*_STARTUP_MODE_RESET, why=why))
         except Exception as e:
             log.exception('sending startup mode-reset warning failed: %s', e)
 
@@ -1702,7 +1756,7 @@ def main():
     log.info('SHUTDOWN set - leaving main() to save state and release the instance lock')
 
 
-def _shutdown_cleanup(lock_handle):
+def _shutdown_cleanup(lock_handle, clean_exit=True):
     """The real cleanup __main__'s `finally` runs on the way out - pulled into its own function
     (rather than living as bare code under `if __name__ == '__main__':`) so tests can exercise it
     directly. Writes a one-shot marker for the NEXT startup's _pop_startup_mode_reset: SIGTERM
@@ -1712,7 +1766,10 @@ def _shutdown_cleanup(lock_handle):
     _startup_mode_reset_text treats a missing reason the same as 'crash'."""
     try:
         with trades.LOCK:
-            STATE['_last_shutdown_reason'] = 'deploy' if _SIGTERM_RECEIVED['v'] else 'crash'
+            # T0.2: 'deploy' (= a PLANNED restart the next startup may resume the mode after) only if
+            # SIGTERM arrived AND main() left normally; an exception out of main() after a SIGTERM is a crash.
+            STATE['_last_shutdown_reason'] = 'deploy' if (_SIGTERM_RECEIVED['v'] and clean_exit) else 'crash'
+            STATE['_last_shutdown_at'] = trades.utcnow().isoformat()
             _safe_save()
     except Exception as e:
         log.exception('final state save on shutdown failed: %s', e)
@@ -1729,7 +1786,9 @@ if __name__ == '__main__':
                   'still running (e.g. an overlapping redeploy) - exiting so Railway restarts us')
         sys.exit(1)
     signal.signal(signal.SIGTERM, _handle_sigterm)
+    _clean_exit = False
     try:
         main()
+        _clean_exit = True
     finally:
-        _shutdown_cleanup(_lock_handle)
+        _shutdown_cleanup(_lock_handle, _clean_exit)

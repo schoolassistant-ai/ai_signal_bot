@@ -97,6 +97,11 @@ BINANCE_LIVE_TRADE_API_KEY = os.getenv('BINANCE_LIVE_TRADE_API_KEY', '')
 BINANCE_LIVE_TRADE_API_SECRET = os.getenv('BINANCE_LIVE_TRADE_API_SECRET', '')
 MAX_OPEN_LIVE = _i('MAX_OPEN_LIVE', 3)                         # live positions (bot + manual), hard-enforced
 DAILY_LOSS_LIMIT_R = _f('DAILY_LOSS_LIMIT_R', 3.0)             # no new live entries past this much realized R lost, until 00:00 UTC
+# T0.2: a PLANNED restart (graceful SIGTERM, marker written by bot._shutdown_cleanup) keeps CONFIRM/AUTO when
+# every safety gate re-passes at startup; crash/unknown/stale marker => MANUAL as before. Set to false to
+# restore the old "always MANUAL after any restart" behaviour without a code change.
+RESUME_MODE_AFTER_PLANNED_RESTART = _b('RESUME_MODE_AFTER_PLANNED_RESTART', True)
+SHUTDOWN_MARKER_MAX_AGE_SECONDS = _i('SHUTDOWN_MARKER_MAX_AGE_SECONDS', 600)  # a planned-restart marker older than this is ignored
 EQUITY_STOP_PCT = _f('EQUITY_STOP_PCT', 15.0)                  # force MANUAL if equity drops this % from the baseline
 # LIVE_START_EQUITY: a manual override/fallback for the equity-stop baseline. None (unset) is the
 # normal case - the baseline is then snapshotted automatically from the real account balance on
