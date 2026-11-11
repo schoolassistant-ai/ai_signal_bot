@@ -190,3 +190,11 @@ Design:
   expected, because the sim re-asserts the mode schedule every cycle. Restarts exercised (both rates): {'was_manual': 8, 'crash': 6, 'planned_resumed': 6},
   20 save/reload cycles, 0 flips, 0 phantom, max s without SL 20. Refusal paths are unit-tested (not hit in the sim: gates always pass there).
   G4: 0 live-write hits, 0 secrets hits, no handler/command/callback touched. G7: every new Arabic string asserted with ==.
+- T0.2 FINAL (head f86b29a): after the 2nd and 3rd safety reviews the resume was moved back to its late startup position and applies by
+  COMPARE-AND-SET: every runtime mode change goes through bot._set_mode (bumps _MODE_GEN under a leaf lock); main() captures the generation before the
+  command thread starts; the resume refuses if it changed (operator /panic_live, /mode MANUAL - including a "stay MANUAL" tap - or a risk
+  force-MANUAL during the gate checks). Early save in main() persists the consumed marker and FAILS CLOSED (skips the resume) if it fails.
+  Accepted: if the process dies between the early save and the startup alert, the "mode came back MANUAL" alert is lost (info only).
+  Final gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 0 | fuzz 1+1, failed=0; guard files 23 pass; G2 3% and 10% fingerprints
+  equal the master baseline; restart kinds {'was_manual': 8, 'crash': 6, 'planned_resumed': 6}.
+  DECISION NEEDED (Ahmed): RESUME_MODE_AFTER_PLANNED_RESTART defaults to TRUE (the task's purpose). ROADMAP convention is flag-off for risky changes.
