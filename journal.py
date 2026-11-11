@@ -26,6 +26,7 @@ Four kinds of closed trade, unified by `prefix` below:
 import csv
 import logging
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 
 import binance_account
@@ -87,14 +88,16 @@ def _real_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes=MATCH_BUFFER
     least one REALIZED_PNL/COMMISSION row was found (T0.1c: a lone FUNDING_FEE row does not count) and `pnl` is a genuine, confirmed sum - occasionally itself
     exactly 0.0 too (e.g. a real trade that broke even), correctly distinguished here from "no
     trade was ever found" by the found flag, not by the pnl value."""
-    if _CTX['mode'] is not None:
+    if _CTX['mode'] is not None and _CTX['owner'] == threading.get_ident():
         key = _query_key(client, fsym, start_dt, end_dt, buffer_minutes)
         if _CTX['mode'] == 'record':
             _CTX['queries'][key] = (client, fsym, start_dt, end_dt, buffer_minutes)
             return None, False  # recording pass: outcome unknown, nothing is ever mutated on it
         # 'serve': answer from what was fetched OUTSIDE trades.LOCK. A window that wasn't
         # prefetched is "unknown" (retry next cycle) - never a network call under the lock.
-        return _CTX['results'].get(key, (None, False))
+        if key not in _CTX['results']:
+            raise _NotPrefetched(key)  # callers leave the record untouched; retried next cycle
+        return _CTX['results'][key]
     return _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes)
 
 
@@ -121,23 +124,43 @@ def _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes):
 # exactly the windows the logic would query; (2) the fetches run with no lock held; (3) under the
 # lock the real logic runs again, answered from those results, and every record's current state
 # is re-checked by the same predicates (a record that changed in between simply doesn't match).
-_CTX = {'mode': None, 'queries': {}, 'results': {}}
+_CTX = {'mode': None, 'queries': {}, 'results': {}, 'owner': None}
+# The mode applies ONLY to the thread that set it (hourly cycle). Other threads - e.g. the stream/
+# watchdog/reconcile threads calling resolve_close from _finalize_close after releasing the lock -
+# always take the real network path and are never answered from the recording/prefetch.
+
+
+class _NotPrefetched(Exception):
+    pass
 
 
 def _query_key(client, fsym, start_dt, end_dt, buffer_minutes):
     return (getattr(client, '__name__', repr(client)), fsym, start_dt.isoformat(), end_dt.isoformat(), buffer_minutes)
 
 
+def _is_candidate(sig):
+    """Deliberately BROAD: any record with a pending/late-check marker, or a stored 0.0 from a
+    'binance' source. Over-including only costs a copy; under-including would never fetch."""
+    for prefix, cfg in _RESOLVERS.items():
+        if sig.get(cfg['pending_field']) or sig.get(f'{prefix}_late_check_until'):
+            return True
+        if sig.get(cfg['source_field']) == 'binance' and sig.get(cfg['pnl_field']) == 0.0:
+            return True
+    return False
+
+
 def collect_pending_queries(st):
     """Call under trades.LOCK. Returns the income windows resolve_pending would fetch right now.
     Works on a deep copy and sends nothing; the real state is untouched."""
     import copy
-    _CTX.update(mode='record', queries={}, results={})
+    _CTX.update(mode='record', queries={}, results={}, owner=threading.get_ident())
     try:
-        resolve_pending(copy.deepcopy(st), send=False)
+        # copy ONLY records the logic could query (not the whole history) - keeps the lock hold short
+        sub = {k: [copy.deepcopy(sig) for sig in st[k] if _is_candidate(sig)] for k in ('open', 'closed')}
+        resolve_pending(sub, send=False)
         return dict(_CTX['queries'])
     finally:
-        _CTX.update(mode=None, queries={}, results={})
+        _CTX.update(mode=None, queries={}, results={}, owner=None)
 
 
 def fetch_queries(queries):
@@ -147,11 +170,11 @@ def fetch_queries(queries):
 
 def resolve_pending_prefetched(st, results, send=True):
     """Call under trades.LOCK: resolve_pending, answered from `results` (never the network)."""
-    _CTX.update(mode='serve', queries={}, results=results)
+    _CTX.update(mode='serve', queries={}, results=results, owner=threading.get_ident())
     try:
         return resolve_pending(st, send=send)
     finally:
-        _CTX.update(mode=None, queries={}, results={})
+        _CTX.update(mode=None, queries={}, results={}, owner=None)
 
 
 def _resolve(sig, prefix, fsym, start_dt, end_dt):
@@ -366,6 +389,8 @@ def _resolve_pending_core(st):
                     try:
                         resolved, confirmed_empty = _resolve(sig, prefix, fsym,
                                                              datetime.fromisoformat(start), datetime.fromisoformat(end))
+                    except _NotPrefetched:
+                        continue  # no fetch was made for this window: do NOT give up, retry next cycle
                     except Exception as e:
                         log.warning('final resolve attempt failed for %s/%s: %s', fsym, prefix, e)
                         resolved = False

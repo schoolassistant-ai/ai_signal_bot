@@ -842,10 +842,73 @@ def test_prefetched_flow_does_no_network_under_the_lock_and_matches_the_plain_fl
     assert stable(split) == stable(plain)
 
 
-def test_prefetched_apply_treats_an_unfetched_window_as_unknown_not_a_network_call(monkeypatch):
+def test_prefetched_apply_leaves_a_record_untouched_when_its_window_was_not_prefetched(monkeypatch):
+    """Reviewer finding 3: no fetch made -> never give up at the deadline; retry next cycle."""
     sig = _deadline_sig()
+    pending_before = sig['real_pnl_pending_since']
     client = _Client429(rows=[])
     _use_client(monkeypatch, client)
     journal.resolve_pending_prefetched({'open': [], 'closed': [sig]}, {}, send=False)
     assert client.calls == 0
-    assert sig['real_pnl_source'] == 'estimate_final'  # same as a failed fetch at the deadline
+    assert sig['real_pnl_source'] == 'estimate' and sig['real_pnl_pending_since'] == pending_before
+    assert 'real_late_check_until' not in sig
+
+
+def test_other_threads_always_use_the_real_network_path_while_a_mode_is_active(monkeypatch):
+    """Reviewer finding 1: _finalize_close's resolve_close runs on stream/watchdog threads WITHOUT
+    the lock; the hourly cycle's record/serve mode must never answer for them."""
+    import threading
+    client = _Client429(rows=_rows(('REALIZED_PNL', 5.0)))
+    out = {}
+
+    def other_thread():
+        out['r'] = journal._real_pnl_window(client, 'XUSDT', T0, T0 + timedelta(hours=1))
+
+    journal._CTX.update(mode='serve', queries={}, results={}, owner=threading.get_ident())
+    try:
+        t = threading.Thread(target=other_thread)
+        t.start()
+        t.join()
+    finally:
+        journal._CTX.update(mode=None, queries={}, results={}, owner=None)
+    assert out['r'] == (5.0, True) and client.calls == 1
+
+    journal._CTX.update(mode='record', queries={}, results={}, owner=threading.get_ident())
+    try:
+        t = threading.Thread(target=other_thread)
+        t.start()
+        t.join()
+        assert journal._CTX['queries'] == {}, 'a foreign thread must not pollute the recorded set'
+    finally:
+        journal._CTX.update(mode=None, queries={}, results={}, owner=None)
+    assert out['r'] == (5.0, True)
+
+
+def test_collect_copies_only_candidate_records_and_never_mutates_real_state(monkeypatch):
+    import copy
+    plain = _sig('real')
+    plain['real_pnl_source'] = 'binance'
+    plain['real_pnl_usdt'] = 7.0  # settled real - not a candidate
+    pend = _deadline_sig()
+    zero = _zec_like_sig()
+    zero['symbol'] = zero['futures'] = 'ZUSDT'  # distinct window key from `pend`
+    st = {'open': [plain], 'closed': [pend, zero]}
+    assert not journal._is_candidate(plain) and journal._is_candidate(pend) and journal._is_candidate(zero)
+    snap = copy.deepcopy(st)
+    client = _Client429(rows=[])
+    _use_client(monkeypatch, client)
+    q = journal.collect_pending_queries(st)
+    assert st == snap and client.calls == 0 and len(q) == 2
+
+
+
+def test_t01c_correction_alert_arabic_exact(monkeypatch):
+    """G7: exact text of the nonzero-correction alert (A4)."""
+    sent = []
+    monkeypatch.setattr(journal.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    s1, s2 = _zec_like_sig(), _zec_like_sig()
+    s1['symbol'] = s1['futures'] = 'AUSDT'
+    s2['symbol'] = s2['futures'] = 'BUSDT'
+    _use_client(monkeypatch, _Client429(rows=_rows(('REALIZED_PNL', -4.2))))
+    journal.resolve_pending({'open': [], 'closed': [s1, s2]})
+    assert sent == ["⚠️ اتصحح الربح/الخسارة الحقيقي في 2 صفقة (AUSDT، BUSDT) - كان متسجل +0.00$ غلط."]
