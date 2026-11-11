@@ -78,6 +78,19 @@ STATE['mode'] = 'MANUAL'
 UNIVERSE = {'rows': [], 'ts': 0}
 RETRAIN = {'running': False}
 SHUTDOWN = threading.Event()  # set by _handle_sigterm; main()'s loop checks it between cycles
+_MODE_GEN = {'v': 0}  # T0.2: bumped by every operator/risk mode change; the startup resume applies only if it is unchanged
+_MODE_GEN_LOCK = threading.Lock()
+
+
+def _set_mode(mode):
+    """Every runtime mode change (operator /mode, /panic_live, risk force-MANUAL) goes through here so
+    the planned-restart resume can tell that someone changed the mode while its gate checks were
+    running (compare-and-set) and must NOT overwrite it."""
+    with _MODE_GEN_LOCK:
+        STATE['mode'] = mode
+        _MODE_GEN['v'] += 1
+
+
 _SIGTERM_RECEIVED = {'v': False}  # read by __main__'s finally block to tag the shutdown reason
 
 BOT_EXIT_REASON = {'sl': 'bot_sl', 'tp3': 'bot_tp3', 'time': 'bot_time'}
@@ -497,7 +510,7 @@ def run_cycle():
             execution.live_reconcile(STATE)
             risk = execution.live_risk_check(STATE)
             if risk['force_manual'] and STATE.get('mode') != 'MANUAL':
-                STATE['mode'] = 'MANUAL'
+                _set_mode('MANUAL')
                 telegram.send(f"🚨 اضطرينا نرجع وضع التنفيذ الحقيقي لـ MANUAL: {risk['force_manual_reason']}")
             with trades.LOCK:
                 _safe_save()
@@ -839,7 +852,7 @@ def handle_callback(cq):
             try:
                 with trades.LOCK:
                     closed = execution.live_panic(STATE)
-                    STATE['mode'] = 'MANUAL'
+                    _set_mode('MANUAL')
                     _safe_save()
                 text = (f"🤖 🛑 قفلنا {len(closed)} صفقة حقيقية وألغينا أوامر البوت بس: {', '.join(closed)} - "
                         f"الوضع رجع MANUAL" if closed else '🤖 🛑 مفيش صفقات بوت حقيقية مفتوحة أصلاً - الوضع رجع MANUAL.')
@@ -916,7 +929,7 @@ def handle_callback(cq):
             # safer, and never closes an already-open position (see execution.py's _place_*
             # functions - nothing here touches open positions, just stops NEW ones from using
             # the live engine).
-            STATE['mode'] = 'MANUAL'
+            _set_mode('MANUAL')
             with trades.LOCK:
                 _safe_save()
             telegram.answer_callback(cq_id, 'تم')
@@ -966,7 +979,7 @@ def handle_callback(cq):
                 telegram.edit_message(mid, f'⚠️ معرفناش نحول لـ {MODE_LABELS[target]}: فشل تحديد نقطة بداية رأس '
                                       f'المال من الحساب الحقيقي ({str(e)[:150]}) - جرب تاني.', reply_markup=None)
                 return
-        STATE['mode'] = target
+        _set_mode(target)
         with trades.LOCK:
             _safe_save()
         telegram.answer_callback(cq_id, 'تم ✅')
@@ -1149,16 +1162,17 @@ def _live_gate_check():
     return True, None
 
 
-def _try_resume_mode(prev_mode, reason, stamp_iso):
+def _try_resume_mode(prev_mode, reason, stamp_iso, gen0=None):
     """T0.2: after a PLANNED restart (graceful SIGTERM), put CONFIRM/AUTO back - but only if every
     safety gate re-passes RIGHT NOW. Returns (resumed: bool, why_not: str|None). why_not is None when
     the restart simply wasn't a planned one (crash/unknown/old marker: the existing MANUAL + alert
     path), and a human-readable reason when a planned restart was refused. Never raises: any failure
     to verify is a refusal (fail closed). On success sets STATE['mode'] and saves.
-    MUST be called before main() starts the Telegram command thread: it makes several network calls
-    and then assigns the mode, and an operator /panic_live or /mode MANUAL arriving in between would
-    otherwise be silently overwritten (the mode is already MANUAL at that point, so there is nothing
-    to compare against). Nothing else is running yet, so no lock-free state access either."""
+    The command thread is already running while the gate checks make their (slow, retrying) network calls,
+    so the final step is a compare-and-set: `gen0` is the _MODE_GEN value captured before the command
+    thread started; if ANY operator/risk mode change happened since (e.g. /panic_live), the resume is
+    refused instead of overwriting it.
+    """
     if reason != 'deploy' or prev_mode not in ('CONFIRM', 'AUTO'):
         return False, None
     if not config.RESUME_MODE_AFTER_PLANNED_RESTART:
@@ -1191,7 +1205,10 @@ def _try_resume_mode(prev_mode, reason, stamp_iso):
         log.exception('planned-restart mode resume check failed - staying MANUAL: %s', e)
         return False, f'فشل التحقق من شروط الأمان ({str(e)[:120]}).'
     with trades.LOCK:
-        STATE['mode'] = prev_mode
+        with _MODE_GEN_LOCK:
+            if gen0 is not None and _MODE_GEN['v'] != gen0:
+                return False, 'الوضع اتغير يدوي (أو بحد أمان) أثناء التحقق - مش هنرجّعه تلقائي.'
+            STATE['mode'] = prev_mode
         _safe_save()
     return True, None
 
@@ -1663,21 +1680,10 @@ def main():
     # T0.2: persist the CONSUMED shutdown marker (and the forced-MANUAL mode) right away. The pops at import
     # time only changed memory; without this a crash before the first save would leave the old
     # 'deploy' marker + a fresh stamp on disk and the NEXT restart would mistake that crash for a
-    # planned one. Single-threaded here (the command thread isn't up yet).
-    try:
-        with trades.LOCK:
-            _safe_save()
-    except Exception as e:
-        log.exception('persisting the consumed shutdown marker failed: %s', e)
-    # T0.2: decide the mode resume BEFORE the command thread exists - no operator command can interleave
-    # with the gate checks (see _try_resume_mode). Mode stays MANUAL until every gate passes.
-    _resume_result = (False, None)
-    if _STARTUP_MODE_RESET:
-        try:
-            _resume_result = _try_resume_mode(_STARTUP_MODE_RESET[0], _STARTUP_MODE_RESET[1], _STARTUP_SHUTDOWN_AT)
-        except Exception as e:
-            log.exception('planned-restart mode resume crashed - staying MANUAL: %s', e)
-            _resume_result = (False, f'فشل غير متوقع ({str(e)[:120]}).')
+    # planned one. If the save FAILS we cannot rule that out, so the resume is skipped (fail closed).
+    with trades.LOCK:
+        _marker_persisted = _safe_save() is not False
+    _gen0 = _MODE_GEN['v']  # captured before the command thread exists - see _try_resume_mode
     # start the Telegram command thread first so /help etc. work even if the steps below fail
     threading.Thread(target=commands, daemon=True).start()
     research.start_liquidation_stream()
@@ -1724,7 +1730,15 @@ def main():
         # Same reasoning as LOAD_WARNING above: _pop_startup_mode_reset ran at module-import
         # time, too early for Telegram - send the "mode silently came back MANUAL" alert now.
         try:
-            resumed, why = _resume_result
+            if not _marker_persisted:
+                resumed, why = False, 'مقدرناش نحفظ حالة البوت على الديسك.'
+            else:
+                try:
+                    resumed, why = _try_resume_mode(_STARTUP_MODE_RESET[0], _STARTUP_MODE_RESET[1],
+                                                    _STARTUP_SHUTDOWN_AT, _gen0)
+                except Exception as e:
+                    log.exception('planned-restart mode resume crashed - staying MANUAL: %s', e)
+                    resumed, why = False, f'فشل غير متوقع ({str(e)[:120]}).'
             if resumed:
                 telegram.send(_planned_resume_text(_STARTUP_MODE_RESET[0]))
             else:

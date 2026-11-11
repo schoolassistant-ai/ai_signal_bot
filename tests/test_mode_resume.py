@@ -259,10 +259,9 @@ def test_main_after_a_crash_is_the_old_manual_plus_alert(gates, monkeypatch):
 
 # ---------------- review fixes (safety-reviewer on T0.2) ----------------
 
-def test_main_persists_the_consumed_marker_first_and_resumes_before_the_command_thread_exists(gates, monkeypatch):
-    """Finding 1 (an operator command must not interleave with the resume) and finding 2 (a crash before
-    the first save must not leave a fresh 'deploy' marker on disk)."""
-    calls, saved = gates
+def test_main_persists_the_consumed_marker_before_anything_else_and_resumes_after_startup(gates, monkeypatch):
+    """Finding (marker): the early save comes first. The resume sits at its original late position,
+    so the command thread and watchdogs are NOT delayed by its network calls (review finding 1)."""
     order = []
     monkeypatch.setattr(bot, '_safe_save', lambda: order.append('save'))
     monkeypatch.setattr(bot, '_live_gate_check', lambda: order.append('gate') or (True, None))
@@ -281,8 +280,50 @@ def test_main_persists_the_consumed_marker_first_and_resumes_before_the_command_
     bot.SHUTDOWN.set()
     bot.main()
     assert order[0] == 'save', 'the consumed marker must be persisted before anything else'
-    assert order.index('gate') < order.index('thread_start'), 'resume gates must finish before commands can run'
+    assert order.index('thread_start') < order.index('gate'), 'the command thread must not wait for the gates'
     assert bot.STATE['mode'] == 'AUTO'
+
+
+def test_operator_mode_change_during_the_gate_checks_is_never_overwritten(gates, monkeypatch):
+    """Review HIGH: /panic_live or /mode MANUAL arriving while the resume's network calls run."""
+    calls, saved = gates
+    gen0 = bot._MODE_GEN['v']
+
+    def balance_while_operator_acts():
+        bot._set_mode('MANUAL')  # what panic_live_confirm / mode_select do on the command thread
+        return {'wallet_balance': 1000.0, 'unrealized_pnl': 0.0}
+    monkeypatch.setattr(bot.live_be, 'balance', balance_while_operator_acts)
+    resumed, why = bot._try_resume_mode('AUTO', 'deploy', fresh_stamp(), gen0)
+    assert resumed is False
+    assert why == 'الوضع اتغير يدوي (أو بحد أمان) أثناء التحقق - مش هنرجّعه تلقائي.'
+    assert bot.STATE['mode'] == 'MANUAL' and saved == []
+
+
+def test_every_runtime_mode_setter_bumps_the_generation_counter(monkeypatch):
+    g = bot._MODE_GEN['v']
+    bot._set_mode('CONFIRM')
+    assert bot.STATE['mode'] == 'CONFIRM' and bot._MODE_GEN['v'] == g + 1
+    bot._set_mode('MANUAL')
+    assert bot._MODE_GEN['v'] == g + 2
+
+
+def test_unchanged_generation_still_resumes(gates):
+    gen0 = bot._MODE_GEN['v']
+    assert bot._try_resume_mode('CONFIRM', 'deploy', fresh_stamp(), gen0) == (True, None)
+    assert bot.STATE['mode'] == 'CONFIRM'
+
+
+def test_failed_early_save_skips_the_resume_and_says_so(gates, monkeypatch):
+    calls, _ = gates
+    monkeypatch.setattr(bot, '_safe_save', lambda: False)  # _safe_save swallows disk errors and returns False
+    _mock_main_startup(monkeypatch)
+    sent, _, _ = _capture_telegram(monkeypatch)
+    monkeypatch.setattr(bot, '_STARTUP_MODE_RESET', ('AUTO', 'deploy'))
+    monkeypatch.setattr(bot, '_STARTUP_SHUTDOWN_AT', fresh_stamp())
+    bot.SHUTDOWN.set()
+    bot.main()
+    assert bot.STATE['mode'] == 'MANUAL' and calls == []
+    assert bot._startup_mode_reset_text('AUTO', 'deploy', why='مقدرناش نحفظ حالة البوت على الديسك.') in [t for t, _ in sent]
 
 
 def test_main_persists_the_consumed_marker_even_when_there_is_nothing_to_resume(gates, monkeypatch):
@@ -305,12 +346,9 @@ def test_a_timezone_aware_or_odd_stamp_never_raises_and_is_treated_as_unknown(ga
 
 
 def test_refused_through_the_REAL_one_way_check_when_the_position_mode_call_fails(gates, monkeypatch):
-    """The fixture mocks live_startup_check; this goes through the real one (blocked['hedge'] is
-    set True on any failure to verify)."""
-    monkeypatch.undo()
-    monkeypatch.setattr(config, 'RESUME_MODE_AFTER_PLANNED_RESTART', True)
-    monkeypatch.setattr(bot, '_live_gate_check', lambda: (True, None))
-    monkeypatch.setattr(bot, '_safe_save', lambda: None)
+    """The fixture mocks live_startup_check; put the real one back (explicitly, no monkeypatch.undo())
+    and make the position-mode call fail - blocked['hedge'] is set True on any failure to verify."""
+    monkeypatch.setattr(execution, 'live_startup_check', _real_live_startup_check)
     monkeypatch.setattr(execution.live_be, 'enabled', lambda: True)
 
     def boom():
@@ -319,6 +357,9 @@ def test_refused_through_the_REAL_one_way_check_when_the_position_mode_call_fail
     monkeypatch.setattr(execution.telegram, 'send', lambda *a, **k: 1)
     monkeypatch.setitem(execution._LIVE_CTX.blocked, 'hedge', False)
     _refused('One-way')
+
+
+_real_live_startup_check = execution.live_startup_check
 
 
 # ---------------- G7: exact text of every refusal reason ----------------
