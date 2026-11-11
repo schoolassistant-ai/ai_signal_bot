@@ -11,7 +11,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.1c | Journal findings 1-4 (safe phantom-zero repair etc.) | DONE (final head 9c4066d; guard tests 23 pass; safety review clean) | rm/T0.1c-journal-safe-repair (from T0.1b) | 2026-11-11 |
 | T0.2 | Mode survives planned restarts | DONE (pushed to master, verified on Railway 2026-11-11: bot came back in AUTO after a planned restart; kill switch default ON accepted) | rm/T0.2-mode-survives-restart (from origin/master 9c4066d) | 2026-11-11 |
 | T0.2c | Load state AFTER the instance lock (follow-up (c)) | DONE (awaiting Ahmed push) | rm/T0.2c-load-state-after-lock (from origin/master 5d3448c) | 2026-11-11 |
-| T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | IN PROGRESS | rm/T0.3-backups (from origin/master 71c7271) | 2026-11-11 |
+| T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | DONE (awaiting Ahmed push + decisions below) | rm/T0.3-backups (from origin/master 71c7271) | 2026-11-11 |
 | T0.4 | Health line + real cost logging + resource baseline | TODO | | |
 | T1.1 | Futures dataset + training pipeline | TODO | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
@@ -263,3 +263,13 @@ No exchange call, no order path, no risk setting touched. Live impact: none unle
 Pre-registered criteria: every new behaviour covered by failing-first tests (schedule incl. missed/restart/once-per-day, unset-chat alert once, failure alert once/day + loop
 unaffected, /chatid owner vs non-owner vs group, no id in logs, secrets test, restore round-trip incl. traversal / sha mismatch / open-position refusal / pre-restore copy);
 full G1; G2 fingerprints equal the 2026-11-11 baseline (backup not scheduled in the sim); G4 greps clean; G5 backup time/RAM on a representative DATA_DIR.
+
+- T0.3 EVIDENCE (2026-11-11): new backup.py, tools/restore_backup.py, tests/test_backup.py (71 tests, chunk 7); bot.py (maybe_run_backup in a worker thread, /backup, /chatid,
+  /restore two-step, help lines), telegram.py (send_document chat_id/timeout, send_to, download_file), chunks.py. Mutation-checked: sender->chat id, disabled secret scan, disabled position guard each fail tests.
+  Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 77 | fuzz 1+1, failed=0; guard files 23 pass. G2 3% SIGNALS=3881c6d15d574b7d OUTCOMES=141619813409cde7 n=353 (== baseline; run on
+  the first T0.3 commit - later edits touch only backup/restore code the sim never runs); G2 10% (final code) 39769db1e8ab6cdc/5aa9f4d819b5f210 n=344 (== baseline), max s w/o SL 20, flips 0, phantom 0.
+  G4: 0 order/live-write hits and 0 secret/chat-id log hits in added lines. G5: main backup 194 KB in 0.16 s; weekly research (40 MB raw -> 11.8 MB) 37 s, RSS delta ~0.1 MB (streaming), all in a worker thread.
+  G6: no execution code. G3: no feature code.
+  Safety review: no blockers; fixed: restore guard inverted to known-terminal statuses, MANUAL written to disk before load, rollback on failure, refuse mid-cycle, no pickle ext, error text = class name, backup in worker thread.
+  Open: (1) retention "keep 30" not implemented for Telegram (needs deleteMessage; ask Ahmed); (2) /restore swaps STATE in place from the command thread - refused mid-cycle but not fully race-free; use between cycles;
+  (3) the restore reply only handles the main archive (<=20 MB bot download limit); research restore via tools/restore_backup.py. Manual restore on a copy: covered by test_cli_check_and_restore / round-trip test; Ahmed can also run it on a downloaded file.
