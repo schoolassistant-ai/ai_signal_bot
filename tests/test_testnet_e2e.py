@@ -28,11 +28,11 @@ def fake(monkeypatch):
     return fx
 
 
-def test_run_e2e_passes_all_14_checks_end_to_end(fake):
+def test_run_e2e_passes_all_17_checks_end_to_end(fake):
     ok, results = testnet_e2e.run_e2e(execution._TESTNET_CTX, be, 'PEPEUSDT', printer=lambda *a, **k: None)
 
     assert ok is True
-    assert len(results) == 14
+    assert len(results) == 17
     assert all(r_ok for r_ok, _, _ in results)
     # the position and every bot order must genuinely be gone afterward - not just reported so
     assert fake.positions.get('PEPEUSDT', {}).get('amt', 0) == 0
@@ -65,3 +65,23 @@ def test_run_e2e_default_printer_prints_each_step(fake, capsys):
 
     out = capsys.readouterr().out
     assert out.count('✅') >= 10  # the happy path - most of the 14 steps print a checkmark
+
+
+def test_run_e2e_exercises_the_dead_tp_restore_and_logs_the_cancelled_orders_fields(fake):
+    ok, results = testnet_e2e.run_e2e(execution._TESTNET_CTX, be, 'PEPEUSDT', printer=lambda *a, **k: None)
+    by_label = {label: (r_ok, detail) for r_ok, label, detail in results}
+    cancelled = next(v for k, v in by_label.items() if k.startswith('cancel the TP and read back'))
+    assert cancelled[0] is True and 'status=CANCELED' in cancelled[1] and 'executedQty=0' in cancelled[1]
+    assert 'all keys:' in cancelled[1]
+    restored = next(v for k, v in by_label.items() if k.startswith('restore the TP'))
+    assert restored[0] is True and '-g' in restored[1]
+    resting = next(v for k, v in by_label.items() if k.startswith('verify the TP is resting'))
+    assert resting[0] is True and resting[1].endswith('-g1')
+    assert ok is True
+
+
+def test_run_e2e_reports_a_failed_tp_cancel_without_raising(fake, monkeypatch):
+    monkeypatch.setattr(be, 'cancel_order', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('rejected')))
+    ok, results = testnet_e2e.run_e2e(execution._TESTNET_CTX, be, 'PEPEUSDT', printer=lambda *a, **k: None)
+    assert any(label.startswith('cancel the TP') and not r_ok for r_ok, label, _ in results)
+    assert not any(label.startswith('restore the TP') for _, label, _ in results)

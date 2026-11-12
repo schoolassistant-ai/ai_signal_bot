@@ -58,7 +58,7 @@ def symbol_free_reason(client, symbol):
 
 
 def run_e2e(ctx, client, symbol=None, printer=print, candidates=None):
-    """Runs the full 14-check sequence against `ctx`/`client`, calling `printer`
+    """Runs the full 17-check sequence against `ctx`/`client`, calling `printer`
     for each step (defaults to stdout for the CLI; bot.py passes a no-op and builds its own
     Telegram-formatted report from the returned list instead). Returns (ok, results) where
     results is [(passed: bool, label: str, detail: str), ...] - never raises; every real call is
@@ -189,6 +189,38 @@ def run_e2e(ctx, client, symbol=None, printer=print, candidates=None):
         step(has_tp, 'verify TP exists on the exchange')
     except Exception as e:
         step(False, 'verify SL/TP exist', str(e))
+
+    # T0.4d: the dead-id restore, on this run's OWN free symbol and e2e-prefixed ids: cancel the TP (its id is now held by
+    # a CANCELED order), read back what the real exchange says about it (fields logged - notably executedQty, which the
+    # partial-fill guard relies on), run the production restore (execution._ensure_tp) and check it re-placed the leg
+    # under a fresh '-g1' id while the position is still open.
+    tp_field = f'{ctx.field_prefix}_tp_client_id'
+    old_tp_id = sig.get(tp_field)
+    cancelled_ok = False
+    try:
+        if not old_tp_id:
+            raise RuntimeError('no TP id was recorded')
+        client.cancel_order(symbol, old_tp_id)
+        time.sleep(1)
+        dead = client.query_order(symbol, old_tp_id) or {}
+        fields = ' '.join(f'{k}={dead[k]}' for k in ('status', 'executedQty', 'origQty', 'type', 'side', 'reduceOnly',
+                                                       'price', 'updateTime') if k in dead)
+        cancelled_ok = dead.get('status') in execution._ORDER_DEAD_STATUSES
+        step(cancelled_ok, 'cancel the TP and read back the cancelled order (real query_order fields)',
+             fields + ' | all keys: ' + ','.join(sorted(dead)))
+    except Exception as e:
+        step(False, 'cancel the TP and read back the cancelled order (real query_order fields)', str(e))
+    if cancelled_ok:
+        try:
+            restored = execution._ensure_tp(sig, symbol, 'SELL', 'tp', filled_qty, tp_disp, ctx)
+            new_tp_id = sig.get(tp_field)
+            step(restored is True and new_tp_id != old_tp_id, 'restore the TP (execution._ensure_tp, dead id -> fresh id)',
+                 f'{old_tp_id} -> {new_tp_id}')
+            time.sleep(1)
+            resting = any(o.get('clientOrderId') == new_tp_id for o in client.open_orders(symbol))
+            step(resting and str(new_tp_id).endswith('-g1'), 'verify the TP is resting under the fresh -g1 id', str(new_tp_id))
+        except Exception as e:
+            step(False, 'restore the TP (execution._ensure_tp, dead id -> fresh id)', str(e))
 
     try:
         positions = client.position_risk(symbol)

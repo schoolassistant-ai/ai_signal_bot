@@ -15,7 +15,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.3c | /status PnL fallback for a live position missing from account-wide positionRisk | DONE (pushed to master; deployed on Railway 2026-11-12) | rm/T0.3c-status-pnl-fix (from origin/master b7142c9) | 2026-11-12 |
 | T0.4 | Health line + real cost logging + resource baseline | DONE (awaiting Ahmed push) | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
 | T0.4c | Entry/recovery race + -4116 handling | DONE (awaiting Ahmed push) | rm/T0.4c-entry-race (from origin/master 2335769) | 2026-11-12 |
-| T0.4d | Dead-id restore (CANCELED/EXPIRED/REJECTED TP/SL id -> fresh id) + e2e symbol isolation | IN PROGRESS (gates running) | rm/T0.4d-tp-id-e2e-isolation (from origin/master e99facc) | 2026-11-12 |
+| T0.4d | Dead-id restore (CANCELED/EXPIRED/REJECTED TP/SL id -> fresh id) + e2e symbol isolation | DONE (awaiting Ahmed push; includes the T0.4e merge) | rm/T0.4d-tp-id-e2e-isolation (e99facc + merge of origin/master dd003e2) | 2026-11-12 |
 | T0.4e | Spot 418/429 backoff + bounded fetch + maintenance before fetch + exec_debug fill time | DONE (awaiting Ahmed push) | rm/T0.4e-spot-backoff-decouple (from origin/master e99facc) | 2026-11-12 |
 | T1.1 | Futures dataset + training pipeline | PAUSED (branch rm/T1.1-futures-dataset) | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
@@ -393,3 +393,8 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
 - Dead-id restore (execution.py): a leg whose stored id is held by a CANCELED/EXPIRED/REJECTED order (lookup status, or -4116 whose verified lookup says so = verdict 'dead') is re-placed ONCE under a fresh id (stored id dropped,
   order_gen bumped -> `-g<N>` suffix, signal-id prefix kept). Applied to TPs AND to the SL (same bug class: a dead SL id would have burned the 3 attempts and then force-closed the position). FILLED is NOT dead: never re-placed.
   A second dead id in the same call = failure as before (no loop). Tests: tests/test_dead_id.py (13, 7 fail on the old code), tests/test_e2e_isolation.py (7, all fail on the old tool); chunk 7.
+- T0.4d completion (2026-11-12, after the BTC/T0.4e detour): (1) FLAT/WRONG-SIDE GUARD - _regen_allowed() re-reads position_risk right before any dead-id re-placement (TP or SL): only while the real position is open AND on the side the
+  exit closes (SELL exit -> long, BUY exit -> short); flat, wrong side or an unreadable position = no regeneration (fail closed; the caller keeps the pre-T0.4d behaviour, the old id is just rejected -4116). The SL stays closePosition-only.
+  (2) PARTIAL-FILL GUARD - a dead TP with executedQty>0 is NOT re-placed in full (old behaviour: failure -> alert). (3) ACCEPTED BEHAVIOUR CHANGE (Ahmed): a TP the user cancels MANUALLY on the exchange is now re-placed under a fresh id
+  (before: -4116 -> 3 attempts -> give-up alert). (4) e2e now has 17 checks: it also cancels its own TP, reads back the cancelled order and logs the REAL query_order fields (status, executedQty, origQty, type, side, reduceOnly, price,
+  updateTime + all key names) in the check's detail (shown in the /e2e Telegram report), runs execution._ensure_tp and verifies the TP rests under a '-g1' id. tests: tests/test_dead_id.py (18), tests/test_testnet_e2e.py (6), tests/test_e2e_isolation.py (7).

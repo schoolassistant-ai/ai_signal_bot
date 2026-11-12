@@ -966,6 +966,23 @@ def _adopt_existing_by_prefix(sig, stored_id_field, prefix, listing, id_field):
     return None
 
 
+def _regen_allowed(fsym, opp_side, ctx):
+    """T0.4d guard: a dead-id re-placement is only ever allowed while the REAL position is open AND on the side this
+    exit closes (opp_side SELL -> long, BUY -> short), read fresh right now. Flat, wrong side, or an unreadable
+    position = no regeneration (fail closed): the caller keeps the pre-T0.4d behaviour (placement under the old id is
+    simply rejected -4116), so a leg is never re-placed against a flat or flipped position."""
+    try:
+        positions = ctx.be.position_risk(fsym)
+        amt = positions[0]['position_amt'] if positions else 0.0
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: dead-id re-placement skipped - could not read the position (%s)', fsym, e)
+        return False
+    ok = (amt > 0 and opp_side == 'SELL') or (amt < 0 and opp_side == 'BUY')
+    if not ok:
+        log.warning('%s: dead-id re-placement skipped - position amt=%s does not match a %s exit', fsym, amt, opp_side)
+    return ok
+
+
 def _regen_leg_id(sig, ctx, id_key):
     """T0.4d: the client id stored under id_key is permanently held by a finished-without-fill order (CANCELED /
     EXPIRED / REJECTED): Binance answers -4116 to every reuse, so re-placing under it can never succeed. Drop the
@@ -1093,7 +1110,7 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False):
     if existing is not None and existing.get('algoStatus') not in _ORDER_DEAD_STATUSES:
         _mark_sl_confirmed(sig, ctx)
         return 'exists'
-    if existing is not None and not _regen:
+    if existing is not None and not _regen and _regen_allowed(fsym, opp_side, ctx):
         # T0.4d: the stored id is held by a dead (CANCELED/EXPIRED/REJECTED) algo order - re-placing under it is
         # always -4116. Place under a fresh id instead (once).
         log.warning('%s [%s]: SL %s is %s - re-placing under a fresh id', fsym, p, sl_client_id, existing.get('algoStatus'))
@@ -1139,7 +1156,7 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False):
                          fsym, p, sl_client_id)
                 _mark_sl_confirmed(sig, ctx)
                 return 'exists'
-            if verdict == 'dead' and not _regen:
+            if verdict == 'dead' and not _regen and _regen_allowed(fsym, opp_side, ctx):
                 log.warning('%s [%s]: SL %s hit -4116 and is held by a dead order - re-placing under a fresh id', fsym, p, sl_client_id)
                 _regen_leg_id(sig, ctx, f'{p}_sl_client_algo_id')
                 return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True)
@@ -1275,7 +1292,7 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX, _regen=Fal
             client_id = sig[f'{p}_{label}_client_id']
     if existing is not None and existing.get('status') not in _ORDER_DEAD_STATUSES:
         return True
-    if existing is not None and not _regen and not _partly_executed(existing):
+    if existing is not None and not _regen and not _partly_executed(existing) and _regen_allowed(fsym, opp_side, ctx):
         # T0.4d: this id is held by a dead (CANCELED/EXPIRED/REJECTED) order - re-placing under it is always -4116
         # (3 attempts, then a give-up alert). Callers only get here for a leg that is NOT filled (rebalance_tp_legs
         # probes FILLED first), so a fresh id is the correct restore. Once only.
@@ -1313,7 +1330,7 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX, _regen=Fal
             if verdict == 'match':
                 log.info('%s %s: -4116 but the resting order under %s matches - already in place', fsym, label, client_id)
                 return True
-            if verdict == 'dead' and not _regen:
+            if verdict == 'dead' and not _regen and _regen_allowed(fsym, opp_side, ctx):
                 log.warning('%s %s: -4116 and %s is held by a dead order - re-placing under a fresh id', fsym, label, client_id)
                 _regen_leg_id(sig, ctx, f'{p}_{label}_client_id')
                 return _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx, _regen=True)

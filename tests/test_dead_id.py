@@ -24,6 +24,9 @@ class Book:
         monkeypatch.setattr(be, 'new_algo_order', self._new_algo)
         monkeypatch.setattr(be, 'open_orders', lambda symbol: [])
         monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
+        self.position = 2.5                 # signed real position the guard reads (LONG, so a SELL exit is valid)
+        monkeypatch.setattr(be, 'position_risk', lambda symbol=None: (
+            [{'symbol': 'PEPEUSDT', 'position_amt': self.position}] if self.position else []))
 
     def _row(self, cid, status):
         return {'clientOrderId': cid, 'symbol': 'PEPEUSDT', 'side': 'SELL', 'type': 'LIMIT', 'reduceOnly': True,
@@ -199,3 +202,42 @@ def test_fresh_ids_keep_the_signal_prefix_so_scoped_cancels_still_own_them(monke
     ids = book.placed + book.algo_placed
     assert all(i.startswith(sig['id']) for i in ids)
     assert len(set(ids)) == len(ids)
+
+
+# ---------------- the flat / wrong-side guard ----------------
+
+@pytest.mark.parametrize('position', [0.0, -2.5], ids=['flat', 'wrong-side'])
+def test_no_regeneration_against_a_flat_or_flipped_position(monkeypatch, position):
+    sig = _open_sig()
+    old_tp, old_sl = f"{sig['id']}-TP2", f"{sig['id']}-SL"
+    book = Book(monkeypatch, dead_ids=[old_tp, old_sl])
+    book.position = position
+    sig['exec_tp2_client_id'], sig['exec_sl_client_algo_id'] = old_tp, old_sl
+    _, sl_disp, _ = trades._futures_anchor(sig)
+    assert execution._ensure_tp(sig, 'PEPEUSDT', 'SELL', 'tp2', 1.0, 103.0) is False
+    assert execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', sl_disp) == 'failed'
+    assert 'exec_order_gen' not in sig, 'no fresh id may be generated'
+    assert all(not i.endswith('-g1') for i in book.placed + book.algo_placed)
+    assert sig['exec_tp2_client_id'] == old_tp and sig['exec_sl_client_algo_id'] == old_sl
+
+
+def test_an_unreadable_position_fails_closed(monkeypatch):
+    sig = _open_sig()
+    old = f"{sig['id']}-TP2"
+    book = Book(monkeypatch, dead_ids=[old])
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: (_ for _ in ()).throw(RuntimeError('timeout')))
+    sig['exec_tp2_client_id'] = old
+    assert execution._ensure_tp(sig, 'PEPEUSDT', 'SELL', 'tp2', 1.0, 103.0) is False
+    assert 'exec_order_gen' not in sig and all(not i.endswith('-g1') for i in book.placed)
+
+
+def test_a_short_position_allows_a_BUY_exit_regeneration(monkeypatch):
+    sig = _open_sig()
+    old = f"{sig['id']}-TP2"
+    book = Book(monkeypatch, dead_ids=[old])
+    book.position = -2.5
+    monkeypatch.setattr(book, '_row', lambda cid, status: {'clientOrderId': cid, 'symbol': 'PEPEUSDT', 'side': 'BUY', 'type': 'LIMIT',
+                                                          'reduceOnly': True, 'price': '97', 'status': status})
+    sig['exec_tp2_client_id'] = old
+    assert execution._ensure_tp(sig, 'PEPEUSDT', 'BUY', 'tp2', 1.0, 97.0) is True
+    assert book.placed == [f"{sig['id']}-TP2-g1"]
