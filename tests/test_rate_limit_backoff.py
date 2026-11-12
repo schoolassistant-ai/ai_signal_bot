@@ -322,3 +322,11 @@ def test_exec_debug_prints_the_exchange_fill_time_for_a_leg_no_reconcile_has_rec
     assert 'not yet recorded by a reconcile pass' in text
     assert 'exchange fill time 2026-11-12 11:36:12 UTC' in text
     assert 'just now' not in text
+
+
+def test_simultaneous_in_flight_429s_do_not_inflate_the_escalation(monkeypatch, _clean):
+    class R:
+        status_code, headers = 429, {}
+    for _ in range(8):                      # 8 threads whose requests were already in flight when the ban started
+        binance._register_ban('spot', R())
+    assert binance.backoff_remaining('spot') == pytest.approx(config.BAN_DEFAULT_429_SECONDS)

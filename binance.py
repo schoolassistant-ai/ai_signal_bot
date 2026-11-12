@@ -65,9 +65,10 @@ def _register_ban(group, r):
     notify = False
     with _BACKOFF_LOCK:
         st = _BACKOFF.setdefault(group, {'until': 0.0, 'hits': 0, 'alerted_at': 0.0})
-        st['hits'] += 1
+        if st['until'] <= now:        # a new ban episode; responses already in flight during one don't escalate it
+            st['hits'] += 1
         default = (config.BAN_DEFAULT_418_SECONDS if code == 418 else config.BAN_DEFAULT_429_SECONDS)
-        wait = retry_after if retry_after and retry_after > 0 else default * (2 ** min(st['hits'] - 1, 4))
+        wait = retry_after if retry_after and retry_after > 0 else default * (2 ** min(max(st['hits'], 1) - 1, 4))
         wait = min(wait, 72 * 3600)
         st['until'] = max(st['until'], now + wait)
         st['code'] = code
