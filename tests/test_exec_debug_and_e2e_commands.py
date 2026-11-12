@@ -97,6 +97,8 @@ def test_e2e_picks_a_free_symbol_automatically_with_no_symbol_given(monkeypatch)
     bot.handle_message({'text': '/e2e', 'chat': {'id': '555'}})
 
     assert sent[0][1]['inline_keyboard'][0][0]['callback_data'] == 'e2e_confirm_yes:AUTO'
+    assert sent[0][0] == ('🧪 هيفتح صفقة تستنت صغيرة حقيقية على عملة فاضية (من غير أي صفقة أو أوامر) هيختارها تلقائياً '
+                          'عشان يتأكد من السلسلة كاملة (دخول/SL/TP/قفل/تنضيف) وهيقفلها تاني فوراً. مؤكد؟')
 
 
 def test_e2e_confirm_yes_runs_it_and_reports_the_checks(monkeypatch):

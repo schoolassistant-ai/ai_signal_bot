@@ -976,6 +976,16 @@ def _regen_leg_id(sig, ctx, id_key):
     sig[gen_key] = sig.get(gen_key, 0) + 1
 
 
+def _partly_executed(o):
+    """True if a (dead) order already executed some quantity - a partially filled TP that was then cancelled/expired.
+    Such a leg must NOT be silently re-placed in full (that would sell more at its price than the plan intended and
+    starve the later legs): it keeps the pre-T0.4d behaviour (failure -> 3 attempts -> alert for a human)."""
+    try:
+        return float(o.get('executedQty') or 0) > 0
+    except (TypeError, ValueError):
+        return True
+
+
 def _same_number(a, b):
     try:
         return Decimal(str(a)) == Decimal(str(b))
@@ -1028,7 +1038,7 @@ def _verify_tp_by_client_id(fsym, opp_side, px, client_id, ctx):
         log.error('%s: -4116 on a TP but %s was not found by the lookup - inconsistent, treated as a failure', fsym, client_id)
         return 'mismatch'
     if (o.get('symbol') == fsym and o.get('side') == opp_side and o.get('type') == 'LIMIT'
-            and _truthy(o.get('reduceOnly')) and o.get('status') in _ORDER_DEAD_STATUSES):
+            and _truthy(o.get('reduceOnly')) and o.get('status') in _ORDER_DEAD_STATUSES and not _partly_executed(o)):
         log.warning('%s: the TP id %s is held by a %s order - it can never be reused', fsym, client_id, o.get('status'))
         return 'dead'
     ok = (o.get('symbol') == fsym and o.get('side') == opp_side and o.get('type') == 'LIMIT'
@@ -1265,7 +1275,7 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX, _regen=Fal
             client_id = sig[f'{p}_{label}_client_id']
     if existing is not None and existing.get('status') not in _ORDER_DEAD_STATUSES:
         return True
-    if existing is not None and not _regen:
+    if existing is not None and not _regen and not _partly_executed(existing):
         # T0.4d: this id is held by a dead (CANCELED/EXPIRED/REJECTED) order - re-placing under it is always -4116
         # (3 attempts, then a give-up alert). Callers only get here for a leg that is NOT filled (rebalance_tp_legs
         # probes FILLED first), so a fresh id is the correct restore. Once only.

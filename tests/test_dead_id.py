@@ -138,6 +138,17 @@ def test_rebalance_restores_a_tp_whose_id_is_canceled_on_the_first_attempt_witho
     assert sig.get('exec_tp2_restore_failures', 0) == 0 and not sent
 
 
+def test_a_partially_filled_then_cancelled_tp_is_not_replaced_in_full(monkeypatch):
+    sig = _open_sig()
+    old = f"{sig['id']}-TP2"
+    book = Book(monkeypatch, dead_ids=[old])
+    row = book._row
+    monkeypatch.setattr(book, '_row', lambda cid, status: dict(row(cid, status), executedQty='0.4'))
+    sig['exec_tp2_client_id'] = old
+    assert execution._ensure_tp(sig, 'PEPEUSDT', 'SELL', 'tp2', 1.0, 103.0) is False   # old behaviour: counted failure -> alert
+    assert 'exec_order_gen' not in sig and all(not x.endswith('-g1') for x in book.placed)
+
+
 # ---------------- SL ----------------
 
 def test_sl_held_by_a_dead_algo_order_is_replaced_under_a_fresh_id(monkeypatch):
