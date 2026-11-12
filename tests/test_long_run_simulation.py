@@ -566,7 +566,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
 
         def emit(self, record):
             m = record.getMessage()
-            if 'does NOT match' in m:
+            if 'does NOT match' in m or 'can never be reused' in m:      # T0.4d: a dead (CANCELED/...) id is the 'dead' verdict
                 self.mismatches += 1
                 self._pending_mismatch += 1
             elif record.levelno >= logging.ERROR and '-4116' in m:
