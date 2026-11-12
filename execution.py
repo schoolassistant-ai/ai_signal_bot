@@ -2031,19 +2031,27 @@ def debug_orders_text(symbol, st, ctx=_TESTNET_CTX):
             n = int(label[2:])
             filled_at = sig.get(f'{p}_{label.lower()}_filled_at')
             filled_price = sig.get(f'{p}_{label.lower()}_filled_price')
-            if filled_at is None:
-                # Not yet recorded by a reconcile pass (or this is the first time anyone's
-                # looked) - query it fresh, right here, read-only.
-                try:
-                    probed = ctx.be.query_order(fsym, cid)
-                except Exception:
-                    probed = None
-                if probed is not None and probed.get('status') == 'FILLED':
-                    filled_at, filled_price = 'just now (unrecorded)', probed.get('avgPrice')
+            # Read-only probe: the recorded filled_at is when a RECONCILE PASS noticed the fill, not when it
+            # happened (T0.4e: a stalled cycle made a fill from 11:36 read 'just now'); updateTime is the exchange's.
+            try:
+                probed = ctx.be.query_order(fsym, cid)
+            except Exception:
+                probed = None
+            is_filled = probed is not None and probed.get('status') == 'FILLED'
+            unrecorded = filled_at is None and is_filled
+            if unrecorded:
+                filled_at, filled_price = 'not yet recorded by a reconcile pass', probed.get('avgPrice')
             if filled_at is not None:
                 accounted_fraction += fraction_of[n]
-                lines.append(f"      {label}: expected~{cid} -> FILLED at {filled_at}"
-                             + (f' @ {filled_price}' if filled_price else ''))
+                fill_txt = ''
+                try:
+                    if is_filled and probed.get('updateTime'):
+                        fill_txt = ' | exchange fill time ' + datetime.fromtimestamp(
+                            int(probed['updateTime']) / 1000, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+                except (TypeError, ValueError, OverflowError, OSError):
+                    pass
+                lines.append(f"      {label}: expected~{cid} -> FILLED " + (f'({filled_at})' if unrecorded else f'at {filled_at}')
+                             + (f' @ {filled_price}' if filled_price else '') + fill_txt)
             else:
                 lines.append(f"      {label}: expected~{cid} -> missing")
         if intended_qty > 0:

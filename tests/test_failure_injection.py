@@ -41,20 +41,32 @@ class _FakeResp:
             raise requests.HTTPError(f'{self.status_code}')
 
 
-def test_binance_get_retries_through_418_and_429_then_succeeds(monkeypatch):
+def test_binance_get_stops_on_418_and_429_and_resumes_only_after_the_backoff(monkeypatch):
+    """T0.4e: replaces test_binance_get_retries_through_418_and_429_then_succeeds. Retrying INSIDE a 418/429 is what
+    extended the 2026-11-12 ban (~800 requests in one cycle); now the first 418/429 stops all requests to that group
+    until Retry-After / the backoff has passed."""
     calls = {'n': 0}
+    clock = {'t': 5_000_000.0}
 
     def fake_get(url, params=None, timeout=15):
         calls['n'] += 1
-        if calls['n'] <= 2:
-            return _FakeResp(418 if calls['n'] == 1 else 429)
+        if calls['n'] == 1:
+            return _FakeResp(418)
         return _FakeResp(200, {'ok': True})
     monkeypatch.setattr(binance.S, 'get', fake_get)
-    monkeypatch.setattr(binance.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(binance.time, 'sleep', lambda s: (_ for _ in ()).throw(AssertionError('slept inside a ban')))
+    monkeypatch.setattr(binance, '_now', lambda: clock['t'])
+    binance._BACKOFF.clear()
 
-    result = binance._get('/api/v3/ping')
-    assert result == {'ok': True}
-    assert calls['n'] == 3
+    with pytest.raises(binance.RateLimited):
+        binance._get('/api/v3/ping')
+    with pytest.raises(binance.RateLimited):
+        binance._get('/api/v3/ping')
+    assert calls['n'] == 1, 'nothing is sent while the ban/backoff is running'
+    clock['t'] += config.BAN_DEFAULT_418_SECONDS + 1
+    assert binance._get('/api/v3/ping') == {'ok': True}
+    assert calls['n'] == 2
+    binance._BACKOFF.clear()
 
 
 def test_binance_get_raises_clear_error_when_every_base_sees_451(monkeypatch):

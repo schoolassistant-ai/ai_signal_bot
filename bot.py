@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -189,20 +189,54 @@ def refresh_universe(force=False):
     return UNIVERSE['rows']
 
 
+def _notify_ban(group, until_epoch, code):
+    """binance.BAN_NOTIFIER: ONE Telegram alert per ban window (binance._register_ban rate-limits the calls)."""
+    mins = max(1, int((until_epoch - time.time()) // 60))
+    until_txt = datetime.fromtimestamp(until_epoch, timezone.utc).strftime('%H:%M')
+    what = 'السبوت (شموع السوق)' if group == 'spot' else 'بيانات الفيوتشرز'
+    telegram.send(f"⚠️ Binance رفض الطلبات ({code}) على {what} - وقفنا كل الطلبات لمدة ~{mins} دقيقة (لحد {until_txt} UTC). "
+                  f"الصفقات المفتوحة والـ SL مش متأثرة، بس مفيش إشارات جديدة لحد ما تخلص.")
+
+
+# T0.4e: set by fetch_all (reset by run_cycle before each call): True when the fetch was cut short by a Binance
+# rate limit (418/429) or by FETCH_MAX_SECONDS - the data is then INCOMPLETE for infrastructure reasons, which must
+# never be mistaken for "this coin has no data" (NO_DATA_CYCLES force-close) or used to open signals.
+FETCH_STATE = {'aborted': False, 'reason': None}
+
+
 def fetch_all(symbols):
     out = {}
+    FETCH_STATE.update(aborted=False, reason=None)
+    deadline = time.monotonic() + config.FETCH_MAX_SECONDS
 
     def job(s):
+        if FETCH_STATE['aborted'] or time.monotonic() > deadline:
+            return s, None        # not started: the fetch was already cut short
         try:
             return s, binance.klines(s, config.WINDOW_BARS)
+        except binance.RateLimited as e:
+            FETCH_STATE.update(aborted=True, reason=f'rate-limited ({e.code}) on {e.group}')
+            return s, None
         except Exception as e:
             log.warning('klines %s failed: %s', s, e)
             health.record('fetch_fail', what='klines', symbol=s)
             return s, None
-    with ThreadPoolExecutor(8) as ex:
-        for s, df in ex.map(job, symbols):
+    ex = ThreadPoolExecutor(8)
+    futs = [ex.submit(job, s) for s in symbols]
+    try:
+        for f in futs:
+            try:
+                s, df = f.result(timeout=max(0.0, deadline - time.monotonic()))
+            except FuturesTimeout:
+                FETCH_STATE.update(aborted=True, reason=f'kline fetch exceeded {config.FETCH_MAX_SECONDS}s')
+                break
             if df is not None and len(df):
                 out[s] = df
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    if FETCH_STATE['aborted']:
+        log.warning('kline fetch cut short (%s): %d/%d symbols fetched', FETCH_STATE['reason'], len(out), len(symbols))
+        health.record('fetch_fail', what='klines_aborted', symbol=FETCH_STATE['reason'])
     return out
 
 
@@ -630,10 +664,66 @@ def expire_pending():
             _safe_save()
 
 
+def run_exchange_maintenance():
+    """Everything that needs ONLY the exchange (fapi) and the saved state - never market data (spot klines):
+    account sync, testnet reconcile, live reconcile + risk check. T0.4e: run_cycle calls it FIRST, before any
+    market-data call, so a spot rate-limit/outage can never delay finalizing a closed position (live BTCUSDT-
+    2026111200 sat 'open' on a flat exchange for the whole stuck 12:00 cycle), and again after step 1 for closes
+    caused by bot-layer events. Same thread as the cycle, so nothing here races an entry or a bot-event close."""
+    # 1.6) Binance account sync (read-only, phase 1 of 3): reconcile real futures positions
+    # against open signals (auto-take/auto-close with real fills) - never allowed to affect the
+    # signal loop below, even though sync() already guards itself too.
+    try:
+        account_sync.sync(STATE)
+        # AUDIT v3 / Layer 6: sync() already acquires+releases trades.LOCK internally for its own
+        # mutations, but this save call itself used to run AFTER that release, unguarded - the
+        # Telegram command thread could be mid-mutation (holding the lock for its own button
+        # handling) at the exact moment this save serializes STATE, racing the two. Wrapping just
+        # the save in its own lock acquisition closes that window; it's a separate, later
+        # acquisition, not nested inside sync()'s own, so there's no deadlock risk.
+        with trades.LOCK:
+            _safe_save()
+    except Exception as e:
+        log.warning('account sync failed: %s', e)
+
+    # 1.7) Testnet order-execution reconciliation (phase 2 of 3): restores a missing SL, cleans
+    # up orphan orders, finalizes any testnet position that closed since the last cycle - never
+    # allowed to affect the signal loop, even though reconcile() already guards itself too.
+    try:
+        execution.reconcile(STATE)
+        with trades.LOCK:  # AUDIT v3 / Layer 6: same reasoning as the account-sync save above
+            _safe_save()
+    except Exception as e:
+        log.warning('testnet execution reconcile failed: %s', e)
+
+    # Phase 3: live order-execution reconciliation, plus the risk limits that can force the mode
+    # back to MANUAL (EQUITY_STOP_PCT, rolling avg R) - checked once per cycle regardless of the
+    # current mode, since the forced-MANUAL safety net must apply even if nothing is executing
+    # right now. Never closes an open position - only stops NEW ones.
+    if execution.live_enabled():
+        try:
+            execution.live_reconcile(STATE)
+            risk = execution.live_risk_check(STATE)
+            if risk['force_manual'] and STATE.get('mode') != 'MANUAL':
+                _set_mode('MANUAL')
+                telegram.send(f"🚨 اضطرينا نرجع وضع التنفيذ الحقيقي لـ MANUAL: {risk['force_manual_reason']}")
+            with trades.LOCK:
+                _safe_save()
+        except Exception as e:
+            log.warning('live execution reconcile/risk-check failed: %s', e)
+
+
 def run_cycle():
+    run_exchange_maintenance()
     expire_pending()
     _retry_pending_edits()
-    rows = refresh_universe()
+    try:
+        rows = refresh_universe()
+    except Exception as e:
+        rows = UNIVERSE['rows']          # stale beats nothing: a spot outage must not stop the rest of the cycle
+        log.warning('universe refresh failed (%s) - %s', e, f'using the cached {len(rows)} coins' if rows else 'no cached universe, skipping signals')
+        if not rows:
+            return
     info = {r['symbol']: r for r in rows}
     open_syms = {o['symbol'] for o in STATE['open']}
     # TRAIN_SYMBOLS: fetched every cycle too (reference only, never a signal candidate) so the
@@ -643,9 +733,14 @@ def run_cycle():
     train_syms = [s.strip().upper() + 'USDT' for s in config.TRAIN_SYMBOLS if s.strip()]
     symbols = list(dict.fromkeys(['BTCUSDT'] + [r['symbol'] for r in rows] + list(open_syms) + train_syms))
     t0 = time.time()
+    FETCH_STATE.update(aborted=False, reason=None)
     data = fetch_all(symbols)
-    if 'BTCUSDT' not in data:
-        log.error('no BTC data - skipping cycle'); return
+    if FETCH_STATE['aborted'] or 'BTCUSDT' not in data:
+        # T0.4e: no signals this cycle (no follow-up, no no_data_count, no new entries) - but the exchange
+        # maintenance already ran above, so closes are still finalized and the SL/TP are still checked.
+        log.error('market data unavailable (%s) - skipping signals this cycle',
+                  FETCH_STATE['reason'] or 'no BTC data')
+        return
     btc = F.btc_frame(data['BTCUSDT'])
     last_closed = data['BTCUSDT'].time.iloc[-1]
     cycle_id = last_closed.strftime('%Y%m%d%H')
@@ -715,47 +810,9 @@ def run_cycle():
 
     maybe_check_performance_guard()
 
-    # 1.6) Binance account sync (read-only, phase 1 of 3): reconcile real futures positions
-    # against open signals (auto-take/auto-close with real fills) - never allowed to affect the
-    # signal loop below, even though sync() already guards itself too.
-    try:
-        account_sync.sync(STATE)
-        # AUDIT v3 / Layer 6: sync() already acquires+releases trades.LOCK internally for its own
-        # mutations, but this save call itself used to run AFTER that release, unguarded - the
-        # Telegram command thread could be mid-mutation (holding the lock for its own button
-        # handling) at the exact moment this save serializes STATE, racing the two. Wrapping just
-        # the save in its own lock acquisition closes that window; it's a separate, later
-        # acquisition, not nested inside sync()'s own, so there's no deadlock risk.
-        with trades.LOCK:
-            _safe_save()
-    except Exception as e:
-        log.warning('account sync failed: %s', e)
-
-    # 1.7) Testnet order-execution reconciliation (phase 2 of 3): restores a missing SL, cleans
-    # up orphan orders, finalizes any testnet position that closed since the last cycle - never
-    # allowed to affect the signal loop, even though reconcile() already guards itself too.
-    try:
-        execution.reconcile(STATE)
-        with trades.LOCK:  # AUDIT v3 / Layer 6: same reasoning as the account-sync save above
-            _safe_save()
-    except Exception as e:
-        log.warning('testnet execution reconcile failed: %s', e)
-
-    # Phase 3: live order-execution reconciliation, plus the risk limits that can force the mode
-    # back to MANUAL (EQUITY_STOP_PCT, rolling avg R) - checked once per cycle regardless of the
-    # current mode, since the forced-MANUAL safety net must apply even if nothing is executing
-    # right now. Never closes an open position - only stops NEW ones.
-    if execution.live_enabled():
-        try:
-            execution.live_reconcile(STATE)
-            risk = execution.live_risk_check(STATE)
-            if risk['force_manual'] and STATE.get('mode') != 'MANUAL':
-                _set_mode('MANUAL')
-                telegram.send(f"🚨 اضطرينا نرجع وضع التنفيذ الحقيقي لـ MANUAL: {risk['force_manual_reason']}")
-            with trades.LOCK:
-                _safe_save()
-        except Exception as e:
-            log.warning('live execution reconcile/risk-check failed: %s', e)
+    # 1.6/1.7/phase 3) exchange maintenance AGAIN, now that step 1 may have closed/cancelled orders on bot-layer
+    # events (finalization of those closes happens here, same as before T0.4e).
+    run_exchange_maintenance()
 
     # Trade journal: retries any closed trade still waiting on a real Binance income match
     # (resolve_close attempted once, eagerly, at close time - this just catches up on whatever
@@ -2030,6 +2087,7 @@ def main():
         execution.live_start_sl_watchdog(STATE)
     except Exception as e:
         log.exception('starting live SL watchdog failed: %s', e)
+    binance.BAN_NOTIFIER = _notify_ban
 
     rows = []
     try:
