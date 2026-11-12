@@ -983,6 +983,25 @@ def _regen_allowed(fsym, opp_side, ctx):
     return ok
 
 
+def _dead_leg_action(sig, fsym, opp_side, ctx, id_key, prefix, lister, id_field):
+    """What to do with a leg whose stored id is held by a dead order -> 'adopted' | 'regen' | 'no'.
+    FIRST scan the real open listing for a live order of the same leg (prefix = the signal id + leg): a crash between
+    a fresh placement and the state save, or an order_gen bumped meanwhile, can leave a live twin under another id -
+    adopt it instead of stacking a second one. A failed scan = 'no' (cannot rule a twin out). Only then, and only
+    while the position guard allows it, bump to a fresh id ('regen')."""
+    try:
+        listing = lister()
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: dead-id re-placement skipped - could not list open orders (%s)', fsym, e)
+        return 'no'
+    if _adopt_existing_by_prefix(sig, id_key, prefix, listing, id_field) is not None:
+        return 'adopted'
+    if _regen_allowed(fsym, opp_side, ctx):
+        _regen_leg_id(sig, ctx, id_key)
+        return 'regen'
+    return 'no'
+
+
 def _regen_leg_id(sig, ctx, id_key):
     """T0.4d: the client id stored under id_key is permanently held by a finished-without-fill order (CANCELED /
     EXPIRED / REJECTED): Binance answers -4116 to every reuse, so re-placing under it can never succeed. Drop the
@@ -1110,12 +1129,17 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False):
     if existing is not None and existing.get('algoStatus') not in _ORDER_DEAD_STATUSES:
         _mark_sl_confirmed(sig, ctx)
         return 'exists'
-    if existing is not None and not _regen and _regen_allowed(fsym, opp_side, ctx):
+    if existing is not None and not _regen:
         # T0.4d: the stored id is held by a dead (CANCELED/EXPIRED/REJECTED) algo order - re-placing under it is
-        # always -4116. Place under a fresh id instead (once).
-        log.warning('%s [%s]: SL %s is %s - re-placing under a fresh id', fsym, p, sl_client_id, existing.get('algoStatus'))
-        _regen_leg_id(sig, ctx, f'{p}_sl_client_algo_id')
-        return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True)
+        # always -4116. Adopt a live twin if there is one, else place under a fresh id (once).
+        act = _dead_leg_action(sig, fsym, opp_side, ctx, f'{p}_sl_client_algo_id', f"{sig['id']}-SL",
+                               lambda: be.open_algo_orders(fsym), 'clientAlgoId')
+        if act == 'adopted':
+            _mark_sl_confirmed(sig, ctx)
+            return 'exists'
+        if act == 'regen':
+            log.warning('%s [%s]: SL %s is %s - re-placing under a fresh id', fsym, p, sl_client_id, existing.get('algoStatus'))
+            return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True)
     entry = sig.get(f'{p}_entry_price') or sig['entry']
     trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'), ctx, side=opp_side)
     try:
@@ -1156,10 +1180,15 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False):
                          fsym, p, sl_client_id)
                 _mark_sl_confirmed(sig, ctx)
                 return 'exists'
-            if verdict == 'dead' and not _regen and _regen_allowed(fsym, opp_side, ctx):
-                log.warning('%s [%s]: SL %s hit -4116 and is held by a dead order - re-placing under a fresh id', fsym, p, sl_client_id)
-                _regen_leg_id(sig, ctx, f'{p}_sl_client_algo_id')
-                return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True)
+            if verdict == 'dead' and not _regen:
+                act = _dead_leg_action(sig, fsym, opp_side, ctx, f'{p}_sl_client_algo_id', f"{sig['id']}-SL",
+                                       lambda: be.open_algo_orders(fsym), 'clientAlgoId')
+                if act == 'adopted':
+                    _mark_sl_confirmed(sig, ctx)
+                    return 'exists'
+                if act == 'regen':
+                    log.warning('%s [%s]: SL %s hit -4116 and is held by a dead order - re-placing under a fresh id', fsym, p, sl_client_id)
+                    return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True)
             if verdict == 'unknown':
                 sig[f'{p}_sl_missing'] = True      # keeps the watchdog looking; NOT counted as a failed attempt
                 return 'unknown'
@@ -1292,13 +1321,17 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX, _regen=Fal
             client_id = sig[f'{p}_{label}_client_id']
     if existing is not None and existing.get('status') not in _ORDER_DEAD_STATUSES:
         return True
-    if existing is not None and not _regen and not _partly_executed(existing) and _regen_allowed(fsym, opp_side, ctx):
+    if existing is not None and not _regen and not _partly_executed(existing):
         # T0.4d: this id is held by a dead (CANCELED/EXPIRED/REJECTED) order - re-placing under it is always -4116
         # (3 attempts, then a give-up alert). Callers only get here for a leg that is NOT filled (rebalance_tp_legs
-        # probes FILLED first), so a fresh id is the correct restore. Once only.
-        log.warning('%s %s: %s is %s - re-placing under a fresh id', fsym, label, client_id, existing.get('status'))
-        _regen_leg_id(sig, ctx, f'{p}_{label}_client_id')
-        return _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx, _regen=True)
+        # probes FILLED first). Adopt a live twin if there is one, else a fresh id is the correct restore. Once only.
+        act = _dead_leg_action(sig, fsym, opp_side, ctx, f'{p}_{label}_client_id', f"{sig['id']}-{label.upper()}",
+                               lambda: be.open_orders(fsym), 'clientOrderId')
+        if act == 'adopted':
+            return True
+        if act == 'regen':
+            log.warning('%s %s: %s is %s - re-placing under a fresh id', fsym, label, client_id, existing.get('status'))
+            return _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx, _regen=True)
     entry = sig.get(f'{p}_entry_price') or sig['entry']
     px_rounded = round_price_for_order(fsym, px, entry, sig.get('tick'), ctx, side=opp_side)
     try:
@@ -1330,10 +1363,14 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX, _regen=Fal
             if verdict == 'match':
                 log.info('%s %s: -4116 but the resting order under %s matches - already in place', fsym, label, client_id)
                 return True
-            if verdict == 'dead' and not _regen and _regen_allowed(fsym, opp_side, ctx):
-                log.warning('%s %s: -4116 and %s is held by a dead order - re-placing under a fresh id', fsym, label, client_id)
-                _regen_leg_id(sig, ctx, f'{p}_{label}_client_id')
-                return _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx, _regen=True)
+            if verdict == 'dead' and not _regen:
+                act = _dead_leg_action(sig, fsym, opp_side, ctx, f'{p}_{label}_client_id', f"{sig['id']}-{label.upper()}",
+                                       lambda: be.open_orders(fsym), 'clientOrderId')
+                if act == 'adopted':
+                    return True
+                if act == 'regen':
+                    log.warning('%s %s: -4116 and %s is held by a dead order - re-placing under a fresh id', fsym, label, client_id)
+                    return _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx, _regen=True)
             if verdict == 'unknown':
                 return None                          # not a failure, not counted; retried next pass
         log.error('%s %s placement failed: %s', fsym, label, e)

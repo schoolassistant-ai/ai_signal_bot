@@ -241,3 +241,36 @@ def test_a_short_position_allows_a_BUY_exit_regeneration(monkeypatch):
     sig['exec_tp2_client_id'] = old
     assert execution._ensure_tp(sig, 'PEPEUSDT', 'BUY', 'tp2', 1.0, 97.0) is True
     assert book.placed == [f"{sig['id']}-TP2-g1"]
+
+
+# ---------------- a live twin under another id (crash between placement and save) ----------------
+
+def test_a_live_twin_tp_is_adopted_not_stacked(monkeypatch):
+    sig = _open_sig()
+    old, twin = f"{sig['id']}-TP2", f"{sig['id']}-TP2-g2"
+    book = Book(monkeypatch, dead_ids=[old])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: [{'clientOrderId': twin, 'status': 'NEW'}])
+    sig['exec_tp2_client_id'] = old
+    assert execution._ensure_tp(sig, 'PEPEUSDT', 'SELL', 'tp2', 1.0, 103.0) is True
+    assert book.placed == [] and sig['exec_tp2_client_id'] == twin and 'exec_order_gen' not in sig
+
+
+def test_a_live_twin_sl_is_adopted_not_stacked(monkeypatch):
+    sig = _open_sig()
+    old, twin = f"{sig['id']}-SL", f"{sig['id']}-SL-g2"
+    book = Book(monkeypatch, dead_ids=[old])
+    monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [{'clientAlgoId': twin, 'algoStatus': 'NEW'}])
+    sig['exec_sl_client_algo_id'] = old
+    _, sl_disp, _ = trades._futures_anchor(sig)
+    assert execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', sl_disp) == 'exists'
+    assert book.algo_placed == [] and sig['exec_sl_client_algo_id'] == twin and sig['exec_sl_missing'] is False
+
+
+def test_an_unreadable_open_order_listing_blocks_regeneration(monkeypatch):
+    sig = _open_sig()
+    old = f"{sig['id']}-TP2"
+    book = Book(monkeypatch, dead_ids=[old])
+    monkeypatch.setattr(be, 'open_orders', lambda symbol: (_ for _ in ()).throw(RuntimeError('timeout')))
+    sig['exec_tp2_client_id'] = old
+    assert execution._ensure_tp(sig, 'PEPEUSDT', 'SELL', 'tp2', 1.0, 103.0) is False
+    assert 'exec_order_gen' not in sig and all(not i.endswith('-g1') for i in book.placed)

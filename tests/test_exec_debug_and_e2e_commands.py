@@ -102,6 +102,7 @@ def test_e2e_picks_a_free_symbol_automatically_with_no_symbol_given(monkeypatch)
 
 
 def test_e2e_confirm_yes_runs_it_and_reports_the_checks(monkeypatch):
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
     sent, edited, answered = _capture_telegram(monkeypatch)
     import testnet_e2e
     fake_results = [(True, 'step one', ''), (False, 'step two', 'boom')]
@@ -130,6 +131,7 @@ def test_e2e_confirm_no_cancels_without_running_anything(monkeypatch):
 
 
 def test_e2e_confirm_yes_never_raises_when_run_e2e_itself_crashes(monkeypatch):
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
     sent, edited, answered = _capture_telegram(monkeypatch)
     import testnet_e2e
     monkeypatch.setattr(testnet_e2e, 'run_e2e', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('network down')))
@@ -138,3 +140,16 @@ def test_e2e_confirm_yes_never_raises_when_run_e2e_itself_crashes(monkeypatch):
 
     assert len(edited) == 1
     assert 'crashed' in edited[0][0]
+
+
+def test_e2e_confirm_yes_is_refused_when_the_mode_is_no_longer_testnet(monkeypatch):
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'off')
+    sent, edited, answered = _capture_telegram(monkeypatch)
+    import testnet_e2e
+    run_calls = []
+    monkeypatch.setattr(testnet_e2e, 'run_e2e', lambda *a, **k: run_calls.append(1) or (True, []))
+
+    bot.handle_callback(cq('PEPEUSDT', 'e2e_confirm_yes'))
+
+    assert run_calls == []
+    assert len(edited) == 1 and "EXECUTION_MODE='off'" in edited[0][0]

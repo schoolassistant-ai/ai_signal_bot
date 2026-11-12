@@ -1172,6 +1172,11 @@ def handle_callback(cq):
 
     if action == 'e2e_confirm_yes':
         symbol = sid
+        if config.EXECUTION_MODE != 'testnet':       # a stale confirm button must not run it after the mode changed
+            telegram.answer_callback(cq_id, 'إلغاء')
+            telegram.edit_message(mid, f"🧪 EXECUTION_MODE={config.EXECUTION_MODE!r} - /e2e بيشتغل بس لما يكون testnet. اتخطينا.",
+                                  reply_markup=None)
+            return
         telegram.answer_callback(cq_id, 'تم - شغال...')
         try:
             ok, results = testnet_e2e.run_e2e(execution._TESTNET_CTX, be, symbol, printer=lambda *a, **k: None)
