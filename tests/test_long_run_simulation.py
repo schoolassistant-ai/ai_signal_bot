@@ -671,6 +671,17 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # SL/TP restore) but open NO signal, follow up none and never count the outage toward NO_DATA_CYCLES.
     # Its own fault stream, so it never shifts the exchange-call fault streams.
     SIM_BAN_RATE = float(os.environ.get('SIM_BAN_RATE', '0.05'))
+    if os.environ.get('SIM_SKIP_PREFETCH_MAINT'):
+        # PROOF instrument (T0.4e): drops the new pre-fetch maintenance pass (the 1st call of each healthy cycle) so a run
+        # can show the old call sequence reproduces the old fingerprints exactly. Only meaningful with SIM_BAN_RATE=0.
+        _real_maint, _maint_calls = bot.run_exchange_maintenance, {'n': 0}
+
+        def _maint_second_only():
+            _maint_calls['n'] += 1
+            if _maint_calls['n'] % 2 == 1:
+                return
+            _real_maint()
+        monkeypatch.setattr(bot, 'run_exchange_maintenance', _maint_second_only)
     market_faults = IndependentFaults(20261101, 'market_data')
     ban_cycles = {'n': 0}
 
