@@ -666,11 +666,36 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     tracked_syms_mismatch_streak = {}
     tracked_syms_mismatch_streak_live = {}
 
+    # T0.4e: Binance 418/429 bursts on the market-data side. A banned cycle's fetch comes back aborted/empty (what
+    # bot.fetch_all does after binance.RateLimited): the cycle must still run the exchange maintenance (finalize,
+    # SL/TP restore) but open NO signal, follow up none and never count the outage toward NO_DATA_CYCLES.
+    # Its own fault stream, so it never shifts the exchange-call fault streams.
+    SIM_BAN_RATE = float(os.environ.get('SIM_BAN_RATE', '0.05'))
+    if os.environ.get('SIM_SKIP_PREFETCH_MAINT'):
+        # PROOF instrument (T0.4e): drops the new pre-fetch maintenance pass (the 1st call of each healthy cycle) so a run
+        # can show the old call sequence reproduces the old fingerprints exactly. Only meaningful with SIM_BAN_RATE=0.
+        _real_maint, _maint_calls = bot.run_exchange_maintenance, {'n': 0}
+
+        def _maint_second_only():
+            _maint_calls['n'] += 1
+            if _maint_calls['n'] % 2 == 1:
+                return
+            _real_maint()
+        monkeypatch.setattr(bot, 'run_exchange_maintenance', _maint_second_only)
+    market_faults = IndependentFaults(20261101, 'market_data')
+    ban_cycles = {'n': 0}
+
     for i, t in enumerate(hours[20:]):  # a short warm-up so every symbol already has some history
         window = {s: df[df.time <= t].reset_index(drop=True) for s, df in history.items() if (df.time <= t).any()}
         if 'BTCUSDT' not in window or len(window['BTCUSDT']) < 2:
             continue
-        monkeypatch.setattr(bot, 'fetch_all', lambda symbols, _w=window: _w)
+        ban_cycle = market_faults.fires('market_ban', SIM_BAN_RATE)
+        if ban_cycle:
+            ban_cycles['n'] += 1
+            monkeypatch.setattr(bot, 'fetch_all', lambda symbols: (
+                bot.FETCH_STATE.update(aborted=True, reason='sim 418 burst'), {})[1])
+        else:
+            monkeypatch.setattr(bot, 'fetch_all', lambda symbols, _w=window: _w)
         monkeypatch.setattr(bot, '_now', lambda _t=t: _t + timedelta(hours=1, minutes=1))
         # trades.utcnow() is called directly (not via bot._now) by execution.py/account_sync.py
         # for their own "now" - e.g. the 48h-exit overdue check (trades.utcnow() < deadline).
@@ -706,6 +731,12 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         except Exception as e:
             violations.append(f'unhandled exception in run_cycle at {t}: {e!r}')
             continue
+        if ban_cycle:
+            new_ids = {s['id'] for s in bot.STATE['open'] + bot.STATE['closed']} - prev_sig_ids
+            if new_ids:
+                violations.append(f'{t}: a banned (no market data) cycle opened signals {sorted(new_ids)[:3]}')
+            if any(o.get('no_data_count', 0) > 0 for o in bot.STATE['open']):
+                violations.append(f'{t}: a banned cycle counted toward NO_DATA_CYCLES')
 
         # record the FIRST cycle each signal's exec/live status genuinely reached 'open' (a real
         # position) - see opened_at_exec/opened_at_live's own comment above for why this is not
@@ -960,6 +991,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # log carrying -4116 (a mismatching order logs 'does NOT match' and is excluded: none is expected in this harness).
     if exec_log_counter.dup_failures:
         violations.append(f'-4116 treated as a failure {len(exec_log_counter.dup_failures)}x: {exec_log_counter.dup_failures[:3]}')
+    if SIM_BAN_RATE > 0:
+        assert ban_cycles['n'] > 0, 'the 418-burst fault never fired'
     if SIM_ENTRY_STREAM_RATE > 0:
         assert fake.entry_hooks_fired + live_fake.entry_hooks_fired > 0, 'the mid-entry stream event never fired'
     assert restart_kinds['planned_resumed'] >= 1 and restart_kinds['crash'] >= 1, (
@@ -1043,6 +1076,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     print(f'save/reload (simulated crash+restart) cycles: {save_reload_count}')
     print(f'restart kinds exercised (T0.2): {dict(restart_kinds)}')
     print(f'fault injections that actually fired: {len(fault_log)}')
+    print(f'T0.4e: banned market-data cycles (418/429 bursts): {ban_cycles["n"]} (rate {SIM_BAN_RATE}); '
+          f'exchange maintenance ran in every one of them (finalization/SL invariants below hold)')
     print(f'T0.4c: mid-entry stream events fired testnet={fake.entry_hooks_fired} live={live_fake.entry_hooks_fired} '
           f'(rate {SIM_ENTRY_STREAM_RATE}); duplicate-id rejections testnet={fake.dup_rejections} live={live_fake.dup_rejections}; '
           f'-4116 accepted after lookup={exec_log_counter.dup_accepted}; -4116 treated as failure={len(exec_log_counter.dup_failures)}; verified mismatches={exec_log_counter.mismatches}; '

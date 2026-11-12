@@ -16,6 +16,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.4 | Health line + real cost logging + resource baseline | DONE (awaiting Ahmed push) | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
 | T0.4c | Entry/recovery race + -4116 handling | DONE (awaiting Ahmed push) | rm/T0.4c-entry-race (from origin/master 2335769) | 2026-11-12 |
 | T0.4d | Dead-id restore (CANCELED/EXPIRED/REJECTED TP/SL id -> fresh id) + e2e symbol isolation | IN PROGRESS (gates running) | rm/T0.4d-tp-id-e2e-isolation (from origin/master e99facc) | 2026-11-12 |
+| T0.4e | Spot 418/429 backoff + bounded fetch + maintenance before fetch + exec_debug fill time | DONE (awaiting Ahmed push) | rm/T0.4e-spot-backoff-decouple (from origin/master e99facc) | 2026-11-12 |
 | T1.1 | Futures dataset + training pipeline | PAUSED (branch rm/T1.1-futures-dataset) | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
 | T1.3 | Futures challenger + /shadow | TODO | | |
@@ -368,6 +369,20 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
   the SL stays untouched. It never closes the position (checked: the TP restore-failure counter is used nowhere else). Impact: that TP leg is unprotected-by-target until manual follow-up; the SL still protects.
 - Fix idea: bump order_gen so the retry uses a fresh deterministic id, then verify by lookup. Needs sim coverage (a CANCELED order holding the id) and G6.
 - Decision (Ahmed 2026-11-12): live keeps NO stream-triggered reconcile (watchdog + hourly reconcile cover it). Do not add one.
+
+### T0.4e - Spot rate-limit backoff, bounded fetch, maintenance before the fetch (2026-11-12; branch rm/T0.4e-spot-backoff-decouple from origin/master e99facc)
+- Incident: live BTCUSDT-2026111200 (TP1 11:36 UTC) stayed 'open' on a flat exchange: the 12:00 cycle's kline fetch got 418/429 on spot (first logged ~12:00:45; later symbols all failed after ~110 s each = 4 tries x 2 bases with sleeps), our
+  retry loop (8 threads x 2 bases x 4 tries, Retry-After ignored, ~800 requests/cycle) kept hitting it, and the live reconcile (step 1.7, after the fetch; live has no stream) never ran. Not a T0.4c regression.
+- Fix: binance._get - shared per-host-group backoff (RateLimited, Retry-After honoured, default 60 s/429 and 120 s/418 doubling per episode, no retry/sleep/second host inside a ban, one Telegram alert per ban window, every ban logs HTTP status +
+  Retry-After + X-MBX-USED-WEIGHT*); bot.fetch_all - 240 s wall clock (FETCH_MAX_SECONDS), aborts on the first ban, FETCH_STATE; run_cycle - run_exchange_maintenance() (sync + testnet reconcile + live reconcile + risk check) FIRST and again at its
+  old position (bot-event closes still finalize in the same cycle); aborted/BTC-less fetch = no follow-up, no no_data_count, no new signals; universe refresh failure uses the cache; exec_debug prints the exchange updateTime fill time.
+  No separate timer thread (would race live bot-event cancel->close->sweep) - approved.
+- Test replaced on purpose: test_failure_injection::test_binance_get_retries_through_418_and_429_then_succeeds asserted the retry-inside-a-ban behaviour that caused this; now ..._stops_on_418_and_429_and_resumes_only_after_the_backoff.
+- Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 186 | fuzz 1+1, failed 0 (19+ new tests in tests/test_rate_limit_backoff.py). G2 3% burst ON (SIM_BAN_RATE 0.05, 74 banned cycles, stream events on): SIGNALS=244b968d489d4e96
+  OUTCOMES=d97058bc03644e9f n=366, testnet 281/276, live 119/119, max s w/o SL 10, flips 0, phantom 0, no signal opened / no no_data_count in any banned cycle. G2 3% burst OFF + stream events off: SIGNALS=eedfa41077aa3cd6 OUTCOMES=a24267d714c7cbee n=351
+  (!= baseline 3881c6d15d574b7d/141619813409cde7). EXPLAINED AND PROVEN: with the new pre-fetch maintenance pass dropped (SIM_SKIP_PREFETCH_MAINT=1) the run equals the baseline EXACTLY (3881c6d15d574b7d / 141619813409cde7, n=353): the extra pass adds
+  position/order calls, shifting the per-method fault streams. G2 10% pending Ahmed's push (his order). Safety review: no blockers; fixed concurrent-429 escalation inflation. Not fixed (noted): bot-layer 48h exit is delayed for the length of a ban
+  (as before, whole cycle was skipped); heartbeat stays green during a data outage; /close holds trades.LOCK during the price fetch (+ possible ban alert) - pre-existing.
 
 #### T0.4d implementation (2026-11-12)
 - G6 finding: the T0.4c G6 /e2e run failed at step 4 (set margin type / leverage -> -4067) because the bot held a BTCUSDT testnet position. Nothing was touched: run_e2e returns right after that step, BEFORE entry/close/cleanup.

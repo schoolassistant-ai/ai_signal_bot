@@ -1,5 +1,6 @@
 """Public Binance market data (no API key needed)."""
 import math
+import threading
 import time
 import logging
 import requests
@@ -14,26 +15,115 @@ STABLES = {'USDC', 'FDUSD', 'TUSD', 'USDP', 'DAI', 'BUSD', 'EUR', 'EURI', 'AEUR'
            'WBTC', 'WBETH', 'BNSOL', 'TRY', 'BRL', 'GBP', 'PYUSD', 'RLUSD', 'USDS', 'U'}
 
 
+class RateLimited(RuntimeError):
+    """HTTP 418/429 from Binance: every call to that group is refused locally (no request is sent) until `until`."""
+
+    def __init__(self, group, until, code):
+        self.group, self.until, self.code = group, until, code
+        super().__init__(f'Binance rate-limited ({code}) on {group}: no requests until {until:.0f}')
+
+
+# T0.4e: ONE shared backoff per host group ('spot' = all SPOT_BASES, or the futures market-data base), across every
+# thread. The 2026-11-12 12:00 incident: a 418/429 was answered with sleep-and-RETRY on 8 threads x 2 bases x 4 tries
+# per symbol (~800 requests for one cycle, Retry-After ignored) - retrying inside a ban is exactly what extends it.
+_now = time.time
+_BACKOFF_LOCK = threading.Lock()
+_BACKOFF = {}          # group -> {'until': epoch seconds, 'hits': consecutive ban hits, 'alerted_at': epoch seconds}
+BAN_NOTIFIER = None    # set by bot.py: fn(group, until_epoch, code) - called OUTSIDE the lock, at most once per ban
+
+
+def _group(bases):
+    return 'spot' if not bases else bases[0]
+
+
+def backoff_remaining(group='spot'):
+    """Seconds until requests to `group` are allowed again (0 = allowed)."""
+    with _BACKOFF_LOCK:
+        st = _BACKOFF.get(group)
+        return max(0.0, st['until'] - _now()) if st else 0.0
+
+
+def _raise_if_backing_off(group):
+    with _BACKOFF_LOCK:
+        st = _BACKOFF.get(group)
+        until = st['until'] if st else 0.0
+        code = st.get('code') if st else None
+    if until > _now():
+        raise RateLimited(group, until, code)
+
+
+def _register_ban(group, r, base='', path=''):
+    """Records the ban from a 418/429 response (Retry-After honoured; otherwise a default that doubles per consecutive
+    hit) and returns the exception to raise. Alerts at most once per ban window."""
+    code = r.status_code
+    retry_after = None
+    try:
+        retry_after = float((getattr(r, 'headers', None) or {}).get('Retry-After'))
+    except (TypeError, ValueError):
+        pass
+    now = _now()
+    notify = False
+    with _BACKOFF_LOCK:
+        st = _BACKOFF.setdefault(group, {'until': 0.0, 'hits': 0, 'alerted_at': 0.0})
+        if st['until'] <= now:        # a new ban episode; responses already in flight during one don't escalate it
+            st['hits'] += 1
+        default = (config.BAN_DEFAULT_418_SECONDS if code == 418 else config.BAN_DEFAULT_429_SECONDS)
+        wait = retry_after if retry_after and retry_after > 0 else default * (2 ** min(max(st['hits'], 1) - 1, 4))
+        wait = min(wait, 72 * 3600)
+        st['until'] = max(st['until'], now + wait)
+        st['code'] = code
+        until = st['until']
+        if now - st['alerted_at'] >= config.BAN_ALERT_MIN_GAP_SECONDS:
+            st['alerted_at'] = now
+            notify = True
+    hdrs = getattr(r, 'headers', None) or {}
+    used = {k: v for k, v in hdrs.items() if str(k).lower().startswith('x-mbx-used-weight')}
+    log.warning('Binance HTTP %s on %s %s%s: Retry-After=%r, used-weight=%s, consecutive hits=%s -> all requests to %s stop for %.0fs',
+                code, group, base, path, hdrs.get('Retry-After'), used or 'n/a', st['hits'], group, wait)
+    if notify and BAN_NOTIFIER is not None:
+        try:
+            BAN_NOTIFIER(group, until, code)
+        except Exception as e:  # noqa: BLE001
+            log.warning('ban notifier failed: %s', e)
+    return RateLimited(group, until, code)
+
+
+def _clear_ban_hits(group):
+    with _BACKOFF_LOCK:
+        st = _BACKOFF.get(group)
+        if st and st['until'] <= _now():
+            st['hits'] = 0
+
+
 def _get(path, params=None, bases=None, tries=4):
+    group = _group(bases)
     bases = bases or config.SPOT_BASES
     last = None
     saw_451 = False
     for attempt in range(tries):
         for base in bases:
+            _raise_if_backing_off(group)          # another thread may have been banned meanwhile
             try:
                 r = S.get(base + path, params=params, timeout=15)
-                if r.status_code in (418, 429):
-                    time.sleep(5 * (attempt + 1)); continue
-                if r.status_code == 451:
-                    # this base is blocked - remember it but still try the other configured
-                    # bases before giving up, instead of aborting the whole request immediately.
-                    saw_451 = True
-                    last = RuntimeError(f'{base}: HTTP 451 (blocked)')
-                    continue
-                r.raise_for_status()
-                return r.json()
             except Exception as e:  # network hiccup: try next base / retry
                 last = e
+                continue
+            if r.status_code in (418, 429):
+                raise _register_ban(group, r, base, path)     # never retry (or try the other base) inside a ban
+            if r.status_code == 451:
+                # this base is blocked - remember it but still try the other configured
+                # bases before giving up, instead of aborting the whole request immediately.
+                saw_451 = True
+                last = RuntimeError(f'{base}: HTTP 451 (blocked)')
+                continue
+            try:
+                r.raise_for_status()
+                out = r.json()
+            except Exception as e:  # noqa: BLE001
+                last = e
+                continue
+            _clear_ban_hits(group)
+            return out
         time.sleep(1 + attempt)
     if saw_451:
         raise RuntimeError('Binance blocks this server location (HTTP 451). Move the Railway service to a Europe/Asia region.')
