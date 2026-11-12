@@ -17,6 +17,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.4c | Entry/recovery race + -4116 handling | DONE (awaiting Ahmed push) | rm/T0.4c-entry-race (from origin/master 2335769) | 2026-11-12 |
 | T0.4d | TP restore when the TP client id is held by a CANCELED order (fresh id via order_gen bump) | TODO (next, before T1.1) | | |
 | T0.4e | Spot 418/429 backoff + bounded fetch + maintenance before fetch + exec_debug fill time | DONE (awaiting Ahmed push) | rm/T0.4e-spot-backoff-decouple (from origin/master e99facc) | 2026-11-12 |
+| T0.4f | Degraded cycle (data outage/ban) reports a heartbeat FAIL, not a green ping | DONE (awaiting Ahmed push) | rm/T0.4f-degraded-heartbeat (from origin/master dd003e2) | 2026-11-12 |
 | T1.1 | Futures dataset + training pipeline | PAUSED (branch rm/T1.1-futures-dataset) | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
 | T1.3 | Futures challenger + /shadow | TODO | | |
@@ -383,3 +384,7 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
   (!= baseline 3881c6d15d574b7d/141619813409cde7). EXPLAINED AND PROVEN: with the new pre-fetch maintenance pass dropped (SIM_SKIP_PREFETCH_MAINT=1) the run equals the baseline EXACTLY (3881c6d15d574b7d / 141619813409cde7, n=353): the extra pass adds
   position/order calls, shifting the per-method fault streams. G2 10% pending Ahmed's push (his order). Safety review: no blockers; fixed concurrent-429 escalation inflation. Not fixed (noted): bot-layer 48h exit is delayed for the length of a ban
   (as before, whole cycle was skipped); heartbeat stays green during a data outage; /close holds trades.LOCK during the price fetch (+ possible ban alert) - pre-existing.
+
+### T0.4f - Degraded cycle = heartbeat FAIL (2026-11-12; branch rm/T0.4f-degraded-heartbeat from origin/master dd003e2)
+- run_cycle() now returns None (healthy) or a short reason ('market data unavailable: <reason>' / 'no universe ...'); _run_hourly_cycle pings healthcheck.ping_fail('degraded: <reason>') for a reason, ping_ok otherwise (exceptions unchanged).
+  Reasons carry only the ban group/code, never a URL or key. 6 tests in tests/test_degraded_heartbeat.py (chunk 7).

@@ -714,6 +714,8 @@ def run_exchange_maintenance():
 
 
 def run_cycle():
+    """Returns None for a healthy cycle, or a short reason string when the cycle was DEGRADED (no market data: a rate
+    limit/outage, no universe) - T0.4f: the heartbeat reports that as a failure instead of a green ping."""
     run_exchange_maintenance()
     expire_pending()
     _retry_pending_edits()
@@ -723,7 +725,7 @@ def run_cycle():
         rows = UNIVERSE['rows']          # stale beats nothing: a spot outage must not stop the rest of the cycle
         log.warning('universe refresh failed (%s) - %s', e, f'using the cached {len(rows)} coins' if rows else 'no cached universe, skipping signals')
         if not rows:
-            return
+            return 'no universe (market data unavailable)'
     info = {r['symbol']: r for r in rows}
     open_syms = {o['symbol'] for o in STATE['open']}
     # TRAIN_SYMBOLS: fetched every cycle too (reference only, never a signal candidate) so the
@@ -740,7 +742,7 @@ def run_cycle():
         # maintenance already ran above, so closes are still finalized and the SL/TP are still checked.
         log.error('market data unavailable (%s) - skipping signals this cycle',
                   FETCH_STATE['reason'] or 'no BTC data')
-        return
+        return 'market data unavailable: ' + (FETCH_STATE['reason'] or 'no BTC data')
     btc = F.btc_frame(data['BTCUSDT'])
     last_closed = data['BTCUSDT'].time.iloc[-1]
     cycle_id = last_closed.strftime('%Y%m%d%H')
@@ -2034,8 +2036,12 @@ def _run_hourly_cycle():
     the while-loop so it's unit-testable without driving main()'s infinite loop."""
     try:
         _CYCLE_RUNNING['v'] = True
-        run_cycle()
-        healthcheck.ping_ok()
+        degraded = run_cycle()
+        if degraded:       # T0.4f: signals were skipped this cycle - healthchecks must show it, not a green ping
+            log.warning('degraded cycle: %s', degraded)
+            healthcheck.ping_fail(f'degraded: {degraded}'[:200])
+        else:
+            healthcheck.ping_ok()
     except Exception as e:
         log.exception('cycle failed: %s', e)
         try:
