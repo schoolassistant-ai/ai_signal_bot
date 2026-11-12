@@ -816,9 +816,15 @@ def _mark_sl_confirmed(sig, ctx=_TESTNET_CTX):
     original fill, so a long-healthy position that later has one blip doesn't look like it's
     been unprotected since entry."""
     p = ctx.field_prefix
+    # T0.4b: the latency is "fill -> the FIRST time the SL was ever confirmed". A position that already
+    # has a confirmation (any earlier pass, even from a previous process / pre-metric code) must never
+    # get one stored later: ONDOUSDT 2026-11-11 was confirmed within ~1 s, then a deploy's first
+    # reconcile re-confirmed it 452 s after the fill and the old code stored that as the latency.
+    first_confirmation = not sig.get(f'{p}_sl_last_confirmed_at')
     sig[f'{p}_sl_missing'] = False
     sig[f'{p}_sl_last_confirmed_at'] = trades.utcnow().isoformat()
-    _record_sl_latency(sig, p)
+    if first_confirmation:
+        _record_sl_latency(sig, p)
 
 
 def _sl_protection_deadline_exceeded(sig, ctx=_TESTNET_CTX):

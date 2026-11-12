@@ -324,3 +324,15 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
   G2 10% SIGNALS=39769db1e8ab6cdc OUTCOMES=5aa9f4d819b5f210 n=344 (== baseline), live 109/109, max s w/o SL 20, flips 0, phantom 0. (Both sims ran before the last 1-line commit that moves the SL-giveup health.record after the close; tests/execution pass.)
   G4: 0 order/cancel hits in added lines; the existing guard test caught order-endpoint literals in health.py -> rewritten as suffix match (guard NOT weakened). G5: append ~12 ms on this Windows box (1000 appends 11.9 s, antivirus/OneDrive), volume is a handful per hour; Linux far cheaper. G6: execution code only gained record-only calls. G7: Arabic blocks asserted with ==.
   Safety review: no blockers; LOW 1 (blocking I/O before the SL-giveup close) FIXED; LOW 2/3 no action. Test-found bug fixed: a torn last line glued to the next record.
+
+### T0.4b - SL latency metric fix (2026-11-12; branch rm/T0.4b-sl-latency-metric from origin/master 1766b43)
+- Incident: daily health block showed SL latency p50 226 s / max 452 s (live), 229 / 457 s (testnet). Two trades -> p50 = mean, so one trade ~1 s and one ~452 s on both engines.
+- Root cause: METRIC, not a real gap. ONDOUSDT was filled 18:01:04 UTC by the pre-T0.4 deployment (SL confirmed at once); SIGTERM 18:08:19, the T0.4 deployment started 18:08:22; its first reconcile
+  re-confirmed the SL and the old code stored now - opened_at (~452 s) because no latency existed yet. testnet - live = 4.7 s = the gap between the two fills. No 'NO stop-loss' log line in 36 h; a real 450 s
+  gap would have hit the 60 s SL deadline and forced a close.
+- Fix (execution.py `_mark_sl_confirmed`): store the latency only on the FIRST confirmation the position ever gets (`{p}_sl_last_confirmed_at` absent). Tests (4, both engines): restart case (failing-first, 452 s reproduced),
+  real late first confirmation still recorded (90 s).
+- Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 128 | fuzz 1+1, failed=0. G2 3%: SIGNALS=3881c6d15d574b7d OUTCOMES=141619813409cde7 n=353 == baseline, testnet 268/264, live 113/113, max s w/o SL 20, flips 0, phantom 0.
+  (10% not run: record-only change, no order path; per Ahmed's order only 3% was required.) G4: 0 order/cancel and 0 secret hits in added lines. Safety review: no blockers; LOW 1 (positions predating the field: none expected, the field existed long before),
+  LOW 2 (market-close-in-lieu-of-SL counts as first confirmation; pre-existing, record-only).
+- The two wrong values stay in those signal records until they leave the 24 h window (production state not edited).

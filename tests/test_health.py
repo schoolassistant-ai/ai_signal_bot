@@ -115,6 +115,30 @@ def test_sl_latency_is_stored_once_on_first_confirmation(monkeypatch):
     assert sig['exec_sl_latency_s'] == 3.5
 
 
+@pytest.mark.parametrize('ctx,p', [(execution._TESTNET_CTX, 'exec'), (execution._LIVE_CTX, 'live')])
+def test_sl_latency_not_recorded_for_a_position_whose_sl_was_already_confirmed(monkeypatch, ctx, p):
+    """Real incident (ONDOUSDT 2026-11-11): opened 18:01:04 by the pre-T0.4 code, SL confirmed at once, then a
+    restart at 18:08:19 deployed the metric. The FIRST reconcile of the new process re-confirmed the SL and the
+    old code stored now - opened_at = ~452 s as the 'SL placement latency'. A position that already had a
+    confirmed SL must never get a latency afterwards."""
+    clock = {'t': T0 + timedelta(seconds=452)}
+    monkeypatch.setattr(trades, 'utcnow', lambda: clock['t'])
+    sig = {f'{p}_opened_at': T0.isoformat(), f'{p}_sl_last_confirmed_at': (T0 + timedelta(seconds=1)).isoformat()}
+    execution._mark_sl_confirmed(sig, ctx)
+    assert f'{p}_sl_latency_s' not in sig
+    assert sig[f'{p}_sl_last_confirmed_at'] == clock['t'].isoformat()      # the confirmation clock still advances
+
+
+@pytest.mark.parametrize('ctx,p', [(execution._TESTNET_CTX, 'exec'), (execution._LIVE_CTX, 'live')])
+def test_sl_latency_is_still_recorded_when_the_first_confirmation_is_late(monkeypatch, ctx, p):
+    """A REAL gap must still show: fill, SL never confirmed (e.g. placement failed), confirmed 90 s later by a retry."""
+    clock = {'t': T0 + timedelta(seconds=90)}
+    monkeypatch.setattr(trades, 'utcnow', lambda: clock['t'])
+    sig = {f'{p}_opened_at': T0.isoformat()}
+    execution._mark_sl_confirmed(sig, ctx)
+    assert sig[f'{p}_sl_latency_s'] == 90.0
+
+
 def test_sl_latency_without_an_open_time_is_skipped_and_never_raises():
     sig = {}
     execution._mark_sl_confirmed(sig)
