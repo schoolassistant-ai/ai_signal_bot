@@ -13,8 +13,8 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.2c | Load state AFTER the instance lock (follow-up (c)) | DONE (awaiting Ahmed push) | rm/T0.2c-load-state-after-lock (from origin/master 5d3448c) | 2026-11-11 |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | DONE (pushed to master; verified on Railway 2026-11-12: daily backups arrive in the backup group; /restore stays OFF behind RESTORE_VIA_TELEGRAM) | rm/T0.3-backups (from origin/master 71c7271) | 2026-11-12 |
 | T0.3c | /status PnL fallback for a live position missing from account-wide positionRisk | DONE (pushed to master; deployed on Railway 2026-11-12) | rm/T0.3c-status-pnl-fix (from origin/master b7142c9) | 2026-11-12 |
-| T0.4 | Health line + real cost logging + resource baseline | DONE (awaiting Ahmed push) | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
-| T1.1 | Futures dataset + training pipeline | TODO | | |
+| T0.4 | Health line + real cost logging + resource baseline | DONE (pushed to master) | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
+| T1.1 | Futures dataset + training pipeline | IN PROGRESS | rm/T1.1-futures-dataset (from origin/master 1766b43) | 2026-11-12 |
 | T1.2 | Model registry + champion/challenger | TODO | | |
 | T1.3 | Futures challenger + /shadow | TODO | | |
 | T1.4 | Promotion flow | TODO | | |
@@ -324,3 +324,33 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
   G2 10% SIGNALS=39769db1e8ab6cdc OUTCOMES=5aa9f4d819b5f210 n=344 (== baseline), live 109/109, max s w/o SL 20, flips 0, phantom 0. (Both sims ran before the last 1-line commit that moves the SL-giveup health.record after the close; tests/execution pass.)
   G4: 0 order/cancel hits in added lines; the existing guard test caught order-endpoint literals in health.py -> rewritten as suffix match (guard NOT weakened). G5: append ~12 ms on this Windows box (1000 appends 11.9 s, antivirus/OneDrive), volume is a handful per hour; Linux far cheaper. G6: execution code only gained record-only calls. G7: Arabic blocks asserted with ==.
   Safety review: no blockers; LOW 1 (blocking I/O before the SL-giveup close) FIXED; LOW 2/3 no action. Test-found bug fixed: a torn last line glued to the next record.
+
+### T1.1 - Futures dataset + training pipeline (design approved by Ahmed 2026-11-12, written BEFORE coding; branch rm/T1.1-futures-dataset from origin/master 1766b43)
+Constraint: Ahmed's PC has 8 GB RAM. Heavy builds run as a separate Railway job service; the PC runs only "small mode" (< 2 GB).
+Files (all new; the live bot is not touched): `universe.py` (shared definitions), `futures_data.py` (data.binance.vision fetcher), `train_futures.py` (staged pipeline + CLI), `railway.job.json`, tests.
+No new dependency: caches/shards are `.npy`/`.npz` (allow_pickle=False), NOT parquet (no pyarrow in requirements; adding it would fatten the live bot image).
+1. DATA SOURCE (Ahmed's change): monthly + daily zips from data.binance.vision (USD-M futures klines 1h), sha256 verified against the .CHECKSUM file; symbol list from the bucket listing, so
+   DELISTED perpetuals are included (no survivorship bias). REST (public fapi klines, throttled to ~25% of the weight limit, abort on 429/418) only for the last bars the archive does not
+   have yet. Monthly files are immutable -> cached forever; reruns fetch only new months. Exclusions: stablecoin bases, non-COIN underlyingType (current symbols, public exchangeInfo;
+   delisted symbols cannot be classified -> kept), median ATR% < 0.3%, < 2000 bars. Quote volume is used as `volume` (roadmap).
+2. STAGES (each = one coin or one time-chunk; resumable; peak-RSS guard MAX_RSS_MB default 3500, aborts cleanly):
+   A fetch (per coin, ~0.3 GB) -> B base features per coin: coin_features (UNCHANGED live code); write 6 xs base planes + vol24 into a float64 memmap panel [7, hours, coins] and a float32
+   shard of the vol24 >= 5M$ rows (~0.7 GB) -> C cross-section over 1000-hour chunks of the panel (~0.2 GB) -> D add xs columns to each shard (~0.5 GB) -> E train: preallocated float32 matrix,
+   hour%3 sampling, same LightGBM recipe, thr = 95th pct of in-sample prediction (~1.5-2.5 GB est.). These are estimates, to be replaced by measurements.
+3. SHARED DEFINITIONS (`universe.py`, ONE place, used by training AND live): vol24 = trailing sum of the last 24 CLOSED 1h futures quote-volume bars (incl. the current closed bar);
+   train eligibility vol24 >= 5M$; breadth/mkt_ret24 population vol24 >= 1M$; rank population = every coin with a valid value at that hour (any volume); one function `xs_chunk` does the
+   math for a 1000-hour chunk (training) and for a single hour (live). EXPLICIT DIFFERENCE vs today: the live SPOT bot's universe is the spot 24h TICKER quoteVolume >= MIN_VOLUME_USD (5M$);
+   the futures model uses FUTURES closed-bar trailing-24h quote volume. G3 parity tests: single-hour call == full-history call row for row; with the 1M$ mask disabled it equals
+   features.cross_sectional (the spot function) exactly; vol24 comes from the same function in training and live. CONSEQUENCE FOR T1.3 (live side): to rank like training, the live futures
+   model needs 1h klines for ALL trading USD-M perps each hour (not only vol >= 5M), ~550 symbols x ~250 bars - to be designed and measured in T1.3, not now.
+4. SMALL MODE: `python train_futures.py --small`: fixed 20 liquid coins (list in the repo), 1 year + 90 d warm-up, own dir DATA_DIR/small, prints peak RSS per stage. Correctness only,
+   never a performance claim.
+5. RAILWAY JOB (Ahmed creates the service when told it is ready): own volume /data; start command `python train_futures.py --mode full`; config file `railway.job.json` (restart policy NEVER,
+   no restart loop); AUTO-DEPLOY MUST BE OFF for that service (or watch paths set) because a master push would otherwise start a full run; second line of defence: JOB_ENABLED must be `true`,
+   else the script exits immediately. Env: DATA_DIR, JOB_ENABLED, JOB_MODE, YEARS, MAX_RSS_MB, NUM_THREADS, optional RESEARCH_TG_TOKEN/RESEARCH_CHAT_ID. NEVER set any Binance key/secret
+   (live, read-only, testnet), the live Telegram token, HEALTHCHECK_URL, BACKUP_CHAT_ID, RESTORE_VIA_TELEGRAM. The code refuses to start if any is present; guard test: public endpoints only,
+   no signed client, no order literals, never imports bot.py. Memory cap 4 GB (refine from small-mode measurements).
+6. HAND-OFF: first manual runs = tar.gz of model+meta+report to a private Telegram chat. Bots cannot read other bots' messages, so the automatic monthly flow needs a Railway Bucket (S3):
+   job = write-only creds, bot = read-only, no Binance keys. Decide in T1.2 (not built here).
+Scope of this first session: pipeline + small mode + shared definitions + tests + measurements. The walk-forward reproduction (+0.125R reference) and its pre-registered criteria come next,
+after the small-mode numbers.
