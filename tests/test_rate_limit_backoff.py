@@ -330,3 +330,13 @@ def test_simultaneous_in_flight_429s_do_not_inflate_the_escalation(monkeypatch, 
     for _ in range(8):                      # 8 threads whose requests were already in flight when the ban started
         binance._register_ban('spot', R())
     assert binance.backoff_remaining('spot') == pytest.approx(config.BAN_DEFAULT_429_SECONDS)
+
+
+def test_every_ban_logs_status_retry_after_and_used_weight(monkeypatch, _clean, caplog):
+    import logging
+    _script(monkeypatch, [Resp(429, headers={'Retry-After': '45', 'X-MBX-USED-WEIGHT-1M': '6123'})])
+    with caplog.at_level(logging.WARNING, logger='binance'):
+        with pytest.raises(binance.RateLimited):
+            binance._get('/api/v3/klines')
+    msg = ' '.join(r.getMessage() for r in caplog.records)
+    assert 'HTTP 429' in msg and "Retry-After='45'" in msg and '6123' in msg and '/api/v3/klines' in msg

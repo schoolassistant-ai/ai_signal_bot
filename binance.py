@@ -52,7 +52,7 @@ def _raise_if_backing_off(group):
         raise RateLimited(group, until, code)
 
 
-def _register_ban(group, r):
+def _register_ban(group, r, base='', path=''):
     """Records the ban from a 418/429 response (Retry-After honoured; otherwise a default that doubles per consecutive
     hit) and returns the exception to raise. Alerts at most once per ban window."""
     code = r.status_code
@@ -76,7 +76,10 @@ def _register_ban(group, r):
         if now - st['alerted_at'] >= config.BAN_ALERT_MIN_GAP_SECONDS:
             st['alerted_at'] = now
             notify = True
-    log.warning('Binance %s on %s: all requests to it stop for %.0fs (Retry-After=%s)', code, group, wait, retry_after)
+    hdrs = getattr(r, 'headers', None) or {}
+    used = {k: v for k, v in hdrs.items() if str(k).lower().startswith('x-mbx-used-weight')}
+    log.warning('Binance HTTP %s on %s %s%s: Retry-After=%r, used-weight=%s, consecutive hits=%s -> all requests to %s stop for %.0fs',
+                code, group, base, path, hdrs.get('Retry-After'), used or 'n/a', st['hits'], group, wait)
     if notify and BAN_NOTIFIER is not None:
         try:
             BAN_NOTIFIER(group, until, code)
@@ -106,7 +109,7 @@ def _get(path, params=None, bases=None, tries=4):
                 last = e
                 continue
             if r.status_code in (418, 429):
-                raise _register_ban(group, r)     # never retry (or try the other base) inside a ban
+                raise _register_ban(group, r, base, path)     # never retry (or try the other base) inside a ban
             if r.status_code == 451:
                 # this base is blocked - remember it but still try the other configured
                 # bases before giving up, instead of aborting the whole request immediately.
