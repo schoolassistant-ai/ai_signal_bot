@@ -336,3 +336,27 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
   (10% not run: record-only change, no order path; per Ahmed's order only 3% was required.) G4: 0 order/cancel and 0 secret hits in added lines. Safety review: no blockers; LOW 1 (positions predating the field: none expected, the field existed long before),
   LOW 2 (market-close-in-lieu-of-SL counts as first confirmation; pre-existing, record-only).
 - The two wrong values stay in those signal records until they leave the 24 h window (production state not edited).
+
+### T0.4c - Entry/recovery race + -4116 handling (2026-11-12; branch rm/T0.4c-entry-race from origin/master 2335769)
+- Diagnosis: the testnet user-data-stream thread ran reconcile() -> recover_orphaned_entries() right after the entry's own fill event, saw status 'entering' + a real position (what a crash leaves) and "recovered" a position the
+  entry thread was still protecting; both placed SL/TPs, the loser got -4116 (real Binance code for a reused clientOrderId/clientAlgoId; the code only knew -2010) -> false URGENT + sl_missing + "recovered ... after a restart".
+  Cases: ONDOUSDT 2026-11-11 18:01, BTCUSDT 2026-11-12 01:01 (testnet); ZROUSDT showed the TP side. Live engine: structurally NOT exposed today (live_start_user_stream is never called; live recovery only runs in the cycle thread
+  after the entries) - not timing luck, wiring. No second entry is possible (recovery has no entry call; entry id '-E' is looked up first); duplicates were rejected by Binance.
+- Fix (execution.py, config.py ENTRY_INFLIGHT_MAX_SECONDS=30): memory-only per-engine in-flight registry (a restart empties it, so real orphans are still recovered) guarded by a dedicated LEAF lock _ENTRY_STATE_LOCK - NOT
+  trades.LOCK: bot.py runs the whole signal loop incl. the entry's network calls inside that non-reentrant lock, so taking it in the entry flow deadlocks and making the watchdog wait on it would stall SL repair (deviation from the
+  request, explained; a test runs the entry inside trades.LOCK). Recovery/reconcile/watchdog skip in-flight signals for <= 30 s; released as soon as the entry's own SL step fails. entering->open/error are compare-and-set
+  (_cas_status/_commit_open/_mark_error(expect=)); recovery never writes 'entry never confirmed' for an in-flight signal. -4116 on SL: query_algo_order by clientAlgoId, accept only if symbol/side/STOP_MARKET/closePosition/
+  triggerPrice/status NEW match; TP: query_order, symbol/side/LIMIT/reduceOnly/price/status NEW|PARTIALLY_FILLED. Lookup CALL failed -> 'unknown' (not counted in sl_restore_failures, SL deadline still applies); nothing found or
+  mismatch -> failure as before. Engine tag added to the recovery / SL-failed log lines.
+- Tests: tests/test_entry_race.py (37; chunk 7), failing-first verified on the old code (3 race variants + matching -4116). Sim: FakeExchange now rejects reused ids with -4116 and returns realistic order fields; SIM_ENTRY_STREAM_RATE
+  (default 0.5) fires a stream-triggered pass inside the entry call (testnet: real handle_user_stream_event; live: a plain live reconcile = hypothetical); harness uses a re-entrant trades.LOCK (test-only; the hook runs on the cycle thread
+  that already holds the lock - my first version hung 32 min on exactly that). Old code under the same harness: 193 false orphan recoveries + 3 -4116 failures (invariant violation). New code: 0 / 0.
+- Gates (final code): G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 165 | fuzz 1+1, failed=0. G2 3% (events on): SIGNALS=b07e3ecc8f29927f OUTCOMES=c987697101cf296d n=353, testnet 268/264, live 115/115, max s w/o SL 10,
+  flips 0, phantom 0, events fired 139+49, in-flight skips 188, orphan recoveries 0. G2 10% (events on): SIGNALS=db572c0ea48b498d OUTCOMES=56997c488691f348 n=348, testnet 155/154, live 107/107, max s w/o SL 20, flips 0, phantom 0,
+  events 79+44, skips 123. G2 3% with SIM_ENTRY_STREAM_RATE=0: SIGNALS=3881c6d15d574b7d OUTCOMES=141619813409cde7 n=353 == the 2026-11-11 baseline exactly (the fix and the -4116 fake change alone change nothing).
+  WHY the events-on fingerprints differ: each injected event adds position/order calls; faults are per-method streams, so later faults of those methods shift -> different skipped/failed entries -> different live fills -> different
+  'taken' slots -> different later signals. Not a behaviour change of the fix. G4: 0 order/cancel and 0 secret hits in added lines. Safety review: no blockers; fixed 3 (not-found after -4116 = counted failure; in-flight released when the SL step
+  fails; no-network guard + exact Arabic string test); not changed: _commit_open return value (cosmetic).
+- Not exercised by the sim: the "-4116 accepted after lookup" path (accepted=0) because the in-flight skip prevents the overlap; it is covered by unit tests only. Verify the real response shape in G6 (see STOP report).
+- FOLLOW-UP found (not fixed here): a TP whose id is held by a CANCELED order cannot be re-placed (-4116 -> 'mismatch' -> failure, 3 attempts, alert). The old sim's -2010 fake hid it; real Binance gives -4116 (the ZRO log line may have been this
+  case). Needs a fresh id (order_gen bump) - separate task. Also: live has no stream-triggered reconcile (live_start_user_stream unused) - confirm that is intended.
