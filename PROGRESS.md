@@ -14,7 +14,9 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | DONE (pushed to master; verified on Railway 2026-11-12: daily backups arrive in the backup group; /restore stays OFF behind RESTORE_VIA_TELEGRAM) | rm/T0.3-backups (from origin/master 71c7271) | 2026-11-12 |
 | T0.3c | /status PnL fallback for a live position missing from account-wide positionRisk | DONE (pushed to master; deployed on Railway 2026-11-12) | rm/T0.3c-status-pnl-fix (from origin/master b7142c9) | 2026-11-12 |
 | T0.4 | Health line + real cost logging + resource baseline | DONE (awaiting Ahmed push) | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
-| T1.1 | Futures dataset + training pipeline | TODO | | |
+| T0.4c | Entry/recovery race + -4116 handling | DONE (awaiting Ahmed push) | rm/T0.4c-entry-race (from origin/master 2335769) | 2026-11-12 |
+| T0.4d | TP restore when the TP client id is held by a CANCELED order (fresh id via order_gen bump) | TODO (next, before T1.1) | | |
+| T1.1 | Futures dataset + training pipeline | PAUSED (branch rm/T1.1-futures-dataset) | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
 | T1.3 | Futures challenger + /shadow | TODO | | |
 | T1.4 | Promotion flow | TODO | | |
@@ -360,3 +362,9 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
 - Not exercised by the sim: the "-4116 accepted after lookup" path (accepted=0) because the in-flight skip prevents the overlap; it is covered by unit tests only. Verify the real response shape in G6 (see STOP report).
 - FOLLOW-UP found (not fixed here): a TP whose id is held by a CANCELED order cannot be re-placed (-4116 -> 'mismatch' -> failure, 3 attempts, alert). The old sim's -2010 fake hid it; real Binance gives -4116 (the ZRO log line may have been this
   case). Needs a fresh id (order_gen bump) - separate task. Also: live has no stream-triggered reconcile (live_start_user_stream unused) - confirm that is intended.
+
+### T0.4d - TP restore blocked by a CANCELED order holding the client id (logged 2026-11-12, TODO, runs before T1.1)
+- Problem: a TP whose clientOrderId is held by a CANCELED order cannot be re-placed (-4116 -> verified 'mismatch' -> counted failure). After MAX_TP_RESTORE_ATTEMPTS=3 the result is ONLY a Telegram alert; the code gives up on that TP and
+  the SL stays untouched. It never closes the position (checked: the TP restore-failure counter is used nowhere else). Impact: that TP leg is unprotected-by-target until manual follow-up; the SL still protects.
+- Fix idea: bump order_gen so the retry uses a fresh deterministic id, then verify by lookup. Needs sim coverage (a CANCELED order holding the id) and G6.
+- Decision (Ahmed 2026-11-12): live keeps NO stream-triggered reconcile (watchdog + hourly reconcile cover it). Do not add one.
