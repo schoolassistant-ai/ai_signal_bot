@@ -671,6 +671,10 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # SL/TP restore) but open NO signal, follow up none and never count the outage toward NO_DATA_CYCLES.
     # Its own fault stream, so it never shifts the exchange-call fault streams.
     SIM_BAN_RATE = float(os.environ.get('SIM_BAN_RATE', '0.05'))
+    if os.environ.get('SIM_NO_DEAD_ID_REGEN'):
+        # PROOF instrument (T0.4d): turns the dead-id regeneration off (pre-T0.4d behaviour) so a run can show that the
+        # fingerprint difference vs the previous master is caused by that feature and nothing else.
+        monkeypatch.setattr(execution, '_dead_leg_action', lambda *a, **k: 'no')
     if os.environ.get('SIM_SKIP_PREFETCH_MAINT'):
         # PROOF instrument (T0.4e): drops the new pre-fetch maintenance pass (the 1st call of each healthy cycle) so a run
         # can show the old call sequence reproduces the old fingerprints exactly. Only meaningful with SIM_BAN_RATE=0.
