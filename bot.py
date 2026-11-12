@@ -1816,8 +1816,9 @@ def handle_message(m):
             telegram.send(f"🧪 EXECUTION_MODE={config.EXECUTION_MODE!r} - /e2e بيشتغل بس لما يكون testnet. اتخطينا.")
             return
         parts = txt.split()[1:]
-        symbol = parts[0].upper() if parts else testnet_e2e.DEFAULT_SYMBOL
-        telegram.send(f"🧪 هيفتح صفقة تستنت صغيرة حقيقية على {symbol} عشان يتأكد من السلسلة كاملة "
+        symbol = parts[0].upper() if parts else testnet_e2e.AUTO
+        where = 'عملة فاضية (من غير أي صفقة أو أوامر) هيختارها تلقائياً' if symbol == testnet_e2e.AUTO else symbol
+        telegram.send(f"🧪 هيفتح صفقة تستنت صغيرة حقيقية على {where} عشان يتأكد من السلسلة كاملة "
                       f"(دخول/SL/TP/قفل/تنضيف) وهيقفلها تاني فوراً. مؤكد؟",
                       reply_markup={'inline_keyboard': [[
                           {'text': '✅ شغله', 'callback_data': f'e2e_confirm_yes:{symbol}'},

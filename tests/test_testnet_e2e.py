@@ -28,11 +28,11 @@ def fake(monkeypatch):
     return fx
 
 
-def test_run_e2e_passes_all_13_checks_end_to_end(fake):
+def test_run_e2e_passes_all_14_checks_end_to_end(fake):
     ok, results = testnet_e2e.run_e2e(execution._TESTNET_CTX, be, 'PEPEUSDT', printer=lambda *a, **k: None)
 
     assert ok is True
-    assert len(results) == 13
+    assert len(results) == 14
     assert all(r_ok for r_ok, _, _ in results)
     # the position and every bot order must genuinely be gone afterward - not just reported so
     assert fake.positions.get('PEPEUSDT', {}).get('amt', 0) == 0
@@ -64,4 +64,4 @@ def test_run_e2e_default_printer_prints_each_step(fake, capsys):
     testnet_e2e.run_e2e(execution._TESTNET_CTX, be, 'PEPEUSDT')
 
     out = capsys.readouterr().out
-    assert out.count('✅') >= 10  # the happy path - most of the 13 steps print a checkmark
+    assert out.count('✅') >= 10  # the happy path - most of the 14 steps print a checkmark

@@ -90,13 +90,13 @@ def test_e2e_in_testnet_mode_asks_for_confirmation_first(monkeypatch):
     assert buttons[1]['callback_data'] == 'e2e_confirm_no:x'
 
 
-def test_e2e_defaults_to_btcusdt_with_no_symbol_given(monkeypatch):
+def test_e2e_picks_a_free_symbol_automatically_with_no_symbol_given(monkeypatch):
     monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
     sent, _, _ = _capture_telegram(monkeypatch)
 
     bot.handle_message({'text': '/e2e', 'chat': {'id': '555'}})
 
-    assert 'e2e_confirm_yes:BTCUSDT' in sent[0][1]['inline_keyboard'][0][0]['callback_data']
+    assert sent[0][1]['inline_keyboard'][0][0]['callback_data'] == 'e2e_confirm_yes:AUTO'
 
 
 def test_e2e_confirm_yes_runs_it_and_reports_the_checks(monkeypatch):

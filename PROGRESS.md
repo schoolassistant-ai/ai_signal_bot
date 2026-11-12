@@ -15,7 +15,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.3c | /status PnL fallback for a live position missing from account-wide positionRisk | DONE (pushed to master; deployed on Railway 2026-11-12) | rm/T0.3c-status-pnl-fix (from origin/master b7142c9) | 2026-11-12 |
 | T0.4 | Health line + real cost logging + resource baseline | DONE (awaiting Ahmed push) | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
 | T0.4c | Entry/recovery race + -4116 handling | DONE (awaiting Ahmed push) | rm/T0.4c-entry-race (from origin/master 2335769) | 2026-11-12 |
-| T0.4d | TP restore when the TP client id is held by a CANCELED order (fresh id via order_gen bump) | TODO (next, before T1.1) | | |
+| T0.4d | Dead-id restore (CANCELED/EXPIRED/REJECTED TP/SL id -> fresh id) + e2e symbol isolation | IN PROGRESS (gates running) | rm/T0.4d-tp-id-e2e-isolation (from origin/master e99facc) | 2026-11-12 |
 | T1.1 | Futures dataset + training pipeline | PAUSED (branch rm/T1.1-futures-dataset) | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
 | T1.3 | Futures challenger + /shadow | TODO | | |
@@ -368,3 +368,13 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
   the SL stays untouched. It never closes the position (checked: the TP restore-failure counter is used nowhere else). Impact: that TP leg is unprotected-by-target until manual follow-up; the SL still protects.
 - Fix idea: bump order_gen so the retry uses a fresh deterministic id, then verify by lookup. Needs sim coverage (a CANCELED order holding the id) and G6.
 - Decision (Ahmed 2026-11-12): live keeps NO stream-triggered reconcile (watchdog + hourly reconcile cover it). Do not add one.
+
+#### T0.4d implementation (2026-11-12)
+- G6 finding: the T0.4c G6 /e2e run failed at step 4 (set margin type / leverage -> -4067) because the bot held a BTCUSDT testnet position. Nothing was touched: run_e2e returns right after that step, BEFORE entry/close/cleanup.
+  But it was luck: had the margin/leverage call passed, e2e would have BOUGHT on the bot's symbol, closed the WHOLE position (position_risk qty) and run testnet's BLANKET per-symbol cancel (scope_cancels_to_signal=False) = the bot's SL/TP.
+- e2e fix (tools/testnet_e2e.py, bot.py): symbol must be FREE (no position, no open order, no open algo order; a failing check = not free) - checked BEFORE any write. No symbol (CLI default / `/e2e`) = first free of E2E_CANDIDATES
+  (BTC, ETH, BNB, SOL, XRP, DOGE, ADA, LTC); explicit busy symbol = refuse with the reason; none free = refuse listing why. Cleanup always uses the scoped path (copy of ctx with scope_cancels_to_signal=True -> only ids starting with the run's
+  own `e2e<ts>` tag), close qty = min(position, filled_qty), final verifications prefix-scoped. Now 14 checks (new first check). Telegram `/e2e` text says a free symbol is auto-picked; callback `e2e_confirm_yes:AUTO`.
+- Dead-id restore (execution.py): a leg whose stored id is held by a CANCELED/EXPIRED/REJECTED order (lookup status, or -4116 whose verified lookup says so = verdict 'dead') is re-placed ONCE under a fresh id (stored id dropped,
+  order_gen bumped -> `-g<N>` suffix, signal-id prefix kept). Applied to TPs AND to the SL (same bug class: a dead SL id would have burned the 3 attempts and then force-closed the position). FILLED is NOT dead: never re-placed.
+  A second dead id in the same call = failure as before (no loop). Tests: tests/test_dead_id.py (13, 7 fail on the old code), tests/test_e2e_isolation.py (7, all fail on the old tool); chunk 7.
