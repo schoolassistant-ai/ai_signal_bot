@@ -114,6 +114,7 @@ class FakeExchange:
         # but it's cheap to assert directly rather than trusting that indirectly. Found the live
         # BTCUSDT-2026091908 flip via exactly this signature.
         self.flip_log = []
+        self.sl_cancel_under_position = []   # T0.5 invariant: an open closePosition SL cancelled while the position is non-zero
         # T0.4c: a user-data-stream event delivered while an entry is in flight (the race that produced the
         # ONDOUSDT/BTCUSDT false "recovered after a restart" + SL -4116). entry_hook is set by the test; it fires
         # inside the entry MARKET call, after the fill is visible and before the caller has recorded it.
@@ -266,10 +267,16 @@ class FakeExchange:
             o['_open'] = False
             o['status'] = 'CANCELED'
 
+    def _note_sl_cancel(self, o):
+        pos = self.positions.get(o['symbol'])
+        if o.get('_open') and o.get('closePosition') and pos and pos['amt'] != 0:
+            self.sl_cancel_under_position.append((o['symbol'], o['clientAlgoId'], pos['amt']))
+
     def cancel_algo_order(self, client_algo_id):
         self._fault('cancel_algo_order')
         o = self.algo_orders.get(client_algo_id)
         if o:
+            self._note_sl_cancel(o)
             o['_open'] = False
             o['algoStatus'] = 'CANCELLED'
 
@@ -284,6 +291,7 @@ class FakeExchange:
         self._fault('cancel_all_algo_open_orders')
         for o in self.algo_orders.values():
             if o['symbol'] == symbol:
+                self._note_sl_cancel(o)
                 o['_open'] = False
                 o['algoStatus'] = 'CANCELLED'
 
@@ -1096,6 +1104,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     total_flips = len(fake.flip_log) + len(live_fake.flip_log)
     print(f'flips (position sign reversed in a single fill - must be 0): {total_flips}  '
           f'(testnet: {fake.flip_log}, live: {live_fake.flip_log})')
+    print(f'T0.5: SL cancelled under an open position (must be 0): testnet {len(fake.sl_cancel_under_position)}, live {len(live_fake.sl_cancel_under_position)}')
     print(f'max open live seen this run (must be <= MAX_OPEN_LIVE={config.MAX_OPEN_LIVE}): {max_live_open_seen["v"]}')
     phantom_binance_closes_final = sum(1 for s in all_sigs_final if s.get('user_status') == 'closed'
                                        and s.get('user_exit_reason') == 'binance'
@@ -1116,6 +1125,9 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # impossible now (every exit path is reduceOnly-enforced at both new_order() and tick()'s
     # resting-order resolution). This is the direct, permanent regression check for the live
     # BTCUSDT-2026091908 bug that started this investigation.
+    for _name, _fx in (('testnet', fake), ('live', live_fake)):
+        if _fx.sl_cancel_under_position:
+            violations.append(f'{_name} exchange SL cancelled while the position was open (T0.5 invariant): {_fx.sl_cancel_under_position[:5]}')
     if fake.flip_log:
         violations.append(f'testnet fake exchange recorded {len(fake.flip_log)} position flip(s): {fake.flip_log}')
     if live_fake.flip_log:

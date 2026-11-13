@@ -18,6 +18,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.4d | Dead-id restore (CANCELED/EXPIRED/REJECTED TP/SL id -> fresh id) + e2e symbol isolation | DONE (awaiting Ahmed push; includes the T0.4e merge) | rm/T0.4d-tp-id-e2e-isolation (e99facc + merge of origin/master dd003e2) | 2026-11-12 |
 | T0.4e | Spot 418/429 backoff + bounded fetch + maintenance before fetch + exec_debug fill time | DONE (awaiting Ahmed push) | rm/T0.4e-spot-backoff-decouple (from origin/master e99facc) | 2026-11-12 |
 | T0.4f | Degraded cycle (data outage/ban) reports a heartbeat FAIL, not a green ping | DONE (awaiting Ahmed push) | rm/T0.4f-degraded-heartbeat (from origin/master dd003e2) | 2026-11-12 |
+| T0.5 | Exchange SL never cancelled while the position is open (close -> verify flat -> cancel); reconcile exclusion; /status anchored SL | DONE (awaiting Ahmed push) | rm/T0.5-sl-never-cancelled-before-flat (from origin/master 0e13cfa) | 2026-11-13 |
 | T1.1 | Futures dataset + training pipeline | IN PROGRESS (small mode) | rm/T1.1-futures-dataset | 2026-11-13 |
 | T1.2 | Model registry + champion/challenger (up to 3 challengers at once) | TODO | | |
 | T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | TODO | | |
@@ -414,6 +415,45 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
 - FOLLOW-UPS (Ahmed, not now): (a) tools/testnet_e2e.py early-return paths after the entry fill (e.g. entry unconfirmed, set-leverage/ticker failures after a partial step) can leave a testnet position and its SL/TP open - add a
   finally-style cleanup that closes at most what the run opened and cancels only its own e2e ids; (b) the small gap between the e2e free-symbol check and its entry (the bot could open a signal on that symbol in between) - e.g. re-check
   right before the entry, and abort if the symbol is no longer free.
+
+### T0.5 - Exchange SL must never be cancelled under an open position (2026-11-13; branch rm/T0.5-sl-never-cancelled-before-flat from origin/master 0e13cfa)
+- INCIDENT (HBARUSDT, 2026-11-13): on_bot_event('sl') (bot layer = spot candle hit the SPOT SL 0.0621902) called _cancel_all_bot_orders only - it cancelled the exchange SL+TPs (order_gen bumped -> '-g1' ids) and did NOT close the
+  position (the exchange SL is futures-anchored: sl x entry_fut/entry = 0.061946, i.e. not hit). The next reconcile found "NO stop-loss", re-placed the SAME futures-anchored SL (not widened; `_futures_anchor` inputs are immutable) and the position stayed open.
+  LIVE evidence from Ahmed (Binance live order history, Dubai time): entry 2026-11-12 20:01:15 Market Buy 0.06348; TP Limit Sell 0.06487 later Expired; 2026-11-13 07:20:55 Market (conditional) Sell filled at 0.06194 = the RESTORED SL; the bot recorded -1R at
+  ~07:01 -> ~20 min of an open position whose SL had been cancelled then restored. Two "NO stop-loss" lines 0.6 s apart = one per engine (testnet + live) per Ahmed (my earlier guess of two threads on one engine is superseded; the 2 alerts are explained by that).
+- INVARIANT (Ahmed): the exchange SL (and TPs) are NEVER cancelled while the position is non-zero.
+- Design / changes (execution.py, bot.py, config.py):
+  1. `_close_flat_then_cancel` = the ONE order for every bot-initiated exit: fresh position read -> reduceOnly MARKET close (RESULT) -> verification read -> (residual: ONE retry with id+'-r1') -> only if confirmed flat, cancel what is left. Close failed / partial /
+     unreadable = NOTHING cancelled, SL+TPs stay, one Telegram alert (alert=False for callers that alert themselves or retry every pass).
+  2. `_cancel_all_bot_orders` is now structurally guarded: unless the caller proves flat (known_flat=True: _finalize_close after an amt==0 read, and the helper after its verification) it reads the position itself; non-zero or unreadable = REFUSE (returns False,
+     touches nothing, no id/order_gen change).
+  3. Paths switched: on_bot_event 'sl' AND 'tp3' (bot layer considers the trade over), _exit_at_48h, _maybe_retry_overdue_48h_exit, panic, _market_close_now (SL -2021 path and SL give-up), _enforce_position_matches_signal (wrong side: close whole -> verify -> cancel;
+     oversized same side: trim only, NOTHING cancelled - the closePosition SL and intended-size TPs stay valid). _finalize_close unchanged (flat by construction). tools/testnet_e2e cleanup calls the guarded function after its own close.
+  4. BEHAVIOUR CHANGE (Ahmed's decision): on a bot-layer SL/TP3 the real position is now closed at market right away (before: it rode on to the exchange's futures-anchored SL). This can only close EARLIER (reduceOnly).
+  5. Duplicate alerts: per-signal reconcile claim (leaf lock, memory only, no network inside, `_reconcile_claims`; a claim older than RECONCILE_CLAIM_MAX_SECONDS=90 is taken over so a hung pass cannot starve the SL watchdog); a pass that finds the signal claimed skips.
+     "SL restored automatically" alert only when THIS call placed the SL (`_ensure_sl(placed_out=)`); found-by-lookup / -4116-match paths are silent.
+  6. /status: the SL on the live and testnet rows is the futures-anchored SL (trades._futures_anchor), not the spot SL.
+- Tests: tests/test_sl_never_cancelled.py (38, run on testnet AND live ctx; 34 failed on the old code), chunk 7. tests/test_execution.py: 19 old tests changed on purpose - 6 asserted the OLD order (cancel strictly before the close, 'sweep after') = the bug, now assert close -> cancel;
+  others used a static fake position that never goes flat after a close (new helper `_closing_position`) or counted order attempts (a failed close is now retried once: 2 attempts). No assertion about safety was weakened.
+- T0.5 safety review (agent): NO BLOCKERS; fixed: (1 MEDIUM) a held claim could delay the SL watchdog -> watchdog calls _reconcile_one(force=True) and the takeover default is 30 s (< SL_PROTECTION_DEADLINE 60 s, asserted); (2) claim token, a stale pass cannot release a newer claim;
+  (3) retry close uses a fresh time-suffixed id (a spent deterministic id made the retry a silent no-op); (4) a wrong-side correction ends the reconcile pass (no SL/TPs placed on a flat account); (5) give-up-close-failed URGENT alert once per episode; e2e tool checks the cancel result.
+  Accepted/noted: on_bot_event runs under trades.LOCK (bot.py:~771, as before) so the close+verify (~4 REST calls) now happens under that lock - the SL watchdog does not take trades.LOCK.
+- T0.5 gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 115 | c7 263 | fuzz 1+1, failed 0; guard files 23 pass. NEW SIM INVARIANT (FakeExchange.sl_cancel_under_position): on origin/master's execution.py it FAILS at 3% (testnet AND live, e.g. BTCUSDT-2026091520-SL cancelled with an open position),
+  with this branch it is 0/0. G2 3%: SIGNALS=1206d05e39b106e0 OUTCOMES=68e59f511b834cd9 n=368, bot-closed 361, testnet 293/288 (never finalized 0), live 118/118, max s w/o SL 10, flips 0, phantom 0, SL-cancelled-under-position 0/0.
+  G2 10%: SIGNALS=2f6cadffd3548555 OUTCOMES=81096ca770d98040 n=357, bot-closed 352, testnet 144/142, live 110/110, max s w/o SL 10, flips 0, phantom 0, 0/0.
+  Fingerprints DIFFER from the T0.4d master results (3%: 244b968d489d4e96/d97058bc03644e9f n=366; 10%: 2ae535772b877383/e3a800e0a02f3f20 n=353) - EXPECTED, not proven by a controlled run: the intended behaviour change (bot-layer SL/TP3 now market-closes the real position) alters live/testnet fills, which shifts
+  occupancy and later signals. No toggle exists to turn the new close off for an A/B (by design); the evidence is the invariant above plus all counts/invariants holding.
+
+### Task B - Spot 418 bans: delayed first fetch + one Retry-After wait (2026-11-13; branch rm/B-fetch-delay-retry-after from origin/master)
+- Evidence (diagnosis above): first spot request at :00 already shows used-weight ~2200 (another tenant on the shared Railway IP); Retry-After 183-1143 s.
+- Change: hourly loop only (`_HOURLY` flag): `_wait_for_fetch_window()` after run_exchange_maintenance/expire_pending/_retry_pending_edits and BEFORE refresh_universe (first spot request) waits until :03:00-:05:00 (FETCH_START_MIN_SECOND=180 + jitter 0..120). SIGTERM during the wait ends the cycle. RUN_NOW/tests never wait.
+  `fetch_all`: a RateLimited whose Retry-After <= RETRY_AFTER_WAIT_MAX_SECONDS (300) is waited out ONCE per cycle (same ban only; all workers wait for the same end), then that symbol is retried once; a second/different ban or a ban > 300 s aborts as before. The deadline is extended by the wait only (FETCH_MAX_SECONDS stays 240); the main loop re-reads the extended deadline.
+  Retries go through binance._get -> _raise_if_backing_off, so no request is ever sent during a ban.
+- Trade-offs (accepted): bot-layer follow-up/new signals run ~2-4 min later each hour (+ up to 5 min during a ban); _CYCLE_RUNNING (only /restore reads it) stays true that long. Exchange SL/TP/reconcile/watchdog are unaffected.
+- Review (safety-reviewer): no blockers; fixed the deadline-extension-vs-main-loop timeout and SIGTERM-during-wait; added tests (real-sleep deadline test, maintenance-before-wait order, SIGTERM).
+- LOGGED, NOT FIXED: the 0.3R "price moved against the signal" entry guard (execution.py `_execute_entry_inner`) is ctx-generic and applies to LIVE and testnet alike (tests/test_live_confirm_auto.py asserts live skipped_price_move). It compares to the :00-candle-anchored entry, so with entries now ~3-5 min later it will skip somewhat more often; watch `skipped_price_move` counts after deploy.
+- Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 115 | c7 275 | fuzz 1+1, failed 0 (new tests fail on old code). G2 3%: SIGNALS=1206d05e39b106e0 OUTCOMES=68e59f511b834cd9 n=368 (== T0.5; the sim calls run_cycle directly so it does not exercise the delay/wait), testnet 293/288, live 118/118, flips 0, phantom 0. G2 10% SKIPPED by Ahmed's decision (same reason; the first attempt was also reaped for low memory). G3/G5/G6/G7 n/a. G4: guard tests 23 pass; live-write grep 0 new (one docstring hunk header only); secrets grep 0 (only the existing `import secrets` context line); Arabic diff lines 0.
+- After deploy: log shows "waiting Ns before the first market-data request" at the top of each hour; first spot request lands :03-:05; count 418s per day (was ~every hour).
 
 ### T1.1 - Futures dataset + training pipeline (design approved by Ahmed 2026-11-12, written BEFORE coding; branch rm/T1.1-futures-dataset from origin/master 1766b43)
 Constraint: Ahmed's PC has 8 GB RAM. Heavy builds run as a separate Railway job service; the PC runs only "small mode" (< 2 GB).
