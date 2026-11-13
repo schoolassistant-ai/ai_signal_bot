@@ -18,7 +18,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.4d | Dead-id restore (CANCELED/EXPIRED/REJECTED TP/SL id -> fresh id) + e2e symbol isolation | DONE (awaiting Ahmed push; includes the T0.4e merge) | rm/T0.4d-tp-id-e2e-isolation (e99facc + merge of origin/master dd003e2) | 2026-11-12 |
 | T0.4e | Spot 418/429 backoff + bounded fetch + maintenance before fetch + exec_debug fill time | DONE (awaiting Ahmed push) | rm/T0.4e-spot-backoff-decouple (from origin/master e99facc) | 2026-11-12 |
 | T0.4f | Degraded cycle (data outage/ban) reports a heartbeat FAIL, not a green ping | DONE (awaiting Ahmed push) | rm/T0.4f-degraded-heartbeat (from origin/master dd003e2) | 2026-11-12 |
-| T0.5 | Exchange SL never cancelled while the position is open (close -> verify flat -> cancel); reconcile exclusion; /status anchored SL | IN PROGRESS | rm/T0.5-sl-never-cancelled-before-flat (from origin/master 0e13cfa) | 2026-11-13 |
+| T0.5 | Exchange SL never cancelled while the position is open (close -> verify flat -> cancel); reconcile exclusion; /status anchored SL | DONE (awaiting Ahmed push) | rm/T0.5-sl-never-cancelled-before-flat (from origin/master 0e13cfa) | 2026-11-13 |
 | T1.1 | Futures dataset + training pipeline | PAUSED (branch rm/T1.1-futures-dataset) | | |
 | T1.2 | Model registry + champion/challenger | TODO | | |
 | T1.3 | Futures challenger + /shadow | TODO | | |
@@ -434,3 +434,11 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
   6. /status: the SL on the live and testnet rows is the futures-anchored SL (trades._futures_anchor), not the spot SL.
 - Tests: tests/test_sl_never_cancelled.py (38, run on testnet AND live ctx; 34 failed on the old code), chunk 7. tests/test_execution.py: 19 old tests changed on purpose - 6 asserted the OLD order (cancel strictly before the close, 'sweep after') = the bug, now assert close -> cancel;
   others used a static fake position that never goes flat after a close (new helper `_closing_position`) or counted order attempts (a failed close is now retried once: 2 attempts). No assertion about safety was weakened.
+- T0.5 safety review (agent): NO BLOCKERS; fixed: (1 MEDIUM) a held claim could delay the SL watchdog -> watchdog calls _reconcile_one(force=True) and the takeover default is 30 s (< SL_PROTECTION_DEADLINE 60 s, asserted); (2) claim token, a stale pass cannot release a newer claim;
+  (3) retry close uses a fresh time-suffixed id (a spent deterministic id made the retry a silent no-op); (4) a wrong-side correction ends the reconcile pass (no SL/TPs placed on a flat account); (5) give-up-close-failed URGENT alert once per episode; e2e tool checks the cancel result.
+  Accepted/noted: on_bot_event runs under trades.LOCK (bot.py:~771, as before) so the close+verify (~4 REST calls) now happens under that lock - the SL watchdog does not take trades.LOCK.
+- T0.5 gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 115 | c7 263 | fuzz 1+1, failed 0; guard files 23 pass. NEW SIM INVARIANT (FakeExchange.sl_cancel_under_position): on origin/master's execution.py it FAILS at 3% (testnet AND live, e.g. BTCUSDT-2026091520-SL cancelled with an open position),
+  with this branch it is 0/0. G2 3%: SIGNALS=1206d05e39b106e0 OUTCOMES=68e59f511b834cd9 n=368, bot-closed 361, testnet 293/288 (never finalized 0), live 118/118, max s w/o SL 10, flips 0, phantom 0, SL-cancelled-under-position 0/0.
+  G2 10%: SIGNALS=2f6cadffd3548555 OUTCOMES=81096ca770d98040 n=357, bot-closed 352, testnet 144/142, live 110/110, max s w/o SL 10, flips 0, phantom 0, 0/0.
+  Fingerprints DIFFER from the T0.4d master results (3%: 244b968d489d4e96/d97058bc03644e9f n=366; 10%: 2ae535772b877383/e3a800e0a02f3f20 n=353) - EXPECTED, not proven by a controlled run: the intended behaviour change (bot-layer SL/TP3 now market-closes the real position) alters live/testnet fills, which shifts
+  occupancy and later signals. No toggle exists to turn the new close off for an A/B (by design); the evidence is the invariant above plus all counts/invariants holding.
