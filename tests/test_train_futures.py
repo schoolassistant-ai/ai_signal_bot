@@ -483,3 +483,20 @@ def test_changed_window_discards_stale_shards_but_keeps_the_archive_cache(job):
     assert not os.path.exists(T.P(cfg, 'shards', 'AAAUSDT.done'))
     assert not os.path.exists(T.P(cfg, 'raw', 'AAAUSDT.npy'))
     assert os.path.exists(os.path.join(cfg['workdir'], 'archive', 'keep.zip'))
+
+
+def test_old_schema_build_is_discarded_on_resume_even_with_the_same_window(job):
+    """Regression: shards built before V/HL/HS existed were reused silently (stage F: KeyError 'V')."""
+    cfg, _ = job
+    os.makedirs(os.path.join(cfg['workdir'], 'archive'), exist_ok=True)
+    open(os.path.join(cfg['workdir'], 'archive', 'keep.zip'), 'w').write('x')
+    T.reset_if_grid_changed(cfg)
+    _run(cfg, 'AB')
+    sig_path = T.P(cfg, 'run_sig.json')
+    sig = json.load(open(sig_path))
+    assert sig['schema'] == 3
+    sig['schema'] = 2                                             # what an old build left behind; window/coins identical
+    json.dump(sig, open(sig_path, 'w'))
+    T.reset_if_grid_changed(cfg)
+    assert not os.path.exists(T.P(cfg, 'shards', 'AAAUSDT.done'))
+    assert os.path.exists(os.path.join(cfg['workdir'], 'archive', 'keep.zip'))

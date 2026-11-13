@@ -211,3 +211,15 @@ def test_portfolio_taken_flags_do_not_depend_on_later_signals():
     k = 200
     part = W.simulate_portfolio(h[:k], cid[:k], hold[:k], sc[:k])
     assert (full[:k][h[:k] < h[k]] == part[h[:k] < h[k]]).all()
+
+
+def test_report_shows_maxdd_and_final_equity_at_1pct_risk_on_the_same_trades():
+    rng = np.random.default_rng(8)
+    n = 3000
+    tr = dict(h=np.sort(rng.integers(0, 24 * 700, n)), cid=rng.integers(0, 10, n), side=rng.choice([1, -1], n), R=rng.normal(0.05, 1, n),
+              hold=rng.integers(1, 48, n), vol=np.full(n, 20e6), score=rng.random(n))
+    res = W.evaluate(tr, 1_600_000_000_000, 24 * 700)
+    r = res[W.TIERS[0]]
+    assert r['risk1']['maxdd'] <= r['maxdd'] <= 0 and r['risk1']['ret'] != r['ret']
+    txt = W.format_report(res, dict(mode='full', n_folds=2, test_from='a', test_to='b', test_days=91, min_train_days=365))
+    assert 'RISK 1.0%' in txt and txt.index('RISK 1.0%') < txt.index('VERDICT')

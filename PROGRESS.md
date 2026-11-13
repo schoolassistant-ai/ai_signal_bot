@@ -551,4 +551,5 @@ PRE-REGISTERED 2026-11-13 BEFORE any walk-forward number exists (never edited af
   5. Memory: plan limit must exceed MAX_RSS_MB 3500 + headroom; the guard aborts cleanly with exit 3 and the state stays resumable (rerun the same command).
   6. After JOB_ENABLED=true and one deploy the job runs once (policy NEVER). Read the log: the report at the end of stage F; copy it to PROGRESS. Then set JOB_ENABLED=false / remove the service to stop cost.
   7. Do not run before Ahmed has checked the pre-registered protocol/criteria against the research reference.
-RESUME FROM: step 6 = commit, STOP report (paste protocol+criteria verbatim); the full run itself is Ahmed's call.
+- Ahmed approved protocol + criteria (priority (pred-thr)/|thr| accepted; the reference used pred-thr). Added report-only line RISK 1.0% (maxDD + final equity, same trade list, not a criterion) and test_old_schema_build_is_discarded_on_resume_even_with_the_same_window (fails on schema=2, passes on 3). Chunk 7 re-run.
+RESUME FROM: Ahmed pushes `git push origin rm/T1.1d-walkforward-report:master`, then sets up the Railway job per the checklist and runs the full job.

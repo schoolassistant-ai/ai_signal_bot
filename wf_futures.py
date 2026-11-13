@@ -109,6 +109,8 @@ def evaluate(tr, grid_start_ms, span_h):
         res = dict(signals=stats(d['R'], span_h), taken=stats(d['R'][taken], span_h))
         ret, dd = equity_stats(d['h'][taken], d['hold'][taken], d['R'][taken])
         res['ret'], res['maxdd'] = ret, dd
+        r1, dd1 = equity_stats(d['h'][taken], d['hold'][taken], d['R'][taken], risk=0.01)       # report only: live setting
+        res['risk1'] = dict(ret=r1, maxdd=dd1)
         res['hold'] = float(d['hold'][taken].mean()) if taken.any() else np.nan
         res['by_year'] = {int(k): stats(d['R'][taken & (y == k)], span_h) for k in sorted(set(y[taken]))}
         res['by_half'] = {str(k): stats(d['R'][taken & (hf == k)], span_h) for k in sorted(set(hf[taken]))}
@@ -161,6 +163,8 @@ def format_report(res, meta):
     sec = nh > 0 and npos / nh >= 0.75
     L.append(f"SECONDARY (report only): mean R > 0 in {npos}/{nh} half-years (>= 75% needed: {'yes' if sec else 'NO'}; edge halves can be partial/tiny n - see n per half); "
              f"a difference to the reference below 2 SE is 'no evidence of a difference', not a match")
+    L.append(f"RISK 1.0% per trade (live setting, report only, same trade list, not a criterion): maxDD={r['risk1']['maxdd'] * 100:+.1f}% final equity={(1 + r['risk1']['ret']) * 100:.0f}% of start "
+             f"(at 0.25%: maxDD={r['maxdd'] * 100:+.1f}% final equity={(1 + r['ret']) * 100:.0f}%)")
     L.append(f"NOTE priority = (pred-thr)/|thr| (same ranking as pred/thr when thr > 0); signal-rate per fold is in wf_folds.json (expected ~5% or lower out of sample)")
     L.append(f"VERDICT: {'REPRODUCED' if ok else 'NOT REPRODUCED -> NEEDS DECISION (no tuning)'} | positive half-years {npos}/{nh}"
              f"{'' if meta['mode'] == 'full' else ' (small mode: ignore)'}")
