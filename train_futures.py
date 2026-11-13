@@ -580,7 +580,7 @@ def run_stage(letter, cfg):
 def reset_if_grid_changed(cfg):
     """Review finding: raw/ and the per-coin .done markers must never be reused under a different grid/window/coin list
     (a finished coin would keep a NaN panel plane, or its column index would shift). The monthly archive cache is kept."""
-    sig = dict(schema=2, grid_start_ms=cfg['grid_start_ms'], end_ms=cfg['end_ms'], years=cfg['years'], coins=cfg.get('coins'))
+    sig = dict(schema=3, grid_start_ms=cfg['grid_start_ms'], end_ms=cfg['end_ms'], years=cfg['years'], coins=cfg.get('coins'))
     path = P(cfg, 'run_sig.json')
     if os.path.exists(path) and _read_json(path) != json.loads(json.dumps(sig)):
         print('  window/coin list changed since the last run: discarding raw/shards/panel (archive cache kept)', flush=True)
