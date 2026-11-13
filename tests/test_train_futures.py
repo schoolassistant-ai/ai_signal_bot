@@ -265,18 +265,21 @@ def test_no_lookahead_features_at_hour_t_do_not_change_when_the_future_is_remove
     cfg, state = job
     _run(cfg, 'ABCD')
     z_full = {s: np.load(T.P(cfg, 'shards', s + '.full.npz')) for s in json.load(open(T.P(cfg, 'universe.json')))['coins']}
-    cut = T0 + 2300 * HOUR
+    cut = T0 + 2500 * HOUR        # late enough that every coin keeps >= MIN_BARS: the rank population must stay the same
     for s in state['data']:
         state['data'][s] = state['data'][s][state['data'][s][:, 0] < cut]
+    # same grid origin (hidx is relative to grid_start_ms), only the data end moves back
     cfg2 = dict(cfg, workdir=cfg['workdir'] + '2', end_ms=cut)
     os.makedirs(cfg2['workdir'], exist_ok=True)
     _run(cfg2, 'ABCD')
+    assert json.load(open(T.P(cfg2, 'universe.json')))['coins'] == sorted(z_full)
     for s, zf in z_full.items():
         zc = np.load(T.P(cfg2, 'shards', s + '.full.npz'))
         hf, hc = zf['hidx'].astype(int), zc['hidx'].astype(int)
         # compare every hour that closes well before the cut (labels need up to 48 h of future, features need none)
-        keep_f = np.isin(hf, hc) & (hf < 2300 - 60)
-        keep_c = np.isin(hc, hf) & (hc < 2300 - 60)
+        cut_h = int((cut - cfg['grid_start_ms']) // HOUR) - 60
+        keep_f = np.isin(hf, hc) & (hf < cut_h)
+        keep_c = np.isin(hc, hf) & (hc < cut_h)
         assert keep_f.sum() > 100
         assert np.array_equal(zf['X'][keep_f], zc['X'][keep_c], equal_nan=True), s
 
@@ -370,8 +373,10 @@ def test_sources_use_public_endpoints_only_and_never_import_the_bot():
         src = open(os.path.join(root, fn), encoding='utf-8').read()
         code = re.sub(r'""".*?"""', '', src, flags=re.S)
         assert not re.search(r'^\s*(import|from)\s+(bot|binance_execution|binance_live_execution|binance_account|execution|telegram|trades|config)\b', code, re.M), fn
+        # the credential-refusal tuple names the forbidden variables on purpose - strip it before scanning
+        code_wo_env = re.sub(r'FORBIDDEN_ENV\s*=\s*\([^)]*\)', '', code, flags=re.S)
         for bad in ('signature', 'X-MBX-APIKEY', 'hmac', '/order', 'algoOrder', 'listenKey', 'api_secret', 'API_KEY'):
-            assert bad not in code.replace('FORBIDDEN_ENV', ''), (fn, bad)
+            assert bad not in code_wo_env, (fn, bad)
         assert 'POST' not in code and '.post(' not in code, fn
 
 
