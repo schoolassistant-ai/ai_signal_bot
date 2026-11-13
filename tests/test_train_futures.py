@@ -1,0 +1,382 @@
+"""T1.1: futures dataset + training pipeline. No network: every download is mocked / synthetic.
+Covers the archive helpers, the shared universe/xs definitions (G3 parity), the staged pipeline end to end on
+synthetic coins (features == live coin_features, xs == the one shared function, no look-ahead), the memory guard,
+resumability and the job's safety rules (credentials refused, JOB_ENABLED, public endpoints only)."""
+import hashlib
+import io
+import json
+import os
+import re
+import zipfile
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import features as F
+import futures_data as fd
+import train_futures as T
+import universe as U
+
+HOUR = fd.HOUR_MS
+T0 = 1_735_689_600_000          # 2025-01-01 00:00 UTC
+
+
+# ------------------------------------------------------------------ archive helpers
+def _zip(csv_text, name='X-1h-2025-01.csv'):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, 'w') as z:
+        z.writestr(name, csv_text)
+    return b.getvalue()
+
+
+def test_checksum_ok_and_mismatch_and_malformed():
+    z = _zip('1,2,3\n')
+    good = hashlib.sha256(z).hexdigest() + '  X.zip'
+    assert fd.verify_and_read_zip(z, good) == b'1,2,3\n'
+    with pytest.raises(ValueError, match='sha256 mismatch'):
+        fd.verify_and_read_zip(z, '0' * 64 + '  X.zip')
+    with pytest.raises(ValueError, match='malformed'):
+        fd.verify_and_read_zip(z, 'nonsense')
+
+
+def test_parse_header_row_and_microseconds():
+    hdr = 'open_time,open,high,low,close,volume,close_time,quote_volume,count,tb,tq,ignore\n'
+    row = '1735689600000000,1,2,0.5,1.5,10,1735693199999999,15,3,1,1,0\n'
+    a = fd._parse_klines_csv((hdr + row).encode())
+    assert a.shape == (1, 7)
+    assert a[0, 0] == 1735689600000 and a[0, 5] == 10 and a[0, 6] == 15
+
+
+def test_unpublished_archive_is_none_and_missing_checksum_refused(monkeypatch):
+    monkeypatch.setattr(fd, '_http_get', lambda url, **k: None)
+    assert fd.fetch_archive_file('u') is None
+    calls = {'u': b'zip', 'u.CHECKSUM': None}
+    monkeypatch.setattr(fd, '_http_get', lambda url, **k: calls[url])
+    with pytest.raises(ValueError, match='without checksum'):
+        fd.fetch_archive_file('u')
+
+
+def test_list_symbols_keeps_delisted_perps_drops_dated_and_non_usdt(monkeypatch):
+    xml = ('<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>'
+           + ''.join(f'<CommonPrefixes><Prefix>{fd.MONTHLY_PREFIX}{s}/</Prefix></CommonPrefixes>'
+                     for s in ('BTCUSDT', 'LUNAUSDT', 'BTCUSDT_240628', 'ETHUSDC', 'BTCDOMUSDT')) + '</ListBucketResult>')
+    monkeypatch.setattr(fd, '_http_get', lambda url, **k: xml.encode())
+    assert fd.list_symbols() == ['BTCDOMUSDT', 'BTCUSDT', 'LUNAUSDT']
+
+
+def test_month_range_and_daily_fill_stops_at_first_unpublished_day(monkeypatch):
+    assert fd.month_range(T0, T0 + 40 * 24 * HOUR) == ['2025-01', '2025-02']
+    seen = []
+
+    def fake(url):
+        seen.append(url)
+        return np.array([[T0 + len(seen) * 24 * HOUR - 24 * HOUR, 1, 1, 1, 1, 1, 1]], float) if len(seen) < 3 else None
+    monkeypatch.setattr(fd, 'fetch_archive_file', fake)
+    arr, t = fd._daily_then_rest('X', T0, T0 + 10 * 24 * HOUR, use_rest=False)
+    assert len(arr) == 2 and t == T0 + 48 * HOUR and len(seen) == 3
+
+
+def test_load_symbol_caches_monthly_files_and_never_refetches(monkeypatch, tmp_path):
+    bars = np.array([[T0 + i * HOUR, 1, 2, 0.5, 1.5, 3, 4] for i in range(24 * 31)], float)
+    n = []
+
+    def fake(url):
+        n.append(url)
+        return bars if '2025-01' in url else None
+    monkeypatch.setattr(fd, 'fetch_archive_file', fake)
+    end = T0 + 31 * 24 * HOUR
+    a = fd.load_symbol('X', str(tmp_path), T0, end, use_rest_tail=False)
+    assert len(a) == 744
+    k = len(n)
+    b = fd.load_symbol('X', str(tmp_path), T0, end, use_rest_tail=False)
+    assert len(n) == k and len(b) == 744                    # cached forever
+
+
+def test_rest_tail_aborts_on_rate_limit(monkeypatch):
+    class R:
+        status_code = 429
+    monkeypatch.setattr(fd.S, 'get', lambda *a, **k: R())
+    monkeypatch.setattr(fd, 'REST_MIN_INTERVAL_S', 0.0)
+    with pytest.raises(fd.RateLimited):
+        fd.rest_tail('X', T0, T0 + 5 * HOUR)
+
+
+# ------------------------------------------------------------------ universe / xs definitions (G3)
+def test_vol24_is_trailing_sum_of_24_closed_bars_nan_until_24():
+    q = np.arange(1, 31, dtype=float)
+    v = U.vol24(q)
+    assert np.isnan(v[:23]).all() and v[23] == q[:24].sum() and v[29] == q[6:30].sum()
+    assert U.eligible(v, 100.0)[23] and not U.eligible(v, 100.0)[0]
+
+
+def test_stable_symbols():
+    assert U.is_stable_symbol('USDCUSDT') and U.is_stable_symbol('FDUSDUSDT') and not U.is_stable_symbol('BTCUSDT')
+
+
+def _planes(rng, H=50, C=7):
+    base = rng.normal(size=(len(U.XS_COLS), H, C))
+    base[:, :5, 0] = np.nan                         # coin 0 starts late
+    base[:, 30:, 3] = np.nan                        # coin 3 delisted
+    v24 = rng.uniform(0.5e6, 20e6, size=(H, C))
+    v24[np.isnan(base[0])] = np.nan
+    return base, v24
+
+
+def test_xs_chunk_any_chunking_and_single_hour_equal_full_history():
+    base, v24 = _planes(np.random.default_rng(1))
+    r, b, m = U.xs_chunk(base, v24)
+    for a, z in ((0, 13), (13, 29), (29, 50)):
+        r2, b2, m2 = U.xs_chunk(base[:, a:z], v24[a:z])
+        assert np.array_equal(r[:, a:z], r2, equal_nan=True) and np.array_equal(b[a:z], b2, equal_nan=True)
+        assert np.array_equal(m[a:z], m2, equal_nan=True)
+    for h in (7, 31, 49):                           # the live call: ONE hour
+        r1, b1, m1 = U.xs_chunk(base[:, h:h + 1], v24[h:h + 1])
+        assert np.array_equal(r[:, h], r1[:, 0], equal_nan=True)
+        assert np.array_equal(b[h:h + 1], b1, equal_nan=True) and np.array_equal(m[h:h + 1], m1, equal_nan=True)
+
+
+def _frames(base, times):
+    C = base.shape[2]
+    out = {}
+    for j in range(C):
+        d = pd.DataFrame({'time': times})
+        for i, c in enumerate(U.XS_COLS):
+            d[c] = base[i, :, j]
+        out[f'S{j}'] = d
+    return out
+
+
+def test_with_mask_disabled_equals_the_spot_cross_sectional_function_exactly():
+    base, v24 = _planes(np.random.default_rng(2))
+    times = pd.date_range('2025-01-01', periods=base.shape[1], freq='h')
+    frames = _frames(base, times)
+    ours = U.cross_sectional_futures(frames, {s: v24[:, j] for j, s in enumerate(frames)}, breadth_min_vol=-np.inf)
+    ref = F.cross_sectional(frames)
+    for s in frames:
+        pd.testing.assert_frame_equal(ours[s], ref[s], check_exact=False, rtol=0, atol=1e-12)
+
+
+def test_breadth_and_market_return_use_only_coins_above_1m():
+    base, v24 = _planes(np.random.default_rng(3))
+    v24[:, 1] = 0.2e6                               # coin 1 never qualifies
+    r, b, m = U.xs_chunk(base, v24)
+    h = 20
+    ok = (~np.isnan(base[3, h])) & (v24[h] >= U.BREADTH_MIN_VOL_USD)
+    assert ok.sum() < base.shape[2]
+    assert b[h] == pytest.approx(((base[3, h] > 0) & ok).sum() / ok.sum())
+    assert m[h] == pytest.approx(np.median(base[0, h][ok]))
+    assert not np.isnan(r[0, h, 1])                 # ranked anyway: the rank population ignores volume
+
+
+# ------------------------------------------------------------------ synthetic pipeline
+def _synth(n, seed, price0=10.0, vol=2e6):
+    rng = np.random.default_rng(seed)
+    c = price0 * np.exp(np.cumsum(rng.normal(0, 0.01, n)))
+    o = np.r_[price0, c[:-1]]
+    h = np.maximum(o, c) * (1 + np.abs(rng.normal(0, 0.003, n)))
+    l = np.minimum(o, c) * (1 - np.abs(rng.normal(0, 0.003, n)))
+    q = vol * (1 + 0.3 * rng.random(n))
+    return np.column_stack([T0 + np.arange(n) * HOUR, o, h, l, c, q / c, q])
+
+
+@pytest.fixture
+def job(tmp_path, monkeypatch):
+    names = ['BTC', 'AAA', 'BBB', 'CCC', 'DDD', 'EEE']
+    N = 3000
+    data = {f'{s}USDT': _synth(N, i + 10) for i, s in enumerate(names)}
+    data['CCCUSDT'] = data['CCCUSDT'][400:]                       # listed later
+    data['DDDUSDT'] = data['DDDUSDT'][:2600]                      # delisted earlier
+    state = {'data': data}
+    monkeypatch.setattr(fd, 'fetch_underlying_types', lambda: {})
+    monkeypatch.setattr(fd, 'load_symbol', lambda sym, cache, s, e, use_rest_tail=True: state['data'][sym][
+        (state['data'][sym][:, 0] >= s) & (state['data'][sym][:, 0] + HOUR <= e)].copy())
+    monkeypatch.setattr(T, 'PARAMS', dict(T.PARAMS, min_data_in_leaf=50))
+    monkeypatch.setattr(T, 'ROUNDS', 5)
+    end = T0 + N * HOUR
+    cfg = T.make_cfg('small', workdir=str(tmp_path / 'w'), years=0.12, max_rss_mb=0, threads=1, end_ms=end,
+                     coins=names, use_rest=False)
+    os.makedirs(cfg['workdir'], exist_ok=True)
+    return cfg, state
+
+
+def _run(cfg, letters='ABCDE'):
+    return {s: T.STAGE_FUNCS[s](cfg) for s in letters}
+
+
+def test_pipeline_end_to_end_features_equal_live_code_and_xs_equal_shared_function(job):
+    cfg, state = job
+    out = _run(cfg)
+    uni = json.load(open(T.P(cfg, 'universe.json')))
+    assert uni['coins'] == sorted(uni['coins']) and 'BTCUSDT' in uni['coins'] and len(uni['coins']) == 6
+    # reference computed the way the live side would: coin_features per coin, then the one shared xs function
+    raw = {s: np.load(T.P(cfg, 'raw', s + '.npy')) for s in uni['coins']}
+    btc = F.btc_frame(T.to_frame(raw['BTCUSDT'])[['time', 'close']])
+    X = {s: F.coin_features(T.to_frame(a), btc, with_labels=True) for s, a in raw.items()}
+    v24 = {s: U.vol24(a[:, 6]) for s, a in raw.items()}
+    xs = U.cross_sectional_futures({s: X[s][['time'] + F.XS_BASE_COLS] for s in X}, v24)
+    base = T.base_feature_names()
+    for j, s in enumerate(uni['coins']):
+        z = np.load(T.P(cfg, 'shards', s + '.full.npz'))
+        hidx = z['hidx'].astype(np.int64)
+        assert len(hidx) > 100
+        t_ms = uni['grid_start_ms'] + hidx * HOUR
+        pos = ((t_ms - raw[s][0, 0]) // HOUR).astype(int)
+        assert np.all(raw[s][pos, 0] == t_ms)
+        assert np.all(v24[s][pos] >= U.TRAIN_MIN_VOL_USD)
+        ref = X[s][base].to_numpy(np.float32)[pos]
+        assert np.array_equal(z['X'][:, :len(base)], ref, equal_nan=True)                  # live feature code, unchanged
+        refxs = xs[s].drop(columns='time').to_numpy(np.float32)[pos]
+        assert np.allclose(z['X'][:, len(base):], refxs, atol=1e-6, equal_nan=True)         # shared xs definition
+        assert np.array_equal(z['RL'], X[s]['RL'].to_numpy(np.float32)[pos], equal_nan=True)
+        assert not np.isnan(z['X'][:, base.index('ret168')]).any() and not np.isnan(z['RL']).any()
+    assert out['E']['rows'] > 100
+    meta = json.load(open(T.P(cfg, 'models_fut', out['E']['version'], 'meta.json')))
+    assert meta['features'] == T.all_feature_names() and len(meta['features']) == 65
+    assert os.path.exists(T.P(cfg, 'models_fut', out['E']['version'], 'model_L.txt'))
+    # the delisted and the late coin are IN the universe (no survivorship bias)
+    assert {'CCCUSDT', 'DDDUSDT'} <= set(uni['coins'])
+
+
+def test_single_hour_live_style_call_reproduces_the_training_row(job):
+    cfg, _ = job
+    _run(cfg, 'AB')
+    uni = json.load(open(T.P(cfg, 'universe.json')))
+    raw = {s: np.load(T.P(cfg, 'raw', s + '.npy')) for s in uni['coins']}
+    btc = F.btc_frame(T.to_frame(raw['BTCUSDT'])[['time', 'close']])
+    X = {s: F.coin_features(T.to_frame(a), btc, with_labels=False) for s, a in raw.items()}
+    v24 = {s: U.vol24(a[:, 6]) for s, a in raw.items()}
+    full = U.cross_sectional_futures({s: X[s][['time'] + F.XS_BASE_COLS] for s in X}, v24)
+    t = pd.Timestamp(T0 + 2500 * HOUR, unit='ms')
+    one, one_v = {}, {}
+    for s in X:
+        i = int(np.nonzero(X[s]['time'].to_numpy() == t.to_datetime64())[0][0])
+        one[s] = X[s][['time'] + F.XS_BASE_COLS].iloc[i:i + 1].reset_index(drop=True)
+        one_v[s] = v24[s][i:i + 1]
+    live = U.cross_sectional_futures(one, one_v)
+    for s in X:
+        i = int(np.nonzero(X[s]['time'].to_numpy() == t.to_datetime64())[0][0])
+        a = live[s].drop(columns='time').to_numpy()[0]
+        b = full[s].drop(columns='time').to_numpy()[i]
+        assert np.allclose(a, b, equal_nan=True, atol=1e-12)
+
+
+def test_no_lookahead_features_at_hour_t_do_not_change_when_the_future_is_removed(job):
+    cfg, state = job
+    _run(cfg, 'ABCD')
+    z_full = {s: np.load(T.P(cfg, 'shards', s + '.full.npz')) for s in json.load(open(T.P(cfg, 'universe.json')))['coins']}
+    cut = T0 + 2300 * HOUR
+    for s in state['data']:
+        state['data'][s] = state['data'][s][state['data'][s][:, 0] < cut]
+    cfg2 = dict(cfg, workdir=cfg['workdir'] + '2', end_ms=cut)
+    os.makedirs(cfg2['workdir'], exist_ok=True)
+    _run(cfg2, 'ABCD')
+    for s, zf in z_full.items():
+        zc = np.load(T.P(cfg2, 'shards', s + '.full.npz'))
+        hf, hc = zf['hidx'].astype(int), zc['hidx'].astype(int)
+        # compare every hour that closes well before the cut (labels need up to 48 h of future, features need none)
+        keep_f = np.isin(hf, hc) & (hf < 2300 - 60)
+        keep_c = np.isin(hc, hf) & (hc < 2300 - 60)
+        assert keep_f.sum() > 100
+        assert np.array_equal(zf['X'][keep_f], zc['X'][keep_c], equal_nan=True), s
+
+
+def test_resumable_finished_units_are_skipped(job, monkeypatch):
+    cfg, _ = job
+    _run(cfg, 'AB')
+    calls = []
+    real = F.coin_features
+    monkeypatch.setattr(F, 'coin_features', lambda *a, **k: calls.append(1) or real(*a, **k))
+    T.stage_B(cfg)
+    assert calls == []                              # every coin already has its .done marker
+    os.remove(T.P(cfg, 'shards', 'AAAUSDT.done'))
+    T.stage_B(cfg)
+    assert len(calls) == 1                          # only the unfinished coin is rebuilt
+
+
+def test_exclusions_stablecoin_underlying_short_history_and_flat_coin(job, monkeypatch):
+    cfg, state = job
+    state['data']['USDCUSDT'] = _synth(3000, 99)
+    state['data']['TINYUSDT'] = _synth(3000, 98)[:500]
+    flat = _synth(3000, 97)
+    flat[:, 1:5] = 10.0 * (1 + 1e-5 * np.sin(np.arange(3000)))[:, None]
+    state['data']['FLATUSDT'] = flat
+    state['data']['EQUITYUSDT'] = _synth(3000, 96)
+    monkeypatch.setattr(fd, 'fetch_underlying_types', lambda: {'EQUITYUSDT': 'EQUITY', 'AAAUSDT': 'COIN'})
+    cfg = dict(cfg, coins=['BTC', 'AAA', 'USDC', 'TINY', 'FLAT', 'EQUITY'])
+    T.stage_A(cfg)
+    uni = json.load(open(T.P(cfg, 'universe.json')))
+    assert uni['coins'] == ['AAAUSDT', 'BTCUSDT']
+    ex = uni['excluded']
+    assert 'stablecoin' in ex['USDCUSDT'] and 'EQUITY' in ex['EQUITYUSDT'] and 'bars' in ex['TINYUSDT'] and 'ATR' in ex['FLATUSDT']
+
+
+def test_gap_fill_flat_bar_zero_volume_and_counted(job):
+    a = _synth(10, 5)
+    b = np.delete(a, [3, 4], axis=0)
+    d, n = T.fill_gaps(b)
+    assert n == 2 and len(d) == 10 and np.array_equal(d[:, 0], a[:, 0])
+    assert d[3, 1] == d[3, 2] == d[3, 3] == d[3, 4] == b[2, 4] and d[3, 5] == 0 and d[3, 6] == 0
+    assert T.fill_gaps(a)[1] == 0 and T.fill_gaps(np.empty((0, 7)))[1] == 0
+
+
+def test_window_and_stride_match_train_py_semantics():
+    uni = {'data_end_ms': T0 + 10_000 * HOUR, 'grid_start_ms': T0}
+    lo, hi = T.window_hours(uni, 0.5)
+    assert hi == 10_000 - 48 and lo == 10_000 - 4380
+    h = np.arange(0, 10_000)
+    idx = T.select_rows(h, lo, hi)
+    assert h[idx].min() >= lo and h[idx].max() < hi and np.all(np.diff(idx) == 3)
+
+
+# ------------------------------------------------------------------ memory guard
+def test_memory_guard_aborts_cleanly_and_reports(job, monkeypatch):
+    cfg, _ = job
+    cfg = dict(cfg, max_rss_mb=1)                   # far below any python process
+    code = T.run_stage('A', cfg)
+    rec = json.load(open(T.P(cfg, 'stage_A.json')))
+    assert code == T.EXIT_MEMORY and rec['ok'] is False and 'MAX_RSS_MB' in rec['error']
+    cur, peak = T.mem_mb()
+    assert cur and peak and peak >= cur * 0.5
+
+
+def test_train_stage_refuses_before_allocating_when_the_estimate_exceeds_the_cap(job):
+    cfg, _ = job
+    _run(cfg, 'ABCD')
+    with pytest.raises(T.MemoryGuard, match='before allocating'):
+        T.stage_E(dict(cfg, max_rss_mb=0.01))
+
+
+# ------------------------------------------------------------------ job safety
+@pytest.mark.parametrize('var', T.FORBIDDEN_ENV)
+def test_refuses_to_start_with_any_credential_like_variable(var, monkeypatch):
+    monkeypatch.setenv(var, 'x')
+    with pytest.raises(SystemExit, match=var):
+        T.main(['--small'])
+
+
+def test_full_mode_does_nothing_unless_job_enabled(monkeypatch, capsys):
+    for v in T.FORBIDDEN_ENV:
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.delenv('JOB_ENABLED', raising=False)
+    monkeypatch.setattr(T, 'run_all', lambda *a, **k: pytest.fail('must not run'))
+    assert T.main(['--mode', 'full']) == 0
+    assert 'JOB_ENABLED' in capsys.readouterr().out
+
+
+def test_sources_use_public_endpoints_only_and_never_import_the_bot():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for fn in ('train_futures.py', 'futures_data.py', 'universe.py'):
+        src = open(os.path.join(root, fn), encoding='utf-8').read()
+        code = re.sub(r'""".*?"""', '', src, flags=re.S)
+        assert not re.search(r'^\s*(import|from)\s+(bot|binance_execution|binance_live_execution|binance_account|execution|telegram|trades|config)\b', code, re.M), fn
+        for bad in ('signature', 'X-MBX-APIKEY', 'hmac', '/order', 'algoOrder', 'listenKey', 'api_secret', 'API_KEY'):
+            assert bad not in code.replace('FORBIDDEN_ENV', ''), (fn, bad)
+        assert 'POST' not in code and '.post(' not in code, fn
+
+
+def test_railway_job_config_never_restarts():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cfg = json.load(open(os.path.join(root, 'railway.job.json')))
+    assert cfg['deploy']['restartPolicyType'] == 'NEVER'
+    assert 'train_futures.py' in cfg['deploy']['startCommand'] and 'full' in cfg['deploy']['startCommand']

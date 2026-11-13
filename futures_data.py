@@ -173,7 +173,7 @@ def load_symbol(symbol, cache_dir, start_ms, end_ms=None, use_rest_tail=True):
     d = os.path.join(cache_dir, symbol)
     os.makedirs(d, exist_ok=True)
     parts, gap_from = [], None
-    for ym in month_range(start_ms, end_ms):
+    for ym in month_range(start_ms, end_ms - 1):
         f = os.path.join(d, f'{ym}.npy')
         miss = os.path.join(d, f'{ym}.none')
         if os.path.exists(f):
