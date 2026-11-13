@@ -93,6 +93,9 @@ ENTRY_INFLIGHT_MAX_SECONDS = _i('ENTRY_INFLIGHT_MAX_SECONDS', 30)  # T0.4c: reco
 BAN_DEFAULT_429_SECONDS = _i('BAN_DEFAULT_429_SECONDS', 60)      # used only when Binance sends no Retry-After; doubles per consecutive hit
 BAN_DEFAULT_418_SECONDS = _i('BAN_DEFAULT_418_SECONDS', 120)
 BAN_ALERT_MIN_GAP_SECONDS = _i('BAN_ALERT_MIN_GAP_SECONDS', 1800)  # at most one Telegram ban alert per group per this long
+FETCH_START_MIN_SECOND = _i('FETCH_START_MIN_SECOND', 180)       # B: the hourly cycle's first spot market-data request waits until this many seconds past the hour (Binance's shared-IP weight is exhausted at :00)
+FETCH_START_JITTER_SECONDS = _i('FETCH_START_JITTER_SECONDS', 120)  # ...plus a random 0..this (so :03:00-:05:00)
+RETRY_AFTER_WAIT_MAX_SECONDS = _i('RETRY_AFTER_WAIT_MAX_SECONDS', 300)  # B: a ban whose Retry-After is at most this is waited out ONCE per cycle instead of aborting
 FETCH_MAX_SECONDS = _i('FETCH_MAX_SECONDS', 240)                 # total wall-clock budget for one cycle's kline fetch
 SL_LISTING_FAILURE_ALERT_SECONDS = _i('SL_LISTING_FAILURE_ALERT_SECONDS', 300)  # alert once (never force-closes) if a gating call (open_algo_orders/position_risk) itself keeps failing this long
 

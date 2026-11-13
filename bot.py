@@ -4,6 +4,7 @@ send the strongest signals (entry / SL / TP1-3 / leverage sizing) and follow up 
 import json
 import logging
 import os
+import random
 import signal
 import subprocess
 import secrets as _secrets
@@ -204,31 +205,81 @@ def _notify_ban(group, until_epoch, code):
 FETCH_STATE = {'aborted': False, 'reason': None}
 
 
+_HOURLY = {'on': False}      # B: set by _run_hourly_cycle only - RUN_NOW/tests/manual calls never wait
+
+
+def fetch_window_delay(now_epoch, jitter):
+    """B: seconds to wait from `now_epoch` so the first spot request lands FETCH_START_MIN_SECOND + jitter seconds past
+    the hour (0 when already past that point within this hour)."""
+    into_hour = now_epoch % 3600
+    return max(0.0, config.FETCH_START_MIN_SECOND + jitter - into_hour)
+
+
+def _wait_for_fetch_window():
+    if not _HOURLY['on']:
+        return
+    delay = fetch_window_delay(time.time(), random.uniform(0, config.FETCH_START_JITTER_SECONDS))
+    if delay > 0:
+        log.info('hourly cycle: waiting %.0fs before the first market-data request (shared-IP weight)', delay)
+        SHUTDOWN.wait(delay)
+
+
 def fetch_all(symbols):
     out = {}
     FETCH_STATE.update(aborted=False, reason=None)
-    deadline = time.monotonic() + config.FETCH_MAX_SECONDS
+    deadline = [time.monotonic() + config.FETCH_MAX_SECONDS]   # extended by the one Retry-After wait
+    wait_lock = threading.Lock()
+    waited = {'until': 0.0}          # the ban (its Retry-After end) we already waited out this cycle
+
+    def _wait_out(e):
+        """True when the ban `e` may be waited out: short enough, and either the first wait this cycle or the SAME ban
+        another thread is already waiting for. A new ban after a wait aborts, as before."""
+        remaining = e.until - time.time()
+        if remaining > config.RETRY_AFTER_WAIT_MAX_SECONDS:
+            return False
+        with wait_lock:
+            if waited['until'] and e.until > waited['until'] + 1:
+                return False
+            first = not waited['until']
+            waited['until'] = max(waited['until'], e.until)
+            if first:
+                deadline[0] += max(0.0, remaining) + 2
+        if first:
+            log.warning('Binance ban (%s): waiting %.0fs for Retry-After once, then retrying', e.code, remaining)
+        SHUTDOWN.wait(max(0.0, remaining) + 1)
+        return not SHUTDOWN.is_set()
 
     def job(s):
-        if FETCH_STATE['aborted'] or time.monotonic() > deadline:
-            return s, None        # not started: the fetch was already cut short
-        try:
-            return s, binance.klines(s, config.WINDOW_BARS)
-        except binance.RateLimited as e:
-            FETCH_STATE.update(aborted=True, reason=f'rate-limited ({e.code}) on {e.group}')
-            return s, None
-        except Exception as e:
-            log.warning('klines %s failed: %s', s, e)
-            health.record('fetch_fail', what='klines', symbol=s)
-            return s, None
+        for attempt in (0, 1):
+            if FETCH_STATE['aborted'] or time.monotonic() > deadline[0]:
+                return s, None        # not started: the fetch was already cut short
+            try:
+                return s, binance.klines(s, config.WINDOW_BARS)
+            except binance.RateLimited as e:
+                if attempt == 0 and _wait_out(e):
+                    continue
+                FETCH_STATE.update(aborted=True, reason=f'rate-limited ({e.code}) on {e.group}')
+                return s, None
+            except Exception as e:
+                log.warning('klines %s failed: %s', s, e)
+                health.record('fetch_fail', what='klines', symbol=s)
+                return s, None
+        return s, None
     ex = ThreadPoolExecutor(8)
     futs = [ex.submit(job, s) for s in symbols]
     try:
         for f in futs:
-            try:
-                s, df = f.result(timeout=max(0.0, deadline - time.monotonic()))
-            except FuturesTimeout:
-                FETCH_STATE.update(aborted=True, reason=f'kline fetch exceeded {config.FETCH_MAX_SECONDS}s')
+            while True:
+                try:
+                    s, df = f.result(timeout=max(0.0, deadline[0] - time.monotonic()))
+                    break
+                except FuturesTimeout:
+                    if time.monotonic() < deadline[0]:     # a worker extended the deadline (Retry-After wait) meanwhile
+                        continue
+                    s = df = None
+                    FETCH_STATE.update(aborted=True, reason=f'kline fetch exceeded {config.FETCH_MAX_SECONDS}s')
+                    break
+            if FETCH_STATE['aborted'] and s is None:
                 break
             if df is not None and len(df):
                 out[s] = df
@@ -719,6 +770,9 @@ def run_cycle():
     run_exchange_maintenance()
     expire_pending()
     _retry_pending_edits()
+    _wait_for_fetch_window()
+    if SHUTDOWN.is_set():
+        return None          # SIGTERM during the wait: no universe refresh / fetch / new entries
     try:
         rows = refresh_universe()
     except Exception as e:
@@ -2046,6 +2100,7 @@ def _run_hourly_cycle():
     the while-loop so it's unit-testable without driving main()'s infinite loop."""
     try:
         _CYCLE_RUNNING['v'] = True
+        _HOURLY['on'] = True
         degraded = run_cycle()
         if degraded:       # T0.4f: signals were skipped this cycle - healthchecks must show it, not a green ping
             log.warning('degraded cycle: %s', degraded)
@@ -2060,6 +2115,7 @@ def _run_hourly_cycle():
             pass
         healthcheck.ping_fail(str(e)[:200])
     finally:
+        _HOURLY['on'] = False
         _CYCLE_RUNNING['v'] = False
 
 
