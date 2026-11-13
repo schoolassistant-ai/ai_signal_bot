@@ -10,6 +10,11 @@ Definitions (any change here changes training AND live together - that is the po
   * rank population at an hour = every coin with a valid (non-NaN) value of that column at that hour,
                     whatever its volume (this is features.cross_sectional's population)
   * breadth / mkt_ret24 population = coins with vol24 >= BREADTH_MIN_VOL_USD (1M$)
+  * CAUSAL (T1.1b): everything that decides whether a coin-hour is in the rank population or in the training set uses
+    only data up to that hour - listing age in bars so far (>= MIN_AGE_BARS = the live bot's MIN_BARS), a trailing
+    median ATR%, vol24, "not a synthetic gap bar". No whole-window statistic ever removes a coin; a delisted coin
+    stays in until its own last bar. Rows whose feature window (GAP_BACK_BARS) or 48 h label window touches a filled
+    gap, or whose label window runs past the coin's last bar, are dropped (gap_taint / horizon_ok).
 """
 import numpy as np
 import pandas as pd
@@ -21,8 +26,12 @@ VOL_WINDOW_BARS = 24
 TRAIN_MIN_VOL_USD = 5_000_000.0
 BREADTH_MIN_VOL_USD = 1_000_000.0
 SHADOW_MIN_VOL_USD = 10_000_000.0      # default trading universe of the futures challenger (T1.3)
-MIN_BARS = 2000
-MIN_MEDIAN_ATRP = 0.003                # coins whose median ATR% is below this are excluded
+MIN_AGE_BARS = 1000                    # listing age (bars so far) before a coin-hour counts; == config.MIN_BARS of the live bot
+MIN_MEDIAN_ATRP = 0.003                # train rows only: trailing median ATR% below this is excluded (flat coins)
+ATR_TRAIL_BARS = 720                   # 30 d trailing window for that median
+ATR_TRAIL_MIN = 168                    # NaN (= not eligible) until this many ATR% values exist
+GAP_BACK_BARS = 300                    # a filled gap this far back taints the features (== the NaN warm-up span of coin_features)
+LABEL_FWD_BARS = 48                    # label horizon (MAXB)
 XS_COLS = F.XS_BASE_COLS               # ['ret24','ret168','rsi14','d_ema200','vr1','ret6']
 _I_RET24 = XS_COLS.index('ret24')
 _I_EMA200 = XS_COLS.index('d_ema200')
@@ -35,6 +44,37 @@ def vol24(quote_volume):
     """Trailing 24-bar sum of quote volume (float64 array in, float64 array out, NaN until 24 bars)."""
     q = pd.Series(np.asarray(quote_volume, dtype=np.float64))
     return q.rolling(VOL_WINDOW_BARS, min_periods=VOL_WINDOW_BARS).sum().to_numpy()
+
+
+def trailing_median_atrp(high, low, close):
+    """Causal replacement of the old whole-window median ATR%: median of ATR14/close over the last ATR_TRAIL_BARS bars
+    ending at each bar (NaN until ATR_TRAIL_MIN values)."""
+    h, l, c = (np.asarray(x, dtype=np.float64) for x in (high, low, close))
+    v = F.rma(F.tr(h, l, c), 14) / c
+    return pd.Series(v).rolling(ATR_TRAIL_BARS, min_periods=ATR_TRAIL_MIN).median().to_numpy()
+
+
+def age_ok(n):
+    """Bool [n]: the bar has >= MIN_AGE_BARS bars of history up to and including itself, counted from the start of the loaded
+    data (grid start; for a coin listed before it that is a lower bound - harmless because the 90-day warm-up exceeds 1000 bars)."""
+    return (np.arange(n) + 1) >= MIN_AGE_BARS
+
+
+def gap_taint(filled, back=GAP_BACK_BARS, fwd=LABEL_FWD_BARS):
+    """Bool [n]: a filled (synthetic) bar lies within [i - back, i + fwd] - the feature window or the label window of
+    row i touches a gap."""
+    f = np.asarray(filled, dtype=bool).astype(np.int64)
+    n = len(f)
+    c = np.concatenate([[0], np.cumsum(f)])
+    i = np.arange(n)
+    lo = np.maximum(0, i - back)
+    hi = np.minimum(n, i + fwd + 1)
+    return (c[hi] - c[lo]) > 0
+
+
+def horizon_ok(n, fwd=LABEL_FWD_BARS):
+    """Bool [n]: the whole label horizon exists inside this coin's own data (delisted/ended coins have no censored tail)."""
+    return np.arange(n) <= (n - 1 - fwd)
 
 
 def eligible(v24, min_vol):

@@ -161,6 +161,12 @@ two-step confirm, only TELEGRAM_CHAT_ID, refused while live positions are open, 
 Acceptance: G1–G7.
 
 ---------------------------------------------------------------------------------------------------
+### T0.7 Live "position flat?" check (~60 s)                deps: T0.5  (added 2026-11-13, LOW priority)
+Today a live position closed on the exchange is finalized/announced at the next hourly cycle. Add a light live-engine check about every 60 s
+(position_risk per open live signal) so a close is finalized and announced within a minute. MUST use the T0.5 reconcile claim (per-signal
+leaf lock, no network inside) and must not race bot-event exits (close -> verify flat -> cancel). Acceptance: G1/G2 + sim invariant that no
+close is announced twice or before the position is really flat; /e2e x3.
+
 ## Stage 1 — Foundation: futures model + learning system
 
 ### T1.1 Futures dataset + training pipeline                deps: T0.4

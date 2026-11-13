@@ -204,6 +204,20 @@ def _run(cfg, letters='ABCDE'):
     return {s: T.STAGE_FUNCS[s](cfg) for s in letters}
 
 
+def _population_frames(raw, btc, with_labels):
+    """The reference the live side would build: coin_features per coin, then the CAUSAL rank population (age >= MIN_AGE_BARS
+    so far, real bar) masked into the XS columns, then the one shared xs function."""
+    X = {s: F.coin_features(T.to_frame(a), btc, with_labels=with_labels) for s, a in raw.items()}
+    v24 = {s: U.vol24(a[:, 6]) for s, a in raw.items()}
+    fr = {}
+    for s, a in raw.items():
+        pop = U.age_ok(len(a)) & (a[:, 7] == 0)
+        f = X[s][['time'] + F.XS_BASE_COLS].copy()
+        f.loc[~pop, F.XS_BASE_COLS] = np.nan
+        fr[s] = f
+    return X, v24, fr
+
+
 def test_pipeline_end_to_end_features_equal_live_code_and_xs_equal_shared_function(job):
     cfg, state = job
     out = _run(cfg)
@@ -212,9 +226,8 @@ def test_pipeline_end_to_end_features_equal_live_code_and_xs_equal_shared_functi
     # reference computed the way the live side would: coin_features per coin, then the one shared xs function
     raw = {s: np.load(T.P(cfg, 'raw', s + '.npy')) for s in uni['coins']}
     btc = F.btc_frame(T.to_frame(raw['BTCUSDT'])[['time', 'close']])
-    X = {s: F.coin_features(T.to_frame(a), btc, with_labels=True) for s, a in raw.items()}
-    v24 = {s: U.vol24(a[:, 6]) for s, a in raw.items()}
-    xs = U.cross_sectional_futures({s: X[s][['time'] + F.XS_BASE_COLS] for s in X}, v24)
+    X, v24, fr = _population_frames(raw, btc, True)
+    xs = U.cross_sectional_futures(fr, v24)
     base = T.base_feature_names()
     for j, s in enumerate(uni['coins']):
         z = np.load(T.P(cfg, 'shards', s + '.full.npz'))
@@ -244,14 +257,13 @@ def test_single_hour_live_style_call_reproduces_the_training_row(job):
     uni = json.load(open(T.P(cfg, 'universe.json')))
     raw = {s: np.load(T.P(cfg, 'raw', s + '.npy')) for s in uni['coins']}
     btc = F.btc_frame(T.to_frame(raw['BTCUSDT'])[['time', 'close']])
-    X = {s: F.coin_features(T.to_frame(a), btc, with_labels=False) for s, a in raw.items()}
-    v24 = {s: U.vol24(a[:, 6]) for s, a in raw.items()}
-    full = U.cross_sectional_futures({s: X[s][['time'] + F.XS_BASE_COLS] for s in X}, v24)
+    X, v24, fr = _population_frames(raw, btc, False)
+    full = U.cross_sectional_futures(fr, v24)
     t = pd.Timestamp(T0 + 2500 * HOUR, unit='ms')
     one, one_v = {}, {}
     for s in X:
         i = int(np.nonzero(X[s]['time'].to_numpy() == t.to_datetime64())[0][0])
-        one[s] = X[s][['time'] + F.XS_BASE_COLS].iloc[i:i + 1].reset_index(drop=True)
+        one[s] = fr[s].iloc[i:i + 1].reset_index(drop=True)
         one_v[s] = v24[s][i:i + 1]
     live = U.cross_sectional_futures(one, one_v)
     for s in X:
@@ -265,7 +277,7 @@ def test_no_lookahead_features_at_hour_t_do_not_change_when_the_future_is_remove
     cfg, state = job
     _run(cfg, 'ABCD')
     z_full = {s: np.load(T.P(cfg, 'shards', s + '.full.npz')) for s in json.load(open(T.P(cfg, 'universe.json')))['coins']}
-    cut = T0 + 2500 * HOUR        # late enough that every coin keeps >= MIN_BARS: the rank population must stay the same
+    cut = T0 + 2300 * HOUR        # CCC then has 1900 bars: the old whole-window MIN_BARS=2000 filter would have dropped it
     for s in state['data']:
         state['data'][s] = state['data'][s][state['data'][s][:, 0] < cut]
     # same grid origin (hidx is relative to grid_start_ms), only the data end moves back
@@ -297,7 +309,7 @@ def test_resumable_finished_units_are_skipped(job, monkeypatch):
     assert len(calls) == 1                          # only the unfinished coin is rebuilt
 
 
-def test_exclusions_stablecoin_underlying_short_history_and_flat_coin(job, monkeypatch):
+def test_only_stablecoins_and_non_coin_underlyings_are_excluded_short_and_flat_coins_stay_but_yield_no_rows(job, monkeypatch):
     cfg, state = job
     state['data']['USDCUSDT'] = _synth(3000, 99)
     state['data']['TINYUSDT'] = _synth(3000, 98)[:500]
@@ -309,18 +321,89 @@ def test_exclusions_stablecoin_underlying_short_history_and_flat_coin(job, monke
     cfg = dict(cfg, coins=['BTC', 'AAA', 'USDC', 'TINY', 'FLAT', 'EQUITY'])
     T.stage_A(cfg)
     uni = json.load(open(T.P(cfg, 'universe.json')))
-    assert uni['coins'] == ['AAAUSDT', 'BTCUSDT']
+    assert uni['coins'] == ['AAAUSDT', 'BTCUSDT', 'FLATUSDT', 'TINYUSDT']      # no whole-window filter any more
     ex = uni['excluded']
-    assert 'stablecoin' in ex['USDCUSDT'] and 'EQUITY' in ex['EQUITYUSDT'] and 'bars' in ex['TINYUSDT'] and 'ATR' in ex['FLATUSDT']
+    assert set(ex) == {'USDCUSDT', 'EQUITYUSDT'} and 'stablecoin' in ex['USDCUSDT'] and 'EQUITY' in ex['EQUITYUSDT']
+    T.stage_B(cfg)
+    rows = {s: len(np.load(T.P(cfg, 'shards', s + '.npz'))['hidx']) for s in uni['coins']}
+    assert rows['TINYUSDT'] == 0 and rows['FLATUSDT'] == 0 and rows['AAAUSDT'] > 100   # per-hour causal rules, not coin bans
+
+
+def test_causal_helpers_age_atr_gap_horizon():
+    assert not U.age_ok(1500)[U.MIN_AGE_BARS - 2] and U.age_ok(1500)[U.MIN_AGE_BARS - 1]
+    assert not U.horizon_ok(100)[100 - 1 - 47] and U.horizon_ok(100)[100 - 1 - 48] and U.horizon_ok(100)[0]
+    f = np.zeros(1000, bool)
+    f[500] = True
+    t = U.gap_taint(f)
+    assert not t[500 - U.LABEL_FWD_BARS - 1] and t[500 - U.LABEL_FWD_BARS] and t[500 + U.GAP_BACK_BARS] and not t[500 + U.GAP_BACK_BARS + 1]
+    # the trailing ATR% median at hour t does not change when the future is removed
+    a = _synth(3000, 4)
+    full = U.trailing_median_atrp(a[:, 2], a[:, 3], a[:, 4])
+    cut = U.trailing_median_atrp(a[:2000, 2], a[:2000, 3], a[:2000, 4])
+    assert np.array_equal(full[:2000], cut, equal_nan=True) and np.isnan(full[:U.ATR_TRAIL_MIN]).all()
+
+
+def test_gap_rows_are_dropped_and_the_synthetic_bar_is_not_in_the_rank_population(job):
+    cfg, state = job
+    gap_at = 1500                                       # absolute bar index in the synth series
+    state['data']['AAAUSDT'] = np.delete(state['data']['AAAUSDT'], np.arange(gap_at, gap_at + 5), axis=0)
+    _run(cfg, 'AB')
+    uni = json.load(open(T.P(cfg, 'universe.json')))
+    g0 = int((T0 + gap_at * HOUR - uni['grid_start_ms']) // HOUR)
+    h = np.load(T.P(cfg, 'shards', 'AAAUSDT.npz'))['hidx'].astype(int)
+    assert len(h) > 100
+    assert not np.any((h >= g0 - U.LABEL_FWD_BARS) & (h <= g0 + 4 + U.GAP_BACK_BARS))     # every row touching the gap is gone
+    k, H, C = T._panel_shape(uni)
+    panel = np.memmap(T.P(cfg, 'panel.f64'), dtype=np.float64, mode='r', shape=(k, H, C))
+    j = uni['coins'].index('AAAUSDT')
+    assert np.isnan(panel[:, g0:g0 + 5, j]).all()                       # live would not have those bars
+    assert not np.isnan(panel[:6, g0 + 6, j]).all()                     # but the real bar right after is in the population
+    other = np.load(T.P(cfg, 'shards', 'BBBUSDT.npz'))['hidx'].astype(int)
+    assert np.any((other >= g0) & (other < g0 + 5))                     # other coins keep those hours
+
+
+def test_delisted_coin_has_no_rows_whose_label_horizon_passes_its_last_bar(job):
+    cfg, state = job
+    _run(cfg, 'AB')
+    uni = json.load(open(T.P(cfg, 'universe.json')))
+    last_h = int((state['data']['DDDUSDT'][-1, 0] - uni['grid_start_ms']) // HOUR)
+    h = np.load(T.P(cfg, 'shards', 'DDDUSDT.npz'))['hidx'].astype(int)
+    assert h.max() <= last_h - 48 and h.max() > last_h - 48 - 5          # kept right up to the censoring edge, not beyond
+
+
+def test_purged_train_mask_embargo_at_least_the_label_horizon():
+    h = np.arange(0, 1000)
+    m = T.purged_train_mask(h, 400, 500)
+    assert T.EMBARGO_HOURS >= T.MAX_HOLD_H >= 48
+    assert m[:352].all() and not m[352:548].any() and m[548:].all()
+    assert not T.purged_train_mask(h, 400, 500, embargo=0)[400 - T.MAX_HOLD_H + 1]      # never below the label horizon
+
+
+def test_float32_vs_float64_inputs_do_not_move_the_threshold_decisions(job):
+    import lightgbm as lgb
+    cfg, _ = job
+    out = _run(cfg)
+    ver = out['E']['version']
+    meta = json.load(open(T.P(cfg, 'models_fut', ver, 'meta.json')))
+    z = np.load(T.P(cfg, 'shards', 'AAAUSDT.full.npz'))
+    X32 = z['X'].astype(np.float32)
+    for side in 'LS':
+        m = lgb.Booster(model_file=T.P(cfg, 'models_fut', ver, f'model_{side}.txt'))
+        p32, p64 = m.predict(X32), m.predict(X32.astype(np.float64))
+        thr = meta['thr_' + side]
+        assert np.mean((p32 >= thr) != (p64 >= thr)) <= 1e-3
+        assert np.allclose(p32, p64, atol=1e-6)
+    assert meta['embargo_hours'] >= 48 and meta['min_age_bars'] == U.MIN_AGE_BARS
 
 
 def test_gap_fill_flat_bar_zero_volume_and_counted(job):
     a = _synth(10, 5)
     b = np.delete(a, [3, 4], axis=0)
     d, n = T.fill_gaps(b)
+    assert d.shape == (10, 8) and list(d[:, 7]) == [0, 0, 0, 1, 1, 0, 0, 0, 0, 0]
     assert n == 2 and len(d) == 10 and np.array_equal(d[:, 0], a[:, 0])
     assert d[3, 1] == d[3, 2] == d[3, 3] == d[3, 4] == b[2, 4] and d[3, 5] == 0 and d[3, 6] == 0
-    assert T.fill_gaps(a)[1] == 0 and T.fill_gaps(np.empty((0, 7)))[1] == 0
+    assert T.fill_gaps(a)[1] == 0 and T.fill_gaps(a)[0][:, 7].sum() == 0 and T.fill_gaps(np.empty((0, 7)))[1] == 0
 
 
 def test_window_and_stride_match_train_py_semantics():

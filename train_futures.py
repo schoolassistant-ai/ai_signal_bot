@@ -151,27 +151,27 @@ def _save_npz(path, **arrs):
 
 # ---------------------------------------------------------------- pure helpers (unit-tested)
 def fill_gaps(a):
-    """a: float64 [n,7] sorted bars (t, o, h, l, c, base_vol, quote_vol). Returns (dense array with one row per hour
-    from the first to the last bar, number of missing hours). A missing hour becomes a flat bar at the previous close
-    with zero volume (never invented range or volume)."""
+    """a: float64 [n,7] sorted bars (t, o, h, l, c, base_vol, quote_vol). Returns (dense array [n,8] with one row per hour
+    from the first to the last bar and a 8th column = 1.0 for a SYNTHETIC bar, number of missing hours). A missing hour
+    becomes a flat bar at the previous close with zero volume (never invented range or volume); the flag lets the
+    pipeline keep such bars out of the rank population and drop every training row whose windows touch one."""
     if len(a) == 0:
-        return a, 0
+        return np.zeros((0, 8)), 0
     t0, t1 = int(a[0, 0]), int(a[-1, 0])
     n = (t1 - t0) // HOUR_MS + 1
-    if n == len(a):
-        return a, 0
-    out = np.zeros((n, 7))
+    out = np.zeros((n, 8))
     out[:, 0] = t0 + np.arange(n) * HOUR_MS
     pos = ((a[:, 0] - t0) // HOUR_MS).astype(np.int64)
     have = np.zeros(n, bool)
     have[pos] = True
-    out[pos] = a
+    out[pos, :7] = a[:, :7]
     last_close = np.nan
     for i in range(n):
         if have[i]:
             last_close = out[i, 4]
         else:
             out[i, 1:5] = last_close
+            out[i, 7] = 1.0
     return out, int(n - len(a))
 
 
@@ -179,13 +179,6 @@ def to_frame(a):
     """Cached array -> the DataFrame coin_features() expects. `volume` is the QUOTE volume (roadmap T1.1)."""
     return pd.DataFrame({'time': pd.to_datetime(a[:, 0].astype(np.int64), unit='ms'), 'open': a[:, 1], 'high': a[:, 2],
                          'low': a[:, 3], 'close': a[:, 4], 'volume': a[:, 6], 'quote_volume': a[:, 6]})
-
-
-def median_atrp(a):
-    atr = F.rma(F.tr(a[:, 2], a[:, 3], a[:, 4]), 14)
-    v = atr / a[:, 4]
-    v = v[~np.isnan(v)]
-    return float(np.median(v)) if len(v) else float('nan')
 
 
 def base_feature_names():
@@ -250,20 +243,8 @@ def stage_A(cfg):
             if k % 10 == 0:
                 print(f'  fetched {k + 1}/{len(todo)}', flush=True)
             guard(cfg['max_rss_mb'], 'A')
-    coins = []
-    for s in sorted(todo):
-        if s in excluded:
-            continue
-        a = np.load(P(cfg, 'raw', s + '.npy'), allow_pickle=False)
-        gaps = int((a[-1, 0] - a[0, 0]) // HOUR_MS + 1 - len(a)) if len(a) else 0
-        if len(a) < U.MIN_BARS:
-            excluded[s] = f'only {len(a)} bars'
-        elif median_atrp(a) < U.MIN_MEDIAN_ATRP:
-            excluded[s] = f'median ATR% {median_atrp(a) * 100:.2f} < {U.MIN_MEDIAN_ATRP * 100:.1f}'
-        elif (infos.get(s) or {}).get('gaps', 0) > 0.01 * len(a):
-            excluded[s] = f'{infos[s]["gaps"]} missing hours (>1%)'
-        else:
-            coins.append(s)
+    # T1.1b: NO whole-window exclusion (bars / median ATR / gap %): eligibility is decided per hour, causally, in stage B.
+    coins = [s for s in sorted(todo) if s not in excluded]
     if 'BTCUSDT' not in coins:
         raise RuntimeError('BTCUSDT missing from the universe: cannot build the BTC features')
     H = int((cfg['end_ms'] - cfg['grid_start_ms']) // HOUR_MS)
@@ -302,13 +283,20 @@ def stage_B(cfg):
         X = F.coin_features(g, btc, with_labels=True, SL_ATR=SL_ATR, TP_ATR=TP_ATR[1], MAXB=MAX_HOLD_H)
         hidx = ((a[:, 0] - grid0) // HOUR_MS).astype(np.int64)
         inside = (hidx >= 0) & (hidx < uni['hours'])
+        n = len(a)
+        filled = a[:, 7] > 0
         v24 = U.vol24(a[:, 6])
+        # rank / breadth population at hour h: the coin has >= MIN_AGE_BARS of history by h and the bar is a real one
+        # (live would not have a synthetic bar) - nothing about the coin's future decides this.
+        pop = inside & U.age_ok(n) & ~filled
         for i, c in enumerate(U.XS_COLS):
-            panel[i, hidx[inside], j] = X[c].to_numpy(np.float64)[inside]
-        panel[len(U.XS_COLS), hidx[inside], j] = v24[inside]
-        ok = ~(np.isnan(X['RL'].to_numpy()) | np.isnan(X['RS'].to_numpy()) | np.isnan(X['ret168'].to_numpy())) & inside
-        end_ms = int(a[ok, 0].max()) if ok.any() else 0
-        keep = ok & U.eligible(v24, U.TRAIN_MIN_VOL_USD)
+            panel[i, hidx[pop], j] = X[c].to_numpy(np.float64)[pop]
+        panel[len(U.XS_COLS), hidx[pop], j] = v24[pop]
+        valid = ~(np.isnan(X['RL'].to_numpy()) | np.isnan(X['RS'].to_numpy()) | np.isnan(X['ret168'].to_numpy())) & inside
+        vh = valid & U.horizon_ok(n)                  # a label cut short by the end of the data (early barrier hit) is not a 'complete' end
+        end_ms = int(a[vh, 0].max()) if vh.any() else 0
+        atr_ok = np.nan_to_num(U.trailing_median_atrp(a[:, 2], a[:, 3], a[:, 4]), nan=-1.0) >= U.MIN_MEDIAN_ATRP
+        keep = (valid & pop & atr_ok & U.horizon_ok(n) & ~U.gap_taint(filled) & U.eligible(v24, U.TRAIN_MIN_VOL_USD))
         _save_npz(P(cfg, 'shards', s + '.npz'), X=X.loc[keep, base_names].to_numpy(np.float32), hidx=hidx[keep].astype(np.int32),
                   RL=X['RL'].to_numpy(np.float32)[keep], RS=X['RS'].to_numpy(np.float32)[keep])
         _write_json(marker, dict(end_ms=end_ms, rows=int(keep.sum())))
@@ -382,6 +370,18 @@ def window_hours(uni, years):
     return end_h - int(years * 365 * 24), end_h - 48
 
 
+EMBARGO_HOURS = 48          # >= the label horizon (MAX_HOLD_H); T1.2/T1.4 walk-forward MUST use at least this
+
+
+def purged_train_mask(hidx, test_lo, test_hi, embargo=EMBARGO_HOURS):
+    """Walk-forward purge + embargo. hidx: grid-hour index of each candidate TRAIN row; the test fold is [test_lo, test_hi).
+    A train row is kept only if its label window [h, h + MAX_HOLD_H] cannot overlap the test fold (h + embargo < test_lo)
+    and it does not sit inside `embargo` hours after the fold (h >= test_hi + embargo), where slow state / overlapping
+    labels of the test fold could leak back. Training happens on both sides of the fold only when the caller asks for it."""
+    h = np.asarray(hidx, dtype=np.int64)
+    return (h + max(embargo, MAX_HOLD_H) < test_lo) | (h >= test_hi + max(embargo, MAX_HOLD_H))
+
+
 def select_rows(hidx, lo, hi, stride=STRIDE):
     """Rows of one coin (sorted by time) inside [lo, hi), every `stride`-th (per-coin positional stride, as train.py)."""
     idx = np.nonzero((hidx >= lo) & (hidx < hi))[0]
@@ -424,7 +424,7 @@ def stage_E(cfg):
     params = dict(PARAMS, num_threads=cfg['threads'])
     meta = dict(kind='futures', version=version, feature_set='fut1', trained_at=str(end), train_rows=int(total),
                 coins=len(uni['coins']), universe_hash=uni['hash'], features=feats, sl_atr=SL_ATR, tp_atr=TP_ATR,
-                max_hold_h=MAX_HOLD_H, quantile=QUANTILE, years=cfg['years'], rounds=ROUNDS, params=params,
+                max_hold_h=MAX_HOLD_H, embargo_hours=EMBARGO_HOURS, min_age_bars=U.MIN_AGE_BARS, quantile=QUANTILE, years=cfg['years'], rounds=ROUNDS, params=params,
                 data_window=[str(pd.Timestamp(uni['grid_start_ms'] + lo * HOUR_MS, unit='ms')), str(end)],
                 mode=cfg['mode'], note='small mode = correctness only, never a performance claim' if cfg['mode'] == 'small' else '')
     for side in 'LS':
@@ -464,7 +464,7 @@ def run_stage(letter, cfg):
 def reset_if_grid_changed(cfg):
     """Review finding: raw/ and the per-coin .done markers must never be reused under a different grid/window/coin list
     (a finished coin would keep a NaN panel plane, or its column index would shift). The monthly archive cache is kept."""
-    sig = dict(grid_start_ms=cfg['grid_start_ms'], end_ms=cfg['end_ms'], years=cfg['years'], coins=cfg.get('coins'))
+    sig = dict(schema=2, grid_start_ms=cfg['grid_start_ms'], end_ms=cfg['end_ms'], years=cfg['years'], coins=cfg.get('coins'))
     path = P(cfg, 'run_sig.json')
     if os.path.exists(path) and _read_json(path) != json.loads(json.dumps(sig)):
         print('  window/coin list changed since the last run: discarding raw/shards/panel (archive cache kept)', flush=True)
