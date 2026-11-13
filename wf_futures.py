@@ -146,7 +146,7 @@ def format_report(res, meta):
         L.append(_row('signals', r['signals']) + '   (uncapped; consecutive hours overlap, SE too small)')
         L.append(_row('PORTFOLIO', r['taken']) + f"   maxDD={r['maxdd'] * 100:+.1f}% total={r['ret'] * 100:+.0f}% avg hold={r['hold']:.1f}h")
         for title, key in (('by year', 'by_year'), ('by half', 'by_half'), ('long/short', 'by_side')):
-            L.append(f'  {title:<10}: ' + ' | '.join(f"{k}: n={v['n']} {v['mean']:+.3f}" for k, v in r[key].items()))
+            L.append(f'  {title:<10}: ' + ' | '.join(f"{k}: n={v['n']} {v['mean']:+.3f} SE={v['se']:.3f} win={v['win'] * 100:.0f}%" if v['n'] > 1 else f"{k}: n={v['n']}" for k, v in r[key].items()))
     if meta.get('rows_kept') is not None:
         tot = meta['rows_kept'] + meta['rows_dropped_future']
         L.append(f"CAVEATS: {meta['rows_dropped_future']} of {tot} eligible rows ({meta['rows_dropped_future'] / max(tot, 1) * 100:.1f}%) "
@@ -158,6 +158,10 @@ def format_report(res, meta):
     r = res[TIERS[0]]
     L.append(f"REFERENCE {REF_MEAN_R:+.3f}R maxDD {REF_MAXDD * 100:.1f}% (>=10M) vs OURS {r['taken']['mean']:+.3f}R maxDD "
              f"{r['maxdd'] * 100:+.1f}% | accepted R {REPRO_R[0]:+.3f}..{REPRO_R[1]:+.3f}, DD {REPRO_DD[0] * 100:.0f}%..{REPRO_DD[1] * 100:.0f}%")
+    sec = nh > 0 and npos / nh >= 0.75
+    L.append(f"SECONDARY (report only): mean R > 0 in {npos}/{nh} half-years (>= 75% needed: {'yes' if sec else 'NO'}; edge halves can be partial/tiny n - see n per half); "
+             f"a difference to the reference below 2 SE is 'no evidence of a difference', not a match")
+    L.append(f"NOTE priority = (pred-thr)/|thr| (same ranking as pred/thr when thr > 0); signal-rate per fold is in wf_folds.json (expected ~5% or lower out of sample)")
     L.append(f"VERDICT: {'REPRODUCED' if ok else 'NOT REPRODUCED -> NEEDS DECISION (no tuning)'} | positive half-years {npos}/{nh}"
              f"{'' if meta['mode'] == 'full' else ' (small mode: ignore)'}")
     return '\n'.join(L)

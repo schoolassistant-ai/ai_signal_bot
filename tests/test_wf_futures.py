@@ -191,3 +191,23 @@ def test_signal_rate_per_fold_is_logged_and_future_dropped_rows_are_counted(job)
     uni = json.load(open(T.P(cfg, 'universe.json')))
     marks = [json.load(open(T.P(cfg, 'shards', s + '.done'))) for s in uni['coins']]
     assert all('drop_future' in m for m in marks) and any(m['drop_future'] > 0 for m in marks)      # DDD ends early: its tail is counted
+
+
+def test_report_has_secondary_line_and_se_in_breakdowns():
+    rng = np.random.default_rng(5)
+    n = 4000
+    tr = dict(h=np.sort(rng.integers(0, 24 * 700, n)), cid=rng.integers(0, 10, n), side=rng.choice([1, -1], n), R=rng.normal(0.05, 1, n),
+              hold=rng.integers(1, 48, n), vol=np.full(n, 20e6), score=rng.random(n))
+    res = W.evaluate(tr, 1_600_000_000_000, 24 * 700)
+    txt = W.format_report(res, dict(mode='full', n_folds=2, test_from='a', test_to='b', test_days=91, min_train_days=365))
+    assert 'SECONDARY' in txt and 'SE=' in txt.split('by half')[1] and 'VERDICT' in txt
+
+
+def test_portfolio_taken_flags_do_not_depend_on_later_signals():
+    rng = np.random.default_rng(6)
+    n = 300
+    h = np.sort(rng.integers(0, 400, n)); cid = rng.integers(0, 8, n); hold = rng.integers(1, 48, n); sc = rng.random(n)
+    full = W.simulate_portfolio(h, cid, hold, sc)
+    k = 200
+    part = W.simulate_portfolio(h[:k], cid[:k], hold[:k], sc[:k])
+    assert (full[:k][h[:k] < h[k]] == part[h[:k] < h[k]]).all()
