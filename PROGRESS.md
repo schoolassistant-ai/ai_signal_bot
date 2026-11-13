@@ -19,11 +19,12 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.4e | Spot 418/429 backoff + bounded fetch + maintenance before fetch + exec_debug fill time | DONE (awaiting Ahmed push) | rm/T0.4e-spot-backoff-decouple (from origin/master e99facc) | 2026-11-12 |
 | T0.4f | Degraded cycle (data outage/ban) reports a heartbeat FAIL, not a green ping | DONE (awaiting Ahmed push) | rm/T0.4f-degraded-heartbeat (from origin/master dd003e2) | 2026-11-12 |
 | T1.1 | Futures dataset + training pipeline | IN PROGRESS (small mode) | rm/T1.1-futures-dataset | 2026-11-13 |
-| T1.2 | Model registry + champion/challenger | TODO | | |
-| T1.3 | Futures challenger + /shadow | TODO | | |
+| T1.2 | Model registry + champion/challenger (up to 3 challengers at once) | TODO | | |
+| T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | TODO | | |
 | T1.4 | Promotion flow | TODO | | |
 | T1.5 | Monthly retraining job | TODO | | |
 | T1.6 | Research: monthly refit, 4H model | TODO | | |
+| T1.7 | Challenger factory (<=3 pre-registered variants/month, multiple-testing-corrected promotion) | TODO (after T1.4) | | |
 | T2.0 | Exit potential (research) | TODO | | |
 | T2.1 | Simple exit rules (research) | TODO | | |
 | T2.2 | Exit model (research) | TODO | | |
@@ -443,3 +444,10 @@ No new dependency: caches/shards are `.npy`/`.npz` (allow_pickle=False), NOT par
    job = write-only creds, bot = read-only, no Binance keys. Decide in T1.2 (not built here).
 Scope of this first session: pipeline + small mode + shared definitions + tests + measurements. The walk-forward reproduction (+0.125R reference) and its pre-registered criteria come next,
 after the small-mode numbers.
+
+### Logged 2026-11-13
+- T0.4d CONFIRMED on real Binance testnet: /e2e passed 17/17; the dead-TP restore worked (re-placed under a `-g1` id). The cancelled order's REAL query_order fields include
+  executedQty=0.0000 and status=CANCELED - this confirms the response shape the dead-id logic relies on (status + executedQty partial-fill guard).
+- ROADMAP addition (Ahmed): T1.2 and T1.3 must support up to 3 challengers at once (registry, shadow tracking, /shadow display), each isolated from the others and from the live cycle.
+- ROADMAP addition (Ahmed): new T1.7 "Challenger factory" after T1.4 - monthly job trains a small FIXED pre-registered set of variants (max 3: e.g. 4H timeframe, funding/liquidation features,
+  wider universe), all in shadow; promotion = the T1.4 strict test corrected for multiple variants; Ahmed approves. Built later.

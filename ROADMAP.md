@@ -179,11 +179,14 @@ Research reference (my result, reproduce within tolerance): futures-trained on �
 - Shadow runner: runs every challenger each hour after the live cycle, wrapped so it can never raise into the
   live cycle; records hypothetical signals/decisions and tracks them to close with the bot-layer rules.
 - Never sends signals, never executes, never counts toward limits.
-Acceptance: G1 (incl. "shadow raises → live unaffected"), G2 with a challenger running, G5.
+- Supports UP TO 3 challengers at once (added 2026-11-13): registry, shadow runner and tracking are per-challenger,
+  each isolated (one raising/slow challenger never affects the others or the live cycle); total shadow time/RAM budgeted in G5.
+Acceptance: G1 (incl. "shadow raises → live unaffected"), G2 with a challenger running (and with 3), G5.
 
 ### T1.3 Futures model as first challenger + /shadow        deps: T1.2
 Universe vol24 ≥ SHADOW_MIN_VOL (default 10M$). `/shadow`: stats next to the champion over the SAME period,
 split into "coins both scan" vs "extra coins"; one line in the daily report.
+`/shadow` and the daily line show up to 3 challengers side by side with the champion (same period, same signals basis).
 Acceptance: G1–G5. STOP: give Ahmed the push + what to watch for 1 week.
 
 ### T1.4 Promotion flow                                     deps: T1.3
@@ -195,6 +198,14 @@ Acceptance: G1–G5. STOP: give Ahmed the push + what to watch for 1 week.
 - On promotion of a new entry model: freeze the current model's 300-signal evaluation at its count and keep
   its result; the live rolling-100 guard, daily limit and equity stop continue across models.
 Acceptance: G1–G7 incl. rollback test and promotion during open positions (positions keep their plan/SL).
+
+### T1.7 Challenger factory                                 deps: T1.4  (added 2026-11-13)
+Each monthly job (T1.5) trains a small FIXED, pre-registered set of variants (max 3), e.g. 4H timeframe, extra features
+(funding / liquidations), wider universe. The variant list is written in PROGRESS.md before the first run and changed only
+by Ahmed. All variants run in shadow (T1.2/T1.3, max 3 at once). Promotion needs the SAME strict test as T1.4, corrected for
+testing several variants at once (e.g. Bonferroni/Holm on the k variants, or a held-out period used once) so the best of k
+is not promoted on luck. Never auto-promotes; Ahmed approves.
+Acceptance: G1, G5 (job RAM/time with 3 variants), correction method tested on simulated null variants (false-promotion rate).
 
 ### T1.5 Monthly retraining job                              deps: T1.4
 Monthly (and on drift alert later), separate process, memory-capped: retrain → WF report → register as
