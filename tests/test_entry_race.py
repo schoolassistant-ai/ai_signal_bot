@@ -198,7 +198,7 @@ def test_watchdog_and_reconcile_skip_an_in_flight_signal_but_not_others(monkeypa
         s['exec_sl_missing'] = True
     st = {'open': [a, b], 'closed': []}
     seen = []
-    monkeypatch.setattr(execution, '_reconcile_one', lambda sig, fsym, ctx: seen.append(sig['id']))
+    monkeypatch.setattr(execution, '_reconcile_one', lambda sig, fsym, ctx, **k: seen.append(sig['id']))
     execution._inflight_begin(a, execution._TESTNET_CTX)
     execution.sl_watchdog_tick(st)
     execution.reconcile(st)
