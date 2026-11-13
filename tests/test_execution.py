@@ -77,6 +77,24 @@ def _position(amt):
             'unrealized_pnl': 0.0, 'update_time': 1}]
 
 
+def _closing_position(monkeypatch, amt, events=None, calls=None):
+    """T0.5: a position that really goes FLAT once a close order is placed (the close-first order verifies flatness before
+    it cancels anything, so a static fake position would look like a failed close). Records 'close' in `events` and the
+    order kwargs/side in `calls`."""
+    state = {'amt': amt}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(state['amt']) if state['amt'] else [])
+
+    def close(*a, **k):
+        if events is not None:
+            events.append('close')
+        if calls is not None:
+            calls.append({'side': a[1], **k})
+        state['amt'] = 0.0
+        return {}
+    monkeypatch.setattr(be, 'new_order', close)
+    return state
+
+
 def _fsym(sig):
     return sig.get('futures') or sig['symbol']
 
@@ -485,8 +503,7 @@ def test_48h_exit_closes_remainder_with_reduce_only_market_and_cancels_orders(mo
     sig['exec_qty'] = 5.0
     st = {'open': [sig], 'closed': []}
     close_calls = []
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(5.0))
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append((a, k)) or {})
+    _closing_position(monkeypatch, 5.0, calls=close_calls)
     cancel_calls = []
     monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: cancel_calls.append(symbol))
     monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: cancel_calls.append(symbol))
@@ -494,39 +511,35 @@ def test_48h_exit_closes_remainder_with_reduce_only_market_and_cancels_orders(mo
     execution.on_bot_event(st, sig, {'kind': 'time', 'price': 101.0, 'text': ''})
 
     assert len(close_calls) == 1
-    args, kwargs = close_calls[0]
+    kwargs = close_calls[0]
     assert kwargs.get('reduce_only') is True
     assert kwargs.get('quantity') == 5.0
-    assert args[1] == 'SELL'  # closing a LONG
-    # CANCEL -> CLOSE -> SWEEP: 2 (algo+plain) cancelled BEFORE the close, then 2 again (the
-    # sweep) after it - a resting TP must never be left able to outlive this exit.
-    assert len(cancel_calls) == 4
+    assert kwargs['side'] == 'SELL'  # closing a LONG
+    # T0.5 CLOSE -> VERIFY FLAT -> CANCEL: one cancel pass (algo + plain) AFTER the confirmed-flat close.
+    assert len(cancel_calls) == 2
     assert sig['exec_close_reason'] == 'time'
 
 
-def test_48h_exit_cancels_strictly_before_closing_then_sweeps_after(monkeypatch):
-    """Order, not just count: a resting TP must be gone BEFORE the reduceOnly close is even
-    placed - otherwise it could still cross its price level and fill against a position about
-    to have nothing left to reduce (the exact live BTCUSDT-2026091908 bug)."""
+def test_48h_exit_closes_first_then_cancels_after_confirming_flat(monkeypatch):
+    """T0.5 (supersedes cancel-first): the exchange SL/TPs are never cancelled while the position exists. reduceOnly
+    orders cannot open or flip a position, so a resting TP surviving the close for a moment is harmless."""
     events = []
     sig = _signal(side='LONG', entry=100.0, atr=2.0)
     sig['exec_status'] = 'open'
     sig['exec_qty'] = 5.0
     st = {'open': [sig], 'closed': []}
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(5.0))
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: events.append('close') or {})
+    _closing_position(monkeypatch, 5.0, events=events)
     monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
     monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
 
     execution.on_bot_event(st, sig, {'kind': 'time', 'price': 101.0, 'text': ''})
 
-    assert events == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
+    assert events == ['close', 'cancel', 'cancel']
 
 
-def test_market_close_now_cancels_strictly_before_closing_then_sweeps_after(monkeypatch):
+def test_market_close_now_closes_first_then_cancels_after_confirming_flat(monkeypatch):
     events = []
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: events.append('close') or {})
+    _closing_position(monkeypatch, 2.0, events=events)
     monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
     monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
     sig = _signal(side='LONG', entry=100.0, atr=2.0)
@@ -534,13 +547,11 @@ def test_market_close_now_cancels_strictly_before_closing_then_sweeps_after(monk
     result = execution._market_close_now(sig, 'PEPEUSDT', 'SELL', f"{sig['id']}-SLNOW")
 
     assert result is True
-    assert events == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
+    assert events == ['close', 'cancel', 'cancel']
 
 
-def test_market_close_now_still_sweeps_after_a_failed_close(monkeypatch):
-    """Even when the close itself fails outright, the sweep still runs - cancelling is always
-    safe/idempotent, and a failed close is exactly when a stale order is most likely to still be
-    sitting there."""
+def test_market_close_now_keeps_every_order_after_a_failed_close(monkeypatch):
+    """T0.5: when the close fails the position is still open - the SL and TPs must stay exactly where they are."""
     events = []
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
     monkeypatch.setattr(be, 'new_order', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('rejected')))
@@ -551,7 +562,7 @@ def test_market_close_now_still_sweeps_after_a_failed_close(monkeypatch):
     result = execution._market_close_now(sig, 'PEPEUSDT', 'SELL', f"{sig['id']}-SLNOW")
 
     assert result is False
-    assert events == ['cancel', 'cancel', 'cancel', 'cancel']  # cancel-before AND sweep-after, both ran
+    assert events == []  # nothing cancelled: the position is still open
 
 
 # ---------------- 5) timeout on entry: no double entry ----------------
@@ -833,18 +844,16 @@ def test_panic_closes_all_tracked_positions_and_cancels_orders(monkeypatch):
 
     assert set(closed) == {'AAAUSDT', 'BBBUSDT'}
     assert len(close_calls) == 2
-    # 2 symbols x (algo + plain) x 2 (CANCEL-before-close + SWEEP-after, within panic() itself)
-    # = 8, then AGAIN (x4) from the reconcile() call at the end of panic() once it sees the
-    # now-closed positions and finalizes them - this is correct: /panic should fully finalize
-    # stats, not just flag the signal and leave exec_status='open'.
-    assert len(cancel_calls) == 12
+    # T0.5: 2 symbols x (algo + plain) = 4 after each confirmed-flat close, then AGAIN (x4) from the reconcile() call
+    # at the end of panic() once it sees the now-closed positions and finalizes them - /panic fully finalizes stats.
+    assert len(cancel_calls) == 8
     assert sig1['exec_close_reason'] == 'panic'
     assert sig2['exec_close_reason'] == 'panic'
     assert sig1['exec_status'] == 'closed'
     assert sig2['exec_status'] == 'closed'
 
 
-def test_panic_cancels_strictly_before_closing_each_symbol_then_sweeps_after(monkeypatch):
+def test_panic_closes_each_symbol_first_then_cancels_after_confirming_flat(monkeypatch):
     events = []
     closed_symbols = set()
     monkeypatch.setattr(be, 'position_risk',
@@ -865,9 +874,9 @@ def test_panic_cancels_strictly_before_closing_each_symbol_then_sweeps_after(mon
 
     execution.panic(st)
 
-    # panic()'s own cancel-close-sweep for this symbol, then reconcile() at the end sees it now
-    # flat and finalizes it (its own cancel pass, no further close).
-    assert events[:5] == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
+    # panic()'s own close -> verify flat -> cancel for this symbol, then reconcile() at the end sees it flat and
+    # finalizes it (its own cancel pass, no further close).
+    assert events[:3] == ['close', 'cancel', 'cancel']
 
 
 def test_panic_does_not_touch_a_manual_or_untracked_position(monkeypatch):
@@ -1098,11 +1107,10 @@ def test_place_protective_orders_is_idempotent_does_not_double_place_existing_or
 
 def test_maybe_retry_overdue_48h_exit_retries_when_deadline_passed_and_position_still_open(monkeypatch):
     close_calls = []
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append(k))
     # AUDIT: re-fetched fresh, never trusted from the caller - see _maybe_retry_overdue_48h_exit's
     # own docstring on why a stale amount (from BEFORE _ensure_protective_orders_present ran
     # earlier in the SAME reconcile pass) must never be blindly re-closed.
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(5.0))
+    _closing_position(monkeypatch, 5.0, calls=close_calls)
     sig = _signal(side='LONG', entry=100.0, atr=2.0)  # entry_time is 2026-01-01 - long overdue
 
     execution._maybe_retry_overdue_48h_exit(sig, 'PEPEUSDT', 999.0)  # ignored - re-fetched instead
@@ -1113,17 +1121,16 @@ def test_maybe_retry_overdue_48h_exit_retries_when_deadline_passed_and_position_
     assert sig['exec_close_reason'] == 'time'
 
 
-def test_maybe_retry_overdue_48h_exit_cancels_strictly_before_closing_then_sweeps_after(monkeypatch):
+def test_maybe_retry_overdue_48h_exit_closes_first_then_cancels_after_confirming_flat(monkeypatch):
     events = []
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: events.append('close'))
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(5.0))
+    _closing_position(monkeypatch, 5.0, events=events)
     monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
     monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
     sig = _signal(side='LONG', entry=100.0, atr=2.0)  # entry_time is 2026-01-01 - long overdue
 
     execution._maybe_retry_overdue_48h_exit(sig, 'PEPEUSDT', 999.0)
 
-    assert events == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
+    assert events == ['close', 'cancel', 'cancel']
 
 
 def test_maybe_retry_overdue_48h_exit_does_nothing_once_already_flat(monkeypatch):
@@ -1161,8 +1168,7 @@ def test_sl_placement_rejected_as_already_triggered_closes_at_market_instead(mon
     def fake_new_algo_order(*a, **k):
         raise be.BinanceAPIError(be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER, 'Order would immediately trigger.')
     monkeypatch.setattr(be, 'new_algo_order', fake_new_algo_order)
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append(k) or {})
+    _closing_position(monkeypatch, 2.0, calls=close_calls)
     sig = _signal(side='LONG', entry=100.0, atr=2.0)
 
     result = execution._ensure_sl(sig, 'PEPEUSDT', 'SELL', 96.0)
@@ -1275,9 +1281,8 @@ def test_market_close_now_closes_in_the_positions_real_direction_even_when_opp_s
     """sig['side'] is LONG (so the caller's own opp_side would normally be 'SELL'), but the real
     position has already flipped SHORT - market-close-now must close with BUY (the real
     position's own closing side), never the stale 'SELL' passed in."""
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-5.0))
     close_calls = []
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append({'side': a[1], **k}) or {})
+    _closing_position(monkeypatch, -5.0, calls=close_calls)
     sig = _signal(side='LONG', entry=100.0, atr=2.0)
 
     result = execution._market_close_now(sig, 'PEPEUSDT', 'SELL', f"{sig['id']}-SLNOW")
@@ -1290,9 +1295,14 @@ def test_market_close_now_closes_in_the_positions_real_direction_even_when_opp_s
 
 
 def test_market_close_now_treats_a_duplicate_rejection_as_already_handled(monkeypatch):
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: (_ for _ in ()).throw(
-        be.BinanceAPIError(be.ERR_DUPLICATE_ORDER, 'Duplicate order sent.')))
+    """The id was already used by an earlier attempt that filled (the verification read shows flat) = success."""
+    state = {'amt': 2.0}
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(state['amt']) if state['amt'] else [])
+
+    def dup(*a, **k):
+        state['amt'] = 0.0
+        raise be.BinanceAPIError(be.ERR_DUPLICATE_ORDER, 'Duplicate order sent.')
+    monkeypatch.setattr(be, 'new_order', dup)
     sig = _signal(side='LONG', entry=100.0, atr=2.0)
 
     result = execution._market_close_now(sig, 'PEPEUSDT', 'SELL', f"{sig['id']}-SLNOW")
@@ -1349,9 +1359,8 @@ def test_enforce_position_matches_signal_detects_a_flip_and_reduces_it_back_in_t
     sig['exec_qty'] = 2.0
     sent = []
     monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-2.0))  # flipped short!
     close_calls = []
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_calls.append({'side': a[1], **k}) or {})
+    _closing_position(monkeypatch, -2.0, calls=close_calls)  # flipped short!
 
     execution._enforce_position_matches_signal(sig, 'PEPEUSDT', -2.0)
 
@@ -1363,19 +1372,18 @@ def test_enforce_position_matches_signal_detects_a_flip_and_reduces_it_back_in_t
     assert sig['exec_position_mismatch_alerted'] is True
 
 
-def test_enforce_position_matches_signal_cancels_strictly_before_correcting_then_sweeps_after(monkeypatch):
+def test_enforce_position_matches_signal_corrects_first_then_cancels_after_confirming_flat(monkeypatch):
     events = []
     sig = _signal(side='LONG', entry=100.0, atr=2.0)
     sig['exec_qty'] = 2.0
     monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: 1)
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(-2.0))  # flipped short!
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: events.append('close') or {})
+    _closing_position(monkeypatch, -2.0, events=events)  # flipped short!
     monkeypatch.setattr(be, 'cancel_all_algo_open_orders', lambda symbol: events.append('cancel'))
     monkeypatch.setattr(be, 'cancel_all_open_orders', lambda symbol: events.append('cancel'))
 
     execution._enforce_position_matches_signal(sig, 'PEPEUSDT', -2.0)
 
-    assert events == ['cancel', 'cancel', 'close', 'cancel', 'cancel']
+    assert events == ['close', 'cancel', 'cancel']
 
 
 def test_enforce_position_matches_signal_trims_an_oversized_same_side_position(monkeypatch):
@@ -1514,7 +1522,8 @@ def test_sl_restore_gives_up_and_force_closes_at_market_after_the_attempt_cap(mo
     assert len(algo_calls) == execution.MAX_SL_RESTORE_ATTEMPTS
     # each of the 3 failures already attempts its OWN market-close (the -2021 branch inside
     # _ensure_sl, independent of the cap) - plus one more from the give-up branch itself.
-    assert len(close_attempts) == execution.MAX_SL_RESTORE_ATTEMPTS + 1
+    # T0.5: a close that leaves the position open is retried ONCE with a fresh id (2 order attempts per close).
+    assert len(close_attempts) == (execution.MAX_SL_RESTORE_ATTEMPTS + 1) * 2
     assert len(sent) == 2  # one dedup'd "still failing" alert + one distinct "giving up" alert
     assert 'محاولات' in sent[-1] and 'فشلت' in sent[-1]
     assert sig['exec_sl_restore_failures'] == 0  # reset - a later streak starts counting fresh
@@ -1583,9 +1592,8 @@ def test_sl_restore_force_closes_on_deadline_even_if_attempts_are_still_below_ca
     clock = {'t': datetime(2026, 1, 1, 0, 0, 0)}
     monkeypatch.setattr(trades, 'utcnow', lambda: clock['t'])
     monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('transient')))
-    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
     close_attempts = []
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: close_attempts.append(1) or {})  # close succeeds
+    _closing_position(monkeypatch, 2.0, calls=close_attempts)  # the close succeeds and the position goes flat
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
     sent = []
     monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
@@ -1896,7 +1904,7 @@ def test_finalize_close_sends_exactly_one_message_under_concurrent_callers(monke
     monkeypatch.setattr(journal, '_real_pnl_window',
                         lambda client, fsym, start_dt, end_dt, **k: pnl_calls.append(1) or (5.0, True))
     cancel_calls = []
-    monkeypatch.setattr(execution, '_cancel_all_bot_orders', lambda s, f, ctx=execution._TESTNET_CTX: cancel_calls.append(1))
+    monkeypatch.setattr(execution, '_cancel_all_bot_orders', lambda s, f, ctx=execution._TESTNET_CTX, **k: cancel_calls.append(1))
     sent = []
     monkeypatch.setattr(execution.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
 

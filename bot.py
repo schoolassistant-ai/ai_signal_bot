@@ -1671,7 +1671,11 @@ def _open_positions_section(header, sigs, p, ctx, now):
             except Exception as e:
                 log.warning('/status: per-symbol position_risk failed for %s (%s): %s', fsym, p, e)
         qty_txt = f"{qty:g}" if qty is not None else '؟'
-        lines.append(f"• {fsym} {o['side']} | دخول {entry:.6g} | SL {o['sl']:.6g} | {plan} | "
+        try:
+            sl_shown = trades._futures_anchor(o)[1]     # T0.5: the SL that really rests on the exchange (futures-anchored), not the spot SL
+        except Exception:  # noqa: BLE001
+            sl_shown = o['sl']
+        lines.append(f"• {fsym} {o['side']} | دخول {entry:.6g} | SL {sl_shown:.6g} | {plan} | "
                      f"qty {qty_txt} | {hrs:.1f} ساعة | PnL {pnl_txt}")
     return '\n'.join(lines)
 

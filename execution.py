@@ -433,8 +433,11 @@ def _fire_on_fill(st, sig, fsym, ctx=_TESTNET_CTX):
         log.warning('on_fill attribution hook failed for %s: %s', fsym, e)
 
 
-def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
-    """Testnet (ctx.scope_cancels_to_signal=False): a blanket per-symbol cancel - the account
+def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX, known_flat=False):
+    """T0.5 INVARIANT: the exchange SL/TPs are NEVER cancelled while the position is non-zero. Unless the caller has
+    just proved the position flat (known_flat=True), the position is read here first; non-zero or unreadable = REFUSE
+    (nothing touched, order ids and order_gen untouched) and return False. Returns True once the cancel ran.
+    Testnet (ctx.scope_cancels_to_signal=False): a blanket per-symbol cancel - the account
     never carries anything but this bot's own orders, so this is safe and simpler (and the
     existing test suite asserts on exactly this call). Live (scope_cancels_to_signal=True): the
     account may ALSO carry the user's own manual orders on the same symbol - cancels ONLY orders
@@ -465,6 +468,16 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
     short, which reconcile then saw as a permanently non-zero amount with no SL ever able to
     attach correctly again)."""
     p = ctx.field_prefix
+    if not known_flat:
+        try:
+            _pos = ctx.be.position_risk(fsym)
+            _amt = _pos[0]['position_amt'] if _pos else 0.0
+        except Exception as e:
+            log.error('%s [%s]: refusing to cancel the bot orders - cannot confirm the position is flat (%s)', fsym, p, e)
+            return False
+        if _amt:
+            log.error('%s [%s]: refusing to cancel the bot orders - the position is NOT flat (%s)', fsym, p, _amt)
+            return False
     try:
         still_open_algo_ids = {a.get('clientAlgoId') for a in (ctx.be.open_algo_orders(fsym) or [])}
     except Exception as e:
@@ -494,7 +507,7 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
             ctx.be.cancel_all_open_orders(fsym)
         except Exception as e:
             log.warning('cancel_all_open_orders failed for %s: %s', fsym, e)
-        return
+        return True
     prefix = sig['id']
     for aid in still_open_algo_ids:
         if (aid or '').startswith(prefix):
@@ -508,6 +521,7 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX):
                 ctx.be.cancel_order(fsym, oid)
             except Exception as e:
                 log.warning('cancel_order failed for %s/%s: %s', fsym, oid, e)
+    return True
 
 
 # ---- entry (2a-2e) ----
@@ -1087,7 +1101,7 @@ def _verify_tp_by_client_id(fsym, opp_side, px, client_id, ctx):
     return 'match' if ok else 'mismatch'
 
 
-def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False):
+def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False, placed_out=None):
     """Idempotent: a no-op if the SL already exists (checked by clientAlgoId), so this is safe to
     call again from reconcile()/recovery without ever double-placing. Retried on every reconcile
     pass (hourly, stream-triggered, AND the dedicated SL watchdog - see start_sl_watchdog, which
@@ -1139,13 +1153,15 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False):
             return 'exists'
         if act == 'regen':
             log.warning('%s [%s]: SL %s is %s - re-placing under a fresh id', fsym, p, sl_client_id, existing.get('algoStatus'))
-            return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True)
+            return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True, placed_out=placed_out)
     entry = sig.get(f'{p}_entry_price') or sig['entry']
     trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'), ctx, side=opp_side)
     try:
         be.new_algo_order(fsym, opp_side, 'STOP_MARKET', trigger_price=trigger_price,
                           close_position=True, working_type='CONTRACT_PRICE', client_algo_id=sl_client_id)
         _mark_sl_confirmed(sig, ctx)
+        if placed_out is not None:
+            placed_out.append(sl_client_id)     # THIS call placed it (the caller alerts only then)
         return 'exists'
     except be.BinanceAPIError as e:
         if e.code == be.ERR_ORDER_WOULD_IMMEDIATELY_TRIGGER:
@@ -1188,7 +1204,7 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False):
                     return 'exists'
                 if act == 'regen':
                     log.warning('%s [%s]: SL %s hit -4116 and is held by a dead order - re-placing under a fresh id', fsym, p, sl_client_id)
-                    return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True)
+                    return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True, placed_out=placed_out)
             if verdict == 'unknown':
                 sig[f'{p}_sl_missing'] = True      # keeps the watchdog looking; NOT counted as a failed attempt
                 return 'unknown'
@@ -1223,54 +1239,57 @@ def _fresh_close_side_and_qty(fsym, ctx=_TESTNET_CTX):
     return ('SELL' if amt > 0 else 'BUY'), abs(amt)
 
 
-def _market_close_now(sig, fsym, opp_side, client_id, ctx=_TESTNET_CTX):
-    """Closes the entire current position at market, right now, in the position's OWN actual
-    direction (see _fresh_close_side_and_qty) - used when the SL's own trigger price has already
-    been passed, so there is nothing left for a conditional stop to do. `opp_side` is accepted for
-    logging/signature compatibility only and never used to decide direction.
-    CANCEL -> CLOSE -> SWEEP, always, in that order: every other resting bot order (TP legs, any
-    prior SL) is cancelled FIRST, before the reduceOnly close itself - a stale TP left resting
-    through the close could otherwise still cross its price level and fill against a position
-    that's about to have (or already has) nothing left to reduce, which is exactly the live
-    BTCUSDT-2026091908 bug (there it was a stale resting TP2 outliving an unrelated 48h close).
-    Cancelling first closes that window; the SWEEP afterward (same call again) is a second,
-    unconditional pass catching anything placed/left resting in the brief gap the first cancel
-    and the close itself couldn't see (a retry racing in, a fill landing mid-cancel) - so no
-    stale reduceOnly order can ever be left sitting on the real account once this returns."""
+def _close_failed_text(fsym, ctx):
+    return (f"{ctx.telegram_prefix} 🚨 {fsym}: مقدرناش نقفل الصفقة ونتأكد إنها اتقفلت - سبنا الـ SL والـ TP شغالين "
+            f"زي ما هم، راجعها يدوي")
+
+
+def _close_flat_then_cancel(sig, fsym, client_id, ctx=_TESTNET_CTX, alert=True):
+    """T0.5 - THE order for every bot-initiated exit: reduceOnly MARKET close -> verify the position is FLAT ->
+    only then cancel what is left (SL, TPs). The exchange SL is never cancelled while a position exists, so a failed,
+    partial or unconfirmed close leaves the position exactly as protected as before. A residual position after the
+    first close is retried ONCE with a fresh id (client_id + '-r1'). Returns True only when the position is confirmed
+    flat AND the cancel ran; otherwise False, nothing cancelled, and one Telegram alert (alert=True). A reduceOnly order
+    cannot open or flip a position, so a TP that fills during the close just shortens it.
+    (The old CANCEL -> CLOSE -> SWEEP order - written against a stale TP outliving a close - is what let
+    on_bot_event('sl') cancel a live SL under an open position: HBARUSDT 2026-11-13.)"""
     be = ctx.be
-    _cancel_all_bot_orders(sig, fsym, ctx)
+    p = ctx.field_prefix
+    ok = False
     try:
-        close_side, amt = _fresh_close_side_and_qty(fsym, ctx)
+        side, amt = _fresh_close_side_and_qty(fsym, ctx)
+        for attempt in range(2):
+            if side is None:
+                break
+            cid = client_id if attempt == 0 else f'{client_id}-r{attempt}'
+            try:
+                be.new_order(fsym, side, 'MARKET', quantity=amt, reduce_only=True,
+                             new_client_order_id=cid, new_order_resp_type='RESULT')
+            except be.BinanceAPIError as e:
+                if e.code == be.ERR_DUPLICATE_ORDER:
+                    log.info('%s [%s]: close %s already placed (duplicate) - verifying', fsym, p, cid)
+                else:
+                    log.error('%s [%s]: close failed: %s', fsym, p, e)
+            except Exception as e:
+                log.error('%s [%s]: close failed: %s', fsym, p, e)
+            side, amt = _fresh_close_side_and_qty(fsym, ctx)       # verification read (raises = unconfirmed)
+        if side is None:
+            ok = _cancel_all_bot_orders(sig, fsym, ctx, known_flat=True)
     except Exception as e:
-        # Deliberately NOT "already closed" - an unconfirmed read must never be reported as a
-        # successful close (the caller marks the SL confirmed/protected on True), or a transient
-        # failure right here could leave a still-open, unprotected real position looking safe.
-        log.error('market-close-now: position_risk failed for %s: %s', fsym, e)
-        _cancel_all_bot_orders(sig, fsym, ctx)  # sweep anyway - cheap, and never harmful
-        return False
-    if close_side is None:
-        _cancel_all_bot_orders(sig, fsym, ctx)  # sweep - CONFIRMED already closed
-        return True
-    try:
-        be.new_order(fsym, close_side, 'MARKET', quantity=amt, reduce_only=True,
-                    new_client_order_id=client_id, new_order_resp_type='RESULT')
-        result = True
-    except be.BinanceAPIError as e:
-        if e.code == be.ERR_DUPLICATE_ORDER:
-            # This exact id already placed something (a prior attempt, possibly from a different
-            # cycle) - same reasoning as _ensure_sl/_ensure_tp's own handling: Binance's rejection
-            # just proved it already happened, not that this attempt failed. Trust the NEXT
-            # reconcile pass's own fresh read to decide if anything is still left to close.
-            log.info('market-close-now for %s: %s already placed (duplicate) - not a failure', fsym, client_id)
-            result = True
-        else:
-            log.error('market-close-now failed for %s: %s', fsym, e)
-            result = False
-    except Exception as e:
-        log.error('market-close-now failed for %s: %s', fsym, e)
-        result = False
-    _cancel_all_bot_orders(sig, fsym, ctx)  # sweep - catches any leftover regardless of outcome
-    return result
+        log.error('%s [%s]: close/verify failed - SL and TPs stay in place: %s', fsym, p, e)
+    if not ok:
+        log.error('%s [%s]: position NOT confirmed flat - SL and TPs left untouched', fsym, p)
+        if alert:
+            telegram.send(_close_failed_text(fsym, ctx))
+    return ok
+
+
+def _market_close_now(sig, fsym, opp_side, client_id, ctx=_TESTNET_CTX):
+    """Closes the entire current position at market, right now, in the position's OWN actual direction (see
+    _fresh_close_side_and_qty) - used when the SL's own trigger price has already been passed (or an SL could not be
+    restored). `opp_side` is accepted for logging/signature compatibility only. T0.5: CLOSE -> VERIFY FLAT -> CANCEL
+    (see _close_flat_then_cancel); the callers send their own alerts. Returns True only if confirmed flat."""
+    return _close_flat_then_cancel(sig, fsym, client_id, ctx, alert=False)
 
 
 def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX, _regen=False):
@@ -1454,47 +1473,29 @@ def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp, ctx=_TE
 # ---- bot-layer event hooks (2f, 2g) ----
 
 def on_bot_event(st, sig, ev, ctx=_TESTNET_CTX):
-    """Hooks into the bot layer's own SL/TP/48h detection (price-based, from closed candles) -
-    used ONLY to trigger order cleanup/forced exit. The actual close/PnL of record always comes
-    from reconcile()'s real order/position/income data, never from this synthetic event."""
+    """Hooks into the bot layer's own SL/TP/48h detection (price-based, from closed candles) - used ONLY to trigger the
+    forced exit. The actual close/PnL of record always comes from reconcile()'s real order/position/income data, never
+    from this synthetic event. T0.5: 'sl' and 'tp3' (the bot layer considers the trade over) CLOSE the real position
+    FIRST (reduceOnly market), verify it flat, and only then cancel the leftovers; if the close fails the exchange SL and
+    TPs stay exactly as they were (the old code cancelled them under an open position and relied on the next reconcile
+    to restore the SL - HBARUSDT 2026-11-13, ~20 min of an open position after the bot recorded -1R)."""
     if sig.get(f'{ctx.field_prefix}_status') != 'open':
         return
     kind = ev['kind']
     fsym = sig.get('futures') or sig['symbol']
     if kind in ('sl', 'tp3'):
-        _cancel_all_bot_orders(sig, fsym, ctx)
+        _close_flat_then_cancel(sig, fsym, f"{sig['id']}-BOT{kind.upper()}", ctx)
     elif kind == 'time':
         _exit_at_48h(sig, fsym, ctx)
 
 
 def _exit_at_48h(sig, fsym, ctx=_TESTNET_CTX):
-    """CANCEL -> CLOSE -> SWEEP (see _market_close_now's own docstring for why this exact order
-    matters): every other resting bot order is cancelled BEFORE the reduceOnly close, so a
-    resting TP can't outlive this exit and fill against a position with nothing left to reduce -
-    then cancelled again (the sweep) to catch anything placed/left resting in the gap around the
-    close itself."""
-    be = ctx.be
+    """CLOSE -> VERIFY FLAT -> CANCEL (see _close_flat_then_cancel): the resting orders are only cancelled once the
+    position is flat; a failed close keeps them and the overdue-48h retry in reconcile tries again."""
     p = ctx.field_prefix
-    _cancel_all_bot_orders(sig, fsym, ctx)
-    try:
-        close_side, remaining = _fresh_close_side_and_qty(fsym, ctx)
-    except Exception as e:
-        log.error('48h exit: position_risk failed for %s: %s', fsym, e)
-        close_side, remaining = None, 0.0  # fails safe - the next reconcile pass re-reads fresh
-    if close_side is not None:
-        try:
-            be.new_order(fsym, close_side, 'MARKET', quantity=remaining, reduce_only=True,
-                        new_client_order_id=f"{sig['id']}-T48")
-        except be.BinanceAPIError as e:
-            if e.code == be.ERR_DUPLICATE_ORDER:
-                log.info('48h exit for %s: %s already placed (duplicate) - not a failure', fsym, sig['id'])
-            else:
-                log.error('48h reduceOnly close failed for %s: %s', fsym, e)
-        except Exception as e:
-            log.error('48h reduceOnly close failed for %s: %s', fsym, e)
-    _cancel_all_bot_orders(sig, fsym, ctx)  # sweep
+    if _close_flat_then_cancel(sig, fsym, f"{sig['id']}-T48", ctx):
+        telegram.send(f"{ctx.telegram_prefix} ⌛ {fsym}: قفلنا الباقي بعد 48 ساعة")
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'time'
-    telegram.send(f"{ctx.telegram_prefix} ⌛ {fsym}: قفلنا الباقي بعد 48 ساعة")
 
 
 # ---- reconciliation (2h) ----
@@ -1628,21 +1629,57 @@ def _enforce_position_matches_signal(sig, fsym, signed_amt, ctx=_TESTNET_CTX):
         qty = min(qty, abs(signed_amt) - intended_qty)  # same side, just trim the excess
         if qty <= 0:
             return
-    # CANCEL -> CLOSE -> SWEEP (see _market_close_now's own docstring) - any resting TP/SL was
-    # sized/directioned against whatever the bot THOUGHT the position was, which this check just
-    # proved wrong; cancelling before the correction avoids a stale one crossing its price level
-    # and fighting this exact fix. _ensure_protective_orders_present (called right after this, in
-    # the same reconcile pass) re-places fresh protection sized against the now-correct position.
-    _cancel_all_bot_orders(sig, fsym, ctx)
+    # T0.5: the SL/TPs are never cancelled under an open position. Wrong side: close the WHOLE position, verify flat,
+    # then cancel (those orders were built for the opposite direction); _ensure_protective_orders_present re-places
+    # fresh protection if a position remains. Oversized (same side): only trim the excess - the closePosition SL and the
+    # TPs sized to the intended quantity stay valid, so nothing is cancelled.
+    if wrong_side:
+        _close_flat_then_cancel(sig, fsym, f"{sig['id']}-SAFETY-{int(trades.utcnow().timestamp())}", ctx, alert=False)    # the URGENT mismatch alert (once per episode) already went out
+        return
     try:
         ctx.be.new_order(fsym, close_side, 'MARKET', quantity=qty, reduce_only=True,
                          new_client_order_id=f"{sig['id']}-SAFETY-{int(trades.utcnow().timestamp())}")
     except Exception as e:
         log.error('%s: safety position-mismatch correction failed: %s', fsym, e)
-    _cancel_all_bot_orders(sig, fsym, ctx)  # sweep
+
+
+# ---- T0.5: one reconcile pass per signal at a time ----
+# The cycle thread, the user-data-stream thread and the SL watchdog can all reconcile the same signal at once
+# (HBARUSDT 2026-11-13: two "NO stop-loss" lines 0.6 s apart -> two alerts). A memory-only claim under a LEAF lock
+# (no network or other lock inside); a pass that finds the signal claimed skips it - the running pass does the work and
+# the next pass re-checks. A claim older than RECONCILE_CLAIM_MAX_SECONDS is taken over, so a hung pass cannot keep the
+# SL watchdog away.
+_RECONCILE_CLAIM_LOCK = threading.Lock()
+_reconcile_claims = {}
+
+
+def _claim_reconcile(sig, ctx):
+    key = (ctx.field_prefix, sig['id'])
+    now = time.monotonic()
+    with _RECONCILE_CLAIM_LOCK:
+        t = _reconcile_claims.get(key)
+        if t is not None and now - t < config.RECONCILE_CLAIM_MAX_SECONDS:
+            return False
+        _reconcile_claims[key] = now
+        return True
+
+
+def _release_reconcile(sig, ctx):
+    with _RECONCILE_CLAIM_LOCK:
+        _reconcile_claims.pop((ctx.field_prefix, sig['id']), None)
 
 
 def _reconcile_one(sig, fsym, ctx=_TESTNET_CTX):
+    if not _claim_reconcile(sig, ctx):
+        log.info('%s [%s]: another reconcile pass is already running for this signal - skipping', fsym, ctx.field_prefix)
+        return
+    try:
+        _reconcile_one_inner(sig, fsym, ctx)
+    finally:
+        _release_reconcile(sig, ctx)
+
+
+def _reconcile_one_inner(sig, fsym, ctx=_TESTNET_CTX):
     try:
         positions = ctx.be.position_risk(fsym)
     except Exception as e:
@@ -1697,11 +1734,13 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
             _mark_sl_confirmed(sig, ctx)
         else:
             log.error('%s: bot position has NO stop-loss order - restoring immediately', fsym)
-            sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp, ctx)
+            _placed = []
+            sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, placed_out=_placed)
             if sl_result == 'exists':
                 sig[f'{p}_sl_restore_alerted'] = False
                 sig[f'{p}_sl_restore_failures'] = 0
-                telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} كان بدون Stop Loss - رجعناه تلقائياً عند {sl_disp:g}")
+                if _placed:       # T0.5: alert only when THIS pass placed the SL (not when another pass/thread already had)
+                    telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} كان بدون Stop Loss - رجعناه تلقائياً عند {sl_disp:g}")
             elif sl_result == 'closed_at_market':
                 sig[f'{p}_sl_restore_alerted'] = False
                 sig[f'{p}_sl_restore_failures'] = 0
@@ -1882,22 +1921,9 @@ def _maybe_retry_overdue_48h_exit(sig, fsym, remaining_amt, ctx=_TESTNET_CTX):
         return
     if close_side is None:
         return  # already flat - nothing left for this retry to do
-    # CANCEL -> CLOSE -> SWEEP (see _market_close_now's own docstring) - a TP that got restored
-    # by a reconcile pass since the original _exit_at_48h attempt must not be left able to
-    # outlive this retry's close either.
-    _cancel_all_bot_orders(sig, fsym, ctx)
-    try:
-        be.new_order(fsym, close_side, 'MARKET', quantity=remaining_amt, reduce_only=True,
-                    new_client_order_id=f"{sig['id']}-T48", new_order_resp_type='RESULT')
+    # T0.5: CLOSE -> VERIFY FLAT -> CANCEL (see _close_flat_then_cancel); same deterministic id as _exit_at_48h
+    if _close_flat_then_cancel(sig, fsym, f"{sig['id']}-T48", ctx, alert=False):    # no alert per pass: _exit_at_48h alerted once
         log.warning('%s: 48h deadline passed and position still open - retried the reduceOnly close', fsym)
-    except be.BinanceAPIError as e:
-        if e.code == be.ERR_DUPLICATE_ORDER:
-            log.info('48h overdue retry for %s: already placed (duplicate) - not a failure', fsym)
-        else:
-            log.error('%s: 48h overdue close retry failed: %s', fsym, e)
-    except Exception as e:
-        log.error('%s: 48h overdue close retry failed: %s', fsym, e)
-    _cancel_all_bot_orders(sig, fsym, ctx)  # sweep
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'time'
 
 
@@ -1987,7 +2013,7 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         if sig.get(f'{p}_status') == 'closed':
             return
         sig[f'{p}_status'] = 'closed'
-    _cancel_all_bot_orders(sig, fsym, ctx)
+    _cancel_all_bot_orders(sig, fsym, ctx, known_flat=True)    # only reached for a position the caller read as flat
     sig[f'{p}_closed_at'] = trades.utcnow().isoformat()
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'closed'
     # always present, even if the match below is pending/fails
@@ -2015,28 +2041,8 @@ def panic(st, ctx=_TESTNET_CTX):
     closed_syms = []
     for sig in _tracked_open(st, ctx):
         fsym = sig.get('futures') or sig['symbol']
-        # CANCEL -> CLOSE -> SWEEP (see _market_close_now's own docstring) - the pre-existing
-        # cancel below was the "sweep" half only; a resting TP must be cancelled BEFORE this
-        # close too, not just after, or it can still cross its price level and fill against a
-        # position that's about to have nothing left to reduce.
-        _cancel_all_bot_orders(sig, fsym, ctx)
-        try:
-            close_side, remaining = _fresh_close_side_and_qty(fsym, ctx)
-        except Exception as e:
-            log.warning('panic: position_risk failed for %s: %s', fsym, e)
-            close_side, remaining = None, 0.0
-        if close_side is not None:
-            try:
-                be.new_order(fsym, close_side, 'MARKET', quantity=remaining, reduce_only=True,
-                            new_client_order_id=f"{sig['id']}-PANIC")
-            except be.BinanceAPIError as e:
-                if e.code == be.ERR_DUPLICATE_ORDER:
-                    log.info('panic close for %s: already placed (duplicate) - not a failure', fsym)
-                else:
-                    log.error('panic close failed for %s: %s', fsym, e)
-            except Exception as e:
-                log.error('panic close failed for %s: %s', fsym, e)
-        _cancel_all_bot_orders(sig, fsym, ctx)  # sweep
+        # T0.5: CLOSE -> VERIFY FLAT -> CANCEL; a failed close keeps the SL/TPs and alerts
+        _close_flat_then_cancel(sig, fsym, f"{sig['id']}-PANIC", ctx)
         sig[f'{p}_close_reason'] = 'panic'
         closed_syms.append(fsym)
     try:
