@@ -297,16 +297,83 @@ def test_second_concurrent_reconcile_of_the_same_signal_is_skipped(monkeypatch):
     monkeypatch.setattr(execution, '_ensure_protective_orders_present', real)
 
 
-def test_a_stale_claim_is_taken_over(monkeypatch):
+def test_a_stale_claim_is_taken_over_and_a_stale_pass_cannot_release_the_newer_claim():
     sig = _open()
     ctx = execution._TESTNET_CTX
-    assert execution._claim_reconcile(sig, ctx) is True
-    assert execution._claim_reconcile(sig, ctx) is False
-    execution._reconcile_claims[(ctx.field_prefix, sig['id'])] -= config.RECONCILE_CLAIM_MAX_SECONDS + 1
-    assert execution._claim_reconcile(sig, ctx) is True
-    execution._release_reconcile(sig, ctx)
-    assert execution._claim_reconcile(sig, ctx) is True
-    execution._release_reconcile(sig, ctx)
+    t1 = execution._claim_reconcile(sig, ctx)
+    assert t1 and execution._claim_reconcile(sig, ctx) is None
+    k = (ctx.field_prefix, sig['id'])
+    execution._reconcile_claims[k] = (execution._reconcile_claims[k][0] - config.RECONCILE_CLAIM_MAX_SECONDS - 1, execution._reconcile_claims[k][1])
+    t2 = execution._claim_reconcile(sig, ctx)
+    assert t2 and t2 is not t1
+    execution._release_reconcile(sig, ctx, t1)                   # the stale pass finishes late: must NOT drop t2
+    assert execution._claim_reconcile(sig, ctx) is None
+    execution._release_reconcile(sig, ctx, t2)
+    t3 = execution._claim_reconcile(sig, ctx)
+    assert t3
+    execution._release_reconcile(sig, ctx, t3)
+
+
+def test_the_claim_takeover_is_shorter_than_the_sl_protection_deadline():
+    assert config.RECONCILE_CLAIM_MAX_SECONDS < config.SL_PROTECTION_DEADLINE_SECONDS
+
+
+def test_the_sl_watchdog_ignores_a_held_claim(monkeypatch):
+    book = Book(monkeypatch)
+    sig = _open()
+    sig['exec_sl_missing'] = True
+    ctx = execution._TESTNET_CTX
+    seen = []
+    monkeypatch.setattr(execution, '_reconcile_one_inner', lambda s, f, c: seen.append(1))
+    token = execution._claim_reconcile(sig, ctx)                  # a slow cycle pass holds the claim
+    execution.sl_watchdog_tick({'open': [sig], 'closed': []}, ctx)
+    assert seen == [1]                                            # the watchdog still ran
+    execution._reconcile_one(sig, SYM, ctx)                       # a normal pass is skipped
+    assert seen == [1]
+    execution._release_reconcile(sig, ctx, token)
+
+
+def test_a_retry_after_a_duplicate_id_uses_a_fresh_id_and_still_closes(monkeypatch):
+    book = Book(monkeypatch)
+    sig = _open()
+    book.seed(sig['id'])
+    used = set()
+
+    def new_order(symbol, side, order_type, quantity=None, reduce_only=None, **k):
+        cid = k['new_client_order_id']
+        book.calls.append(('market', side, quantity, cid))
+        if cid in used or cid == f"{sig['id']}-T48":
+            raise be.BinanceAPIError(be.ERR_DUPLICATE_ORDER, 'dup')      # the deterministic id was spent by an earlier partial close
+        used.add(cid)
+        book.position = 0.0
+    monkeypatch.setattr(be, 'new_order', new_order)
+    assert execution._close_flat_then_cancel(sig, SYM, f"{sig['id']}-T48", execution._TESTNET_CTX) is True
+    ids = [c[3] for c in book.calls if c[0] == 'market']
+    assert ids[0] == f"{sig['id']}-T48" and ids[1].startswith(f"{sig['id']}-T48-r") and book.position == 0 and not book.algos
+
+
+def test_wrong_side_correction_ends_the_reconcile_pass_without_re_protecting_a_flat_account(monkeypatch):
+    book = Book(monkeypatch, position=-2.5)
+    sig = _open()
+    book.seed(sig['id'])
+    placed = []
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: placed.append(k))
+    monkeypatch.setattr(execution, 'rebalance_tp_legs', lambda *a, **k: placed.append('tp'))
+    execution._reconcile_one(sig, SYM, execution._TESTNET_CTX)
+    assert book.position == 0 and placed == []
+
+
+def test_sl_giveup_close_failure_alerts_once_per_episode(monkeypatch):
+    book = Book(monkeypatch)
+    sig = _open()
+    book.algos = {}
+    book.close_error = be.BinanceAPIError(-1000, 'down')
+    monkeypatch.setattr(execution, '_sl_protection_deadline_exceeded', lambda s, c: True)
+    monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('x')))
+    monkeypatch.setattr(execution, 'rebalance_tp_legs', lambda *a, **k: None)
+    for _ in range(4):
+        execution._ensure_protective_orders_present(sig, SYM, execution._TESTNET_CTX)
+    assert sum('URGENT' in m and '🚨🚨' in m for m in book.msgs) == 1
 
 
 def test_restored_alert_only_when_this_pass_placed_the_sl(monkeypatch):

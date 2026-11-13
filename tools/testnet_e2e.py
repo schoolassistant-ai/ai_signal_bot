@@ -243,8 +243,8 @@ def run_e2e(ctx, client, symbol=None, printer=print, candidates=None):
         # cancel: nothing outside this run's own client-id prefix may be cancelled (T0.4d).
         scoped = copy.copy(ctx)
         scoped.scope_cancels_to_signal = True
-        execution._cancel_all_bot_orders(sig, symbol, scoped)
-        step(True, 'cancel all remaining bot orders (execution._cancel_all_bot_orders)')
+        cancelled = execution._cancel_all_bot_orders(sig, symbol, scoped)      # T0.5: refuses (False) while the position is not flat
+        step(cancelled is True, 'cancel all remaining bot orders (execution._cancel_all_bot_orders)')
     except Exception as e:
         step(False, 'cancel all remaining bot orders (execution._cancel_all_bot_orders)', str(e))
 

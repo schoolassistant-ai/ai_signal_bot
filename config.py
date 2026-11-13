@@ -87,7 +87,7 @@ ENTRY_PRICE_MOVE_SKIP_R = _f('ENTRY_PRICE_MOVE_SKIP_R', 0.3)  # skip testnet ent
 EXECUTION_RECONCILE_INTERVAL_SECONDS = _i('EXECUTION_RECONCILE_INTERVAL_SECONDS', 10)  # debounce for stream-triggered reconcile
 SL_WATCHDOG_INTERVAL_SECONDS = _i('SL_WATCHDOG_INTERVAL_SECONDS', 10)   # dedicated SL-only reconcile tick, independent of the stream/hourly cycle
 SL_PROTECTION_DEADLINE_SECONDS = _i('SL_PROTECTION_DEADLINE_SECONDS', 60)  # force a market close if this long passes with no CONFIRMED SL (since fill, or since it was last seen present)
-RECONCILE_CLAIM_MAX_SECONDS = _i('RECONCILE_CLAIM_MAX_SECONDS', 90)  # T0.5: a reconcile pass older than this no longer excludes other passes for the same signal
+RECONCILE_CLAIM_MAX_SECONDS = _i('RECONCILE_CLAIM_MAX_SECONDS', 30)  # T0.5: a reconcile pass older than this no longer excludes other passes for the same signal
 ENTRY_INFLIGHT_MAX_SECONDS = _i('ENTRY_INFLIGHT_MAX_SECONDS', 30)  # T0.4c: recovery/reconcile/watchdog skip a signal whose entry is in flight, for at most this long (must stay well under SL_PROTECTION_DEADLINE_SECONDS)
 # T0.4e: market-data rate-limit handling + bounded kline fetch
 BAN_DEFAULT_429_SECONDS = _i('BAN_DEFAULT_429_SECONDS', 60)      # used only when Binance sends no Retry-After; doubles per consecutive hit

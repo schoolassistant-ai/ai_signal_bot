@@ -1261,7 +1261,7 @@ def _close_flat_then_cancel(sig, fsym, client_id, ctx=_TESTNET_CTX, alert=True):
         for attempt in range(2):
             if side is None:
                 break
-            cid = client_id if attempt == 0 else f'{client_id}-r{attempt}'
+            cid = client_id if attempt == 0 else f'{client_id}-r{int(time.time())}'    # fresh: a deterministic id already used (filled/dup) would make the retry a silent no-op
             try:
                 be.new_order(fsym, side, 'MARKET', quantity=amt, reduce_only=True,
                              new_client_order_id=cid, new_order_resp_type='RESULT')
@@ -1634,7 +1634,7 @@ def _enforce_position_matches_signal(sig, fsym, signed_amt, ctx=_TESTNET_CTX):
     # fresh protection if a position remains. Oversized (same side): only trim the excess - the closePosition SL and the
     # TPs sized to the intended quantity stay valid, so nothing is cancelled.
     if wrong_side:
-        _close_flat_then_cancel(sig, fsym, f"{sig['id']}-SAFETY-{int(trades.utcnow().timestamp())}", ctx, alert=False)    # the URGENT mismatch alert (once per episode) already went out
+        return _close_flat_then_cancel(sig, fsym, f"{sig['id']}-SAFETY-{int(trades.utcnow().timestamp())}", ctx, alert=False)    # the URGENT mismatch alert (once per episode) already went out
         return
     try:
         ctx.be.new_order(fsym, close_side, 'MARKET', quantity=qty, reduce_only=True,
@@ -1654,29 +1654,39 @@ _reconcile_claims = {}
 
 
 def _claim_reconcile(sig, ctx):
+    """Returns a unique claim token or None if another pass holds a fresh claim."""
     key = (ctx.field_prefix, sig['id'])
     now = time.monotonic()
     with _RECONCILE_CLAIM_LOCK:
-        t = _reconcile_claims.get(key)
-        if t is not None and now - t < config.RECONCILE_CLAIM_MAX_SECONDS:
-            return False
-        _reconcile_claims[key] = now
-        return True
+        cur = _reconcile_claims.get(key)
+        if cur is not None and now - cur[0] < config.RECONCILE_CLAIM_MAX_SECONDS:
+            return None
+        token = object()
+        _reconcile_claims[key] = (now, token)
+        return token
 
 
-def _release_reconcile(sig, ctx):
+def _release_reconcile(sig, ctx, token):
+    """Releases only OUR claim: a stale pass that finishes after a newer pass took over must not drop the newer claim."""
     with _RECONCILE_CLAIM_LOCK:
-        _reconcile_claims.pop((ctx.field_prefix, sig['id']), None)
+        cur = _reconcile_claims.get((ctx.field_prefix, sig['id']))
+        if cur is not None and cur[1] is token:
+            _reconcile_claims.pop((ctx.field_prefix, sig['id']), None)
 
 
-def _reconcile_one(sig, fsym, ctx=_TESTNET_CTX):
-    if not _claim_reconcile(sig, ctx):
+def _reconcile_one(sig, fsym, ctx=_TESTNET_CTX, force=False):
+    """force=True (the SL watchdog, which only runs when an SL is believed missing) ignores other passes' claims: a claim
+    must never delay restoring an SL. The 'restored' alert is sent only by the pass that placed the SL, so a forced
+    overlap cannot duplicate it."""
+    token = None if force else _claim_reconcile(sig, ctx)
+    if not force and token is None:
         log.info('%s [%s]: another reconcile pass is already running for this signal - skipping', fsym, ctx.field_prefix)
         return
     try:
         _reconcile_one_inner(sig, fsym, ctx)
     finally:
-        _release_reconcile(sig, ctx)
+        if token is not None:
+            _release_reconcile(sig, ctx, token)
 
 
 def _reconcile_one_inner(sig, fsym, ctx=_TESTNET_CTX):
@@ -1692,7 +1702,8 @@ def _reconcile_one_inner(sig, fsym, ctx=_TESTNET_CTX):
     if amt <= 0:
         _finalize_close(sig, fsym, ctx)
         return
-    _enforce_position_matches_signal(sig, fsym, signed_amt, ctx)
+    if _enforce_position_matches_signal(sig, fsym, signed_amt, ctx):
+        return     # T0.5: the whole position was just closed and the orders cancelled - nothing to protect; the next pass finalizes
     _ensure_protective_orders_present(sig, fsym, ctx, remaining_amt=amt)
     _maybe_retry_overdue_48h_exit(sig, fsym, amt, ctx)
 
@@ -1773,9 +1784,11 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
                     health.record('watchdog', ctx=p, action='sl_giveup_close', symbol=fsym)  # after the close: I/O never delays it
                     if _closed_ok:
                         sig[f'{p}_sl_restore_alerted'] = False
+                        sig[f'{p}_giveup_fail_alerted'] = False
                         telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع الـ Stop Loss ({trigger}) - "
                                       f"قفلنا الصفقة فوراً بالسعر الحالي للحماية")
-                    else:
+                    elif not sig.get(f'{p}_giveup_fail_alerted'):    # once per episode: the watchdog retries every tick
+                        sig[f'{p}_giveup_fail_alerted'] = True
                         telegram.send(f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} فشلنا نرجع الـ Stop Loss ({trigger})، "
                                       f"ومحاولة قفل الصفقة بالسعر الحالي فشلت كذلك - تدخل يدوي فوري وعاجل جداً!")
                 elif not unknown and not sig.get(f'{p}_sl_restore_alerted'):
@@ -2339,7 +2352,7 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
         if is_entry_in_flight(sig, ctx):       # T0.4c: capped at ENTRY_INFLIGHT_MAX_SECONDS, then the watchdog acts
             continue
         try:
-            _reconcile_one(sig, fsym, ctx)
+            _reconcile_one(sig, fsym, ctx, force=True)
         except Exception as e:
             log.warning('SL watchdog reconcile failed for %s: %s', fsym, e)
         health.record('watchdog', ctx=p, action='sl_retry', symbol=fsym)  # after the retry: I/O never delays it
