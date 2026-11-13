@@ -20,6 +20,7 @@ already covered by test_replay.py and Layer 2's parity_check.
 Run explicitly with: pytest -m replay -s tests/test_long_run_simulation.py
 """
 import hashlib
+import logging
 import os
 import pickle
 import random
@@ -113,6 +114,13 @@ class FakeExchange:
         # but it's cheap to assert directly rather than trusting that indirectly. Found the live
         # BTCUSDT-2026091908 flip via exactly this signature.
         self.flip_log = []
+        # T0.4c: a user-data-stream event delivered while an entry is in flight (the race that produced the
+        # ONDOUSDT/BTCUSDT false "recovered after a restart" + SL -4116). entry_hook is set by the test; it fires
+        # inside the entry MARKET call, after the fill is visible and before the caller has recorded it.
+        self.entry_hook = None
+        self.entry_hook_rate = 0.0
+        self.entry_hooks_fired = 0
+        self.dup_rejections = 0
 
     def _fault(self, where):
         if self._faults.fires(where, self.fault_rate):
@@ -203,7 +211,8 @@ class FakeExchange:
         # holds (execution.py's _ensure_tp/_ensure_sl treat this exact rejection as "already
         # handled", never as a failure - see their own ERR_DUPLICATE_ORDER handling).
         if new_client_order_id in self.orders:
-            raise self.api_module.BinanceAPIError(self.api_module.ERR_DUPLICATE_ORDER, 'Duplicate order sent.')
+            self.dup_rejections += 1     # real Binance: -4116 "ClientOrderId is duplicated." (verified in production logs)
+            raise self.api_module.BinanceAPIError(-4116, 'ClientOrderId is duplicated.')
         # Real Binance NEVER lets a reduceOnly order open, increase, or flip a position - it must
         # be on the CLOSING side of whatever position currently exists, for at most its current
         # size, or the order is rejected outright with -2022 (checked at placement, not fill
@@ -225,9 +234,14 @@ class FakeExchange:
                      'avgPrice': str(fill_price), 'executedQty': str(quantity),
                      'clientOrderId': new_client_order_id, 'quantity': quantity, '_open': False,
                      'status': 'FILLED'}
+            self.orders[new_client_order_id] = order
+            if (self.entry_hook is not None and (new_client_order_id or '').endswith('-E')
+                    and self._faults.fires('entry_stream_event', self.entry_hook_rate)):
+                self.entry_hooks_fired += 1
+                self.entry_hook()
         else:
             order = {'orderId': oid, 'symbol': symbol, 'side': side, 'type': order_type, 'price': price,
-                     'quantity': quantity, 'clientOrderId': new_client_order_id,
+                     'quantity': quantity, 'clientOrderId': new_client_order_id, 'reduceOnly': bool(reduce_only),
                      'avgPrice': '0', 'executedQty': '0', '_open': True, 'status': 'NEW'}
         self.orders[new_client_order_id] = order
         return dict(order)
@@ -237,9 +251,11 @@ class FakeExchange:
                        client_algo_id=None, position_side=None):
         self._fault('new_algo_order')
         if client_algo_id in self.algo_orders:  # see new_order's own comment on this check
-            raise self.api_module.BinanceAPIError(self.api_module.ERR_DUPLICATE_ORDER, 'Duplicate order sent.')
+            self.dup_rejections += 1
+            raise self.api_module.BinanceAPIError(-4116, 'ClientOrderId is duplicated.')
         order = {'algoId': self._id(), 'algoStatus': 'NEW', 'symbol': symbol, 'side': side,
-                 'type': algo_type, 'stopPrice': trigger_price, 'clientAlgoId': client_algo_id, '_open': True}
+                 'type': algo_type, 'orderType': algo_type, 'stopPrice': trigger_price, 'triggerPrice': trigger_price,
+                 'closePosition': bool(close_position), 'clientAlgoId': client_algo_id, '_open': True}
         self.algo_orders[client_algo_id] = order
         return dict(order)
 
@@ -518,6 +534,55 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     live_fake = FakeExchange(prices, fault_rate=0.0, seed=20261102, api_module=live_be)  # shares `prices`, own positions/orders
     _patch_fake_exchange(monkeypatch, fake)
     _patch_fake_live_exchange(monkeypatch, live_fake)
+    # T0.4c: fire a user-stream-triggered pass in the middle of entries (SIM_ENTRY_STREAM_RATE, default 0.5; 0 = off).
+    # testnet: the real production path (execution.handle_user_stream_event -> reconcile -> recover_orphaned_entries).
+    # live: production has no live stream-triggered reconcile today, so this deliberately exercises the HYPOTHETICAL
+    # race (a plain live reconcile in the fill window) to prove the engine is safe if one is ever wired.
+    import json as _json
+    import threading as _threading
+    # The hook runs on the cycle thread, which (bot.py) already holds trades.LOCK around the signal loop; production's
+    # stream thread would simply WAIT for it, here the same thread re-enters it - so the harness uses a re-entrant
+    # lock (simulating "the other thread got in"). Test-only; production keeps its plain Lock.
+    monkeypatch.setattr(trades, 'LOCK', _threading.RLock())
+    SIM_ENTRY_STREAM_RATE = float(os.environ.get('SIM_ENTRY_STREAM_RATE', '0.5'))
+
+    def _testnet_stream_event():
+        execution._TESTNET_CTX.last_stream_reconcile['t'] = 0.0      # defeat the 10 s debounce (sim time != wall time)
+        execution.handle_user_stream_event(bot.STATE, _json.dumps({'e': 'ORDER_TRADE_UPDATE'}), execution._TESTNET_CTX)
+
+    def _live_reconcile_event():
+        execution.reconcile(bot.STATE, execution._LIVE_CTX)
+    fake.entry_hook, fake.entry_hook_rate = _testnet_stream_event, SIM_ENTRY_STREAM_RATE
+    live_fake.entry_hook, live_fake.entry_hook_rate = _live_reconcile_event, SIM_ENTRY_STREAM_RATE
+
+    class _ExecLogCounter(logging.Handler):
+        """Counts, from the `execution` logger: -4116 failures NOT explained by a verified mismatch (must be 0),
+        verified mismatches (an id held by a CANCELED/different order - correctly NOT accepted), accepted-after-lookup,
+        orphan recoveries and in-flight skips."""
+        def __init__(self):
+            super().__init__(level=logging.INFO)
+            self.dup_failures, self.mismatches, self._pending_mismatch = [], 0, 0
+            self.dup_accepted = self.orphan_recoveries = self.in_flight_skips = 0
+
+        def emit(self, record):
+            m = record.getMessage()
+            if 'does NOT match' in m or 'can never be reused' in m:      # T0.4d: a dead (CANCELED/...) id is the 'dead' verdict
+                self.mismatches += 1
+                self._pending_mismatch += 1
+            elif record.levelno >= logging.ERROR and '-4116' in m:
+                if self._pending_mismatch:
+                    self._pending_mismatch -= 1          # the failure line that follows a verified mismatch
+                else:
+                    self.dup_failures.append(m[:160])
+            if '-4116 but the resting order' in m:
+                self.dup_accepted += 1
+            if 'recovered an orphaned real position' in m:
+                self.orphan_recoveries += 1
+            if 'entry still in flight' in m:
+                self.in_flight_skips += 1
+    exec_log_counter = _ExecLogCounter()
+    logging.getLogger('execution').addHandler(exec_log_counter)
+    logging.getLogger('execution').setLevel(logging.INFO)     # so the INFO-level skip/accept lines are counted
     # Batch 10: account_sync enabled on the SAME live account/FakeExchange the live engine
     # itself trades against - the real XPLUSDT incident (account_sync racing attribute_live_fill)
     # can only be exercised end-to-end when sync() actually runs every cycle, not skipped as
@@ -601,11 +666,40 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     tracked_syms_mismatch_streak = {}
     tracked_syms_mismatch_streak_live = {}
 
+    # T0.4e: Binance 418/429 bursts on the market-data side. A banned cycle's fetch comes back aborted/empty (what
+    # bot.fetch_all does after binance.RateLimited): the cycle must still run the exchange maintenance (finalize,
+    # SL/TP restore) but open NO signal, follow up none and never count the outage toward NO_DATA_CYCLES.
+    # Its own fault stream, so it never shifts the exchange-call fault streams.
+    SIM_BAN_RATE = float(os.environ.get('SIM_BAN_RATE', '0.05'))
+    if os.environ.get('SIM_NO_DEAD_ID_REGEN'):
+        # PROOF instrument (T0.4d): turns the dead-id regeneration off (pre-T0.4d behaviour) so a run can show that the
+        # fingerprint difference vs the previous master is caused by that feature and nothing else.
+        monkeypatch.setattr(execution, '_dead_leg_action', lambda *a, **k: 'no')
+    if os.environ.get('SIM_SKIP_PREFETCH_MAINT'):
+        # PROOF instrument (T0.4e): drops the new pre-fetch maintenance pass (the 1st call of each healthy cycle) so a run
+        # can show the old call sequence reproduces the old fingerprints exactly. Only meaningful with SIM_BAN_RATE=0.
+        _real_maint, _maint_calls = bot.run_exchange_maintenance, {'n': 0}
+
+        def _maint_second_only():
+            _maint_calls['n'] += 1
+            if _maint_calls['n'] % 2 == 1:
+                return
+            _real_maint()
+        monkeypatch.setattr(bot, 'run_exchange_maintenance', _maint_second_only)
+    market_faults = IndependentFaults(20261101, 'market_data')
+    ban_cycles = {'n': 0}
+
     for i, t in enumerate(hours[20:]):  # a short warm-up so every symbol already has some history
         window = {s: df[df.time <= t].reset_index(drop=True) for s, df in history.items() if (df.time <= t).any()}
         if 'BTCUSDT' not in window or len(window['BTCUSDT']) < 2:
             continue
-        monkeypatch.setattr(bot, 'fetch_all', lambda symbols, _w=window: _w)
+        ban_cycle = market_faults.fires('market_ban', SIM_BAN_RATE)
+        if ban_cycle:
+            ban_cycles['n'] += 1
+            monkeypatch.setattr(bot, 'fetch_all', lambda symbols: (
+                bot.FETCH_STATE.update(aborted=True, reason='sim 418 burst'), {})[1])
+        else:
+            monkeypatch.setattr(bot, 'fetch_all', lambda symbols, _w=window: _w)
         monkeypatch.setattr(bot, '_now', lambda _t=t: _t + timedelta(hours=1, minutes=1))
         # trades.utcnow() is called directly (not via bot._now) by execution.py/account_sync.py
         # for their own "now" - e.g. the 48h-exit overdue check (trades.utcnow() < deadline).
@@ -641,6 +735,12 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         except Exception as e:
             violations.append(f'unhandled exception in run_cycle at {t}: {e!r}')
             continue
+        if ban_cycle:
+            new_ids = {s['id'] for s in bot.STATE['open'] + bot.STATE['closed']} - prev_sig_ids
+            if new_ids:
+                violations.append(f'{t}: a banned (no market data) cycle opened signals {sorted(new_ids)[:3]}')
+            if any(o.get('no_data_count', 0) > 0 for o in bot.STATE['open']):
+                violations.append(f'{t}: a banned cycle counted toward NO_DATA_CYCLES')
 
         # record the FIRST cycle each signal's exec/live status genuinely reached 'open' (a real
         # position) - see opened_at_exec/opened_at_live's own comment above for why this is not
@@ -890,6 +990,15 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     if not all_closed_have_fields:
         violations.append('some closed signals are missing exit/realized_R/last_checked')
 
+    logging.getLogger('execution').removeHandler(exec_log_counter)
+    # T0.4c invariant: a duplicate client id must never be treated as a FAILURE while its order matches - i.e. no ERROR
+    # log carrying -4116 (a mismatching order logs 'does NOT match' and is excluded: none is expected in this harness).
+    if exec_log_counter.dup_failures:
+        violations.append(f'-4116 treated as a failure {len(exec_log_counter.dup_failures)}x: {exec_log_counter.dup_failures[:3]}')
+    if SIM_BAN_RATE > 0:
+        assert ban_cycles['n'] > 0, 'the 418-burst fault never fired'
+    if SIM_ENTRY_STREAM_RATE > 0:
+        assert fake.entry_hooks_fired + live_fake.entry_hooks_fired > 0, 'the mid-entry stream event never fired'
     assert restart_kinds['planned_resumed'] >= 1 and restart_kinds['crash'] >= 1, (
         f'T0.2: restart scenarios not exercised: {dict(restart_kinds)}')
     assert save_reload_count >= 5, f'only {save_reload_count} save/reload cycles ran - test ran too short to be meaningful'
@@ -971,6 +1080,12 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     print(f'save/reload (simulated crash+restart) cycles: {save_reload_count}')
     print(f'restart kinds exercised (T0.2): {dict(restart_kinds)}')
     print(f'fault injections that actually fired: {len(fault_log)}')
+    print(f'T0.4e: banned market-data cycles (418/429 bursts): {ban_cycles["n"]} (rate {SIM_BAN_RATE}); '
+          f'exchange maintenance ran in every one of them (finalization/SL invariants below hold)')
+    print(f'T0.4c: mid-entry stream events fired testnet={fake.entry_hooks_fired} live={live_fake.entry_hooks_fired} '
+          f'(rate {SIM_ENTRY_STREAM_RATE}); duplicate-id rejections testnet={fake.dup_rejections} live={live_fake.dup_rejections}; '
+          f'-4116 accepted after lookup={exec_log_counter.dup_accepted}; -4116 treated as failure={len(exec_log_counter.dup_failures)}; verified mismatches={exec_log_counter.mismatches}; '
+          f'orphan recoveries logged={exec_log_counter.orphan_recoveries}; in-flight skips={exec_log_counter.in_flight_skips}')
     print(f'final state.json size: {os.path.getsize(trades.PATH)} bytes')
     print(f'realized_R total (bot layer): {sum(c["realized_R"] for c in bot.STATE["closed"]):+.2f}')
     print(f'max seconds any tracked position spent without a confirmed SL: {max_seconds_without_sl["v"]:.0f}s')

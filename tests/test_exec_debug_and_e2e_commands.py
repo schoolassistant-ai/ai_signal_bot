@@ -90,16 +90,19 @@ def test_e2e_in_testnet_mode_asks_for_confirmation_first(monkeypatch):
     assert buttons[1]['callback_data'] == 'e2e_confirm_no:x'
 
 
-def test_e2e_defaults_to_btcusdt_with_no_symbol_given(monkeypatch):
+def test_e2e_picks_a_free_symbol_automatically_with_no_symbol_given(monkeypatch):
     monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
     sent, _, _ = _capture_telegram(monkeypatch)
 
     bot.handle_message({'text': '/e2e', 'chat': {'id': '555'}})
 
-    assert 'e2e_confirm_yes:BTCUSDT' in sent[0][1]['inline_keyboard'][0][0]['callback_data']
+    assert sent[0][1]['inline_keyboard'][0][0]['callback_data'] == 'e2e_confirm_yes:AUTO'
+    assert sent[0][0] == ('🧪 هيفتح صفقة تستنت صغيرة حقيقية على عملة فاضية (من غير أي صفقة أو أوامر) هيختارها تلقائياً '
+                          'عشان يتأكد من السلسلة كاملة (دخول/SL/TP/قفل/تنضيف) وهيقفلها تاني فوراً. مؤكد؟')
 
 
 def test_e2e_confirm_yes_runs_it_and_reports_the_checks(monkeypatch):
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
     sent, edited, answered = _capture_telegram(monkeypatch)
     import testnet_e2e
     fake_results = [(True, 'step one', ''), (False, 'step two', 'boom')]
@@ -128,6 +131,7 @@ def test_e2e_confirm_no_cancels_without_running_anything(monkeypatch):
 
 
 def test_e2e_confirm_yes_never_raises_when_run_e2e_itself_crashes(monkeypatch):
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'testnet')
     sent, edited, answered = _capture_telegram(monkeypatch)
     import testnet_e2e
     monkeypatch.setattr(testnet_e2e, 'run_e2e', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('network down')))
@@ -136,3 +140,16 @@ def test_e2e_confirm_yes_never_raises_when_run_e2e_itself_crashes(monkeypatch):
 
     assert len(edited) == 1
     assert 'crashed' in edited[0][0]
+
+
+def test_e2e_confirm_yes_is_refused_when_the_mode_is_no_longer_testnet(monkeypatch):
+    monkeypatch.setattr(config, 'EXECUTION_MODE', 'off')
+    sent, edited, answered = _capture_telegram(monkeypatch)
+    import testnet_e2e
+    run_calls = []
+    monkeypatch.setattr(testnet_e2e, 'run_e2e', lambda *a, **k: run_calls.append(1) or (True, []))
+
+    bot.handle_callback(cq('PEPEUSDT', 'e2e_confirm_yes'))
+
+    assert run_calls == []
+    assert len(edited) == 1 and "EXECUTION_MODE='off'" in edited[0][0]

@@ -13,8 +13,12 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.2c | Load state AFTER the instance lock (follow-up (c)) | DONE (awaiting Ahmed push) | rm/T0.2c-load-state-after-lock (from origin/master 5d3448c) | 2026-11-11 |
 | T0.3 | Daily backups via Telegram (BACKUP_CHAT_ID) + /restore | DONE (pushed to master; verified on Railway 2026-11-12: daily backups arrive in the backup group; /restore stays OFF behind RESTORE_VIA_TELEGRAM) | rm/T0.3-backups (from origin/master 71c7271) | 2026-11-12 |
 | T0.3c | /status PnL fallback for a live position missing from account-wide positionRisk | DONE (pushed to master; deployed on Railway 2026-11-12) | rm/T0.3c-status-pnl-fix (from origin/master b7142c9) | 2026-11-12 |
-| T0.4 | Health line + real cost logging + resource baseline | DONE (pushed to master) | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
-| T1.1 | Futures dataset + training pipeline | IN PROGRESS | rm/T1.1-futures-dataset (from origin/master 1766b43) | 2026-11-12 |
+| T0.4 | Health line + real cost logging + resource baseline | DONE (awaiting Ahmed push) | rm/T0.4-health-costs (from origin/master 7d68303) | 2026-11-12 |
+| T0.4c | Entry/recovery race + -4116 handling | DONE (awaiting Ahmed push) | rm/T0.4c-entry-race (from origin/master 2335769) | 2026-11-12 |
+| T0.4d | Dead-id restore (CANCELED/EXPIRED/REJECTED TP/SL id -> fresh id) + e2e symbol isolation | DONE (awaiting Ahmed push; includes the T0.4e merge) | rm/T0.4d-tp-id-e2e-isolation (e99facc + merge of origin/master dd003e2) | 2026-11-12 |
+| T0.4e | Spot 418/429 backoff + bounded fetch + maintenance before fetch + exec_debug fill time | DONE (awaiting Ahmed push) | rm/T0.4e-spot-backoff-decouple (from origin/master e99facc) | 2026-11-12 |
+| T0.4f | Degraded cycle (data outage/ban) reports a heartbeat FAIL, not a green ping | DONE (awaiting Ahmed push) | rm/T0.4f-degraded-heartbeat (from origin/master dd003e2) | 2026-11-12 |
+| T1.1 | Futures dataset + training pipeline | IN PROGRESS (small mode) | rm/T1.1-futures-dataset | 2026-11-13 |
 | T1.2 | Model registry + champion/challenger | TODO | | |
 | T1.3 | Futures challenger + /shadow | TODO | | |
 | T1.4 | Promotion flow | TODO | | |
@@ -324,6 +328,91 @@ daily-report block exact Arabic strings, /health exact strings + empty case, hea
   G2 10% SIGNALS=39769db1e8ab6cdc OUTCOMES=5aa9f4d819b5f210 n=344 (== baseline), live 109/109, max s w/o SL 20, flips 0, phantom 0. (Both sims ran before the last 1-line commit that moves the SL-giveup health.record after the close; tests/execution pass.)
   G4: 0 order/cancel hits in added lines; the existing guard test caught order-endpoint literals in health.py -> rewritten as suffix match (guard NOT weakened). G5: append ~12 ms on this Windows box (1000 appends 11.9 s, antivirus/OneDrive), volume is a handful per hour; Linux far cheaper. G6: execution code only gained record-only calls. G7: Arabic blocks asserted with ==.
   Safety review: no blockers; LOW 1 (blocking I/O before the SL-giveup close) FIXED; LOW 2/3 no action. Test-found bug fixed: a torn last line glued to the next record.
+
+### T0.4b - SL latency metric fix (2026-11-12; branch rm/T0.4b-sl-latency-metric from origin/master 1766b43)
+- Incident: daily health block showed SL latency p50 226 s / max 452 s (live), 229 / 457 s (testnet). Two trades -> p50 = mean, so one trade ~1 s and one ~452 s on both engines.
+- Root cause: METRIC, not a real gap. ONDOUSDT was filled 18:01:04 UTC by the pre-T0.4 deployment (SL confirmed at once); SIGTERM 18:08:19, the T0.4 deployment started 18:08:22; its first reconcile
+  re-confirmed the SL and the old code stored now - opened_at (~452 s) because no latency existed yet. testnet - live = 4.7 s = the gap between the two fills. No 'NO stop-loss' log line in 36 h; a real 450 s
+  gap would have hit the 60 s SL deadline and forced a close.
+- Fix (execution.py `_mark_sl_confirmed`): store the latency only on the FIRST confirmation the position ever gets (`{p}_sl_last_confirmed_at` absent). Tests (4, both engines): restart case (failing-first, 452 s reproduced),
+  real late first confirmation still recorded (90 s).
+- Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 128 | fuzz 1+1, failed=0. G2 3%: SIGNALS=3881c6d15d574b7d OUTCOMES=141619813409cde7 n=353 == baseline, testnet 268/264, live 113/113, max s w/o SL 20, flips 0, phantom 0.
+  (10% not run: record-only change, no order path; per Ahmed's order only 3% was required.) G4: 0 order/cancel and 0 secret hits in added lines. Safety review: no blockers; LOW 1 (positions predating the field: none expected, the field existed long before),
+  LOW 2 (market-close-in-lieu-of-SL counts as first confirmation; pre-existing, record-only).
+- The two wrong values stay in those signal records until they leave the 24 h window (production state not edited).
+
+### T0.4c - Entry/recovery race + -4116 handling (2026-11-12; branch rm/T0.4c-entry-race from origin/master 2335769)
+- Diagnosis: the testnet user-data-stream thread ran reconcile() -> recover_orphaned_entries() right after the entry's own fill event, saw status 'entering' + a real position (what a crash leaves) and "recovered" a position the
+  entry thread was still protecting; both placed SL/TPs, the loser got -4116 (real Binance code for a reused clientOrderId/clientAlgoId; the code only knew -2010) -> false URGENT + sl_missing + "recovered ... after a restart".
+  Cases: ONDOUSDT 2026-11-11 18:01, BTCUSDT 2026-11-12 01:01 (testnet); ZROUSDT showed the TP side. Live engine: structurally NOT exposed today (live_start_user_stream is never called; live recovery only runs in the cycle thread
+  after the entries) - not timing luck, wiring. No second entry is possible (recovery has no entry call; entry id '-E' is looked up first); duplicates were rejected by Binance.
+- Fix (execution.py, config.py ENTRY_INFLIGHT_MAX_SECONDS=30): memory-only per-engine in-flight registry (a restart empties it, so real orphans are still recovered) guarded by a dedicated LEAF lock _ENTRY_STATE_LOCK - NOT
+  trades.LOCK: bot.py runs the whole signal loop incl. the entry's network calls inside that non-reentrant lock, so taking it in the entry flow deadlocks and making the watchdog wait on it would stall SL repair (deviation from the
+  request, explained; a test runs the entry inside trades.LOCK). Recovery/reconcile/watchdog skip in-flight signals for <= 30 s; released as soon as the entry's own SL step fails. entering->open/error are compare-and-set
+  (_cas_status/_commit_open/_mark_error(expect=)); recovery never writes 'entry never confirmed' for an in-flight signal. -4116 on SL: query_algo_order by clientAlgoId, accept only if symbol/side/STOP_MARKET/closePosition/
+  triggerPrice/status NEW match; TP: query_order, symbol/side/LIMIT/reduceOnly/price/status NEW|PARTIALLY_FILLED. Lookup CALL failed -> 'unknown' (not counted in sl_restore_failures, SL deadline still applies); nothing found or
+  mismatch -> failure as before. Engine tag added to the recovery / SL-failed log lines.
+- Tests: tests/test_entry_race.py (37; chunk 7), failing-first verified on the old code (3 race variants + matching -4116). Sim: FakeExchange now rejects reused ids with -4116 and returns realistic order fields; SIM_ENTRY_STREAM_RATE
+  (default 0.5) fires a stream-triggered pass inside the entry call (testnet: real handle_user_stream_event; live: a plain live reconcile = hypothetical); harness uses a re-entrant trades.LOCK (test-only; the hook runs on the cycle thread
+  that already holds the lock - my first version hung 32 min on exactly that). Old code under the same harness: 193 false orphan recoveries + 3 -4116 failures (invariant violation). New code: 0 / 0.
+- Gates (final code): G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 165 | fuzz 1+1, failed=0. G2 3% (events on): SIGNALS=b07e3ecc8f29927f OUTCOMES=c987697101cf296d n=353, testnet 268/264, live 115/115, max s w/o SL 10,
+  flips 0, phantom 0, events fired 139+49, in-flight skips 188, orphan recoveries 0. G2 10% (events on): SIGNALS=db572c0ea48b498d OUTCOMES=56997c488691f348 n=348, testnet 155/154, live 107/107, max s w/o SL 20, flips 0, phantom 0,
+  events 79+44, skips 123. G2 3% with SIM_ENTRY_STREAM_RATE=0: SIGNALS=3881c6d15d574b7d OUTCOMES=141619813409cde7 n=353 == the 2026-11-11 baseline exactly (the fix and the -4116 fake change alone change nothing).
+  WHY the events-on fingerprints differ: each injected event adds position/order calls; faults are per-method streams, so later faults of those methods shift -> different skipped/failed entries -> different live fills -> different
+  'taken' slots -> different later signals. Not a behaviour change of the fix. G4: 0 order/cancel and 0 secret hits in added lines. Safety review: no blockers; fixed 3 (not-found after -4116 = counted failure; in-flight released when the SL step
+  fails; no-network guard + exact Arabic string test); not changed: _commit_open return value (cosmetic).
+- Not exercised by the sim: the "-4116 accepted after lookup" path (accepted=0) because the in-flight skip prevents the overlap; it is covered by unit tests only. Verify the real response shape in G6 (see STOP report).
+- FOLLOW-UP found (not fixed here): a TP whose id is held by a CANCELED order cannot be re-placed (-4116 -> 'mismatch' -> failure, 3 attempts, alert). The old sim's -2010 fake hid it; real Binance gives -4116 (the ZRO log line may have been this
+  case). Needs a fresh id (order_gen bump) - separate task. Also: live has no stream-triggered reconcile (live_start_user_stream unused) - confirm that is intended.
+
+### T0.4d - TP restore blocked by a CANCELED order holding the client id (logged 2026-11-12, TODO, runs before T1.1)
+- Problem: a TP whose clientOrderId is held by a CANCELED order cannot be re-placed (-4116 -> verified 'mismatch' -> counted failure). After MAX_TP_RESTORE_ATTEMPTS=3 the result is ONLY a Telegram alert; the code gives up on that TP and
+  the SL stays untouched. It never closes the position (checked: the TP restore-failure counter is used nowhere else). Impact: that TP leg is unprotected-by-target until manual follow-up; the SL still protects.
+- Fix idea: bump order_gen so the retry uses a fresh deterministic id, then verify by lookup. Needs sim coverage (a CANCELED order holding the id) and G6.
+- Decision (Ahmed 2026-11-12): live keeps NO stream-triggered reconcile (watchdog + hourly reconcile cover it). Do not add one.
+
+### T0.4e - Spot rate-limit backoff, bounded fetch, maintenance before the fetch (2026-11-12; branch rm/T0.4e-spot-backoff-decouple from origin/master e99facc)
+- Incident: live BTCUSDT-2026111200 (TP1 11:36 UTC) stayed 'open' on a flat exchange: the 12:00 cycle's kline fetch got 418/429 on spot (first logged ~12:00:45; later symbols all failed after ~110 s each = 4 tries x 2 bases with sleeps), our
+  retry loop (8 threads x 2 bases x 4 tries, Retry-After ignored, ~800 requests/cycle) kept hitting it, and the live reconcile (step 1.7, after the fetch; live has no stream) never ran. Not a T0.4c regression.
+- Fix: binance._get - shared per-host-group backoff (RateLimited, Retry-After honoured, default 60 s/429 and 120 s/418 doubling per episode, no retry/sleep/second host inside a ban, one Telegram alert per ban window, every ban logs HTTP status +
+  Retry-After + X-MBX-USED-WEIGHT*); bot.fetch_all - 240 s wall clock (FETCH_MAX_SECONDS), aborts on the first ban, FETCH_STATE; run_cycle - run_exchange_maintenance() (sync + testnet reconcile + live reconcile + risk check) FIRST and again at its
+  old position (bot-event closes still finalize in the same cycle); aborted/BTC-less fetch = no follow-up, no no_data_count, no new signals; universe refresh failure uses the cache; exec_debug prints the exchange updateTime fill time.
+  No separate timer thread (would race live bot-event cancel->close->sweep) - approved.
+- Test replaced on purpose: test_failure_injection::test_binance_get_retries_through_418_and_429_then_succeeds asserted the retry-inside-a-ban behaviour that caused this; now ..._stops_on_418_and_429_and_resumes_only_after_the_backoff.
+- Gates: G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 112 | c7 186 | fuzz 1+1, failed 0 (19+ new tests in tests/test_rate_limit_backoff.py). G2 3% burst ON (SIM_BAN_RATE 0.05, 74 banned cycles, stream events on): SIGNALS=244b968d489d4e96
+  OUTCOMES=d97058bc03644e9f n=366, testnet 281/276, live 119/119, max s w/o SL 10, flips 0, phantom 0, no signal opened / no no_data_count in any banned cycle. G2 3% burst OFF + stream events off: SIGNALS=eedfa41077aa3cd6 OUTCOMES=a24267d714c7cbee n=351
+  (!= baseline 3881c6d15d574b7d/141619813409cde7). EXPLAINED AND PROVEN: with the new pre-fetch maintenance pass dropped (SIM_SKIP_PREFETCH_MAINT=1) the run equals the baseline EXACTLY (3881c6d15d574b7d / 141619813409cde7, n=353): the extra pass adds
+  position/order calls, shifting the per-method fault streams. G2 10% pending Ahmed's push (his order). Safety review: no blockers; fixed concurrent-429 escalation inflation. Not fixed (noted): bot-layer 48h exit is delayed for the length of a ban
+  (as before, whole cycle was skipped); heartbeat stays green during a data outage; /close holds trades.LOCK during the price fetch (+ possible ban alert) - pre-existing.
+
+### T0.4f - Degraded cycle = heartbeat FAIL (2026-11-12; branch rm/T0.4f-degraded-heartbeat from origin/master dd003e2)
+- run_cycle() now returns None (healthy) or a short reason ('market data unavailable: <reason>' / 'no universe ...'); _run_hourly_cycle pings healthcheck.ping_fail('degraded: <reason>') for a reason, ping_ok otherwise (exceptions unchanged).
+  Reasons carry only the ban group/code, never a URL or key. 6 tests in tests/test_degraded_heartbeat.py (chunk 7).
+
+#### T0.4d implementation (2026-11-12)
+- G6 finding: the T0.4c G6 /e2e run failed at step 4 (set margin type / leverage -> -4067) because the bot held a BTCUSDT testnet position. Nothing was touched: run_e2e returns right after that step, BEFORE entry/close/cleanup.
+  But it was luck: had the margin/leverage call passed, e2e would have BOUGHT on the bot's symbol, closed the WHOLE position (position_risk qty) and run testnet's BLANKET per-symbol cancel (scope_cancels_to_signal=False) = the bot's SL/TP.
+- e2e fix (tools/testnet_e2e.py, bot.py): symbol must be FREE (no position, no open order, no open algo order; a failing check = not free) - checked BEFORE any write. No symbol (CLI default / `/e2e`) = first free of E2E_CANDIDATES
+  (BTC, ETH, BNB, SOL, XRP, DOGE, ADA, LTC); explicit busy symbol = refuse with the reason; none free = refuse listing why. Cleanup always uses the scoped path (copy of ctx with scope_cancels_to_signal=True -> only ids starting with the run's
+  own `e2e<ts>` tag), close qty = min(position, filled_qty), final verifications prefix-scoped. Now 14 checks (new first check). Telegram `/e2e` text says a free symbol is auto-picked; callback `e2e_confirm_yes:AUTO`.
+- Dead-id restore (execution.py): a leg whose stored id is held by a CANCELED/EXPIRED/REJECTED order (lookup status, or -4116 whose verified lookup says so = verdict 'dead') is re-placed ONCE under a fresh id (stored id dropped,
+  order_gen bumped -> `-g<N>` suffix, signal-id prefix kept). Applied to TPs AND to the SL (same bug class: a dead SL id would have burned the 3 attempts and then force-closed the position). FILLED is NOT dead: never re-placed.
+  A second dead id in the same call = failure as before (no loop). Tests: tests/test_dead_id.py (13, 7 fail on the old code), tests/test_e2e_isolation.py (7, all fail on the old tool); chunk 7.
+- T0.4d completion (2026-11-12, after the BTC/T0.4e detour): (1) FLAT/WRONG-SIDE GUARD - _regen_allowed() re-reads position_risk right before any dead-id re-placement (TP or SL): only while the real position is open AND on the side the
+  exit closes (SELL exit -> long, BUY exit -> short); flat, wrong side or an unreadable position = no regeneration (fail closed; the caller keeps the pre-T0.4d behaviour, the old id is just rejected -4116). The SL stays closePosition-only.
+  (2) PARTIAL-FILL GUARD - a dead TP with executedQty>0 is NOT re-placed in full (old behaviour: failure -> alert). (3) ACCEPTED BEHAVIOUR CHANGE (Ahmed): a TP the user cancels MANUALLY on the exchange is now re-placed under a fresh id
+  (before: -4116 -> 3 attempts -> give-up alert). (4) e2e now has 17 checks: it also cancels its own TP, reads back the cancelled order and logs the REAL query_order fields (status, executedQty, origQty, type, side, reduceOnly, price,
+  updateTime + all key names) in the check's detail (shown in the /e2e Telegram report), runs execution._ensure_tp and verifies the TP rests under a '-g1' id. tests: tests/test_dead_id.py (18), tests/test_testnet_e2e.py (6), tests/test_e2e_isolation.py (7).
+- T0.4d gates (final code e3249ab + sim instrument): G1 c1 195 | c2 175 | c3 102 | c4 117 | c5 223 | c6 115 | c7 214 | fuzz 1+1, failed 0. Also: a live twin (same leg prefix, other id) is ADOPTED before any regeneration (a failed listing = no
+  regeneration); a stale /e2e confirm button re-checks EXECUTION_MODE. G2 3% (bursts on, stream events on): SIGNALS=244b968d489d4e96 OUTCOMES=d97058bc03644e9f n=366 == the T0.4e master result exactly. G2 10%: SIGNALS=2ae535772b877383
+  OUTCOMES=e3a800e0a02f3f20 n=353 (T0.4e master: 1270cec1146d3a04 / 0d488b5bbf2ccc17 n=359), testnet 149/146, live 115/115, max s w/o SL 20, flips 0, phantom 0, -4116 failures 0. The 10% difference is NOT yet proven to come from the
+  dead-id regeneration: the proof run (SIM_NO_DEAD_ID_REGEN=1, regeneration off -> must equal 1270cec.../0d488b5...) was killed by the low-memory reaper and not restarted; run it when memory allows.
+- T0.4d 10% PROOF (2026-11-12): SIM_NO_DEAD_ID_REGEN=1 SIM_FAULT_RATE=0.10 -> SIGNALS=1270cec1146d3a04 OUTCOMES=0d488b5bbf2ccc17 n=359 (testnet 156/154, live 118/118, max s w/o SL 20) == the T0.4e master 10% result EXACTLY, so the 10% fingerprint
+  change (2ae535772b877383 / e3a800e0a02f3f20, n=353) comes from the dead-id restore alone. That run's only assertion failure was a harness artefact: with the restore off, the new 'dead' verdict logs 'can never be reused' instead of master's
+  'does NOT match', so the sim's pairing counter (mismatch line -> the failure line that follows) saw 4 SOLUSDT TP -4116 failures as unexplained; the counter now treats both lines as a verified mismatch (no fingerprint effect).
+- FOLLOW-UPS (Ahmed, not now): (a) tools/testnet_e2e.py early-return paths after the entry fill (e.g. entry unconfirmed, set-leverage/ticker failures after a partial step) can leave a testnet position and its SL/TP open - add a
+  finally-style cleanup that closes at most what the run opened and cancels only its own e2e ids; (b) the small gap between the e2e free-symbol check and its entry (the bot could open a signal on that symbol in between) - e.g. re-check
+  right before the entry, and abort if the symbol is no longer free.
 
 ### T1.1 - Futures dataset + training pipeline (design approved by Ahmed 2026-11-12, written BEFORE coding; branch rm/T1.1-futures-dataset from origin/master 1766b43)
 Constraint: Ahmed's PC has 8 GB RAM. Heavy builds run as a separate Railway job service; the PC runs only "small mode" (< 2 GB).

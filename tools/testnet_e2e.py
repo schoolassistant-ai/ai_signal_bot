@@ -23,6 +23,7 @@ LIVE_TRADING_ENABLED=true and BINANCE_LIVE_TRADE_API_KEY/SECRET, exactly like CO
     python tools/testnet_e2e.py --live --i-understand-this-is-real-money [--symbol BTCUSDT]
 """
 import argparse
+import copy
 import math
 import sys
 import time
@@ -33,18 +34,37 @@ import binance_live_execution as live_be  # noqa: E402
 import config                # noqa: E402
 import execution             # noqa: E402 - runs execution.py's OWN internal functions, see module docstring
 
-DEFAULT_SYMBOL = 'BTCUSDT'
+# T0.4d: e2e must NEVER touch a symbol that carries a position or any order (the bot's own, or a manual one on the
+# live account). With no --symbol / /e2e argument it picks the first FREE one of these; with an explicit symbol that is
+# not free it refuses. (BTCUSDT stays first only because it is usually liquid - it is skipped whenever it is busy.)
+E2E_CANDIDATES = ('BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'LTCUSDT')
+AUTO = 'AUTO'
 SL_DISTANCE_PCT = 0.10   # 10% away - just needs to be a valid, clearly-non-triggering trigger price
 TP_DISTANCE_PCT = 0.10
 
 
-def run_e2e(ctx, client, symbol, printer=print):
-    """Runs the full 13-check sequence against `ctx`/`client` for `symbol`, calling `printer`
+def symbol_free_reason(client, symbol):
+    """None if `symbol` carries no position, no open plain order and no open algo order on `client`'s account;
+    otherwise a short human reason. FAIL CLOSED: a check that errors counts as not free."""
+    try:
+        positions = [p for p in (client.position_risk(symbol) or []) if abs(p.get('position_amt', 0)) > 0]
+        plain = client.open_orders(symbol) or []
+        algos = client.open_algo_orders(symbol) or []
+    except Exception as e:  # noqa: BLE001
+        return f'could not check it ({e})'
+    if positions or plain or algos:
+        return f'{len(positions)} position(s), {len(plain)} open order(s), {len(algos)} open algo order(s)'
+    return None
+
+
+def run_e2e(ctx, client, symbol=None, printer=print, candidates=None):
+    """Runs the full 17-check sequence against `ctx`/`client`, calling `printer`
     for each step (defaults to stdout for the CLI; bot.py passes a no-op and builds its own
     Telegram-formatted report from the returned list instead). Returns (ok, results) where
     results is [(passed: bool, label: str, detail: str), ...] - never raises; every real call is
     wrapped so one failing step is recorded and the function returns rather than crashing."""
     results = []
+    candidates = candidates if candidates is not None else E2E_CANDIDATES
 
     def step(ok, label, detail=''):
         mark = '✅' if ok else '❌'
@@ -59,6 +79,28 @@ def run_e2e(ctx, client, symbol, printer=print):
         return False, results
     if not step(not hedge, 'account is in One-way mode', 'Hedge mode - aborting' if hedge else ''):
         return False, results
+
+    # Isolation (T0.4d): only ever trade on a symbol that is completely free. Checked BEFORE any write (margin type /
+    # leverage changes would already hit an existing position of the bot).
+    if not symbol or str(symbol).upper() == AUTO:
+        symbol, busy = None, []
+        for cand in candidates:
+            why = symbol_free_reason(client, cand)
+            if why is None:
+                symbol = cand
+                break
+            busy.append(f'{cand}: {why}')
+        if symbol is None:
+            step(False, 'find a free symbol (no position, no open orders)',
+                 'none free - ' + '; '.join(busy) + ' - pass a free symbol explicitly or retry later')
+            return False, results
+        step(True, 'symbol is free (no position, no open orders)', symbol)
+    else:
+        symbol = str(symbol).upper()
+        why = symbol_free_reason(client, symbol)
+        if not step(why is None, f'{symbol} is free (no position, no open orders)',
+                    f'refusing: {why} - choose another symbol or run without one' if why else ''):
+            return False, results
 
     try:
         price = client.ticker_price(symbol)
@@ -148,13 +190,47 @@ def run_e2e(ctx, client, symbol, printer=print):
     except Exception as e:
         step(False, 'verify SL/TP exist', str(e))
 
+    # T0.4d: the dead-id restore, on this run's OWN free symbol and e2e-prefixed ids: cancel the TP (its id is now held by
+    # a CANCELED order), read back what the real exchange says about it (fields logged - notably executedQty, which the
+    # partial-fill guard relies on), run the production restore (execution._ensure_tp) and check it re-placed the leg
+    # under a fresh '-g1' id while the position is still open.
+    tp_field = f'{ctx.field_prefix}_tp_client_id'
+    old_tp_id = sig.get(tp_field)
+    cancelled_ok = False
+    try:
+        if not old_tp_id:
+            raise RuntimeError('no TP id was recorded')
+        client.cancel_order(symbol, old_tp_id)
+        time.sleep(1)
+        dead = client.query_order(symbol, old_tp_id) or {}
+        fields = ' '.join(f'{k}={dead[k]}' for k in ('status', 'executedQty', 'origQty', 'type', 'side', 'reduceOnly',
+                                                       'price', 'updateTime') if k in dead)
+        cancelled_ok = dead.get('status') in execution._ORDER_DEAD_STATUSES
+        step(cancelled_ok, 'cancel the TP and read back the cancelled order (real query_order fields)',
+             fields + ' | all keys: ' + ','.join(sorted(dead)))
+    except Exception as e:
+        step(False, 'cancel the TP and read back the cancelled order (real query_order fields)', str(e))
+    if cancelled_ok:
+        try:
+            restored = execution._ensure_tp(sig, symbol, 'SELL', 'tp', filled_qty, tp_disp, ctx)
+            new_tp_id = sig.get(tp_field)
+            step(restored is True and new_tp_id != old_tp_id, 'restore the TP (execution._ensure_tp, dead id -> fresh id)',
+                 f'{old_tp_id} -> {new_tp_id}')
+            time.sleep(1)
+            resting = any(o.get('clientOrderId') == new_tp_id for o in client.open_orders(symbol))
+            step(resting and str(new_tp_id).endswith('-g1'), 'verify the TP is resting under the fresh -g1 id', str(new_tp_id))
+        except Exception as e:
+            step(False, 'restore the TP (execution._ensure_tp, dead id -> fresh id)', str(e))
+
     try:
         positions = client.position_risk(symbol)
         remaining = abs(positions[0]['position_amt']) if positions else 0.0
-        if remaining > 0:
-            client.new_order(symbol, 'SELL', 'MARKET', quantity=remaining, reduce_only=True,
+        # never more than THIS run opened, even if something else appeared on the symbol meanwhile
+        to_close = min(remaining, filled_qty)
+        if to_close > 0:
+            client.new_order(symbol, 'SELL', 'MARKET', quantity=to_close, reduce_only=True,
                              new_client_order_id=f'{client_tag}-CLOSE')
-        step(True, 'close the position', f'closed {remaining:g}')
+        step(True, 'close the position', f'closed {to_close:g}')
     except Exception as e:
         step(False, 'close the position', str(e))
 
@@ -163,14 +239,18 @@ def run_e2e(ctx, client, symbol, printer=print):
     # specifically because a blanket cancel would be unsafe on an account that may also carry
     # the user's own manual orders.
     try:
-        execution._cancel_all_bot_orders(sig, symbol, ctx)
+        # ALWAYS the scoped path (only ids starting with this run's own e2e tag), never testnet's blanket per-symbol
+        # cancel: nothing outside this run's own client-id prefix may be cancelled (T0.4d).
+        scoped = copy.copy(ctx)
+        scoped.scope_cancels_to_signal = True
+        execution._cancel_all_bot_orders(sig, symbol, scoped)
         step(True, 'cancel all remaining bot orders (execution._cancel_all_bot_orders)')
     except Exception as e:
         step(False, 'cancel all remaining bot orders (execution._cancel_all_bot_orders)', str(e))
 
     time.sleep(1)
     try:
-        algos_after = client.open_algo_orders(symbol)
+        algos_after = [a for a in client.open_algo_orders(symbol) if (a.get('clientAlgoId') or '').startswith(client_tag)]
         step(not algos_after, 'verify no algo (conditional) orders remain',
             '' if not algos_after else f'algos={algos_after}')
     except Exception as e:
@@ -178,6 +258,7 @@ def run_e2e(ctx, client, symbol, printer=print):
     try:
         positions_after = client.position_risk(symbol)
         plain_after = client.open_orders(symbol)
+        plain_after = [o for o in plain_after if (o.get('clientOrderId') or '').startswith(client_tag)]
         clean = not positions_after and not plain_after
         step(clean, 'verify no position and no plain orders remain',
             '' if clean else f'positions={positions_after} orders={plain_after}')
@@ -190,13 +271,15 @@ def run_e2e(ctx, client, symbol, printer=print):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--symbol', default=DEFAULT_SYMBOL, help='futures symbol to test with (default: BTCUSDT)')
+    ap.add_argument('--symbol', default=None,
+                    help='futures symbol to test with; it must have NO position and NO open orders '
+                         '(default: the first free one of ' + ', '.join(E2E_CANDIDATES) + ')')
     ap.add_argument('--live', action='store_true',
                     help='run against the REAL account with REAL money instead of testnet')
     ap.add_argument('--i-understand-this-is-real-money', action='store_true', dest='confirmed',
                     help='required alongside --live - typed confirmation that this places a real order')
     args = ap.parse_args()
-    symbol = args.symbol.upper()
+    symbol = args.symbol.upper() if args.symbol else None
 
     if args.live and not args.confirmed:
         print('--live requires --i-understand-this-is-real-money too - refusing to run.')

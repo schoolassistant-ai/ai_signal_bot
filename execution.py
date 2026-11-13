@@ -111,6 +111,7 @@ class _Ctx:
         self.check_daily_loss = check_daily_loss
         self.blocked = {'hedge': False}
         self.last_stream_reconcile = {'t': 0.0}
+        self.inflight = {}      # T0.4c: {signal id: time.monotonic() at entry start}; guarded by _ENTRY_STATE_LOCK
 
     @property
     def max_open(self):
@@ -276,7 +277,73 @@ def round_qty_for_order(fsym, qty, fallback_step=None, ctx=_TESTNET_CTX):
     return _round_step(qty, step)
 
 
-def _mark_error(sig, msg, ctx=_TESTNET_CTX):
+# ---- T0.4c: in-flight entries + compare-and-set status transitions ----
+#
+# Incident (2026-11-11 ONDOUSDT, 2026-11-12 BTCUSDT): the testnet user-data-stream thread reacted to the
+# entry's own fill event, ran reconcile() -> recover_orphaned_entries(), saw status 'entering' + a real
+# position (exactly what a crash leaves behind) and "recovered" a position the entry thread was still
+# protecting: both placed the SL/TPs (the loser got -4116 -> false URGENT alert + sl_missing).
+# 'entering' alone cannot tell an in-flight entry from an orphan, so every entry now registers itself here
+# (memory only: a restart empties it, so real orphans are still recovered) and recovery / reconcile /
+# the SL watchdog skip a signal whose entry is in flight - for at most ENTRY_INFLIGHT_MAX_SECONDS, so a
+# hung entry thread can never keep the watchdog away for long (the -4116 lookup makes a late overlap harmless).
+#
+# This is a dedicated LEAF lock, not trades.LOCK: bot.py runs the whole signal loop (including the entry's
+# network calls) INSIDE trades.LOCK, which is a plain non-reentrant Lock - taking it here would deadlock the
+# entry thread, and making the watchdog wait on it would stall SL repair for the whole entry. This lock is
+# only ever held for dict reads/writes, never across a network call, a Telegram send or a save.
+_ENTRY_STATE_LOCK = threading.Lock()
+_ERR_CLIENT_ID_DUPLICATED = -4116        # "ClientOrderId is duplicated" (plain AND algo endpoints)
+_ALGO_OPEN_STATUSES = {'NEW'}
+_ORDER_OPEN_STATUSES = {'NEW', 'PARTIALLY_FILLED'}
+
+
+def _inflight_begin(sig, ctx):
+    with _ENTRY_STATE_LOCK:
+        ctx.inflight[sig['id']] = time.monotonic()
+
+
+def _inflight_end(sig, ctx):
+    with _ENTRY_STATE_LOCK:
+        ctx.inflight.pop(sig['id'], None)
+
+
+def _inflight_locked(sig, ctx):
+    """Caller holds _ENTRY_STATE_LOCK. True while this signal's entry is in flight AND younger than the cap."""
+    t = ctx.inflight.get(sig['id'])
+    return t is not None and (time.monotonic() - t) < config.ENTRY_INFLIGHT_MAX_SECONDS
+
+
+def is_entry_in_flight(sig, ctx=_TESTNET_CTX):
+    with _ENTRY_STATE_LOCK:
+        return _inflight_locked(sig, ctx)
+
+
+def _cas_status(sig, ctx, expected, new, updates=None, unless_inflight=False):
+    """Atomic compare-and-set of sig[<p>_status] (plus `updates`, applied in the SAME critical section).
+    Returns (changed, previous_status). With unless_inflight=True it also refuses while the entry is in flight."""
+    key = f'{ctx.field_prefix}_status'
+    with _ENTRY_STATE_LOCK:
+        prev = sig.get(key)
+        if unless_inflight and _inflight_locked(sig, ctx):
+            return False, prev
+        if prev not in expected:
+            return False, prev
+        sig[key] = new
+        if updates:
+            sig.update(updates)
+        return True, prev
+
+
+def _mark_error(sig, msg, ctx=_TESTNET_CTX, expect=None):
+    """expect: if given, only flip to 'error' when the status is still one of these (compare-and-set); a status
+    that changed meanwhile (e.g. recovery already adopted the position as 'open') is NOT overwritten."""
+    if expect is not None:
+        changed, prev = _cas_status(sig, ctx, expect, 'error', {f'{ctx.field_prefix}_skip_reason': msg})
+        if not changed:
+            log.error('%s: not marking %s as error (%s) - status already changed to %r meanwhile',
+                      ctx.field_prefix, sig.get('symbol'), msg, prev)
+            return
     sig[f'{ctx.field_prefix}_status'] = 'error'
     sig[f'{ctx.field_prefix}_skip_reason'] = msg
     log.error('%s execution error for %s: %s', ctx.field_prefix, sig.get('symbol'), msg)
@@ -512,6 +579,33 @@ def on_signal_sent(st, sig, save_fn=None, ctx=_TESTNET_CTX):
 
 
 def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
+    """T0.4c: the whole entry (order -> fill bookkeeping -> SL/TP placement) is registered as in flight, so the
+    stream-triggered reconcile / orphan recovery / SL watchdog leave this signal alone meanwhile."""
+    _inflight_begin(sig, ctx)
+    try:
+        _execute_entry_inner(st, sig, save_fn, ctx)
+    finally:
+        _inflight_end(sig, ctx)
+
+
+def _commit_open(sig, ctx, fsym):
+    """entering -> open as a compare-and-set. If recovery already adopted it ('open') nothing is overwritten; a
+    wrongly 'error'-marked signal whose fill we now hold in our hands is restored to 'open' (the real position
+    is the truth). Any other status is left alone and alerted - protection is still placed by the caller."""
+    p = ctx.field_prefix
+    changed, prev = _cas_status(sig, ctx, ('entering', 'error'), 'open')
+    if changed:
+        if prev == 'error':
+            log.error('%s %s: status was "error" but our own entry just filled - restoring to open', p, fsym)
+        return True
+    if prev == 'open':
+        return True
+    log.error('%s %s: status is %r after our entry filled - not overwriting it', p, fsym, prev)
+    telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: حالة الصفقة اتغيرت أثناء الدخول ({prev}) - راجعها يدوي")
+    return False
+
+
+def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     be = ctx.be
     p = ctx.field_prefix
     fsym = sig.get('futures') or sig['symbol']
@@ -575,7 +669,7 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         sig[f'{p}_entry_price'] = existing_positions[0].get('entry_price') or e_disp
         sig[f'{p}_qty'] = existing_amt
         sig[f'{p}_opened_at'] = trades.utcnow().isoformat()
-        sig[f'{p}_status'] = 'open'
+        sig[f'{p}_status'] = 'open'     # adoption runs BEFORE 'entering' is ever set, so this is not a CAS case
         account_sync.capture_entry_context(sig)
         _fire_on_fill(st, sig, fsym, ctx)
         if save_fn:  # AUDIT v3: same as the normal-fill path below - save the adopted fill now
@@ -714,7 +808,7 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
             log.warning('pre-entry breadcrumb save failed for %s (%s) - continuing anyway', fsym, e)
     order = _place_entry_idempotent(fsym, side, qty, client_id, ctx)
     if order is None:
-        _mark_error(sig, 'entry order could not be confirmed', ctx)
+        _mark_error(sig, 'entry order could not be confirmed', ctx, expect=('entering',))
         return
     fill_price = float(order.get('avgPrice') or 0) or e_disp
     filled_qty = float(order.get('executedQty') or 0)
@@ -734,12 +828,12 @@ def _execute_entry(st, sig, save_fn=None, ctx=_TESTNET_CTX):
             log.warning('%s: entry response reported zero fill - using positionRisk as the '
                         'source of truth (qty=%.6g)', fsym, filled_qty)
         else:
-            _mark_error(sig, 'entry order reported zero fill and no position was found', ctx)
+            _mark_error(sig, 'entry order reported zero fill and no position was found', ctx, expect=('entering',))
             return
     sig[f'{p}_entry_price'] = fill_price
     sig[f'{p}_qty'] = filled_qty
     sig[f'{p}_opened_at'] = trades.utcnow().isoformat()
-    sig[f'{p}_status'] = 'open'
+    _commit_open(sig, ctx, fsym)
     _record_entry_slippage(sig, p, e_disp, fill_price)
     account_sync.capture_entry_context(sig)
     _fire_on_fill(st, sig, fsym, ctx)
@@ -816,9 +910,15 @@ def _mark_sl_confirmed(sig, ctx=_TESTNET_CTX):
     original fill, so a long-healthy position that later has one blip doesn't look like it's
     been unprotected since entry."""
     p = ctx.field_prefix
+    # T0.4b: the latency is "fill -> the FIRST time the SL was ever confirmed". A position that already
+    # has a confirmation (any earlier pass, even from a previous process / pre-metric code) must never
+    # get one stored later: ONDOUSDT 2026-11-11 was confirmed within ~1 s, then a deploy's first
+    # reconcile re-confirmed it 452 s after the fill and the old code stored that as the latency.
+    first_confirmation = not sig.get(f'{p}_sl_last_confirmed_at')
     sig[f'{p}_sl_missing'] = False
     sig[f'{p}_sl_last_confirmed_at'] = trades.utcnow().isoformat()
-    _record_sl_latency(sig, p)
+    if first_confirmation:
+        _record_sl_latency(sig, p)
 
 
 def _sl_protection_deadline_exceeded(sig, ctx=_TESTNET_CTX):
@@ -866,7 +966,128 @@ def _adopt_existing_by_prefix(sig, stored_id_field, prefix, listing, id_field):
     return None
 
 
-def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
+def _regen_allowed(fsym, opp_side, ctx):
+    """T0.4d guard: a dead-id re-placement is only ever allowed while the REAL position is open AND on the side this
+    exit closes (opp_side SELL -> long, BUY -> short), read fresh right now. Flat, wrong side, or an unreadable
+    position = no regeneration (fail closed): the caller keeps the pre-T0.4d behaviour (placement under the old id is
+    simply rejected -4116), so a leg is never re-placed against a flat or flipped position."""
+    try:
+        positions = ctx.be.position_risk(fsym)
+        amt = positions[0]['position_amt'] if positions else 0.0
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: dead-id re-placement skipped - could not read the position (%s)', fsym, e)
+        return False
+    ok = (amt > 0 and opp_side == 'SELL') or (amt < 0 and opp_side == 'BUY')
+    if not ok:
+        log.warning('%s: dead-id re-placement skipped - position amt=%s does not match a %s exit', fsym, amt, opp_side)
+    return ok
+
+
+def _dead_leg_action(sig, fsym, opp_side, ctx, id_key, prefix, lister, id_field):
+    """What to do with a leg whose stored id is held by a dead order -> 'adopted' | 'regen' | 'no'.
+    FIRST scan the real open listing for a live order of the same leg (prefix = the signal id + leg): a crash between
+    a fresh placement and the state save, or an order_gen bumped meanwhile, can leave a live twin under another id -
+    adopt it instead of stacking a second one. A failed scan = 'no' (cannot rule a twin out). Only then, and only
+    while the position guard allows it, bump to a fresh id ('regen')."""
+    try:
+        listing = lister()
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: dead-id re-placement skipped - could not list open orders (%s)', fsym, e)
+        return 'no'
+    if _adopt_existing_by_prefix(sig, id_key, prefix, listing, id_field) is not None:
+        return 'adopted'
+    if _regen_allowed(fsym, opp_side, ctx):
+        _regen_leg_id(sig, ctx, id_key)
+        return 'regen'
+    return 'no'
+
+
+def _regen_leg_id(sig, ctx, id_key):
+    """T0.4d: the client id stored under id_key is permanently held by a finished-without-fill order (CANCELED /
+    EXPIRED / REJECTED): Binance answers -4116 to every reuse, so re-placing under it can never succeed. Drop the
+    stored id and bump order_gen so the next id has never been used (same mechanism _cancel_all_bot_orders uses).
+    The id keeps the signal-id prefix, so ownership/scoped cancels are unaffected. Callers retry AT MOST once."""
+    sig.pop(id_key, None)
+    gen_key = f'{ctx.field_prefix}_order_gen'
+    sig[gen_key] = sig.get(gen_key, 0) + 1
+
+
+def _partly_executed(o):
+    """True if a (dead) order already executed some quantity - a partially filled TP that was then cancelled/expired.
+    Such a leg must NOT be silently re-placed in full (that would sell more at its price than the plan intended and
+    starve the later legs): it keeps the pre-T0.4d behaviour (failure -> 3 attempts -> alert for a human)."""
+    try:
+        return float(o.get('executedQty') or 0) > 0
+    except (TypeError, ValueError):
+        return True
+
+
+def _same_number(a, b):
+    try:
+        return Decimal(str(a)) == Decimal(str(b))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _truthy(v):
+    return v is True or str(v).lower() == 'true'
+
+
+def _verify_sl_by_client_id(fsym, opp_side, trigger_price, client_algo_id, ctx):
+    """-4116 on the SL: Binance says this clientAlgoId already exists. Accept it as OUR resting SL only if the
+    order found under that id matches what we were about to place: symbol, side, STOP_MARKET, closePosition,
+    trigger price, status open. -> 'match' | 'mismatch' (incl. nothing found) | 'unknown' (ONLY when the lookup
+    call itself failed: no verdict, retried next pass, not counted; the SL deadline still applies)."""
+    try:
+        o = ctx.be.query_algo_order(client_algo_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: -4116 on the SL but the lookup of %s failed (%s) - unknown, retrying next pass', fsym, client_algo_id, e)
+        return 'unknown'
+    if o is None:
+        log.error('%s: -4116 on the SL but %s was not found by the lookup - inconsistent, treated as a failure (counted)', fsym, client_algo_id)
+        return 'mismatch'
+    if (o.get('symbol') == fsym and o.get('side') == opp_side and (o.get('orderType') or o.get('type')) == 'STOP_MARKET'
+            and _truthy(o.get('closePosition')) and o.get('algoStatus') in _ORDER_DEAD_STATUSES):
+        log.warning('%s: the SL id %s is held by a %s order - it can never be reused', fsym, client_algo_id, o.get('algoStatus'))
+        return 'dead'
+    ok = (o.get('symbol') == fsym and o.get('side') == opp_side
+          and (o.get('orderType') or o.get('type')) == 'STOP_MARKET'
+          and _truthy(o.get('closePosition'))
+          and _same_number(o.get('triggerPrice', o.get('stopPrice')), trigger_price)
+          and o.get('algoStatus') in _ALGO_OPEN_STATUSES)
+    if not ok:
+        log.error('%s: -4116 on the SL and the order under %s does NOT match (symbol=%r side=%r type=%r closePosition=%r '
+                  'trigger=%r status=%r; wanted side=%s trigger=%s) - treated as a failure', fsym, client_algo_id,
+                  o.get('symbol'), o.get('side'), o.get('orderType') or o.get('type'), o.get('closePosition'),
+                  o.get('triggerPrice', o.get('stopPrice')), o.get('algoStatus'), opp_side, trigger_price)
+    return 'match' if ok else 'mismatch'
+
+
+def _verify_tp_by_client_id(fsym, opp_side, px, client_id, ctx):
+    """Same for a TP leg (plain reduceOnly LIMIT order, looked up with query_order)."""
+    try:
+        o = ctx.be.query_order(fsym, client_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: -4116 on a TP but the lookup of %s failed (%s) - unknown, retrying next pass', fsym, client_id, e)
+        return 'unknown'
+    if o is None:
+        log.error('%s: -4116 on a TP but %s was not found by the lookup - inconsistent, treated as a failure', fsym, client_id)
+        return 'mismatch'
+    if (o.get('symbol') == fsym and o.get('side') == opp_side and o.get('type') == 'LIMIT'
+            and _truthy(o.get('reduceOnly')) and o.get('status') in _ORDER_DEAD_STATUSES and not _partly_executed(o)):
+        log.warning('%s: the TP id %s is held by a %s order - it can never be reused', fsym, client_id, o.get('status'))
+        return 'dead'
+    ok = (o.get('symbol') == fsym and o.get('side') == opp_side and o.get('type') == 'LIMIT'
+          and _truthy(o.get('reduceOnly')) and _same_number(o.get('price'), px)
+          and o.get('status') in _ORDER_OPEN_STATUSES)
+    if not ok:
+        log.error('%s: -4116 on a TP and the order under %s does NOT match (side=%r type=%r reduceOnly=%r price=%r status=%r; '
+                  'wanted side=%s price=%s) - treated as a failure', fsym, client_id, o.get('side'), o.get('type'),
+                  o.get('reduceOnly'), o.get('price'), o.get('status'), opp_side, px)
+    return 'match' if ok else 'mismatch'
+
+
+def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False):
     """Idempotent: a no-op if the SL already exists (checked by clientAlgoId), so this is safe to
     call again from reconcile()/recovery without ever double-placing. Retried on every reconcile
     pass (hourly, stream-triggered, AND the dedicated SL watchdog - see start_sl_watchdog, which
@@ -908,6 +1129,17 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
     if existing is not None and existing.get('algoStatus') not in _ORDER_DEAD_STATUSES:
         _mark_sl_confirmed(sig, ctx)
         return 'exists'
+    if existing is not None and not _regen:
+        # T0.4d: the stored id is held by a dead (CANCELED/EXPIRED/REJECTED) algo order - re-placing under it is
+        # always -4116. Adopt a live twin if there is one, else place under a fresh id (once).
+        act = _dead_leg_action(sig, fsym, opp_side, ctx, f'{p}_sl_client_algo_id', f"{sig['id']}-SL",
+                               lambda: be.open_algo_orders(fsym), 'clientAlgoId')
+        if act == 'adopted':
+            _mark_sl_confirmed(sig, ctx)
+            return 'exists'
+        if act == 'regen':
+            log.warning('%s [%s]: SL %s is %s - re-placing under a fresh id', fsym, p, sl_client_id, existing.get('algoStatus'))
+            return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True)
     entry = sig.get(f'{p}_entry_price') or sig['entry']
     trigger_price = round_price_for_order(fsym, sl_disp, entry, sig.get('tick'), ctx, side=opp_side)
     try:
@@ -939,11 +1171,32 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX):
                      fsym, sl_client_id)
             _mark_sl_confirmed(sig, ctx)
             return 'exists'
-        log.error('SL placement FAILED for %s: %s', fsym, e)
+        if e.code == _ERR_CLIENT_ID_DUPLICATED:
+            # T0.4c: real Binance answers a reused clientAlgoId with -4116, not -2010. Trust it ONLY after the
+            # order under that id is looked up and matches what we meant to place.
+            verdict = _verify_sl_by_client_id(fsym, opp_side, trigger_price, sl_client_id, ctx)
+            if verdict == 'match':
+                log.info('%s [%s]: SL placement hit -4116 but the resting order under %s matches - already in place',
+                         fsym, p, sl_client_id)
+                _mark_sl_confirmed(sig, ctx)
+                return 'exists'
+            if verdict == 'dead' and not _regen:
+                act = _dead_leg_action(sig, fsym, opp_side, ctx, f'{p}_sl_client_algo_id', f"{sig['id']}-SL",
+                                       lambda: be.open_algo_orders(fsym), 'clientAlgoId')
+                if act == 'adopted':
+                    _mark_sl_confirmed(sig, ctx)
+                    return 'exists'
+                if act == 'regen':
+                    log.warning('%s [%s]: SL %s hit -4116 and is held by a dead order - re-placing under a fresh id', fsym, p, sl_client_id)
+                    return _ensure_sl(sig, fsym, opp_side, sl_disp, ctx, _regen=True)
+            if verdict == 'unknown':
+                sig[f'{p}_sl_missing'] = True      # keeps the watchdog looking; NOT counted as a failed attempt
+                return 'unknown'
+        log.error('SL placement FAILED for %s [%s]: %s', fsym, p, e)
         sig[f'{p}_sl_missing'] = True
         return 'failed'
     except Exception as e:
-        log.error('SL placement FAILED for %s: %s', fsym, e)
+        log.error('SL placement FAILED for %s [%s]: %s', fsym, p, e)
         sig[f'{p}_sl_missing'] = True
         return 'failed'
 
@@ -1020,7 +1273,7 @@ def _market_close_now(sig, fsym, opp_side, client_id, ctx=_TESTNET_CTX):
     return result
 
 
-def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
+def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX, _regen=False):
     """Idempotent: a no-op if this TP already exists (checked by clientOrderId). qty <= 0 (e.g. a
     tiny fill that rounds to zero at this symbol's step size) is logged and skipped, never sent -
     Binance rejects a zero-quantity order with -4003.
@@ -1068,6 +1321,17 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
             client_id = sig[f'{p}_{label}_client_id']
     if existing is not None and existing.get('status') not in _ORDER_DEAD_STATUSES:
         return True
+    if existing is not None and not _regen and not _partly_executed(existing):
+        # T0.4d: this id is held by a dead (CANCELED/EXPIRED/REJECTED) order - re-placing under it is always -4116
+        # (3 attempts, then a give-up alert). Callers only get here for a leg that is NOT filled (rebalance_tp_legs
+        # probes FILLED first). Adopt a live twin if there is one, else a fresh id is the correct restore. Once only.
+        act = _dead_leg_action(sig, fsym, opp_side, ctx, f'{p}_{label}_client_id', f"{sig['id']}-{label.upper()}",
+                               lambda: be.open_orders(fsym), 'clientOrderId')
+        if act == 'adopted':
+            return True
+        if act == 'regen':
+            log.warning('%s %s: %s is %s - re-placing under a fresh id', fsym, label, client_id, existing.get('status'))
+            return _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx, _regen=True)
     entry = sig.get(f'{p}_entry_price') or sig['entry']
     px_rounded = round_price_for_order(fsym, px, entry, sig.get('tick'), ctx, side=opp_side)
     try:
@@ -1094,6 +1358,21 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX):
             log.info('%s %s: placement rejected as a duplicate of %s - already handled, not a failure',
                      fsym, label, client_id)
             return True
+        if e.code == _ERR_CLIENT_ID_DUPLICATED:
+            verdict = _verify_tp_by_client_id(fsym, opp_side, px_rounded, client_id, ctx)
+            if verdict == 'match':
+                log.info('%s %s: -4116 but the resting order under %s matches - already in place', fsym, label, client_id)
+                return True
+            if verdict == 'dead' and not _regen:
+                act = _dead_leg_action(sig, fsym, opp_side, ctx, f'{p}_{label}_client_id', f"{sig['id']}-{label.upper()}",
+                                       lambda: be.open_orders(fsym), 'clientOrderId')
+                if act == 'adopted':
+                    return True
+                if act == 'regen':
+                    log.warning('%s %s: -4116 and %s is held by a dead order - re-placing under a fresh id', fsym, label, client_id)
+                    return _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx, _regen=True)
+            if verdict == 'unknown':
+                return None                          # not a failure, not counted; retried next pass
         log.error('%s %s placement failed: %s', fsym, label, e)
         return False
     except Exception as e:
@@ -1157,8 +1436,14 @@ def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp, ctx=_TE
     each a plain reduceOnly LIMIT order. Safe to call more than once for the same signal
     (recovery, reconcile) - every order below is placed idempotently."""
     sl_result = _ensure_sl(sig, fsym, opp_side, sl_disp, ctx)
+    if sl_result in ('failed', 'unknown'):
+        # T0.4c: the SL is not confirmed - never keep the watchdog/reconcile away while the (slower) TP legs and
+        # the Telegram message follow. No-op when called from recovery/reconcile (nothing registered there).
+        _inflight_end(sig, ctx)
     if sl_result == 'closed_at_market':
         telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL قبل ما نضيفه - قفلنا الصفقة فوراً بالسعر الحالي")
+    elif sl_result == 'unknown':
+        log.warning('%s [%s]: SL state unknown after -4116 (lookup gave no verdict) - the next pass re-checks', fsym, ctx.field_prefix)
     elif sl_result == 'failed':
         telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} فشلنا نحمي الصفقة بـ Stop Loss - تدخل يدوي فوري! "
                       f"(هيتعاد المحاولة تلقائياً كل reconcile)")
@@ -1264,6 +1549,8 @@ def reconcile(st, ctx=_TESTNET_CTX):
         log.warning('_resolve_symbol_collisions failed: %s', e)
     for sig in _tracked_open(st, ctx):
         fsym = sig.get('futures') or sig['symbol']
+        if is_entry_in_flight(sig, ctx):       # T0.4c: its own entry thread is still placing the SL/TPs
+            continue
         try:
             _reconcile_one(sig, fsym, ctx)
         except Exception as e:
@@ -1432,8 +1719,10 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
                 # both caps, only ALERTED once per failure streak, so a stuck condition doesn't
                 # spam Telegram every pass - the flag resets above the moment it succeeds, so a
                 # LATER failure (after a success) alerts again correctly.
-                sig[f'{p}_sl_restore_failures'] = sig.get(f'{p}_sl_restore_failures', 0) + 1
-                attempts_exhausted = sig[f'{p}_sl_restore_failures'] >= MAX_SL_RESTORE_ATTEMPTS
+                unknown = sl_result == 'unknown'     # T0.4c: -4116 with no verdict: NOT a failed attempt (the deadline still applies)
+                if not unknown:
+                    sig[f'{p}_sl_restore_failures'] = sig.get(f'{p}_sl_restore_failures', 0) + 1
+                attempts_exhausted = (not unknown) and sig[f'{p}_sl_restore_failures'] >= MAX_SL_RESTORE_ATTEMPTS
                 deadline_exceeded = _sl_protection_deadline_exceeded(sig, ctx)
                 if attempts_exhausted or deadline_exceeded:
                     trigger = (f'{MAX_SL_RESTORE_ATTEMPTS} محاولات فاشلة' if attempts_exhausted else
@@ -1450,7 +1739,7 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
                     else:
                         telegram.send(f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} فشلنا نرجع الـ Stop Loss ({trigger})، "
                                       f"ومحاولة قفل الصفقة بالسعر الحالي فشلت كذلك - تدخل يدوي فوري وعاجل جداً!")
-                elif not sig.get(f'{p}_sl_restore_alerted'):
+                elif not unknown and not sig.get(f'{p}_sl_restore_alerted'):
                     sig[f'{p}_sl_restore_alerted'] = True
                     telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
                                   f"فوري! (هيتعاد المحاولة تلقائياً كل reconcile، التنبيه ده مرة واحدة بس)")
@@ -1553,6 +1842,8 @@ def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None, 
         log.warning('%s: %s order missing - restoring (attempt %d/%d)', fsym, label.upper(),
                     sig.get(fail_key, 0) + 1, MAX_TP_RESTORE_ATTEMPTS)
         ok = _ensure_tp(sig, fsym, opp_side, label, q, px, ctx)
+        if ok is None:       # T0.4c: -4116 whose lookup gave no verdict - retried next pass, not counted
+            continue
         if ok:
             sig[fail_key] = 0
             continue
@@ -1635,6 +1926,10 @@ def recover_orphaned_entries(st, ctx=_TESTNET_CTX):
                         sig.get('symbol'), p, p, sig.get(f'{p}_client_id'))
             continue
         fsym = sig.get('futures') or sig['symbol']
+        # T0.4c: an entry that is still in flight in THIS process is not an orphan (see _inflight_begin).
+        if is_entry_in_flight(sig, ctx):
+            log.info('%s [%s]: entry still in flight - not an orphan, recovery skips it', fsym, p)
+            continue
         try:
             positions = be.position_risk(fsym)
         except Exception as e:
@@ -1642,12 +1937,17 @@ def recover_orphaned_entries(st, ctx=_TESTNET_CTX):
             continue
         amt = abs(positions[0]['position_amt']) if positions else 0.0
         if amt <= 0:
-            sig[f'{p}_status'] = 'error'
-            sig[f'{p}_skip_reason'] = 'recovered after a restart: entry never confirmed on the exchange - not retried'
-            log.error('%s: entry left in "entering" state with no real position after a restart '
-                      '- marking as failed, not retrying', fsym)
+            changed, prev = _cas_status(
+                sig, ctx, ('entering',), 'error',
+                {f'{p}_skip_reason': 'recovered after a restart: entry never confirmed on the exchange - not retried'},
+                unless_inflight=True)
+            if not changed:
+                log.info('%s [%s]: recovery found no position but the signal changed meanwhile (%r) - left alone', fsym, p, prev)
+                continue
+            log.error('%s [%s]: entry left in "entering" state with no real position after a restart '
+                      '- marking as failed, not retrying', fsym, p)
             continue
-        log.warning('%s: recovered an orphaned real position after a restart - adopting and protecting it', fsym)
+        log.warning('%s [%s]: recovered an orphaned real position after a restart - adopting and protecting it', fsym, p)
         try:
             _, sl_disp, tp_disp = trades._futures_anchor(sig)
         except Exception as e:
@@ -1656,10 +1956,15 @@ def recover_orphaned_entries(st, ctx=_TESTNET_CTX):
                           f"نحسب مستوياتها - تدخل يدوي فوري! ({e})")
             continue
         opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
-        sig[f'{p}_entry_price'] = positions[0].get('entry_price') or sig.get(f'{p}_entry_price')
-        sig[f'{p}_qty'] = amt
-        sig[f'{p}_opened_at'] = sig.get(f'{p}_opened_at') or trades.utcnow().isoformat()
-        sig[f'{p}_status'] = 'open'
+        changed, prev = _cas_status(
+            sig, ctx, ('entering',), 'open',
+            {f'{p}_entry_price': positions[0].get('entry_price') or sig.get(f'{p}_entry_price'),
+             f'{p}_qty': amt,
+             f'{p}_opened_at': sig.get(f'{p}_opened_at') or trades.utcnow().isoformat()},
+            unless_inflight=True)
+        if not changed:
+            log.info('%s [%s]: recovery lost the race (status now %r or entry in flight) - not adopting', fsym, p, prev)
+            continue
         _fire_on_fill(st, sig, fsym, ctx)
         _place_protective_orders(sig, fsym, opp_side, amt, sl_disp, tp_disp, ctx)
         telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
@@ -1829,19 +2134,27 @@ def debug_orders_text(symbol, st, ctx=_TESTNET_CTX):
             n = int(label[2:])
             filled_at = sig.get(f'{p}_{label.lower()}_filled_at')
             filled_price = sig.get(f'{p}_{label.lower()}_filled_price')
-            if filled_at is None:
-                # Not yet recorded by a reconcile pass (or this is the first time anyone's
-                # looked) - query it fresh, right here, read-only.
-                try:
-                    probed = ctx.be.query_order(fsym, cid)
-                except Exception:
-                    probed = None
-                if probed is not None and probed.get('status') == 'FILLED':
-                    filled_at, filled_price = 'just now (unrecorded)', probed.get('avgPrice')
+            # Read-only probe: the recorded filled_at is when a RECONCILE PASS noticed the fill, not when it
+            # happened (T0.4e: a stalled cycle made a fill from 11:36 read 'just now'); updateTime is the exchange's.
+            try:
+                probed = ctx.be.query_order(fsym, cid)
+            except Exception:
+                probed = None
+            is_filled = probed is not None and probed.get('status') == 'FILLED'
+            unrecorded = filled_at is None and is_filled
+            if unrecorded:
+                filled_at, filled_price = 'not yet recorded by a reconcile pass', probed.get('avgPrice')
             if filled_at is not None:
                 accounted_fraction += fraction_of[n]
-                lines.append(f"      {label}: expected~{cid} -> FILLED at {filled_at}"
-                             + (f' @ {filled_price}' if filled_price else ''))
+                fill_txt = ''
+                try:
+                    if is_filled and probed.get('updateTime'):
+                        fill_txt = ' | exchange fill time ' + datetime.fromtimestamp(
+                            int(probed['updateTime']) / 1000, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+                except (TypeError, ValueError, OverflowError, OSError):
+                    pass
+                lines.append(f"      {label}: expected~{cid} -> FILLED " + (f'({filled_at})' if unrecorded else f'at {filled_at}')
+                             + (f' @ {filled_price}' if filled_price else '') + fill_txt)
             else:
                 lines.append(f"      {label}: expected~{cid} -> missing")
         if intended_qty > 0:
@@ -2017,6 +2330,8 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
         if not sig.get(f'{p}_sl_missing'):
             continue
         fsym = sig.get('futures') or sig['symbol']
+        if is_entry_in_flight(sig, ctx):       # T0.4c: capped at ENTRY_INFLIGHT_MAX_SECONDS, then the watchdog acts
+            continue
         try:
             _reconcile_one(sig, fsym, ctx)
         except Exception as e:
