@@ -225,6 +225,9 @@ max hold ~5 days; compare R/trade, costs in R, DD, trades/month vs the 1H future
 Output: `research/RESULTS_T1_6.md`. A winner only becomes a challenger via T1.2.
 
 ---------------------------------------------------------------------------------------------------
+### T0.8 Migrate Railway config-as-code to dashboard settings   DUE BEFORE 2026-11-28  (added 2026-11-13)
+Railway deprecates config files; existing ones keep working only until 2026-12-01. Set every value of railway.json (bot) and railway.job.json (trainer) in the dashboard (or move to Railway's new Infrastructure as Code), then verify BEFORE the files are removed/ignored: (a) Settings shows the Dockerfile builder and start command as expected (bot: Dockerfile CMD `python bot.py`; job: `python train_futures.py --mode full`); (b) restart policy: bot = Always, job = Never; (c) replicas = 1 on both; (d) RAILWAY_DEPLOYMENT_DRAINING_SECONDS=120 still set on the bot -> a planned redeploy still shows SIGTERM drain (bot logs the 'deploy' shutdown marker, comes back in AUTO per T0.2); (e) crash restart still works (kill the process on the bot service via a test deploy window / confirm policy Always, bot comes back and sends the recovery alert). Only then delete the json files in a normal task. Ahmed does the dashboard steps; no variables are changed by Claude.
+
 ## Stage 2 — Open-trade manager (smart exit)
 
 ### T2.0 Potential (research)                                 deps: T1.1
