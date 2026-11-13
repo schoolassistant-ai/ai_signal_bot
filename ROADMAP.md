@@ -193,6 +193,7 @@ Acceptance: G1 (incl. "shadow raises → live unaffected"), G2 with a challenger
 Universe vol24 ≥ SHADOW_MIN_VOL (default 10M$). `/shadow`: stats next to the champion over the SAME period,
 split into "coins both scan" vs "extra coins"; one line in the daily report.
 `/shadow` and the daily line show up to 3 challengers side by side with the champion (same period, same signals basis).
+REQUIREMENT (added 2026-11-13): the futures model needs >= 2500 live 1H bars per coin (train==live parity, tests/test_warmup_parity.py), so T1.3 MUST use an incremental per-coin kline cache (seed once, then fetch only the NEW bars each hour, persisted so a restart does not refetch). Never 2500 bars per coin per hour over REST. Also: vol24 from closed FUTURES bars + universe.cross_sectional_futures with the same age/real-bar rule (see PROGRESS T1.1b).
 Acceptance: G1–G5. STOP: give Ahmed the push + what to watch for 1 week.
 
 ### T1.4 Promotion flow                                     deps: T1.3
