@@ -10,6 +10,7 @@ every stage is resumable - finished units are skipped):
   C cross    xs_chunk() over 1000-hour chunks of the panel -> ranks.f32, breadth.npy, mkt.npy
   D assemble add the 8 xs columns to every shard -> shards/<SYM>.full.npz
   E train    same LightGBM recipe as train.py, thr = 95th pct of the in-sample prediction -> models_fut/<version>/
+  F walkfwd  T1.1d walk-forward reproduction (quarterly refits, 48 h purge, portfolio sim) -> compact report in the log + wf_report.txt
 
 Only PUBLIC data (data.binance.vision + public fapi klines for the newest bars). No key, no signed call, no order
 endpoint; never imports bot.py. The process refuses to start if any credential-like variable is present.
@@ -38,8 +39,8 @@ EXIT_MEMORY = 3                                   # clean abort by the memory gu
 FORBIDDEN_ENV = ('BINANCE_API_KEY', 'BINANCE_API_SECRET', 'BINANCE_TESTNET_API_KEY', 'BINANCE_TESTNET_API_SECRET',
                  'BINANCE_LIVE_TRADE_API_KEY', 'BINANCE_LIVE_TRADE_API_SECRET', 'TELEGRAM_BOT_TOKEN', 'HEALTHCHECK_URL',
                  'BACKUP_CHAT_ID', 'RESTORE_VIA_TELEGRAM')
-STAGES = ('A', 'B', 'C', 'D', 'E')
-STAGE_NAMES = {'A': 'fetch', 'B': 'features', 'C': 'cross', 'D': 'assemble', 'E': 'train'}
+STAGES = ('A', 'B', 'C', 'D', 'E', 'F')
+STAGE_NAMES = {'A': 'fetch', 'B': 'features', 'C': 'cross', 'D': 'assemble', 'E': 'train', 'F': 'walkfwd'}
 SMALL_COINS = ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'DOT', 'LTC', 'TRX', 'ATOM', 'NEAR',
                'UNI', 'APT', 'ARB', 'OP', 'SUI', 'FIL']
 PARAMS = dict(objective='regression', learning_rate=0.03, num_leaves=15, min_data_in_leaf=5000, feature_fraction=0.7,
@@ -117,6 +118,7 @@ def make_cfg(mode, workdir=None, years=None, max_rss_mb=None, threads=None, end_
         threads=int(threads if threads is not None else os.getenv('NUM_THREADS', '2')),
         coins=list(coins) if coins is not None else (SMALL_COINS if small else None),
         use_rest=bool(use_rest if use_rest is not None else (not small)),
+        wf_min_train_days=120 if small else 365, wf_test_days=30 if small else 91,     # small = correctness only
     )
     if end_ms is None:
         now = int(time.time() * 1000)
@@ -296,10 +298,14 @@ def stage_B(cfg):
         vh = valid & U.horizon_ok(n)                  # a label cut short by the end of the data (early barrier hit) is not a 'complete' end
         end_ms = int(a[vh, 0].max()) if vh.any() else 0
         atr_ok = np.nan_to_num(U.trailing_median_atrp(a[:, 2], a[:, 3], a[:, 4]), nan=-1.0) >= U.MIN_MEDIAN_ATRP
-        keep = (valid & pop & atr_ok & U.horizon_ok(n) & ~U.gap_taint(filled) & U.eligible(v24, U.TRAIN_MIN_VOL_USD))
+        base = valid & pop & atr_ok & U.eligible(v24, U.TRAIN_MIN_VOL_USD)
+        fwd_ok = U.horizon_ok(n) & ~U.gap_taint(filled)
+        keep = base & fwd_ok
+        drop_future = int((base & ~fwd_ok).sum())       # rows lost ONLY to the forward gap/horizon filters (reported by stage F)
         _save_npz(P(cfg, 'shards', s + '.npz'), X=X.loc[keep, base_names].to_numpy(np.float32), hidx=hidx[keep].astype(np.int32),
-                  RL=X['RL'].to_numpy(np.float32)[keep], RS=X['RS'].to_numpy(np.float32)[keep])
-        _write_json(marker, dict(end_ms=end_ms, rows=int(keep.sum())))
+                  RL=X['RL'].to_numpy(np.float32)[keep], RS=X['RS'].to_numpy(np.float32)[keep],
+                  V=v24.astype(np.float32)[keep], HL=X['HL'].to_numpy(np.float32)[keep], HS=X['HS'].to_numpy(np.float32)[keep])
+        _write_json(marker, dict(end_ms=end_ms, rows=int(keep.sum()), drop_future=drop_future))
         ends[s] = end_ms
         del a, g, X
         done += 1
@@ -358,7 +364,7 @@ def stage_D(cfg):
             xs[:, i] = ranks[i, hidx, j]
         xs[:, k] = breadth[hidx]
         xs[:, k + 1] = mkt[hidx]
-        _save_npz(out, X=np.concatenate([z['X'], xs], axis=1), hidx=z['hidx'], RL=z['RL'], RS=z['RS'])
+        _save_npz(out, X=np.concatenate([z['X'], xs], axis=1), hidx=z['hidx'], RL=z['RL'], RS=z['RS'], V=z['V'], HL=z['HL'], HS=z['HS'])
         guard(cfg['max_rss_mb'], f'D {s}')
     return dict(coins=len(uni['coins']))
 
@@ -437,7 +443,117 @@ def stage_E(cfg):
     return dict(version=version, rows=int(total), thr_L=meta['thr_L'], thr_S=meta['thr_S'])
 
 
-STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stage_E}
+# ---------------------------------------------------------------- stage F (T1.1d walk-forward reproduction)
+def load_all_shards(cfg, uni):
+    """All train-eligible rows of all coins in memory (float32): the walk-forward needs them for every fold."""
+    import lightgbm  # noqa: F401  (fail early, before allocating)
+    feats = all_feature_names()
+    sizes = []
+    for s in uni['coins']:
+        z = np.load(P(cfg, 'shards', s + '.full.npz'), allow_pickle=False)
+        sizes.append(len(z['hidx']))
+        del z
+    total = int(sum(sizes))
+    est = total * (len(feats) * 4 + 7 * 4 + 8) / 1048576.0 * 1.3
+    print(f'  walk-forward rows {total}, estimated resident ~{est:.0f} MB', flush=True)
+    if total == 0:
+        raise RuntimeError('no rows for the walk-forward')
+    if cfg['max_rss_mb'] and est > cfg['max_rss_mb']:
+        raise MemoryGuard(f'estimated {est:.0f} MB > MAX_RSS_MB {cfg["max_rss_mb"]:.0f} before allocating')
+    D = dict(X=np.empty((total, len(feats)), np.float32), hidx=np.empty(total, np.int64), cid=np.empty(total, np.int32))
+    for k in ('RL', 'RS', 'V', 'HL', 'HS'):
+        D[k] = np.empty(total, np.float32)
+    n = 0
+    for j, s in enumerate(uni['coins']):
+        z = np.load(P(cfg, 'shards', s + '.full.npz'), allow_pickle=False)
+        m = len(z['hidx'])
+        D['X'][n:n + m] = z['X']
+        D['hidx'][n:n + m] = z['hidx']
+        D['cid'][n:n + m] = j
+        for k in ('RL', 'RS', 'V', 'HL', 'HS'):
+            D[k][n:n + m] = z[k]
+        n += m
+        guard(cfg['max_rss_mb'], f'F load {s}')
+    return D
+
+
+def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUANTILE, guard_fn=None, log=print):
+    """Fits L and S per fold on the purged past and returns the signals of every test row.
+    D rows are grouped by coin in time order."""
+    import lightgbm as lgb
+    import wf_futures as W
+    out = {k: [] for k in ('h', 'cid', 'side', 'R', 'hold', 'vol', 'score')}
+    info = []
+    for fi, (t_lo, t_hi) in enumerate(folds):
+        tr = np.nonzero((D['hidx'] >= lo_h) & purged_train_mask(D['hidx'], t_lo, t_hi) & (D['hidx'] < t_lo))[0]
+        tr = tr[W.per_coin_stride(D['cid'][tr], stride)]
+        te = np.nonzero((D['hidx'] >= t_lo) & (D['hidx'] < t_hi))[0]
+        if len(tr) == 0 or len(te) == 0:
+            continue
+        preds, thr = {}, {}
+        for side, ycol in (('L', 'RL'), ('S', 'RS')):
+            if guard_fn:
+                guard_fn(f'F fold {fi} {side}')
+            m = lgb.train(params, lgb.Dataset(D['X'][tr], D[ycol][tr].clip(-2, 2.2)), rounds)
+            thr[side] = float(np.quantile(m.predict(D['X'][tr]), quantile))     # TRAIN predictions only
+            preds[side] = m.predict(D['X'][te])
+            del m
+        side_arr, score = W.pick_signals(preds['L'], preds['S'], thr['L'], thr['S'])
+        sel = side_arr != 0
+        idx = te[sel]
+        sd = side_arr[sel].astype(np.int64)
+        out['h'].append(D['hidx'][idx])
+        out['cid'].append(D['cid'][idx])
+        out['side'].append(sd)
+        out['R'].append(np.where(sd == 1, D['RL'][idx], D['RS'][idx]).astype(np.float64))
+        out['hold'].append(np.where(sd == 1, D['HL'][idx], D['HS'][idx]).astype(np.int64))
+        out['vol'].append(D['V'][idx].astype(np.float64))
+        out['score'].append(score[sel])
+        info.append(dict(fold=fi, test=[int(t_lo), int(t_hi)], train_rows=int(len(tr)), test_rows=int(len(te)),
+                         signals=int(sel.sum()), thr_L=thr['L'], thr_S=thr['S']))
+        log(f'  fold {fi + 1}/{len(folds)} train {len(tr)} test {len(te)} signals {int(sel.sum())} '
+            f'thr L {thr["L"]:.3f} S {thr["S"]:.3f}')
+    cat = {k: (np.concatenate(v) if v else np.zeros(0)) for k, v in out.items()}
+    for i in info:
+        i['signal_rate'] = round(i['signals'] / i['test_rows'], 4) if i['test_rows'] else 0.0
+    return cat, info
+
+
+def stage_F(cfg):
+    import wf_futures as W
+    uni = _read_json(P(cfg, 'universe.json'))
+    D = load_all_shards(cfg, uni)
+    wf_lo = WARMUP_DAYS * 24
+    end_h = int(D['hidx'].max()) + 1
+    folds = W.make_folds(wf_lo, end_h, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+    if not folds:
+        raise RuntimeError(f'not enough data for a walk-forward fold ({end_h - wf_lo} h after warm-up)')
+    params = dict(PARAMS, num_threads=cfg['threads'])
+    tr, info = run_walk_forward(D, folds, wf_lo, params, ROUNDS, guard_fn=lambda w: guard(cfg['max_rss_mb'], w))
+    del D
+    kept = dropped = 0
+    for s_ in uni['coins']:
+        mk = _read_json(P(cfg, 'shards', s_ + '.done'))
+        kept += int(mk.get('rows', 0))
+        dropped += int(mk.get('drop_future', 0))
+    span_h = folds[-1][1] - folds[0][0]
+    res = W.evaluate(tr, uni['grid_start_ms'], span_h)
+
+    def ts(h):
+        return str(pd.Timestamp(uni['grid_start_ms'] + int(h) * HOUR_MS, unit='ms'))[:10]
+    meta = dict(mode=cfg['mode'], n_folds=len(folds), test_from=ts(folds[0][0]), test_to=ts(folds[-1][1]),
+                test_days=cfg['wf_test_days'], min_train_days=cfg['wf_min_train_days'], drift_folds=W.drift_folds(info),
+                rows_kept=kept, rows_dropped_future=dropped)
+    text = W.format_report(res, meta)
+    print(text, flush=True)
+    with open(P(cfg, 'wf_report.txt'), 'w', encoding='utf-8') as f:
+        f.write(text + '\n')
+    _write_json(P(cfg, 'wf_folds.json'), info)
+    ok, _ = W.reproduction_verdict(res)
+    return dict(folds=len(folds), signals=int(len(tr['h'])), reproduced=bool(ok))
+
+
+STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stage_E, 'F': stage_F}
 
 
 # ---------------------------------------------------------------- driver
@@ -477,7 +593,7 @@ def reset_if_grid_changed(cfg):
     _write_json(path, sig)
 
 
-def run_all(cfg, first='A', last='E', env=None):
+def run_all(cfg, first='A', last='F', env=None):
     os.makedirs(cfg['workdir'], exist_ok=True)
     reset_if_grid_changed(cfg)
     cfg_path = P(cfg, 'cfg.json')
@@ -510,7 +626,7 @@ def main(argv=None):
     ap.add_argument('--stage', choices=STAGES)
     ap.add_argument('--cfg')
     ap.add_argument('--from', dest='first', default='A')
-    ap.add_argument('--to', dest='last', default='E')
+    ap.add_argument('--to', dest='last', default='F')
     ap.add_argument('--workdir')
     a = ap.parse_args(argv)
     check_env()
