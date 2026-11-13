@@ -385,3 +385,18 @@ def test_railway_job_config_never_restarts():
     cfg = json.load(open(os.path.join(root, 'railway.job.json')))
     assert cfg['deploy']['restartPolicyType'] == 'NEVER'
     assert 'train_futures.py' in cfg['deploy']['startCommand'] and 'full' in cfg['deploy']['startCommand']
+
+
+def test_changed_window_discards_stale_shards_but_keeps_the_archive_cache(job):
+    cfg, _ = job
+    os.makedirs(os.path.join(cfg['workdir'], 'archive'), exist_ok=True)
+    open(os.path.join(cfg['workdir'], 'archive', 'keep.zip'), 'w').write('x')
+    T.reset_if_grid_changed(cfg)
+    _run(cfg, 'AB')
+    assert os.path.exists(T.P(cfg, 'shards', 'AAAUSDT.done'))
+    T.reset_if_grid_changed(cfg)                                  # same window: nothing is discarded
+    assert os.path.exists(T.P(cfg, 'shards', 'AAAUSDT.done'))
+    T.reset_if_grid_changed(dict(cfg, end_ms=cfg['end_ms'] - HOUR))
+    assert not os.path.exists(T.P(cfg, 'shards', 'AAAUSDT.done'))
+    assert not os.path.exists(T.P(cfg, 'raw', 'AAAUSDT.npy'))
+    assert os.path.exists(os.path.join(cfg['workdir'], 'archive', 'keep.zip'))

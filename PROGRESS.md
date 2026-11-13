@@ -19,7 +19,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.4e | Spot 418/429 backoff + bounded fetch + maintenance before fetch + exec_debug fill time | DONE (awaiting Ahmed push) | rm/T0.4e-spot-backoff-decouple (from origin/master e99facc) | 2026-11-12 |
 | T0.4f | Degraded cycle (data outage/ban) reports a heartbeat FAIL, not a green ping | DONE (awaiting Ahmed push) | rm/T0.4f-degraded-heartbeat (from origin/master dd003e2) | 2026-11-12 |
 | T0.5 | Exchange SL never cancelled while the position is open (close -> verify flat -> cancel); reconcile exclusion; /status anchored SL | DONE (awaiting Ahmed push) | rm/T0.5-sl-never-cancelled-before-flat (from origin/master 0e13cfa) | 2026-11-13 |
-| T1.1 | Futures dataset + training pipeline | IN PROGRESS (small mode) | rm/T1.1-futures-dataset | 2026-11-13 |
+| T1.1 | Futures dataset + training pipeline | SMALL MODE DONE (awaiting Ahmed review/push; full mode + walk-forward reproduction NOT started) | rm/T1.1-futures-dataset | 2026-11-13 |
 | T1.2 | Model registry + champion/challenger (up to 3 challengers at once) | TODO | | |
 | T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | TODO | | |
 | T1.4 | Promotion flow | TODO | | |
@@ -491,3 +491,16 @@ after the small-mode numbers.
 - ROADMAP addition (Ahmed): T1.2 and T1.3 must support up to 3 challengers at once (registry, shadow tracking, /shadow display), each isolated from the others and from the live cycle.
 - ROADMAP addition (Ahmed): new T1.7 "Challenger factory" after T1.4 - monthly job trains a small FIXED pre-registered set of variants (max 3: e.g. 4H timeframe, funding/liquidation features,
   wider universe), all in shadow; promotion = the T1.4 strict test corrected for multiple variants; Ahmed approves. Built later.
+
+### T1.1 small-mode result (2026-11-13; branch rm/T1.1-futures-dataset, origin/master merged)
+- Real run on the PC against data.binance.vision (public, no keys): `python train_futures.py --mode small` = 20 coins, ~1 year + 90 d warm-up, 10,920 grid hours, 58,080 training rows, matrix ~43 MB, version fut-20261110-small, exit 0.
+  Peak RSS per stage (own process each, guard MAX_RSS_MB 1800): A fetch 151 MB (142 s, mostly download) | B features 184 MB (3.4 s) | C cross 126 MB (0.2 s) | D assemble 118 MB (1.0 s) | E train 242 MB (4.7 s). Max 242 MB << 8 GB PC; full-mode extrapolation is NOT done (do it before the Railway job).
+- Fixed the 2 failing tests: (1) no-lookahead test compared runs whose universe differed (cut left CCC < MIN_BARS so the rank population changed) - cut moved to 2500 h and the test now asserts identical universes; with the same population features+xs are identical. (2) source-guard test tripped on the FORBIDDEN_ENV tuple naming the keys - the tuple is stripped before scanning. 35 tests pass. Added `reset_if_grid_changed` (+test): resume never reuses raw/shards/.done under a different window/coin list (archive cache kept).
+- Gates: G1 chunk 7 310 pass (incl. train_futures; chunks.py updated), G3 no-lookahead/meta/xs tests 8 pass, G4 guard tests 23 pass; the diff touches NO bot/execution file (only new files universe.py, futures_data.py, train_futures.py, railway.job.json, tests, docs) so G2/G6/G7 n/a, G5 = the table above.
+- no-lookahead-reviewer: NO bar-t+k leak in features/labels/htf joins/BTC alignment/xs_chunk/vol24/futures_data. OPEN ITEMS before the full mode / walk-forward reproduction (decide with Ahmed; NOT fixed here):
+  1. HIGH universe filters use whole-window info (MIN_BARS 2000, median ATR%, gaps>1%): survivorship + rank population conditioned on future survival (live uses MIN_BARS 1000 on what it sees). Same style as train.py's filter, so parity with the spot model, but biased for new listings. Fix = causal rule (bars so far / trailing median ATR%).
+  2. HIGH warm-up skew: training computes features on the full history (27k bars), live on >=1000 bars; supertrend/bars_since_flip/EMA200 are path-dependent. Needs a live-window parity test (features on a[:t+1] vs a[t-999:t+1]) and either truncating training to the live window or a longer live window.
+  3. MED gap_fill fabricates flat zero-volume bars live never sees; tail gaps uncounted; REST-tail failures silent.
+  4. MED labels for delisted coins near their last bar are censored (biased to quick barrier hits); drop rows within 48 h of a coin's own end.
+  5. MED no validation split/embargo (threshold = in-sample 95th pct, like train.py); T1.2+ must purge >= 48 h.
+  6. (fixed above) stale resume. 7. LOW float32 vs float64 threshold skew test. 8. LOW T1.3 must use U.vol24 on futures bars, not the spot ticker, and cross_sectional_futures for the live rank population.
