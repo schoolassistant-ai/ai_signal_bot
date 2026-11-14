@@ -167,6 +167,15 @@ Today a live position closed on the exchange is finalized/announced at the next 
 leaf lock, no network inside) and must not race bot-event exits (close -> verify flat -> cancel). Acceptance: G1/G2 + sim invariant that no
 close is announced twice or before the position is really flat; /e2e x3.
 
+### T0.9 /panic_live must never wait behind trades.LOCK            deps: T0.5b  (added 2026-11-14, follow-up, NOT started)
+Since T0.5b the live close on a bot-layer SL/TP3/48h runs inside the cycle's `with trades.LOCK` (bot._dispatch_bot_event, ~4+ REST calls per exit,
+each of them subject to 429/ban back-off). The Telegram command thread takes the same lock, so /panic_live (and /status, buttons) can stall for the
+sum of those waits - exactly when the exchange is struggling. Fix: panic gets its own path (no trades.LOCK on the way to the exchange: read the
+tracked symbols from a snapshot, close -> verify flat -> cancel per T0.5 under the per-signal reconcile claim, apply the state changes afterwards)
+or at least a bounded lock wait (acquire with timeout, then proceed on the snapshot). Better still, dispatch the bot events AFTER the lock is
+released (collect under the lock, close outside it, re-lock to apply). Acceptance: G1/G2 + a test where a live close blocks (fake exchange sleeps) and
+/panic_live still completes within a bound; /e2e x3.
+
 ## Stage 1 — Foundation: futures model + learning system
 
 ### T1.1 Futures dataset + training pipeline                deps: T0.4
