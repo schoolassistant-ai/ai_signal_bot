@@ -239,9 +239,16 @@ def _daily_then_rest(symbol, from_ms, end_ms, use_rest):
 
 
 def fetch_underlying_types():
-    """{symbol: underlyingType} for CURRENT symbols from the public exchangeInfo (weight 1).
-    Delisted symbols are absent -> the caller keeps them (cannot be classified)."""
+    """{symbol: underlyingType} for every CURRENT symbol in the public exchangeInfo (weight 1), ALL contract types.
+    T1.1d fix: this used to keep only contractType == 'PERPETUAL', but Binance lists the stock/ETF/commodity/FX perps as
+    'TRADIFI_PERPETUAL', so they were missing from the dict and the caller's default ('COIN') let them in. A TRADIFI_PERPETUAL
+    reported as COIN is still returned as 'TRADIFI'. Delisted symbols are absent -> classified by universe.classify_symbol."""
     r = S.get(f'{FAPI_BASE}/fapi/v1/exchangeInfo', timeout=30)
     r.raise_for_status()
-    return {s['symbol']: s.get('underlyingType', 'COIN') for s in r.json().get('symbols', [])
-            if s.get('contractType') == 'PERPETUAL'}
+    out = {}
+    for s in r.json().get('symbols', []):
+        ut = s.get('underlyingType') or 'COIN'
+        if s.get('contractType') == 'TRADIFI_PERPETUAL' and ut == 'COIN':
+            ut = 'TRADIFI'
+        out[s['symbol']] = ut
+    return out

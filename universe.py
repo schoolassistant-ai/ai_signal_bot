@@ -30,6 +30,7 @@ MIN_AGE_BARS = 1000                    # listing age (bars so far) before a coin
 MIN_MEDIAN_ATRP = 0.003                # train rows only: trailing median ATR% below this is excluded (flat coins)
 ATR_TRAIL_BARS = 720                   # 30 d trailing window for that median
 ATR_TRAIL_MIN = 168                    # NaN (= not eligible) until this many ATR% values exist
+MIN_FEATURE_BARS = 168                 # features.coin_features raises (7-day rolling windows) on fewer bars; pinned by a test
 GAP_BACK_BARS = 300                    # a filled gap this far back taints the features (== the NaN warm-up span of coin_features)
 LABEL_FWD_BARS = 48                    # label horizon (MAXB)
 XS_COLS = F.XS_BASE_COLS               # ['ret24','ret168','rsi14','d_ema200','vr1','ret6']
@@ -38,6 +39,26 @@ _I_EMA200 = XS_COLS.index('d_ema200')
 
 STABLE_BASES = frozenset({'USDC', 'FDUSD', 'TUSD', 'BUSD', 'USDP', 'DAI', 'USDE', 'USD1', 'RLUSD', 'EUR', 'AEUR', 'EURI',
                           'UST'})
+
+
+# Delisted symbols are NOT in exchangeInfo, so their underlyingType cannot be looked up; non-crypto ones among them are listed
+# here (found 2026-11-14 by diffing the data.binance.vision listing against exchangeInfo: 30 delisted, 28 crypto tokens and
+# these 2 index baskets). Add a symbol here when a TradFi/index perp is delisted. CURRENT non-crypto symbols never need
+# this list: they are caught by underlyingType != COIN.
+NON_CRYPTO_DELISTED = frozenset({'FOOTBALLUSDT', 'BLUEBIRDUSDT'})
+
+
+def classify_symbol(symbol, types):
+    """None if the symbol belongs in the crypto universe, else the exclusion reason (a short string).
+    types = {symbol: underlyingType} from exchangeInfo (current symbols only)."""
+    if is_stable_symbol(symbol):
+        return 'stablecoin base'
+    if symbol in NON_CRYPTO_DELISTED:
+        return 'non-crypto (delisted, maintained list)'
+    t = types.get(symbol)
+    if t is not None and t != 'COIN':
+        return f'underlyingType {t}'
+    return None
 
 
 def vol24(quote_volume):

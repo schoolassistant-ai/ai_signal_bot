@@ -24,6 +24,8 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -133,6 +135,21 @@ def P(cfg, *a):
     return os.path.join(cfg['workdir'], *a)
 
 
+_CUR = {'cfg': None, 'letter': None}
+
+
+def note_unit(name):
+    """Record the unit (coin / chunk / fold) the stage subprocess is working on, in stage_<X>.last, so the parent can say what
+    was being processed when the child died (even on a hard kill: the file is written BEFORE the unit starts)."""
+    if _CUR['cfg'] is None:
+        return
+    try:
+        with open(P(_CUR['cfg'], f"stage_{_CUR['letter']}.last"), 'w') as f:
+            f.write(str(name))
+    except OSError:
+        pass
+
+
 def _write_json(path, obj):
     tmp = path + '.tmp'
     with open(tmp, 'w') as f:
@@ -196,11 +213,50 @@ def universe_hash(coins):
     return hashlib.sha256(','.join(sorted(coins)).encode()).hexdigest()[:12]
 
 
+# ---------------------------------------------------------------- universe change => downstream state is stale
+BUILD_HASH = 'build_hash.json'
+
+
+def _purge_downstream(cfg, keep_shards=False):
+    wd = cfg['workdir']
+    removed = 0
+    for sub in ([] if keep_shards else ['shards']):
+        if os.path.isdir(P(cfg, sub)):
+            shutil.rmtree(P(cfg, sub), ignore_errors=True)
+            removed += 1
+    for f in ('panel.f64', 'ranks.f32', 'breadth.npy', 'mkt.npy', 'wf_report.txt', 'wf_folds.json'):
+        if os.path.exists(os.path.join(wd, f)):
+            os.remove(os.path.join(wd, f))
+            removed += 1
+    shutil.rmtree(P(cfg, 'models_fut'), ignore_errors=True)
+    for st in 'BCDEF':
+        pth = P(cfg, f'stage_{st}.json')
+        if os.path.exists(pth):
+            os.remove(pth)
+    return removed
+
+
+def invalidate_if_universe_changed(cfg, new_hash):
+    """The panel's column j, every shard and every cross-sectional rank belong to ONE universe (coin list). If the list changed
+    since the last build (e.g. non-crypto symbols are now excluded) all of that is stale: shards/panel/ranks/models are discarded
+    here (raw/ and the archive cache are kept: they are per coin and independent of the universe). A build without a recorded
+    hash (made by older code) that has shards is discarded too."""
+    path = P(cfg, BUILD_HASH)
+    prev = _read_json(path).get('hash') if os.path.exists(path) else None
+    has_state = os.path.isdir(P(cfg, 'shards')) and bool(os.listdir(P(cfg, 'shards')))
+    if (prev is not None and prev != new_hash) or (prev is None and has_state):
+        print(f'  universe changed since the last build ({prev} -> {new_hash}): discarding shards/panel/ranks/models '
+              f'(raw + archive cache kept)', flush=True)
+        _purge_downstream(cfg)
+    _write_json(path, dict(hash=new_hash))
+
+
 # ---------------------------------------------------------------- stage A
 def _fetch_one(sym, cfg):
     path = P(cfg, 'raw', sym + '.npy')
     if os.path.exists(path):
         return sym, 'cached', None
+    note_unit(sym)
     a = fd.load_symbol(sym, P(cfg, 'archive'), cfg['grid_start_ms'], cfg['end_ms'], use_rest_tail=cfg['use_rest'])
     a, gaps = fill_gaps(a)
     info = dict(bars=int(len(a)), gaps=gaps)
@@ -221,18 +277,24 @@ def stage_A(cfg):
     syms = list(dict.fromkeys(['BTCUSDT'] + syms))
     excluded = {}
     types = {}
-    try:
-        types = fd.fetch_underlying_types()
-    except Exception as e:  # noqa: BLE001
-        print(f'  underlyingType lookup failed ({type(e).__name__}); classifying nothing', flush=True)
+    for attempt in range(3):
+        try:
+            types = fd.fetch_underlying_types()
+            break
+        except Exception as e:  # noqa: BLE001
+            print(f'  underlyingType lookup failed ({type(e).__name__}: {e}) attempt {attempt + 1}/3', flush=True)
+            time.sleep(2 * (attempt + 1))
+    if not types and cfg['coins'] is None:
+        # full mode: classifying nothing would let every stock/ETF/commodity perp into the universe (it did once): refuse.
+        raise RuntimeError('exchangeInfo underlyingType lookup failed 3 times; refusing to build an unclassified universe')
     todo = []
     for s in syms:
-        if U.is_stable_symbol(s):
-            excluded[s] = 'stablecoin base'
-        elif types.get(s, 'COIN') != 'COIN':
-            excluded[s] = f'underlyingType {types[s]}'
+        why = U.classify_symbol(s, types)
+        if why:
+            excluded[s] = why
         else:
             todo.append(s)
+    unclassified = sorted(s for s in todo if s not in types)       # delisted (or lookup-less small mode): kept, reported
     infos = {}
     with cf.ThreadPoolExecutor(max_workers=4) as ex:
         futs = [ex.submit(_fetch_one, s, cfg) for s in todo]
@@ -250,10 +312,20 @@ def stage_A(cfg):
     if 'BTCUSDT' not in coins:
         raise RuntimeError('BTCUSDT missing from the universe: cannot build the BTC features')
     H = int((cfg['end_ms'] - cfg['grid_start_ms']) // HOUR_MS)
+    uh = universe_hash(coins)
+    invalidate_if_universe_changed(cfg, uh)
     _write_json(P(cfg, 'universe.json'), dict(coins=coins, excluded=excluded, grid_start_ms=cfg['grid_start_ms'],
-                                              end_ms=cfg['end_ms'], hours=H, hash=universe_hash(coins),
+                                              end_ms=cfg['end_ms'], hours=H, hash=uh, unclassified=unclassified,
                                               gap_hours={s: v['gaps'] for s, v in infos.items() if v['gaps']}))
-    return dict(coins=len(coins), excluded=len(excluded), hours=H)
+    by_reason = {}
+    for sym, why in sorted(excluded.items()):
+        by_reason.setdefault(why, []).append(sym)
+    print(f'  universe: {len(coins)} coins kept, {len(excluded)} excluded', flush=True)
+    for why, ls in sorted(by_reason.items()):
+        print(f'    excluded [{why}] {len(ls)}: {" ".join(ls)}', flush=True)
+    print(f'  kept but not in exchangeInfo (delisted, unclassifiable) {len(unclassified)}: {" ".join(unclassified)}', flush=True)
+    return dict(coins=len(coins), excluded=len(excluded), hours=H,
+                excluded_by_reason={k: len(v) for k, v in sorted(by_reason.items())}, unclassified=len(unclassified))
 
 
 # ---------------------------------------------------------------- stage B
@@ -261,10 +333,76 @@ def _panel_shape(uni):
     return (len(U.XS_COLS) + 1, uni['hours'], len(uni['coins']))
 
 
+def _empty_shard(cfg, s, nbase):
+    z = lambda dt: np.empty(0, dt)  # noqa: E731
+    _save_npz(P(cfg, 'shards', s + '.npz'), X=np.empty((0, nbase), np.float32), hidx=z(np.int32), RL=z(np.float32),
+              RS=z(np.float32), V=z(np.float32), HL=z(np.float32), HS=z(np.float32))
+
+
+def _build_coin(cfg, uni, panel, btc, base_names, j, s):
+    """Features + panel planes + shard for ONE coin. Returns the .done marker dict."""
+    grid0 = uni['grid_start_ms']
+    a = np.load(P(cfg, 'raw', s + '.npy'), allow_pickle=False)
+    n = len(a)
+    if n < U.MIN_FEATURE_BARS:
+        # coin_features cannot run on < 168 bars (7-day rolling windows: ValueError) - a perp listed a few days ago. Such a coin
+        # has no valid row anyway (ret168 NaN) and < MIN_AGE_BARS so it is never in the rank population: empty shard, panel NaN.
+        panel[:, :, j] = np.nan
+        _empty_shard(cfg, s, len(base_names))
+        return dict(end_ms=0, rows=0, drop_future=0, skipped_short=n)
+    g = to_frame(a)
+    X = F.coin_features(g, btc, with_labels=True, SL_ATR=SL_ATR, TP_ATR=TP_ATR[1], MAXB=MAX_HOLD_H)
+    hidx = ((a[:, 0] - grid0) // HOUR_MS).astype(np.int64)
+    inside = (hidx >= 0) & (hidx < uni['hours'])
+    filled = a[:, 7] > 0
+    v24 = U.vol24(a[:, 6])
+    # rank / breadth population at hour h: the coin has >= MIN_AGE_BARS of history by h and the bar is a real one
+    # (live would not have a synthetic bar) - nothing about the coin's future decides this.
+    pop = inside & U.age_ok(n) & ~filled
+    for i, c in enumerate(U.XS_COLS):
+        panel[i, hidx[pop], j] = X[c].to_numpy(np.float64)[pop]
+    panel[len(U.XS_COLS), hidx[pop], j] = v24[pop]
+    valid = ~(np.isnan(X['RL'].to_numpy()) | np.isnan(X['RS'].to_numpy()) | np.isnan(X['ret168'].to_numpy())) & inside
+    vh = valid & U.horizon_ok(n)                  # a label cut short by the end of the data (early barrier hit) is not a 'complete' end
+    end_ms = int(a[vh, 0].max()) if vh.any() else 0
+    atr_ok = np.nan_to_num(U.trailing_median_atrp(a[:, 2], a[:, 3], a[:, 4]), nan=-1.0) >= U.MIN_MEDIAN_ATRP
+    base = valid & pop & atr_ok & U.eligible(v24, U.TRAIN_MIN_VOL_USD)
+    fwd_ok = U.horizon_ok(n) & ~U.gap_taint(filled)
+    keep = base & fwd_ok
+    drop_future = int((base & ~fwd_ok).sum())       # rows lost ONLY to the forward gap/horizon filters (reported by stage F)
+    _save_npz(P(cfg, 'shards', s + '.npz'), X=X.loc[keep, base_names].to_numpy(np.float32), hidx=hidx[keep].astype(np.int32),
+              RL=X['RL'].to_numpy(np.float32)[keep], RS=X['RS'].to_numpy(np.float32)[keep],
+              V=v24.astype(np.float32)[keep], HL=X['HL'].to_numpy(np.float32)[keep], HS=X['HS'].to_numpy(np.float32)[keep])
+    return dict(end_ms=end_ms, rows=int(keep.sum()), drop_future=drop_future)
+
+
+def _marker_done(path):
+    """A coin is finished iff its marker exists and does not record a failure (failed coins are retried on every rerun)."""
+    if not os.path.exists(path):
+        return None
+    m = _read_json(path)
+    return None if m.get('failed') else m
+
+
 def stage_B(cfg):
     uni = _read_json(P(cfg, 'universe.json'))
-    coins, grid0 = uni['coins'], uni['grid_start_ms']
+    invalidate_if_universe_changed(cfg, uni['hash'])
+    coins = uni['coins']
     os.makedirs(P(cfg, 'shards'), exist_ok=True)
+    pending = [s for s in coins if _marker_done(P(cfg, 'shards', s + '.done')) is None]
+    if pending:
+        # any rebuilt coin changes the panel, hence every cross-sectional rank, hence every assembled shard: drop the stale
+        # downstream products NOW (before building), so a crash half-way can never leave an old .full.npz next to a new shard.
+        for f in os.listdir(P(cfg, 'shards')):
+            if f.endswith('.full.npz'):
+                os.remove(P(cfg, 'shards', f))
+        for f in ('ranks.f32', 'breadth.npy', 'mkt.npy', 'wf_report.txt', 'wf_folds.json'):
+            if os.path.exists(P(cfg, f)):
+                os.remove(P(cfg, f))
+        for st in 'CDEF':
+            if os.path.exists(P(cfg, f'stage_{st}.json')):
+                os.remove(P(cfg, f'stage_{st}.json'))
+        shutil.rmtree(P(cfg, 'models_fut'), ignore_errors=True)
     shape = _panel_shape(uni)
     pp = P(cfg, 'panel.f64')
     mode = 'r+' if os.path.exists(pp) and os.path.getsize(pp) == int(np.prod(shape)) * 8 else 'w+'
@@ -274,40 +412,33 @@ def stage_B(cfg):
     btc_raw = np.load(P(cfg, 'raw', 'BTCUSDT.npy'), allow_pickle=False)
     btc = F.btc_frame(to_frame(btc_raw)[['time', 'close']])
     base_names = base_feature_names()
-    ends, done = {}, 0
+    ends, done, failed, short = {}, 0, {}, {}
     for j, s in enumerate(coins):
         marker = P(cfg, 'shards', s + '.done')
-        if os.path.exists(marker):
-            ends[s] = _read_json(marker)['end_ms']
+        m = _marker_done(marker)
+        if m is not None:
+            ends[s] = m['end_ms']
             continue
-        a = np.load(P(cfg, 'raw', s + '.npy'), allow_pickle=False)
-        g = to_frame(a)
-        X = F.coin_features(g, btc, with_labels=True, SL_ATR=SL_ATR, TP_ATR=TP_ATR[1], MAXB=MAX_HOLD_H)
-        hidx = ((a[:, 0] - grid0) // HOUR_MS).astype(np.int64)
-        inside = (hidx >= 0) & (hidx < uni['hours'])
-        n = len(a)
-        filled = a[:, 7] > 0
-        v24 = U.vol24(a[:, 6])
-        # rank / breadth population at hour h: the coin has >= MIN_AGE_BARS of history by h and the bar is a real one
-        # (live would not have a synthetic bar) - nothing about the coin's future decides this.
-        pop = inside & U.age_ok(n) & ~filled
-        for i, c in enumerate(U.XS_COLS):
-            panel[i, hidx[pop], j] = X[c].to_numpy(np.float64)[pop]
-        panel[len(U.XS_COLS), hidx[pop], j] = v24[pop]
-        valid = ~(np.isnan(X['RL'].to_numpy()) | np.isnan(X['RS'].to_numpy()) | np.isnan(X['ret168'].to_numpy())) & inside
-        vh = valid & U.horizon_ok(n)                  # a label cut short by the end of the data (early barrier hit) is not a 'complete' end
-        end_ms = int(a[vh, 0].max()) if vh.any() else 0
-        atr_ok = np.nan_to_num(U.trailing_median_atrp(a[:, 2], a[:, 3], a[:, 4]), nan=-1.0) >= U.MIN_MEDIAN_ATRP
-        base = valid & pop & atr_ok & U.eligible(v24, U.TRAIN_MIN_VOL_USD)
-        fwd_ok = U.horizon_ok(n) & ~U.gap_taint(filled)
-        keep = base & fwd_ok
-        drop_future = int((base & ~fwd_ok).sum())       # rows lost ONLY to the forward gap/horizon filters (reported by stage F)
-        _save_npz(P(cfg, 'shards', s + '.npz'), X=X.loc[keep, base_names].to_numpy(np.float32), hidx=hidx[keep].astype(np.int32),
-                  RL=X['RL'].to_numpy(np.float32)[keep], RS=X['RS'].to_numpy(np.float32)[keep],
-                  V=v24.astype(np.float32)[keep], HL=X['HL'].to_numpy(np.float32)[keep], HS=X['HS'].to_numpy(np.float32)[keep])
-        _write_json(marker, dict(end_ms=end_ms, rows=int(keep.sum()), drop_future=drop_future))
-        ends[s] = end_ms
-        del a, g, X
+        note_unit(s)
+        try:
+            m = _build_coin(cfg, uni, panel, btc, base_names, j, s)
+        except (MemoryGuard, MemoryError):
+            raise
+        except Exception as e:  # noqa: BLE001
+            # one bad coin must not kill the stage: log the full traceback to STDOUT (Railway keeps it), skip the coin (empty
+            # shard, NaN panel plane), count it in the report. BTC is the reference of every feature: that one is fatal.
+            err = f'{type(e).__name__}: {e}'
+            print(f'  COIN FAILED {s} ({j + 1}/{len(coins)}): {err}\n{traceback.format_exc()}', flush=True)
+            if s == 'BTCUSDT':
+                raise
+            panel[:, :, j] = np.nan
+            _empty_shard(cfg, s, len(base_names))
+            m = dict(end_ms=0, rows=0, drop_future=0, failed=err)
+            failed[s] = err
+        if m.get('skipped_short') is not None:
+            short[s] = m['skipped_short']
+        _write_json(marker, m)
+        ends[s] = m['end_ms']
         done += 1
         if j % 5 == 0:
             panel.flush()
@@ -316,15 +447,32 @@ def stage_B(cfg):
     panel.flush()
     uni['data_end_ms'] = max(ends.values())          # train.py: end = D.time.max() (rows with valid labels)
     _write_json(P(cfg, 'universe.json'), uni)
-    return dict(coins_built=done, coins=len(coins))
+    all_failed = {s: _read_json(P(cfg, 'shards', s + '.done')).get('failed') for s in coins}
+    all_failed = {s: e for s, e in all_failed.items() if e}
+    print(f'  stage B: built {done} coins this run, {len(short)} too short for features (<{U.MIN_FEATURE_BARS} bars: '
+          f'{" ".join(f"{k}={v}" for k, v in sorted(short.items()))}), {len(all_failed)} FAILED '
+          f'({" ".join(sorted(all_failed))})', flush=True)
+    limit = max(10, int(0.02 * len(coins)))
+    if len(all_failed) > limit:
+        raise RuntimeError(f'{len(all_failed)} coins failed (> {limit}): systematic bug, not a bad coin - see the tracebacks above; '
+                           f'first: {sorted(all_failed.items())[:3]}')
+    return dict(coins_built=done, coins=len(coins), skipped_short=len(short), failed=len(all_failed), failed_coins=all_failed)
 
 
 # ---------------------------------------------------------------- stage C
 CHUNK_HOURS = 1000
 
 
+def require_stage_b_complete(cfg, uni):
+    miss = [c for c in uni['coins'] if _marker_done(P(cfg, 'shards', c + '.done')) is None and not (
+        os.path.exists(P(cfg, 'shards', c + '.done')))]
+    if miss:
+        raise RuntimeError(f'stage B is incomplete ({len(miss)} coins without a marker, first {miss[:3]}): run stage B first')
+
+
 def stage_C(cfg):
     uni = _read_json(P(cfg, 'universe.json'))
+    require_stage_b_complete(cfg, uni)
     k, H, C = _panel_shape(uni)
     k -= 1
     panel = np.memmap(P(cfg, 'panel.f64'), dtype=np.float64, mode='r', shape=(k + 1, H, C))
@@ -335,6 +483,7 @@ def stage_C(cfg):
     mkt = np.full(H, np.nan)
     for a in range(0, H, CHUNK_HOURS):
         b = min(a + CHUNK_HOURS, H)
+        note_unit(f'hours {a}-{b}')
         r, br, mk = U.xs_chunk(np.array(panel[:k, a:b, :]), np.array(panel[k, a:b, :]))
         ranks[:, a:b, :] = r.astype(np.float32)
         breadth[a:b], mkt[a:b] = br, mk
@@ -348,6 +497,7 @@ def stage_C(cfg):
 # ---------------------------------------------------------------- stage D
 def stage_D(cfg):
     uni = _read_json(P(cfg, 'universe.json'))
+    require_stage_b_complete(cfg, uni)
     k, H, C = _panel_shape(uni)
     k -= 1
     ranks = np.memmap(P(cfg, 'ranks.f32'), dtype=np.float32, mode='r', shape=(k, H, C))
@@ -357,6 +507,7 @@ def stage_D(cfg):
         out = P(cfg, 'shards', s + '.full.npz')
         if os.path.exists(out):
             continue
+        note_unit(s)
         z = np.load(P(cfg, 'shards', s + '.npz'), allow_pickle=False)
         hidx = z['hidx'].astype(np.int64)
         xs = np.empty((len(hidx), k + 2), np.float32)
@@ -519,6 +670,17 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
     return cat, info
 
 
+def universe_line(cfg, uni):
+    by = {}
+    for sym, why in uni.get('excluded', {}).items():
+        by[why] = by.get(why, 0) + 1
+    failed = [c for c in uni['coins'] if _read_json(P(cfg, 'shards', c + '.done')).get('failed')]
+    return (f'UNIVERSE: {len(uni["coins"])} coins in the build; excluded {len(uni.get("excluded", {}))} '
+            f'({", ".join(f"{k}: {v}" for k, v in sorted(by.items())) or "none"}); '
+            f'{len(uni.get("unclassified", []))} delisted/unclassified kept; {len(failed)} coin(s) FAILED in stage B and were skipped'
+            f'{": " + " ".join(failed) if failed else ""}')
+
+
 def stage_F(cfg):
     import wf_futures as W
     uni = _read_json(P(cfg, 'universe.json'))
@@ -544,7 +706,7 @@ def stage_F(cfg):
     meta = dict(mode=cfg['mode'], n_folds=len(folds), test_from=ts(folds[0][0]), test_to=ts(folds[-1][1]),
                 test_days=cfg['wf_test_days'], min_train_days=cfg['wf_min_train_days'], drift_folds=W.drift_folds(info),
                 rows_kept=kept, rows_dropped_future=dropped)
-    text = W.format_report(res, meta)
+    text = W.format_report(res, meta) + '\n' + universe_line(cfg, uni)
     print(text, flush=True)
     with open(P(cfg, 'wf_report.txt'), 'w', encoding='utf-8') as f:
         f.write(text + '\n')
@@ -558,7 +720,12 @@ STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stag
 
 # ---------------------------------------------------------------- driver
 def run_stage(letter, cfg):
-    """Runs INSIDE the stage subprocess. Writes stage_<X>.json with seconds and peak RSS."""
+    """Runs INSIDE the stage subprocess. Writes stage_<X>.json with seconds and peak RSS. Any exception's FULL traceback is
+    printed to STDOUT (Railway's log export keeps stdout; the parent also prints the captured stderr)."""
+    # numpy/pandas RuntimeWarnings (divide by zero / invalid value in feature ratios) drowned the Railway log. Warnings never
+    # change a value; only the printing is silenced (other warning categories stay visible).
+    warnings.filterwarnings('ignore', category=RuntimeWarning)
+    _CUR.update(cfg=cfg, letter=letter)
     t0 = time.time()
     rec = dict(stage=letter, name=STAGE_NAMES[letter], ok=False)
     code = 0
@@ -567,14 +734,51 @@ def run_stage(letter, cfg):
         rec['ok'] = True
     except MemoryGuard as e:
         rec['error'] = str(e)
+        print(f'stage {letter} memory guard: {e}', flush=True)
         code = EXIT_MEMORY
-    except Exception as e:  # noqa: BLE001
+    except BaseException as e:  # noqa: BLE001  (also MemoryError / KeyboardInterrupt: record, print, exit non-zero)
         rec['error'] = f'{type(e).__name__}: {e}'
+        rec['traceback'] = traceback.format_exc()
+        print(f'stage {letter} EXCEPTION {rec["error"]}\n{rec["traceback"]}', flush=True)
         code = 1
     cur, peak = mem_mb()
     rec.update(seconds=round(time.time() - t0, 1), peak_rss_mb=round(peak, 0) if peak else None)
     _write_json(P(cfg, f'stage_{letter}.json'), rec)
     return code
+
+
+def _tail(path, max_lines=120, max_bytes=20000):
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - max_bytes))
+            lines = f.read().decode('utf-8', 'replace').splitlines()
+        return '\n'.join(lines[-max_lines:])
+    except OSError:
+        return ''
+
+
+def report_stage_failure(cfg, letter, returncode):
+    """Everything the parent knows about a dead stage, printed to stdout: exit code, the unit being processed, the child's
+    recorded error + traceback, and the tail of its stderr (crashes outside run_stage's try: import error, hard abort)."""
+    print(f'stage {letter} FAILED: exit code {returncode}', flush=True)
+    if returncode in (-9, 137):
+        print('  exit -9/137 = killed by SIGKILL: almost certainly the container ran out of memory (OOM kill), not a Python error', flush=True)
+    last = ''
+    try:
+        last = open(P(cfg, f'stage_{letter}.last')).read()
+    except OSError:
+        pass
+    print(f'  last unit being processed: {last or "(none recorded)"}', flush=True)
+    try:
+        rec = _read_json(P(cfg, f'stage_{letter}.json'))
+        print(f'  recorded error: {rec.get("error")}', flush=True)
+        if rec.get('traceback'):
+            print('  traceback (from the stage):\n' + rec['traceback'], flush=True)
+    except (OSError, ValueError):
+        print('  (the stage wrote no result file: it died outside the guarded block)', flush=True)
+    err = _tail(P(cfg, f'stage_{letter}.stderr'))
+    print('  stderr tail:\n' + (err if err else '  (empty)'), flush=True)
 
 
 def reset_if_grid_changed(cfg):
@@ -593,16 +797,45 @@ def reset_if_grid_changed(cfg):
     _write_json(path, sig)
 
 
+def pin_resume_window(cfg):
+    """Full mode takes end_ms = 'now' (hour). A rerun after a failed run would then see a different window every hour and
+    reset_if_grid_changed would discard every finished raw/shard ('finished units are kept' would be false). So: if the workdir holds
+    an UNFINISHED run (stage F not ok) of the same mode/years/coin list, reuse its window. A finished run is followed by a fresh one."""
+    pth = P(cfg, 'cfg.json')
+    if not os.path.exists(pth):
+        return cfg
+    try:
+        prev = _read_json(pth)
+        fdone = os.path.exists(P(cfg, 'stage_F.json')) and _read_json(P(cfg, 'stage_F.json')).get('ok')
+    except (OSError, ValueError):
+        return cfg
+    if fdone or any(prev.get(k) != cfg.get(k) for k in ('mode', 'years', 'coins')) or 'end_ms' not in prev:
+        return cfg
+    cfg['end_ms'], cfg['grid_start_ms'] = int(prev['end_ms']), int(prev['grid_start_ms'])
+    print(f'  resuming the unfinished run: data window pinned to end_ms {cfg["end_ms"]} '
+          f'({pd.Timestamp(cfg["end_ms"], unit="ms")}) so finished units are reused', flush=True)
+    return cfg
+
+
 def run_all(cfg, first='A', last='F', env=None):
     os.makedirs(cfg['workdir'], exist_ok=True)
     reset_if_grid_changed(cfg)
     cfg_path = P(cfg, 'cfg.json')
     _write_json(cfg_path, cfg)
     letters = [s for s in STAGES if first <= s <= last]
+    for s in letters:                                         # nothing from a previous run may look like this run's result
+        for stale in (f'stage_{s}.json', f'stage_{s}.last', f'stage_{s}.stderr'):
+            if os.path.exists(P(cfg, stale)):
+                os.remove(P(cfg, stale))
     for s in letters:
         print(f'== stage {s} ({STAGE_NAMES[s]})', flush=True)
-        r = subprocess.run([sys.executable, os.path.abspath(__file__), '--stage', s, '--cfg', cfg_path], env=env)
+        for stale in (f'stage_{s}.json', f'stage_{s}.last', f'stage_{s}.stderr'):
+            if os.path.exists(P(cfg, stale)):
+                os.remove(P(cfg, stale))                      # a failed rerun must never show the previous run's 'ok'
+        with open(P(cfg, f'stage_{s}.stderr'), 'wb') as ef:    # stdout stays live; stderr goes to a file (bounded memory), tail printed on failure
+            r = subprocess.run([sys.executable, os.path.abspath(__file__), '--stage', s, '--cfg', cfg_path], env=env, stderr=ef)
         if r.returncode != 0:
+            report_stage_failure(cfg, s, r.returncode)
             print(f'stage {s} FAILED (exit {r.returncode}); fix and rerun - finished units are kept', flush=True)
             return r.returncode
     print(summary_table(cfg), flush=True)
@@ -615,7 +848,10 @@ def summary_table(cfg):
         p = P(cfg, f'stage_{s}.json')
         if os.path.exists(p):
             r = _read_json(p)
-            rows.append(f'{s} {r["name"]:<9} {r["seconds"]:>7}  {str(r["peak_rss_mb"]):>11}  {r.get("result", r.get("error"))}')
+            res = dict(r['result']) if isinstance(r.get('result'), dict) else r.get('result', r.get('error'))
+            if isinstance(res, dict) and res.get('failed_coins'):
+                res['failed_coins'] = ' '.join(sorted(res['failed_coins']))
+            rows.append(f'{s} {r["name"]:<9} {r["seconds"]:>7}  {str(r["peak_rss_mb"]):>11}  {res}')
     return '\n'.join(rows)
 
 
@@ -638,7 +874,10 @@ def main(argv=None):
     if mode == 'full' and os.getenv('JOB_ENABLED', '').lower() != 'true':
         print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
         return 0
-    return run_all(make_cfg(mode, workdir=a.workdir), a.first, a.last)
+    cfg = make_cfg(mode, workdir=a.workdir)
+    if mode == 'full':
+        cfg = pin_resume_window(cfg)
+    return run_all(cfg, a.first, a.last)
 
 
 if __name__ == '__main__':

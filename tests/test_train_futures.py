@@ -500,3 +500,245 @@ def test_old_schema_build_is_discarded_on_resume_even_with_the_same_window(job):
     T.reset_if_grid_changed(cfg)
     assert not os.path.exists(T.P(cfg, 'shards', 'AAAUSDT.done'))
     assert os.path.exists(os.path.join(cfg['workdir'], 'archive', 'keep.zip'))
+
+
+# ------------------------------------------------------------------ T1.1d Railway findings: universe / robustness / diagnostics
+class _Resp:
+    def __init__(self, js):
+        self._js = js
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._js
+
+
+def _info(rows):
+    return {'symbols': [dict(symbol=s, contractType=c, underlyingType=u, status='TRADING') for s, c, u in rows]}
+
+
+def test_tradifi_perpetuals_are_returned_by_the_underlying_type_lookup_and_excluded(monkeypatch):
+    """The Railway bug: the lookup kept only contractType == PERPETUAL, so every TRADIFI_PERPETUAL (stocks) was 'unknown' -> COIN."""
+    rows = [('BTCUSDT', 'PERPETUAL', 'COIN'), ('NOTUSDT', 'PERPETUAL', 'COIN'), ('AMZNUSDT', 'TRADIFI_PERPETUAL', 'EQUITY'),
+            ('BABAUSDT', 'TRADIFI_PERPETUAL', 'EQUITY'), ('NKEUSDT', 'TRADIFI_PERPETUAL', 'EQUITY'), ('BYDUSDT', 'TRADIFI_PERPETUAL', 'HK_EQUITY'),
+            ('ASTSUSDT', 'TRADIFI_PERPETUAL', 'EQUITY'), ('BITOUSDT', 'TRADIFI_PERPETUAL', 'EQUITY'), ('XAUUSDT', 'TRADIFI_PERPETUAL', 'COMMODITY'),
+            ('NEWTFUSDT', 'TRADIFI_PERPETUAL', 'COIN'),            # tradfi contract that claims COIN: still not crypto
+            ('BTCDOMUSDT', 'PERPETUAL', 'INDEX'), ('PREDICTUSDT', 'PERPETUAL', 'PREMARKET')]
+    monkeypatch.setattr(fd.S, 'get', lambda *a, **k: _Resp(_info(rows)))
+    types = fd.fetch_underlying_types()
+    assert set(types) == {r[0] for r in rows}
+    for sym in ('AMZNUSDT', 'BABAUSDT', 'NKEUSDT', 'BYDUSDT', 'ASTSUSDT', 'BITOUSDT', 'XAUUSDT', 'NEWTFUSDT', 'BTCDOMUSDT', 'PREDICTUSDT'):
+        assert U.classify_symbol(sym, types) is not None, sym
+    assert U.classify_symbol('NOTUSDT', types) is None and U.classify_symbol('BTCUSDT', types) is None
+
+
+def test_delisted_non_crypto_symbols_are_excluded_by_the_maintained_list():
+    # delisted symbols are absent from exchangeInfo: only the list can exclude them
+    assert U.NON_CRYPTO_DELISTED and all(s.endswith('USDT') and not U.is_stable_symbol(s) for s in U.NON_CRYPTO_DELISTED)
+    for sym in U.NON_CRYPTO_DELISTED:
+        assert 'delisted' in U.classify_symbol(sym, {})
+    assert U.classify_symbol('EOSUSDT', {}) is None          # a delisted CRYPTO coin stays (no survivorship bias)
+    assert U.classify_symbol('USDCUSDT', {}) == 'stablecoin base'
+
+
+def test_full_mode_refuses_to_build_when_the_underlying_type_lookup_fails(job, monkeypatch):
+    cfg, state = job
+
+    def boom():
+        raise ConnectionError('451')
+    monkeypatch.setattr(fd, 'fetch_underlying_types', boom)
+    monkeypatch.setattr(T.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(fd, 'list_symbols', lambda: sorted(state['data']))
+    with pytest.raises(RuntimeError, match='unclassified universe'):
+        T.stage_A(dict(cfg, coins=None))
+
+
+def test_stage_a_reports_exclusions_by_reason_and_lists_unclassified(job, monkeypatch, capsys):
+    cfg, state = job
+    state['data']['AMZNUSDT'] = _synth(3000, 61)
+    state['data']['FOOTBALLUSDT'] = _synth(3000, 62)
+    monkeypatch.setattr(fd, 'fetch_underlying_types', lambda: {'AMZNUSDT': 'EQUITY', 'AAAUSDT': 'COIN'})
+    monkeypatch.setattr(fd, 'list_symbols', lambda: sorted(state['data']))
+    r = T.stage_A(dict(cfg, coins=None))
+    out = capsys.readouterr().out
+    uni = json.load(open(T.P(cfg, 'universe.json')))
+    assert 'AMZNUSDT' not in uni['coins'] and 'FOOTBALLUSDT' not in uni['coins']
+    assert 'excluded [underlyingType EQUITY] 1: AMZNUSDT' in out and 'FOOTBALLUSDT' in out
+    assert r['excluded'] == 2 and 'BBBUSDT' in uni['unclassified']
+
+
+def test_coin_features_needs_168_bars_and_short_coins_are_skipped_not_fatal(job):
+    a = _synth(400, 5)
+    btc = F.btc_frame(T.to_frame(_synth(400, 6))[['time', 'close']])
+    with pytest.raises(ValueError):
+        F.coin_features(T.to_frame(a[:U.MIN_FEATURE_BARS - 1]), btc, with_labels=True)
+    F.coin_features(T.to_frame(a[:U.MIN_FEATURE_BARS]), btc, with_labels=True)        # pins the constant to the real behaviour
+    cfg, state = job
+    state['data']['NEWUSDT'] = _synth(3000, 7)[-45:]                                   # NUUSDT on Railway: 45 bars
+    cfg = dict(cfg, coins=cfg['coins'] + ['NEW'])
+    T.stage_A(cfg)
+    res = T.stage_B(cfg)
+    assert res['skipped_short'] == 1 and res['failed'] == 0
+    z = np.load(T.P(cfg, 'shards', 'NEWUSDT.npz'))
+    assert len(z['hidx']) == 0 and z['X'].shape[1] == len(T.base_feature_names())
+    T.stage_C(cfg), T.stage_D(cfg)                                                      # downstream tolerates the empty shard
+
+
+def test_a_failing_coin_is_logged_with_traceback_skipped_counted_and_retried_on_rerun(job, monkeypatch, capsys):
+    cfg, _ = job
+    T.stage_A(cfg)
+    real = F.coin_features
+
+    def flaky(g, btc, **k):
+        if float(g['close'].iloc[0]) == _first_close['BBBUSDT']:
+            raise KeyError('boom-BBB')
+        return real(g, btc, **k)
+    uni = json.load(open(T.P(cfg, 'universe.json')))
+    _first_close = {s: float(np.load(T.P(cfg, 'raw', s + '.npy'))[0, 4]) for s in uni['coins']}
+    monkeypatch.setattr(F, 'coin_features', flaky)
+    res = T.stage_B(cfg)
+    out = capsys.readouterr().out
+    assert res['failed'] == 1 and list(res['failed_coins']) == ['BBBUSDT']
+    assert 'COIN FAILED BBBUSDT' in out and 'Traceback (most recent call last)' in out and "KeyError: 'boom-BBB'" in out
+    j = uni['coins'].index('BBBUSDT')
+    panel = np.memmap(T.P(cfg, 'panel.f64'), dtype=np.float64, mode='r', shape=T._panel_shape(uni))
+    assert np.isnan(np.array(panel[:, :, j])).all()
+    assert len(np.load(T.P(cfg, 'shards', 'BBBUSDT.npz'))['hidx']) == 0
+    T.stage_C(cfg)
+    T.stage_D(cfg)
+    assert os.path.exists(T.P(cfg, 'shards', 'BBBUSDT.full.npz'))
+    assert 'FAILED in stage B' in T.universe_line(cfg, json.load(open(T.P(cfg, 'universe.json')))) and 'BBBUSDT' in T.universe_line(cfg, uni)
+    # rerun with the bug fixed: only the failed coin is rebuilt, and EVERY assembled shard is dropped (ranks changed)
+    monkeypatch.setattr(F, 'coin_features', real)
+    res2 = T.stage_B(cfg)
+    assert res2['coins_built'] == 1 and res2['failed'] == 0
+    assert not [f for f in os.listdir(T.P(cfg, 'shards')) if f.endswith('.full.npz')]
+    assert not os.path.exists(T.P(cfg, 'ranks.f32'))
+    assert len(np.load(T.P(cfg, 'shards', 'BBBUSDT.npz'))['hidx']) > 100
+
+
+def test_a_systematic_failure_is_not_swallowed_and_btc_failure_is_fatal(job, monkeypatch):
+    cfg, state = job
+    extra = [f'X{i:02d}' for i in range(12)]
+    for i, b in enumerate(extra):
+        state['data'][b + 'USDT'] = _synth(1500, 200 + i)
+    cfg = dict(cfg, coins=cfg['coins'] + extra)
+    T.stage_A(cfg)
+    real = F.coin_features
+    broken = {b + 'USDT' for b in extra}
+    first_close = {s: float(np.load(T.P(cfg, 'raw', s + '.npy'))[0, 4]) for s in broken}
+
+    def bad(g, btc, **k):
+        if float(g['close'].iloc[0]) in first_close.values():
+            raise RuntimeError('systematic')
+        return real(g, btc, **k)
+    monkeypatch.setattr(F, 'coin_features', bad)
+    with pytest.raises(RuntimeError, match=r'12 coins failed \(> 10\)'):
+        T.stage_B(cfg)                                     # 12 > max(10, 2%): a bug, not a bad coin
+    monkeypatch.setattr(F, 'coin_features', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('btc broke')))
+    cfg2 = dict(cfg, workdir=cfg['workdir'] + '_b')
+    os.makedirs(cfg2['workdir'])
+    T.stage_A(cfg2)
+    with pytest.raises(RuntimeError, match='btc broke'):
+        T.stage_B(cfg2)                                    # BTC is every coin's reference: never skipped
+
+
+def test_a_changed_universe_invalidates_shards_ranks_and_models_but_keeps_raw(job, monkeypatch):
+    cfg, state = job
+    _run(cfg, 'ABCD')
+    raw_before = sorted(os.listdir(T.P(cfg, 'raw')))
+    monkeypatch.setattr(fd, 'fetch_underlying_types', lambda: {'EEEUSDT': 'EQUITY'})      # EEE is now classified non-crypto
+    T.stage_A(cfg)
+    uni = json.load(open(T.P(cfg, 'universe.json')))
+    assert 'EEEUSDT' not in uni['coins'] and uni['excluded'] == {'EEEUSDT': 'underlyingType EQUITY'}
+    assert not os.path.exists(T.P(cfg, 'shards')) and not os.path.exists(T.P(cfg, 'panel.f64')) and not os.path.exists(T.P(cfg, 'ranks.f32'))
+    assert sorted(os.listdir(T.P(cfg, 'raw'))) == raw_before
+    out = _run(cfg, 'BCD')
+    assert out['B']['coins_built'] == 5
+    # identical to a fresh build of the 5-coin universe (no stale column index / rank / assembled shard survived)
+    cfg_f = dict(cfg, workdir=cfg['workdir'] + '_fresh')
+    os.makedirs(cfg_f['workdir'])
+    _run(cfg_f, 'ABCD')
+    for s in uni['coins']:
+        a, b = np.load(T.P(cfg, 'shards', s + '.full.npz')), np.load(T.P(cfg_f, 'shards', s + '.full.npz'))
+        assert np.array_equal(a['X'], b['X'], equal_nan=True) and np.array_equal(a['hidx'], b['hidx']), s
+
+
+def test_build_without_a_recorded_hash_made_by_older_code_is_discarded(job):
+    cfg, _ = job
+    _run(cfg, 'AB')
+    os.remove(T.P(cfg, T.BUILD_HASH))                      # what the Railway state looks like: shards, no hash
+    T.stage_A(cfg)
+    assert not os.path.exists(T.P(cfg, 'shards'))
+
+
+def test_unchanged_universe_keeps_everything_on_rerun(job):
+    cfg, _ = job
+    _run(cfg, 'ABCD')
+    T.stage_A(cfg)
+    assert os.path.exists(T.P(cfg, 'shards', 'AAAUSDT.done')) and os.path.exists(T.P(cfg, 'shards', 'AAAUSDT.full.npz'))
+
+
+def test_parent_prints_exit_code_last_unit_and_the_childs_traceback(job, capfd):
+    cfg, _ = job
+    _run(cfg, 'A')
+    cfg = dict(cfg, max_rss_mb=1)                          # the guard trips after the first coin -> exit 3 with a known last unit
+    assert T.run_all(cfg, 'B', 'B') == T.EXIT_MEMORY
+    out = capfd.readouterr().out
+    assert 'stage B FAILED: exit code 3' in out and 'last unit being processed: AAAUSDT' in out and 'memory guard' in out
+    # a real exception inside the child: unreadable BTC raw
+    cfg = dict(cfg, max_rss_mb=0)
+    with open(T.P(cfg, 'raw', 'BTCUSDT.npy'), 'wb') as f:
+        f.write(b'garbage')
+    assert T.run_all(cfg, 'B', 'B') == 1
+    out = capfd.readouterr().out
+    assert 'stage B FAILED: exit code 1' in out and 'Traceback (most recent call last)' in out and 'stage B EXCEPTION' in out
+    assert 'stderr tail' in out and 'last unit being processed' in out
+
+
+def test_stage_subprocess_silences_runtime_warnings_without_changing_values():
+    import warnings
+    a = _synth(400, 3)
+    a[200:230, 5:7] = 0.0                                   # zero volume stretch -> 0/0 and x/0 in the volume ratios
+    btc = F.btc_frame(T.to_frame(_synth(400, 4))[['time', 'close']])
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        ref = F.coin_features(T.to_frame(a), btc, with_labels=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter('always')
+        with warnings.catch_warnings(record=True) as before:
+            F.coin_features(T.to_frame(a), btc, with_labels=True)
+        assert any(issubclass(w.category, RuntimeWarning) for w in before)               # the noise exists...
+        warnings.filterwarnings('ignore', category=RuntimeWarning)                        # ...what run_stage installs
+        with warnings.catch_warnings(record=True) as after:
+            warnings.simplefilter('always')
+            warnings.filterwarnings('ignore', category=RuntimeWarning)
+            got = F.coin_features(T.to_frame(a), btc, with_labels=True)
+        assert not [w for w in after if issubclass(w.category, RuntimeWarning)]
+    assert ref.equals(got) or np.array_equal(ref.to_numpy(float), got.to_numpy(float), equal_nan=True)
+    assert 'filterwarnings' in open(T.__file__, encoding='utf-8').read().split('def run_stage')[1].split('def _tail')[0]
+
+
+def test_unfinished_full_run_reuses_its_data_window_so_finished_units_survive(job):
+    cfg, _ = job
+    T.run_all(dict(cfg, max_rss_mb=0), 'A', 'A')
+    later = T.make_cfg('full', workdir=cfg['workdir'], years=cfg['years'], coins=cfg['coins'], use_rest=False, end_ms=cfg['end_ms'] + 5 * HOUR)
+    later['coins'] = cfg['coins']
+    later['mode'] = cfg['mode']
+    pinned = T.pin_resume_window(dict(later))
+    assert pinned['end_ms'] == cfg['end_ms'] and pinned['grid_start_ms'] == cfg['grid_start_ms']
+    json.dump(dict(stage='F', ok=True), open(T.P(cfg, 'stage_F.json'), 'w'))            # a FINISHED run is followed by a fresh window
+    assert T.pin_resume_window(dict(later))['end_ms'] == later['end_ms']
+
+
+def test_stages_c_and_d_refuse_a_partial_stage_b_and_a_rebuild_drops_old_models(job):
+    cfg, _ = job
+    _run(cfg, 'ABCDE')
+    assert os.path.isdir(T.P(cfg, 'models_fut'))
+    os.remove(T.P(cfg, 'shards', 'AAAUSDT.done'))
+    for st in (T.stage_C, T.stage_D):
+        with pytest.raises(RuntimeError, match='stage B is incomplete'):
+            st(cfg)
+    T.stage_B(cfg)
+    assert not os.path.exists(T.P(cfg, 'models_fut'))          # a model trained on the old ranks must not survive a rebuild
