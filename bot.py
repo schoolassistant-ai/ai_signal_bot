@@ -590,6 +590,27 @@ def _open_exchange_positions():
             if not (_status_is_terminal(o.get('live_status')) and _status_is_terminal(o.get('exec_status')))]
 
 
+_EXCHANGE_ACTIVE = ('open', 'entering')
+
+
+def _exchange_active(sig):
+    """T0.5b: True while either execution engine may still hold a REAL position or order for this signal ('open', or
+    'entering' - an entry that may already have filled). Such a signal must stay in STATE['open'] even after the bot layer
+    closed it (the hidden-LTCUSDT incident 2026-11-13: moved to STATE['closed'], /status did not list the live position)."""
+    return sig.get('live_status') in _EXCHANGE_ACTIVE or sig.get('exec_status') in _EXCHANGE_ACTIVE
+
+
+def _dispatch_bot_event(sig, ev):
+    """T0.5b: the ONE place a bot-layer event (sl/tp1/tp2/tp3/time) reaches the execution engines: LIVE first (real money),
+    then testnet, each in its OWN try/except so one engine failing can never skip the other. Every on_bot_event call site must
+    go through here (tests/test_bot_event_dispatch.py enforces it). Caller holds trades.LOCK."""
+    for name, fn in (('live', execution.live_on_bot_event), ('testnet', execution.on_bot_event)):
+        try:
+            fn(STATE, sig, ev)
+        except Exception as e:  # noqa: BLE001
+            log.warning('%s execution on_bot_event failed for %s: %s', name, sig.get('symbol'), e)
+
+
 _CYCLE_RUNNING = {'v': False}
 
 
@@ -809,7 +830,9 @@ def run_cycle():
             if df is not None:
                 sig['no_data_count'] = 0
                 sig['last_known_close'] = float(df.close.iloc[-1])
-                for ev in trades.update(sig, df):
+                # T0.5b: a signal whose bot layer is already closed (remaining 0) only stays here while a real position is still
+                # being managed; trades.update must NOT run on it again (it would re-evaluate SL/TP on later bars and re-emit events).
+                for ev in (trades.update(sig, df) if sig['remaining'] > 0 else []):
                     if trades.status(sig) == 'taken':
                         telegram.send(ev['text'])
                         if ev['kind'] in ('tp1', 'tp2', 'tp3'):
@@ -821,10 +844,7 @@ def run_cycle():
                         # not re-process an already-closed signal.
                         if ev['kind'] in BOT_EXIT_REASON and trades.status(sig) == 'taken':
                             _report_bot_auto_close(sig, ev, BOT_EXIT_REASON[ev['kind']])
-                    try:
-                        execution.on_bot_event(STATE, sig, ev)
-                    except Exception as e:
-                        log.warning('testnet execution on_bot_event failed for %s: %s', sig.get('symbol'), e)
+                    _dispatch_bot_event(sig, ev)
                 _check_48h_reminder(sig)
             else:
                 # no klines for this symbol this cycle (delisted / unreachable): count consecutive
@@ -856,8 +876,8 @@ def run_cycle():
                 text = base + (f"\n\n{outcome} عند {trades.fmt(price, d)} | النتيجة {sig['realized_R']:+.2f}R "
                                f"(خلصت قبل ما ترد)")
                 _edit_or_retry_later(sig, text, None)
-            if sig['remaining'] > 0:
-                still.append(sig)
+            if sig['remaining'] > 0 or _exchange_active(sig):
+                still.append(sig)       # T0.5b: a real position (live OR testnet) keeps the signal in STATE['open'] until it is finalized
             else:
                 STATE['closed'].append(sig)
         STATE['open'] = still
@@ -1741,8 +1761,9 @@ def handle_message(m):
         with trades.LOCK:
             taken = [o for o in STATE['open'] if trades.status(o) == 'taken']
             pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
-            live_open = [o for o in STATE['open'] if o.get('live_status') == 'open']
-            testnet_open = [o for o in STATE['open'] if o.get('exec_status') == 'open']
+            # T0.5b: _tracked_open scans open + closed (a real position is shown whatever the bot layer says)
+            live_open = execution._tracked_open(STATE, execution._LIVE_CTX)
+            testnet_open = execution._tracked_open(STATE, execution._TESTNET_CTX)
             paused_note = _pause_status_text()
             mode = STATE.get('mode', 'MANUAL')
         lines = [f'⚙️ وضع التنفيذ الحقيقي: {MODE_LABELS.get(mode, mode)}']

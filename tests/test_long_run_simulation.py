@@ -21,6 +21,7 @@ Run explicitly with: pytest -m replay -s tests/test_long_run_simulation.py
 """
 import hashlib
 import logging
+import math
 import os
 import pickle
 import random
@@ -539,7 +540,14 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     SIM_FAULT_RATE = float(os.environ.get('SIM_FAULT_RATE', '0.03'))
     TRACE_SIGNAL = os.environ.get('SIM_TRACE_SIGNAL', '')
     fake = FakeExchange(prices, fault_rate=SIM_FAULT_RATE)
-    live_fake = FakeExchange(prices, fault_rate=0.0, seed=20261102, api_module=live_be)  # shares `prices`, own positions/orders
+    # T0.5b: the live account trades the FUTURES price, which differs from the spot price the bot layer watches by a slowly
+    # drifting basis (the exchange SL is anchored to entry_fut/entry_spot, so a basis that moved since the entry separates the
+    # bot-layer SL from the exchange SL - exactly LTCUSDT-2026111315, where the bot SL fired 17:04 and the exchange SL only at
+    # 03:00). With a zero basis the two always fire in the same candle and the "both engines flat after a bot exit" invariant
+    # can never fail. SIM_LIVE_BASIS = amplitude (default 0.4%); 0 = the pre-T0.5b behaviour (shared spot prices).
+    SIM_LIVE_BASIS = float(os.environ.get('SIM_LIVE_BASIS', '0.004'))
+    live_prices = dict(prices)
+    live_fake = FakeExchange(live_prices, fault_rate=0.0, seed=20261102, api_module=live_be)  # own futures price dict, own positions/orders
     _patch_fake_exchange(monkeypatch, fake)
     _patch_fake_live_exchange(monkeypatch, live_fake)
     # T0.4c: fire a user-stream-triggered pass in the middle of entries (SIM_ENTRY_STREAM_RATE, default 0.5; 0 = off).
@@ -609,6 +617,26 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     monkeypatch.setattr(account_sync.binance_account, 'income_paginated', lambda **k: live_fake.income_paginated(**k))
     monkeypatch.setattr(account_sync.binance_account, 'INCOME_TYPES_FOR_PNL', live_fake.INCOME_TYPES_FOR_PNL)
     _patch_fake_telegram(monkeypatch, fault_rate=SIM_FAULT_RATE, rng=fault_rng, log=fault_log)
+    # T0.5b invariant (LTCUSDT-2026111315): after EVERY bot-layer exit (sl / tp3 / 48h time) BOTH engines' positions for that
+    # signal are flat by the end of that cycle (which already contains two reconcile passes), or - with an injected fault -
+    # by the end of the next one, unless an alert naming the symbol was sent. Records the exits via trades.update (the one
+    # producer of bot-layer events), the engine statuses at the moment of the event, and every Telegram text sent.
+    sent_texts, bot_exits, cycle_no = [], [], {'i': 0}
+    _tg_send, _tg_send_long = telegram.send, telegram.send_long
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: (sent_texts.append(str(text)), _tg_send(text, *a, **k))[1])
+    monkeypatch.setattr(telegram, 'send_long', lambda text, *a, **k: (sent_texts.append(str(text)), _tg_send_long(text, *a, **k))[1])
+    _real_update = trades.update
+
+    def _recording_update(sig, df):
+        evs = _real_update(sig, df)
+        for ev in evs:
+            if ev['kind'] in ('sl', 'tp3', 'time'):
+                bot_exits.append(dict(i=cycle_no['i'], id=sig['id'], kind=ev['kind'], fsym=sig.get('futures') or sig['symbol'],
+                                      testnet=sig.get('exec_status') == 'open', live=sig.get('live_status') == 'open',
+                                      texts_from=len(sent_texts)))
+        return evs
+    monkeypatch.setattr(trades, 'update', _recording_update)
+    exit_stats = {'events': 0, 'live_checked': 0, 'testnet_checked': 0, 'alert_excused': 0}
     _patch_fake_model(monkeypatch, SYMBOLS)
     monkeypatch.setattr(account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
     monkeypatch.setattr(research, 'log_cycle', lambda *a, **k: None)
@@ -722,7 +750,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
             if s in by_time and t in by_time[s].index:
                 row = by_time[s].loc[t]
                 fake.tick(s, float(row['open']), float(row['high']), float(row['low']), float(row['close']))
-                live_fake.tick(s, float(row['open']), float(row['high']), float(row['low']), float(row['close']))
+                _bm = 1.0 + SIM_LIVE_BASIS * math.sin(2 * math.pi * i / 150.0)
+                live_fake.tick(s, float(row['open']) * _bm, float(row['high']) * _bm, float(row['low']) * _bm, float(row['close']) * _bm)
 
         # invariant: a simulated restart (below) must always come back up in MANUAL, per batch 3's
         # design, BEFORE this cycle's schedule reasserts whatever mode the schedule calls for -
@@ -738,11 +767,35 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         # current - also reasserted every cycle for the same reason (survives the restart reset).
         bot.STATE['default_exit_plan'] = PLAN_SCHEDULE[(i // PLAN_FLIP_EVERY) % len(PLAN_SCHEDULE)]
 
+        cycle_no['i'] = i
         try:
             bot.run_cycle()
         except Exception as e:
             violations.append(f'unhandled exception in run_cycle at {t}: {e!r}')
             continue
+        for ex in list(bot_exits):
+            done = True
+            for eng, fx, pfx in (('testnet', fake, 'exec'), ('live', live_fake, 'live')):
+                if not ex[eng]:
+                    continue
+                if abs((fx.positions.get(ex['fsym']) or {}).get('amt', 0)) < 1e-12:
+                    if i == ex['i']:
+                        exit_stats[f'{eng}_checked'] += 1
+                    continue
+                if any(o['id'] != ex['id'] and (o.get('futures') or o['symbol']) == ex['fsym']
+                       and o.get(f'{pfx}_status') in ('open', 'entering') for o in bot.STATE['open'] + bot.STATE['closed']):
+                    continue                                    # another signal legitimately owns the symbol now
+                if any(ex['fsym'] in tx for tx in sent_texts[ex['texts_from']:]):
+                    exit_stats['alert_excused'] += 1
+                    continue                                    # an alert naming the symbol fired: allowed
+                if i == ex['i']:
+                    done = False                                # one more cycle for an injected fault to clear
+                else:
+                    violations.append(f"{t}: {ex['fsym']} ({ex['id']}) bot-layer {ex['kind']} at cycle {ex['i']} but the {eng} "
+                                      f"position is still OPEN and no alert was sent (T0.5b: both engines must be flat)")
+            if done or i > ex['i']:
+                exit_stats['events'] += 1
+                bot_exits.remove(ex)
         if ban_cycle:
             new_ids = {s['id'] for s in bot.STATE['open'] + bot.STATE['closed']} - prev_sig_ids
             if new_ids:
@@ -1080,6 +1133,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                                   for c in _all]).encode()).hexdigest()[:16]
     print(f'\n--- long-run simulation summary ---')
     print(f'fault rate: {SIM_FAULT_RATE}  fingerprint SIGNALS={sig_fp} OUTCOMES={out_fp} (n={len(_all)})')
+    print(f'T0.5b bot-layer exits checked (both engines flat): {exit_stats}')
+    assert exit_stats['events'] > 0 and exit_stats['live_checked'] > 0, f'the T0.5b invariant never saw a live bot-layer exit: {exit_stats}'
     print(f'hours simulated: {len(hours) - 20} ({(len(hours) - 20) / 24:.0f} days)')
     print(f'signals closed (bot layer): {len(bot.STATE["closed"])}  '
           f'(testnet opened: {n_exec_opened}, closed: {n_exec_closed}, never finalized: {len(never_finalized_exec)})')

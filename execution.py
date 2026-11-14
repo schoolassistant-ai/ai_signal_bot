@@ -36,6 +36,7 @@ the same function with ctx=_LIVE_CTX.
 """
 import json
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -1556,6 +1557,90 @@ def reconcile(st, ctx=_TESTNET_CTX):
             _reconcile_one(sig, fsym, ctx)
         except Exception as e:
             log.warning('reconcile failed for %s: %s', fsym, e)
+    try:
+        check_hidden_positions(st, ctx)
+    except Exception as e:
+        log.warning('check_hidden_positions failed: %s', e)
+
+
+# ---- T0.5b: a real position the bot owns must never be invisible ----
+# Incident LTCUSDT-2026111315 (live, 2026-11-13): the bot layer closed the signal, it moved to STATE['closed'], /status listed
+# only STATE['open'], yet the real position stayed open for ~10 h and counted toward MAX_OPEN_LIVE. Nothing alerted. Three
+# conditions now alert (once each, re-armed when the condition clears):
+#   hidden   - a tracked-open position whose signal is not in STATE['open'] (so /status would not list it)
+#   stuck    - the bot layer closed the signal (remaining 0) but the last exchange read still shows a position
+#              (the T0.5 close failed or was never attempted; the exchange SL/TPs are untouched)
+#   orphan   - an exchange position that no tracked signal and no manual position explains, but whose resting orders carry
+#              OUR client-id pattern (<SYMBOL>-<YYYYMMDDHH>-...): bot-owned, untracked
+_OWN_ID_RE = re.compile(r'^[A-Z0-9]+-\d{10}-')
+HIDDEN_ORPHAN_MIN_INTERVAL_S = 300          # the orphan scan costs 1 + 2/symbol REST calls: not on every stream-triggered pass
+_last_orphan_scan = {}
+
+
+def _hidden_alert(st, ctx, key, text):
+    alerted = st.setdefault('hidden_alerts', {})
+    if key in alerted:
+        return False
+    alerted[key] = trades.utcnow().isoformat()
+    telegram.send(f'{ctx.telegram_prefix} 🚨 {text}')
+    return True
+
+
+def check_hidden_positions(st, ctx=_TESTNET_CTX, scan_orphans=None):
+    """Never raises. Returns the list of alert keys sent by THIS call (for tests)."""
+    p = ctx.field_prefix
+    sent, current = [], set()
+    open_ids = {s['id'] for s in st['open']}
+    for sig in _tracked_open(st, ctx):
+        fsym = sig.get('futures') or sig['symbol']
+        if sig['id'] not in open_ids:
+            k = f'{p}:{sig["id"]}:hidden'
+            current.add(k)
+            if _hidden_alert(st, ctx, k, f'{fsym}: في مركز حقيقي مفتوح ({sig["id"]}) بس الإشارة مش في قايمة /status '
+                                          f'(متحركة للمقفولة) - بيتحسب في الحد الأقصى. راجعه فوراً'):
+                sent.append(k)
+        if sig.get('remaining', 1) <= 0 and (sig.get(f'{p}_seen_amt') or 0) > 0:
+            k = f'{p}:{sig["id"]}:stuck'
+            current.add(k)
+            if _hidden_alert(st, ctx, k, f'{fsym}: البوت اعتبر الصفقة مقفولة ({sig["id"]}) لكن المركز الحقيقي لسه مفتوح '
+                                          f'({sig[f"{p}_seen_amt"]:g}) - الـ SL على المنصة متسبش. راجعه فوراً'):
+                sent.append(k)
+    alerted = st.get('hidden_alerts') or {}
+    for k in [k for k in list(alerted) if k.startswith(p + ':') and not k.endswith(':orphan') and k not in current]:
+        alerted.pop(k, None)                                   # condition cleared: re-arm (list(): other threads may add keys)
+    now = time.monotonic()
+    if scan_orphans is None:
+        scan_orphans = now - _last_orphan_scan.get(p, -1e9) >= HIDDEN_ORPHAN_MIN_INTERVAL_S
+    if scan_orphans and ctx.be.enabled():
+        _last_orphan_scan[p] = now
+        try:
+            rows = ctx.be.position_risk()
+        except Exception as e:
+            log.warning('orphan scan: position_risk failed: %s', e)
+            return sent
+        known = {(s.get('futures') or s['symbol']) for s in st['open'] + st['closed']
+                 if s.get(f'{p}_status') in ('entering', 'open')}
+        known |= {m.get('symbol') for m in (st.get('manual_positions') or [])}
+        orphans, unreadable = set(), set()
+        for r in rows:
+            sym = r['symbol']
+            if sym in known or abs(r.get('position_amt') or 0) <= 0:
+                continue
+            try:
+                ids = [(a.get('clientAlgoId') or '') for a in ctx.be.open_algo_orders(sym)] +                       [(o.get('clientOrderId') or '') for o in ctx.be.open_orders(sym)]
+            except Exception as e:
+                log.warning('orphan scan: order read failed for %s: %s', sym, e)
+                unreadable.add(sym)                            # unknown, not 'cleared': keep its alert armed (no repeat every 5 min)
+                continue
+            if any(_OWN_ID_RE.match(i) for i in ids):
+                orphans.add(sym)
+                k = f'{p}:{sym}:orphan'
+                if _hidden_alert(st, ctx, k, f'{sym}: مركز حقيقي مفتوح وأوامره بتاعت البوت لكن مفيش إشارة بتتابعه - '
+                                              f'البوت مش بيديره. راجعه فوراً'):
+                    sent.append(k)
+        for k in [k for k in list(alerted) if k.startswith(p + ':') and k.endswith(':orphan') and k.split(':')[1] not in orphans | unreadable]:
+            alerted.pop(k, None)
+    return sent
 
 
 def _track_gating_call_failure(sig, fsym, which, ctx=_TESTNET_CTX):
@@ -1699,6 +1784,7 @@ def _reconcile_one_inner(sig, fsym, ctx=_TESTNET_CTX):
     _clear_gating_call_failure(sig, 'position_risk', ctx)
     signed_amt = positions[0]['position_amt'] if positions else 0.0
     amt = abs(signed_amt)
+    sig[f'{ctx.field_prefix}_seen_amt'] = amt        # T0.5b: what the last successful read showed (check_hidden_positions)
     if amt <= 0:
         _finalize_close(sig, fsym, ctx)
         return
