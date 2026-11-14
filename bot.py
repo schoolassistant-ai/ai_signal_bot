@@ -603,12 +603,82 @@ def _exchange_active(sig):
 def _dispatch_bot_event(sig, ev):
     """T0.5b: the ONE place a bot-layer event (sl/tp1/tp2/tp3/time) reaches the execution engines: LIVE first (real money),
     then testnet, each in its OWN try/except so one engine failing can never skip the other. Every on_bot_event call site must
-    go through here (tests/test_bot_event_dispatch.py enforces it). Caller holds trades.LOCK."""
+    go through here (tests/test_bot_event_dispatch.py enforces it). T0.9: callers must NOT hold trades.LOCK (the engines make slow
+    REST calls); the cycle collects events under the lock and dispatches them after releasing it."""
     for name, fn in (('live', execution.live_on_bot_event), ('testnet', execution.on_bot_event)):
         try:
             fn(STATE, sig, ev)
         except Exception as e:  # noqa: BLE001
             log.warning('%s execution on_bot_event failed for %s: %s', name, sig.get('symbol'), e)
+
+
+def _dispatch_collected_bot_events(events):
+    """T0.9: runs the exchange side of the bot-layer events collected under trades.LOCK. MUST be called WITHOUT the lock (a test
+    asserts it). Each event goes through _dispatch_bot_event (both engines, each in its own try/except); afterwards the
+    'bot_event_pending' marks are cleared and the state saved under the lock again ('apply' step). A crash in between leaves the marks
+    in the saved state: _redispatch_pending_bot_events() re-sends them at the next cycle start (the close is idempotent: it
+    re-reads the real position first, flat = nothing to do)."""
+    if not events:
+        return
+    for sig, ev in events:
+        _dispatch_bot_event(sig, ev)
+    with trades.LOCK:
+        for sig, _ in events:
+            sig.pop('bot_event_pending', None)
+        _safe_save()
+
+
+def _redispatch_pending_bot_events():
+    """T0.9 crash safety: bot-layer exits whose exchange close never completed (process died between the save and the close)."""
+    with trades.LOCK:
+        pend = [(s, {'kind': s['bot_event_pending'], 'price': s.get('last_known_close'), 'text': ''})
+                for s in STATE['open'] + STATE['closed'] if s.get('bot_event_pending')]
+    if pend:
+        log.warning('re-dispatching %d bot-layer event(s) whose exchange close was not confirmed before the last stop: %s',
+                    len(pend), [(s['id'], e['kind']) for s, e in pend])
+        _dispatch_collected_bot_events(pend)
+
+
+# ---- T0.9: the emergency stop never waits behind trades.LOCK ----
+PANIC_LOCK_WAIT_S = 3.0          # bounded wait for trades.LOCK; after that panic runs WITHOUT it
+PANIC_NO_LOCK_NOTE = '\n⚠️ القفل كان مشغول (دورة بطيئة) فنفذنا من غيره وهنعيد فحص تاني أول ما يتفك.'
+
+
+def _run_panic(panic_fn, set_manual=False):
+    """Returns (closed_symbols, ran_under_lock). panic_fn(STATE) = execution.panic / execution.live_panic.
+    1. set_manual: the mode goes to MANUAL FIRST (needs only _MODE_GEN_LOCK, never trades.LOCK) so no new entry starts.
+    2. trades.LOCK with a bounded wait. Acquired -> the old behaviour (close under the lock, save, release).
+    3. Not acquired (the cycle thread holds it, e.g. in a slow exchange call) -> close WITHOUT it: every close is a reduceOnly MARKET
+       with a fresh position read + verify-flat (T0.5), so it is safe next to the cycle thread's own close of the same position (the
+       second one sees flat / is rejected as reduceOnly); a daemon thread then waits for the lock and sweeps once more, to catch an
+       entry that was in flight while we ran, and alerts if it finds anything."""
+    if set_manual:
+        _set_mode('MANUAL')
+    if trades.LOCK.acquire(timeout=PANIC_LOCK_WAIT_S):
+        try:
+            closed = panic_fn(STATE)
+            _safe_save()
+        finally:
+            trades.LOCK.release()
+        return closed, True
+    log.warning('panic: trades.LOCK still held after %.1fs - closing WITHOUT it, follow-up sweep scheduled', PANIC_LOCK_WAIT_S)
+    try:
+        closed = panic_fn(STATE)
+    finally:                      # the sweep must run even if the lock-free pass raised half-way
+        threading.Thread(target=_panic_followup, args=(panic_fn,), name='panic-followup', daemon=True).start()
+    return closed, False
+
+
+def _panic_followup(panic_fn):
+    try:
+        with trades.LOCK:
+            closed = panic_fn(STATE)
+            _safe_save()
+        if closed:
+            telegram.send(f"🛑 فحص المتابعة بعد /panic راجع {len(closed)} صفقة تانية: {', '.join(closed)} - راجع /orders للتأكد إنها اتقفلت")
+    except Exception as e:  # noqa: BLE001
+        log.exception('panic follow-up sweep failed: %s', e)
+        telegram.send(f'⚠️ فحص المتابعة بعد /panic فشل: {str(e)[:200]} - راجع /orders فوراً')
 
 
 _CYCLE_RUNNING = {'v': False}
@@ -788,6 +858,10 @@ def run_exchange_maintenance():
 def run_cycle():
     """Returns None for a healthy cycle, or a short reason string when the cycle was DEGRADED (no market data: a rate
     limit/outage, no universe) - T0.4f: the heartbeat reports that as a failure instead of a green ping."""
+    try:
+        _redispatch_pending_bot_events()
+    except Exception as e:
+        log.warning('re-dispatch of pending bot events failed: %s', e)
     run_exchange_maintenance()
     expire_pending()
     _retry_pending_edits()
@@ -823,6 +897,10 @@ def run_cycle():
     cycle_id = last_closed.strftime('%Y%m%d%H')
 
     # 1) follow up open signals (bot layer always; Telegram messages only for taken signals)
+    # T0.9: the bot-layer events are only COLLECTED under trades.LOCK; the exchange calls they trigger (the T0.5 close ->
+    # verify flat -> cancel, ~4+ REST calls per exit, each exposed to 429/ban back-off) run AFTER the lock is released, so the
+    # Telegram command thread (/panic_live, /status, buttons) is never stuck behind a slow exchange.
+    bot_events = []
     with trades.LOCK:
         still = []
         for sig in STATE['open']:
@@ -844,7 +922,9 @@ def run_cycle():
                         # not re-process an already-closed signal.
                         if ev['kind'] in BOT_EXIT_REASON and trades.status(sig) == 'taken':
                             _report_bot_auto_close(sig, ev, BOT_EXIT_REASON[ev['kind']])
-                    _dispatch_bot_event(sig, ev)
+                    bot_events.append((sig, ev))
+                    if ev['kind'] in ('sl', 'tp3', 'time') and (sig.get('live_status') == 'open' or sig.get('exec_status') == 'open'):
+                        sig['bot_event_pending'] = ev['kind']       # persisted by the save below: a crash before the close is re-dispatched
                 _check_48h_reminder(sig)
             else:
                 # no klines for this symbol this cycle (delisted / unreachable): count consecutive
@@ -883,6 +963,9 @@ def run_cycle():
         STATE['open'] = still
         STATE['closed'] = STATE['closed'][-1000:]
         _safe_save()
+
+    # T0.9: OUTSIDE trades.LOCK (live first, then testnet - see _dispatch_bot_event), then clear the pending marks under it again.
+    _dispatch_collected_bot_events(bot_events)
 
     maybe_check_performance_guard()
 
@@ -1208,11 +1291,11 @@ def handle_callback(cq):
         if sid == 'yes':
             telegram.answer_callback(cq_id, 'تم')
             try:
-                with trades.LOCK:
-                    closed = execution.panic(STATE)
-                    _safe_save()
+                closed, locked = _run_panic(execution.panic)
                 text = (f"🧪 Testnet 🛑 قفلنا {len(closed)} صفقة وألغينا كل الأوامر: {', '.join(closed)}"
                         if closed else '🧪 Testnet 🛑 مفيش صفقات تستنت مفتوحة أصلاً.')
+                if not locked:
+                    text += PANIC_NO_LOCK_NOTE
             except Exception as e:
                 log.exception('panic failed: %s', e)
                 text = f'⚠️ فشل /panic: {str(e)[:200]}'
@@ -1231,12 +1314,11 @@ def handle_callback(cq):
         if sid == 'yes':
             telegram.answer_callback(cq_id, 'تم')
             try:
-                with trades.LOCK:
-                    closed = execution.live_panic(STATE)
-                    _set_mode('MANUAL')
-                    _safe_save()
+                closed, locked = _run_panic(execution.live_panic, set_manual=True)
                 text = (f"🤖 🛑 قفلنا {len(closed)} صفقة حقيقية وألغينا أوامر البوت بس: {', '.join(closed)} - "
                         f"الوضع رجع MANUAL" if closed else '🤖 🛑 مفيش صفقات بوت حقيقية مفتوحة أصلاً - الوضع رجع MANUAL.')
+                if not locked:
+                    text += PANIC_NO_LOCK_NOTE
             except Exception as e:
                 log.exception('panic_live failed: %s', e)
                 text = f'⚠️ فشل /panic_live: {str(e)[:200]}'

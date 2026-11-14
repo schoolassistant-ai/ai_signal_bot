@@ -79,7 +79,8 @@ def test_every_producer_of_bot_events_dispatches_them():
         isinstance(c.func.value, ast.Name) and c.func.value.id == 'trades' for c in _calls(f, 'update'))]
     assert producers, 'trades.update is no longer called from bot.py: update this guard'
     for f in producers:
-        assert any(isinstance(c.func, ast.Name) and c.func.id == '_dispatch_bot_event' for c in ast.walk(f) if isinstance(c, ast.Call)), f.name
+        assert any(isinstance(c.func, ast.Name) and c.func.id in ('_dispatch_bot_event', '_dispatch_collected_bot_events')
+                   for c in ast.walk(f) if isinstance(c, ast.Call)), f.name
 
 
 @pytest.mark.parametrize('kind', ['sl', 'tp3'])
