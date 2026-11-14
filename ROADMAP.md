@@ -200,6 +200,14 @@ Research reference (my result, reproduce within tolerance): futures-trained on �
   each isolated (one raising/slow challenger never affects the others or the live cycle); total shadow time/RAM budgeted in G5.
 Acceptance: G1 (incl. "shadow raises → live unaffected"), G2 with a challenger running (and with 3), G5.
 
+### T0.10 Save race: engines mutate signals outside trades.LOCK   deps: T0.9  PRIORITY: right after T1.2, BEFORE T1.3  (added 2026-11-14)
+Since T0.9 the engines write live_*/exec_* fields (and order_gen / hidden_alerts) of a signal outside trades.LOCK during the bot-event dispatch and
+the lock-free panic, while another thread may be inside trades.save() (json.dump of STATE): a rare "dictionary changed size during iteration" makes
+_safe_save swallow the error and alert once; the next save succeeds (no money impact, but a crash in that window re-dispatches an already-handled
+event). Fix: snapshot save (copy.deepcopy of STATE under a short lock, serialize the copy outside it) and/or a per-signal leaf lock around engine
+writes; retry the save once on that RuntimeError. Acceptance: G1 + a concurrency test (writer thread mutating signals while saves run, 10k
+iterations, no failed save, no torn file) + G2 3%/10%.
+
 ### T1.3 Futures model as first challenger + /shadow        deps: T1.2
 Universe vol24 ≥ SHADOW_MIN_VOL (default 10M$). `/shadow`: stats next to the champion over the SAME period,
 split into "coins both scan" vs "extra coins"; one line in the daily report.

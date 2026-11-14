@@ -583,6 +583,14 @@ Report numbers as relayed by Ahmed (the full wf_report.txt text lives on the Rai
 - Report-only 1.0% risk line: maxDD -33.1% (final equity in the report).
 DECISION (Ahmed, verbatim): "ACCEPT as reproduced. Reason: the report's maxDD uses realised closes only (no mark-to-market), a different method from the reference; no model or parameter change." The pre-registered criteria text above is NOT edited; this is a recorded human override of the printed verdict, not a re-calibration.
 FOLLOW-UPS (not now): (a) report a mark-to-market maxDD next to the realised-close one (equity curve on bar closes of open positions); (b) T1.2/T1.3 must handle threshold drift (e.g. threshold from RECENT predictions instead of the in-sample training percentile, and a monitored signal rate with an alert/hold when it leaves a band).
+REPORT (pasted by Ahmed from the Railway log, 2026-11-14 10:32 UTC):
+  tier >=10M PORTFOLIO n=2320 meanR=+0.137 SE=0.028 win=44% PF=1.25 /mo=97.0 maxDD=-9.3% total=+118% hold=21.7h
+  by half: 2024H2 +0.235 (n=147) | 2025H1 +0.159 (526) | 2025H2 +0.112 (600) | 2026H1 +0.112 (676) | 2026H2 +0.151 (371)
+  long n=667 +0.087 | short n=1653 +0.157
+  tier >=5M PORTFOLIO n=2532 meanR=+0.095 SE=0.027 PF=1.16 maxDD=-10.6%
+  folds thr_L 0.298/0.317/0.316/0.260/0.238/0.187/0.169/0.147, thr_S 0.426/0.455/0.437/0.331/0.312/0.273/0.248/0.235 (all > 0); fold 5 signal rate > 15%
+  RISK 1.0%: maxDD -33.1%, final equity 1938% (0.25%: -9.3%, 218%)
+  universe 665 kept, 253 excluded (197 EQUITY, 15 HK, 8 KR, 8 COMMODITY, ...); stage peaks: B 1341 MB, C 1699 MB, F 2816 MB; total ~39 min with cached fetch.
 
 ### T0.9 - /panic and /panic_live must never wait behind trades.LOCK (branch rm/T0.9-panic-not-behind-lock from origin/master ed03fe5)
 - DONE: (1) bot._dispatch_collected_bot_events: run_cycle only COLLECTS bot-layer events under trades.LOCK (+ persisted sig['bot_event_pending'] for sl/tp3/time), dispatches them AFTER the release (live first, then testnet), clears the marks + saves under the lock; _redispatch_pending_bot_events() at the start of every cycle re-sends marks left by a crash (idempotent: the close re-reads the position). (2) bot._run_panic for /panic and /panic_live: live sets MANUAL first (no trades.LOCK needed), trades.LOCK.acquire(timeout=PANIC_LOCK_WAIT_S=3 s); acquired = old behaviour; not acquired = panic_fn WITHOUT the lock (reduceOnly + fresh read + verify-flat makes concurrent closes converge) + a daemon 'panic-followup' sweep that waits for the lock (started in a finally, so it also runs when the lock-free pass raises) and tells the operator to check /orders if it finds anything; the reply carries a note when it ran lock-free.
