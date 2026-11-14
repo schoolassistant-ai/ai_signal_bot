@@ -189,6 +189,8 @@ Research reference (my result, reproduce within tolerance): futures-trained on �
 +0.125R/trade, maxDD −17.6%; trained on all coins → much worse (+0.036R on ≥5M).
 
 ### T1.2 Model registry + champion/challenger framework     deps: T1.1
+- (added 2026-11-14, from the T1.1d full run) THRESHOLD DRIFT: the walk-forward threshold is the in-sample 95th percentile of the train predictions and fold 5 drifted (out-of-sample signal rate off 5%). T1.2/T1.3 must derive the threshold from RECENT predictions (or an explicit calibration) and monitor the live/shadow signal rate against a band (alert + no new entries outside it).
+- (added 2026-11-14) Walk-forward report: add a MARK-TO-MARKET maxDD next to the realised-close one (T1.1d's -9.3% is realised-only; the reference used a different method).
 - Registry: versions with type (entry/exit/policy), train date, data window, WF report, status
   (challenger/champion/retired).
 - Shadow runner: runs every challenger each hour after the live cycle, wrapped so it can never raise into the
