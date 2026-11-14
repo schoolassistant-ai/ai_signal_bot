@@ -541,11 +541,14 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     TRACE_SIGNAL = os.environ.get('SIM_TRACE_SIGNAL', '')
     fake = FakeExchange(prices, fault_rate=SIM_FAULT_RATE)
     # T0.5b: the live account trades the FUTURES price, which differs from the spot price the bot layer watches by a slowly
-    # drifting basis (the exchange SL is anchored to entry_fut/entry_spot, so a basis that moved since the entry separates the
+    # basis that STEPS (the exchange SL is anchored to entry_fut/entry_spot, so a basis that moved since the entry separates the
     # bot-layer SL from the exchange SL - exactly LTCUSDT-2026111315, where the bot SL fired 17:04 and the exchange SL only at
     # 03:00). With a zero basis the two always fire in the same candle and the "both engines flat after a bot exit" invariant
-    # can never fail. SIM_LIVE_BASIS = amplitude (default 0.4%); 0 = the pre-T0.5b behaviour (shared spot prices).
-    SIM_LIVE_BASIS = float(os.environ.get('SIM_LIVE_BASIS', '0.004'))
+    # can never fail (a gentle 0.4% sinusoid was tried: still never failed on master). The basis is a square wave: +SIM_LIVE_BASIS
+    # (default 1.5%) for 50 cycles, 0 for 50: a position entered in the 0 phase has its exchange SL anchored without the premium,
+    # so after the step-up the futures price stays above it while spot already hit the bot-layer SL (open live position after
+    # a bot exit = the incident); entered in the + phase it is the other way round. 0 = the pre-T0.5b behaviour (shared prices).
+    SIM_LIVE_BASIS = float(os.environ.get('SIM_LIVE_BASIS', '0.015'))
     live_prices = dict(prices)
     live_fake = FakeExchange(live_prices, fault_rate=0.0, seed=20261102, api_module=live_be)  # own futures price dict, own positions/orders
     _patch_fake_exchange(monkeypatch, fake)
@@ -634,9 +637,12 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                 bot_exits.append(dict(i=cycle_no['i'], id=sig['id'], kind=ev['kind'], fsym=sig.get('futures') or sig['symbol'],
                                       testnet=sig.get('exec_status') == 'open', live=sig.get('live_status') == 'open',
                                       texts_from=len(sent_texts)))
+                exit_stats['live_open_at_exit'] += int(bot_exits[-1]['live'])
+                exit_stats['testnet_open_at_exit'] += int(bot_exits[-1]['testnet'])
         return evs
     monkeypatch.setattr(trades, 'update', _recording_update)
-    exit_stats = {'events': 0, 'live_checked': 0, 'testnet_checked': 0, 'alert_excused': 0}
+    exit_stats = {'events': 0, 'live_checked': 0, 'testnet_checked': 0, 'alert_excused': 0, 'live_open_at_exit': 0, 'testnet_open_at_exit': 0,
+                  'live_nonflat_at_check': 0, 'testnet_nonflat_at_check': 0}
     _patch_fake_model(monkeypatch, SYMBOLS)
     monkeypatch.setattr(account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
     monkeypatch.setattr(research, 'log_cycle', lambda *a, **k: None)
@@ -750,7 +756,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
             if s in by_time and t in by_time[s].index:
                 row = by_time[s].loc[t]
                 fake.tick(s, float(row['open']), float(row['high']), float(row['low']), float(row['close']))
-                _bm = 1.0 + SIM_LIVE_BASIS * math.sin(2 * math.pi * i / 150.0)
+                _bm = 1.0 + (SIM_LIVE_BASIS if (i // 50) % 2 else 0.0)
                 live_fake.tick(s, float(row['open']) * _bm, float(row['high']) * _bm, float(row['low']) * _bm, float(row['close']) * _bm)
 
         # invariant: a simulated restart (below) must always come back up in MANUAL, per batch 3's
@@ -782,10 +788,12 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                     if i == ex['i']:
                         exit_stats[f'{eng}_checked'] += 1
                     continue
+                if i == ex['i']:
+                    exit_stats[f'{eng}_nonflat_at_check'] += 1
                 if any(o['id'] != ex['id'] and (o.get('futures') or o['symbol']) == ex['fsym']
                        and o.get(f'{pfx}_status') in ('open', 'entering') for o in bot.STATE['open'] + bot.STATE['closed']):
                     continue                                    # another signal legitimately owns the symbol now
-                if any(ex['fsym'] in tx for tx in sent_texts[ex['texts_from']:]):
+                if any(ex['fsym'] in tx and '🚨' in tx for tx in sent_texts[ex['texts_from']:]):   # an ALERT (🚨), not the bot's own '❌ hit SL' notice
                     exit_stats['alert_excused'] += 1
                     continue                                    # an alert naming the symbol fired: allowed
                 if i == ex['i']:
