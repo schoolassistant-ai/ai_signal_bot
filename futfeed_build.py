@@ -83,7 +83,7 @@ def main(argv=None):
                  time_ms=np.empty(0, np.int64), close=np.empty(0), atr=np.empty(0), vol24=np.empty(0),
                  train_elig=np.empty(0, bool), trade_ok=np.empty(0, bool))
     os.replace(tmpx, xp)
-    meta = dict(t_ms=t_ms, rows=n, loaded=len(arrays), expected=pop.get('expected'), coverage=pop.get('coverage'), seconds=round(time.time() - t0, 2),
+    meta = dict(t_ms=t_ms, features_hash=pop.get('features_hash'), rows=n, loaded=len(arrays), expected=pop.get('expected'), coverage=pop.get('coverage'), seconds=round(time.time() - t0, 2),
                 peak_rss_mb=_peak_rss_mb(), n_train_elig=int(X['train_elig'].sum()) if n else 0, n_trade_ok=int(X['trade_ok'].sum()) if n else 0,
                 info={s: pop['info'][s] for s in (X['symbol'].tolist() if n else []) if s in pop.get('info', {})})
     tmpm = mp + '.tmp'

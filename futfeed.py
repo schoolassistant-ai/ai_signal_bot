@@ -12,9 +12,11 @@ ISOLATION FROM LIVE ORDERS (Ahmed, 2026-11-15, DESIGN_T1.3 section 0):
 The heavy feature build runs in a CHILD process (futfeed_build.py): own GIL, RLIMIT_AS, timeout, scrubbed environment.
 """
 import collections
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,7 +37,10 @@ log = logging.getLogger('futfeed')
 HOUR_MS = U.HOUR_MS
 HERE = os.path.dirname(os.path.abspath(__file__))
 GROUP = config.FUTURES_BASE                       # the shared back-off group of every fapi market-data call (binance._group)
+SYMBOL_RE = re.compile(r'^[A-Z0-9]{1,20}USDT$')
 KEEP_X_FILES = 3
+POP_MAX_AGE_S = 3 * 3600
+SEED_TMP_MAX_AGE_S = 3600
 ABSENT_DELETE_DAYS = 7
 WS_BACKOFF = (1, 2, 4, 8, 16, 32, 60)
 CHILD_ENV_KEYS = ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'LANG', 'LC_ALL', 'LD_LIBRARY_PATH')
@@ -173,14 +178,27 @@ class KlineCache:
         self.root = root
         self.bars = bars or config.FUTFEED_CACHE_BARS
         self._locks = collections.defaultdict(threading.Lock)
+        self._idx = {}                       # symbol -> (n bars, last t): the hot paths never reload a file just to learn these two numbers
         os.makedirs(root, exist_ok=True)
 
     def path(self, sym):
+        if not SYMBOL_RE.match(sym or ''):
+            raise ValueError(f'invalid symbol {sym!r}')
         return os.path.join(self.root, sym + '.npy')
+
+    def index(self, sym):
+        """(n, last_t) from memory; one validated load the first time."""
+        v = self._idx.get(sym)
+        if v is None:
+            a = self.load(sym)
+            v = (len(a), int(a[-1, 0]) if len(a) else None)
+            self._idx[sym] = v
+        return v
 
     def load(self, sym):
         p = self.path(sym)
         if not os.path.exists(p):
+            self._idx.pop(sym, None)
             return np.empty((0, 7))
         try:
             a = np.load(p, allow_pickle=False)
@@ -193,11 +211,11 @@ class KlineCache:
                 os.replace(p, p + f'.corrupt-{int(time.time())}')
             except OSError:
                 pass
+            self._idx.pop(sym, None)
             return np.empty((0, 7))
 
     def last_t(self, sym):
-        a = self.load(sym)
-        return int(a[-1, 0]) if len(a) else None
+        return self.index(sym)[1]
 
     def merge(self, sym, bars):
         """Adds closed bars (float64 [n,7]); duplicates keep the stored bar, order is restored, the file is trimmed. Returns the new last t."""
@@ -213,7 +231,15 @@ class KlineCache:
             tmp = self.path(sym) + '.tmp'
             with open(tmp, 'wb') as f:
                 np.save(f, m, allow_pickle=False)
-            os.replace(tmp, self.path(sym))
+            for attempt in range(4):                       # Windows: a reader holding the file makes os.replace raise PermissionError
+                try:
+                    os.replace(tmp, self.path(sym))
+                    break
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.05)
+            self._idx[sym] = (len(m), int(m[-1, 0]))
             return int(m[-1, 0])
 
     def holes(self, sym):
@@ -228,6 +254,7 @@ class KlineCache:
         return sorted(f[:-4] for f in os.listdir(self.root) if f.endswith('.npy') and '.tmp' not in f)
 
     def delete(self, sym):
+        self._idx.pop(sym, None)
         try:
             os.remove(self.path(sym))
         except OSError:
@@ -278,6 +305,7 @@ class WsStreams:
         self.per_conn = per_conn or config.FUTFEED_WS_STREAMS_PER_CONN
         self._factory = ws_factory or self._default_factory
         self._threads = []
+        self._live = []                                   # connection objects currently running (closed by shutdown)
         self.stop = threading.Event()
         self.connects = 0
         self.last_message_at = None
@@ -287,9 +315,16 @@ class WsStreams:
         import websocket
 
         class _W:
+            app = None
+
             def run(self_inner):
-                websocket.WebSocketApp(url, on_message=lambda ws, m: on_message(m),
-                                       on_error=lambda ws, e: log.warning('futfeed websocket error: %s', e)).run_forever(ping_interval=150, ping_timeout=10)
+                self_inner.app = websocket.WebSocketApp(url, on_message=lambda ws, m: on_message(m),
+                                                        on_error=lambda ws, e: log.warning('futfeed websocket error: %s', e))
+                self_inner.app.run_forever(ping_interval=150, ping_timeout=10)
+
+            def close(self_inner):
+                if self_inner.app is not None:
+                    self_inner.app.close()
         return _W()
 
     def _msg(self, raw):
@@ -300,11 +335,16 @@ class WsStreams:
         attempt = 0
         while not self.stop.is_set():
             started = self._clock()
+            conn = None
             try:
                 self.connects += 1
-                self._factory(stream_url(symbols), self._msg).run()
+                conn = self._factory(stream_url(symbols), self._msg)
+                self._live.append(conn)
+                conn.run()
             except Exception as e:  # noqa: BLE001
                 log.warning('futfeed websocket loop failed: %s', e.__class__.__name__)
+            if conn is not None and conn in self._live:
+                self._live.remove(conn)
             if self.stop.is_set():
                 return
             attempt = 0 if self._clock() - started > 300 else attempt + 1
@@ -317,7 +357,13 @@ class WsStreams:
             self._threads.append(t)
 
     def shutdown(self):
+        """Stops the loops AND closes the sockets (an Event alone would leave the old connections delivering candles)."""
         self.stop.set()
+        for c in list(self._live):
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 # ---------------------------------------------------------------------------------------------------- the feed
@@ -336,6 +382,10 @@ class FutFeed:
         self.types = {}
         self.absent = {}                   # symbol -> first time it was not in exchangeInfo (epoch s)
         self.dirty = {}                    # symbol -> first missing bar (ms) that the WS did not deliver
+        self._pending = collections.defaultdict(list)     # closed candles waiting for the (batched, paced) writer
+        self._pending_lock = threading.Lock()
+        self.features_hash = None
+        self._seeded_all = False
         self.built_t = None
         self.last_build = {}
         self.stop = threading.Event()
@@ -348,16 +398,33 @@ class FutFeed:
         if p is None:
             return
         sym, bar = p
-        if self.expected and sym not in self.info:
+        if not SYMBOL_RE.match(sym) or sym not in self.info:
             return
-        try:
-            last = self.cache.last_t(sym)
-            self.cache.merge(sym, [bar])
-            if last is not None and int(bar[0]) - last > HOUR_MS:
+        with self._pending_lock:
+            self._pending[sym].append(bar)                   # memory only: the WS thread does no file I/O
+
+    def flush_pending(self, pace_s=0.0):
+        """Writes the queued candles, one merge per coin (paced so the top-of-the-hour burst is not a CPU spike). A candle that arrives
+        after a hole marks the hole for the paced REST backfill. Returns the number of coins written."""
+        with self._pending_lock:
+            batch, self._pending = self._pending, collections.defaultdict(list)
+        n = 0
+        for sym, rows in batch.items():
+            try:
+                last = self.cache.last_t(sym)
+                first = min(r[0] for r in rows)
+                self.cache.merge(sym, rows)
+                if last is not None and int(first) - last > HOUR_MS:
+                    with self._lock:
+                        self.dirty.setdefault(sym, last + HOUR_MS)
+                n += 1
+            except Exception as e:  # noqa: BLE001
+                log.warning('futfeed: could not store a closed candle of %s (%s)', sym, e.__class__.__name__)
                 with self._lock:
-                    self.dirty.setdefault(sym, last + HOUR_MS)            # a hole: REST backfills exactly that gap, later and paced
-        except Exception as e:  # noqa: BLE001
-            log.warning('futfeed: could not store a closed candle of %s (%s)', sym, e.__class__.__name__)
+                    self.dirty.setdefault(sym, int(min(r[0] for r in rows)))      # retry through the backfill
+            if pace_s:
+                self._sleep(pace_s)
+        return n
 
     # ---------------------------------------------------------------- universe
     def refresh_universe(self):
@@ -368,6 +435,8 @@ class FutFeed:
             ut = s.get('underlyingType') or 'COIN'
             if s.get('contractType') == 'TRADIFI_PERPETUAL' and ut == 'COIN':
                 ut = 'TRADIFI'
+            if not SYMBOL_RE.match(str(s.get('symbol', ''))):
+                continue
             types[s['symbol']] = ut
             if s.get('contractType') == 'PERPETUAL' and s.get('quoteAsset') == 'USDT' and s.get('status') == 'TRADING':
                 tick = next((float(f['tickSize']) for f in s.get('filters', []) if f.get('filterType') == 'PRICE_FILTER'), None)
@@ -403,13 +472,17 @@ class FutFeed:
                 except OSError:
                     pass
         for f in os.listdir(self.root):
-            if '.tmp' in f or '.corrupt-' in f:
-                p = os.path.join(self.root, f)
-                try:
-                    if now - os.path.getmtime(p) > 3600:
-                        os.remove(p)
-                except OSError:
-                    pass
+            p = os.path.join(self.root, f)
+            try:
+                age = now - os.path.getmtime(p)
+                if ('.tmp' in f or '.corrupt-' in f) and age > 3600 and os.path.isfile(p):
+                    os.remove(p)
+                elif f.startswith('pop_') and age > POP_MAX_AGE_S:
+                    os.remove(p)                                      # independent of x_<t>: a failing child must not pile these up
+                elif f.startswith('tmp_seed_') and age > SEED_TMP_MAX_AGE_S and os.path.isdir(p):
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
 
     def disk_ok(self):
         return self.cache.disk_bytes() < config.FUTFEED_MAX_DISK_MB * 1024 * 1024
@@ -433,7 +506,7 @@ class FutFeed:
         return 'empty'
 
     def needs_seed(self, sym):
-        return len(self.cache.load(sym)) < config.WINDOW_BARS
+        return self.cache.index(sym)[0] < config.WINDOW_BARS
 
     def seed_some(self, max_seconds=60.0):
         """Seeds coins in expected order until the time slice is used. Returns the number of coins that still need a seed."""
@@ -454,12 +527,13 @@ class FutFeed:
     def backfill(self, target_t):
         """Fetches exactly the missing bars up to target_t for coins whose cache is behind or has WS holes. Paced and budgeted by the
         governor; the first Denied/429 ends this pass (the hour is then simply a gap for those coins). Returns {'requests','denied'}."""
-        sent, denied = 0, None
+        self.flush_pending()
+        sent, denied, fails = 0, None, 0
         for s in self.expected:
             last = self.cache.last_t(s)
             with self._lock:
                 frm = self.dirty.get(s)
-            if last is None or len(self.cache.load(s)) < config.WINDOW_BARS:
+            if last is None or self.cache.index(s)[0] < config.WINDOW_BARS:
                 continue                                     # not seeded yet: seeding, not a REST job
             if frm is None and last >= target_t:
                 continue
@@ -479,17 +553,37 @@ class FutFeed:
                 break
             except Exception as e:  # noqa: BLE001
                 log.warning('futfeed: backfill %s failed (%s)', s, e.__class__.__name__)
+                fails += 1
+                if fails >= 5:                                  # network down: stop instead of 500 sequential timeouts
+                    denied = 'errors'
+                    break
                 continue
+            fails = 0
             sent += 1
             if len(bars):
                 self.cache.merge(s, bars)
             with self._lock:
-                self.dirty.pop(s, None)
+                if len(bars) < missing + 2 or self.cache.holes(s) == []:
+                    self.dirty.pop(s, None)                    # a capped (> 1500 bars) gap stays marked for the next pass
         return {'requests': sent, 'denied': denied}
+
+    def scan_holes(self):
+        """Once per process, after seeding: holes inside the stored bars (a restart forgets the in-memory `dirty` map) go back to the backfill."""
+        n = 0
+        for s in self.expected:
+            if self.cache.index(s)[0] < config.WINDOW_BARS:
+                continue
+            h = self.cache.holes(s)
+            if h:
+                with self._lock:
+                    self.dirty.setdefault(s, h[0][0])
+                n += 1
+        return n
 
     # ---------------------------------------------------------------- coverage + build
     def coverage(self, t_ms):
-        exp = [s for s in self.expected if len(self.cache.load(s)) >= U.MIN_AGE_BARS]
+        self.flush_pending()
+        exp = [s for s in self.expected if self.cache.index(s)[0] >= U.MIN_AGE_BARS]
         if not exp:
             return 0.0, 0, 0
         have = sum(1 for s in exp if self.cache.last_t(s) == t_ms)
@@ -508,9 +602,14 @@ class FutFeed:
         if not self.disk_ok():
             return {'status': 'disk_full'}
         cov, have, n_exp = self.coverage(t_ms)
+        for old in (f'meta_{int(t_ms)}.json', f'x_{int(t_ms)}.npz'):          # meta first: a reader can never pair a new x with an old meta
+            try:
+                os.remove(os.path.join(self.root, old))
+            except OSError:
+                pass
         pop = os.path.join(self.root, f'pop_{t_ms}.json')
         with open(pop, 'w', encoding='utf-8') as f:
-            json.dump({'t_ms': int(t_ms), 'features': list(feats), 'symbols': list(self.expected), 'info': self.info,
+            json.dump({'t_ms': int(t_ms), 'features': list(feats), 'features_hash': self.hash_features(list(feats)), 'symbols': list(self.expected), 'info': self.info,
                        'coverage': cov, 'have': have, 'expected': n_exp}, f)
         cmd = [sys.executable, os.path.join(HERE, 'futfeed_build.py'), '--cache', self.root, '--pop', pop, '--mem-mb', str(config.FUTFEED_CHILD_MEM_MB)]
         t0 = time.time()
@@ -529,7 +628,11 @@ class FutFeed:
         return res
 
     # ---------------------------------------------------------------- consumer side (shadow worker)
-    def take(self, t_ms, wait_s=None):
+    @staticmethod
+    def hash_features(feats):
+        return hashlib.sha256('\n'.join(feats).encode()).hexdigest()[:16]
+
+    def take(self, t_ms, wait_s=None, features=None):
         """The hour-t feature frame for the futures books: {'status': 'ok', 'X', 'info', 'coverage', 'meta'} or {'status': 'not_ready' |
         'low_coverage' | 'bad_file'}. Waits at most wait_s for the child (inside the shadow worker, never the cycle thread)."""
         wait_s = config.FUTFEED_WAIT_S if wait_s is None else wait_s
@@ -553,6 +656,8 @@ class FutFeed:
             X['train_elig'], X['trade_ok'] = z['train_elig'].astype(bool), z['trade_ok'].astype(bool)
         except Exception as e:  # noqa: BLE001
             return {'status': 'bad_file', 'detail': e.__class__.__name__}
+        if features is not None and meta.get('features_hash') != self.hash_features(list(features)):
+            return {'status': 'stale_features', 'meta': meta}                   # left over from a run with another feature list
         cov = float(meta.get('coverage', 0.0))
         if cov < config.FUTFEED_MIN_COVERAGE:
             return {'status': 'low_coverage', 'coverage': cov, 'meta': meta}
@@ -595,14 +700,17 @@ class FutFeed:
                         before = set(self.expected)
                         self.refresh_universe()
                         last_uni = self._clock()
-                        if self.ws is not None and set(self.expected) != before:
-                            log.info('futfeed: universe changed - restarting streams')
-                            self.start_ws()
+                        if self.ws is None or set(self.expected) != before:
+                            self.start_ws()                           # the old sockets are CLOSED first (WsStreams.shutdown)
                     except (Denied, binance.RateLimited) as e:
                         log.warning('futfeed: universe refresh skipped (%s)', getattr(e, 'reason', 'rate limited'))
                     except Exception as e:  # noqa: BLE001
                         log.warning('futfeed: universe refresh failed (%s)', e.__class__.__name__)
-                if self.expected and self.seed_some(max_seconds=20) == 0:
+                self.flush_pending(pace_s=0.01)
+                if self.expected and (self._seeded_all or self.seed_some(max_seconds=20) == 0):
+                    if not self._seeded_all:
+                        self._seeded_all = True
+                        self.scan_holes()
                     self.tick()
             except Exception as e:  # noqa: BLE001
                 log.exception('futfeed loop error: %s', e.__class__.__name__)
@@ -639,19 +747,9 @@ def start():
         if not config.FUTFEED_ENABLED or _FEED is not None:
             return
         _FEED = FutFeed()
-        threading.Thread(target=_FEED.run_forever, daemon=True, name='futfeed').start()
-        # the websocket connections start after the first universe refresh (run_forever); started here once the list exists
-        threading.Thread(target=_late_ws, daemon=True, name='futfeed-ws-start').start()
+        threading.Thread(target=_FEED.run_forever, daemon=True, name='futfeed').start()      # also starts the websockets after the first universe refresh
     except Exception as e:  # noqa: BLE001
         log.warning('futfeed start failed: %s', e.__class__.__name__)
-
-
-def _late_ws():
-    for _ in range(120):
-        if _FEED is not None and _FEED.expected:
-            _FEED.start_ws()
-            return
-        time.sleep(5)
 
 
 def get_feed():

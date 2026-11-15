@@ -118,8 +118,11 @@ def test_ws_candle_is_stored_once_open_candle_never_and_a_hole_is_flagged(tmp_pa
     assert feed.cache.last_t('AAAUSDT') == T_NOW - HOUR
     feed.handle_ws_message(kline_msg('AAAUSDT', T_NOW))
     feed.handle_ws_message(kline_msg('AAAUSDT', T_NOW))
+    assert feed.cache.last_t('AAAUSDT') == T_NOW - HOUR                         # the WS thread only queues: no file I/O there
+    assert feed.flush_pending() == 1
     assert feed.cache.last_t('AAAUSDT') == T_NOW and len(feed.cache.load('AAAUSDT')) == 2600 and not feed.dirty
     feed.handle_ws_message(kline_msg('AAAUSDT', T_NOW + 3 * HOUR))              # 2 bars never arrived
+    feed.flush_pending()
     assert feed.dirty['AAAUSDT'] == T_NOW + HOUR
     feed.handle_ws_message(kline_msg('ZZZUSDT', T_NOW))                       # not in the universe
     assert feed.cache.last_t('ZZZUSDT') is None
@@ -545,3 +548,124 @@ def test_feed_is_off_by_default_and_start_is_a_noop():
 def test_bot_starts_the_feed_only_from_main_behind_the_flag():
     src = open(os.path.join(HERE, 'bot.py'), encoding='utf-8').read()
     assert src.count('futfeed.start()') == 1 and src.index('futfeed.start()') > src.index('def main')
+
+
+# ------------------------------------------------------------------------------------------------ review fixes (safety-reviewer, step 2)
+def test_ws_handler_does_no_file_io_and_writes_are_batched_one_merge_per_coin(tmp_path, monkeypatch):
+    feed, _ = make_feed(tmp_path)
+    fill_cache(feed, ['AAAUSDT', 'BBBUSDT'], end_t=T_NOW - 2 * HOUR)
+    merges = []
+    orig = feed.cache.merge
+    monkeypatch.setattr(feed.cache, 'merge', lambda sym, rows: (merges.append((sym, len(rows))), orig(sym, rows))[1])
+    for t in (T_NOW - HOUR, T_NOW):
+        for s in ('AAAUSDT', 'BBBUSDT'):
+            feed.handle_ws_message(kline_msg(s, t))
+    assert merges == []
+    assert feed.flush_pending() == 2 and sorted(merges) == [('AAAUSDT', 2), ('BBBUSDT', 2)]
+    assert feed.cache.last_t('AAAUSDT') == T_NOW
+
+
+def test_shutdown_closes_the_sockets_not_just_the_flag():
+    closed = []
+
+    class W:
+        def run(self):
+            while not ws.stop.is_set():
+                time.sleep(0.01)
+
+        def close(self):
+            closed.append(1)
+            ws.stop.set()
+
+    ws = FF.WsStreams(lambda raw: None, ws_factory=lambda url, cb: W(), sleep=lambda s: None)
+    ws.start(['AAAUSDT', 'BBBUSDT'])
+    deadline = time.time() + 5
+    while len(ws._live) < 1 and time.time() < deadline:
+        time.sleep(0.01)
+    ws.shutdown()
+    for t in ws._threads:
+        t.join(5)
+    assert closed and not any(t.is_alive() for t in ws._threads)
+
+
+def test_a_seeded_cache_costs_no_file_loads_in_the_seed_loop(tmp_path, monkeypatch):
+    feed, _ = make_feed(tmp_path)
+    fill_cache(feed, ['AAAUSDT', 'BBBUSDT'])
+    feed2, _ = make_feed(tmp_path)                                                # fresh object: the index is built by ONE load per coin
+    loads = []
+    real = np.load
+    monkeypatch.setattr(np, 'load', lambda *a, **k: (loads.append(a), real(*a, **k))[1])
+    assert feed2.seed_some(5) == 0 and len(loads) == 2
+    for _ in range(50):
+        assert feed2.seed_some(5) == 0
+        feed2.coverage(T_NOW)
+    assert len(loads) == 2
+
+
+def test_pop_files_and_stale_seed_dirs_are_pruned_even_when_no_x_file_exists(tmp_path):
+    feed, clock = make_feed(tmp_path)
+    old_pop, new_pop = os.path.join(feed.root, 'pop_1.json'), os.path.join(feed.root, 'pop_2.json')
+    seed_dir = os.path.join(feed.root, 'tmp_seed_AAAUSDT')
+    for p in (old_pop, new_pop):
+        open(p, 'w').close()
+    os.makedirs(seed_dir)
+    open(os.path.join(seed_dir, 'f'), 'w').close()
+    for p in (old_pop, seed_dir):
+        os.utime(p, (clock() - 5 * 3600, clock() - 5 * 3600))
+    feed.prune()
+    assert not os.path.exists(old_pop) and not os.path.exists(seed_dir) and os.path.exists(new_pop)
+
+
+def test_symbol_names_are_validated_everywhere_they_become_paths(tmp_path, monkeypatch):
+    feed, _ = make_feed(tmp_path)
+    for bad in ('../EVILUSDT', 'a/bUSDT', '', 'btcusdt', 'X' * 30 + 'USDT', 'BTCUSDC'):
+        with pytest.raises(ValueError):
+            feed.cache.path(bad)
+    feed.expected = ['../EVILUSDT']
+    feed.info = {'../EVILUSDT': {}}
+    feed.handle_ws_message(kline_msg('../EVILUSDT', T_NOW))
+    assert feed.flush_pending() == 0 and not os.path.exists(os.path.join(str(tmp_path), 'EVILUSDT.npy'))
+    raw = {'symbols': [{'symbol': '../EVILUSDT', 'contractType': 'PERPETUAL', 'underlyingType': 'COIN', 'status': 'TRADING', 'quoteAsset': 'USDT', 'baseAsset': 'X', 'filters': []},
+                       {'symbol': 'BTCUSDT', 'contractType': 'PERPETUAL', 'underlyingType': 'COIN', 'status': 'TRADING', 'quoteAsset': 'USDT', 'baseAsset': 'BTC', 'filters': []}]}
+    monkeypatch.setattr(binance, '_get', lambda path, params=None, bases=None, tries=4: raw)
+    assert feed.refresh_universe() == ['BTCUSDT']
+
+
+def test_take_refuses_output_built_with_another_feature_list_and_build_replaces_old_files(tmp_path):
+    names = ['BTCUSDT'] + [f'C{i}USDT' for i in range(4)]
+    feed, _ = make_feed(tmp_path, symbols=names)
+    synth_cache(feed, names)
+    feats = T.all_feature_names()
+    assert feed.build(T_NOW, features=feats)['status'] == 'ok'
+    assert feed.take(T_NOW, wait_s=0, features=feats)['status'] == 'ok'
+    assert feed.take(T_NOW, wait_s=0, features=feats[:-1])['status'] == 'stale_features'
+    m0 = os.path.getmtime(os.path.join(feed.root, f'meta_{T_NOW}.json'))
+    time.sleep(0.05)
+    assert feed.build(T_NOW, features=feats[:-1])['status'] == 'ok'
+    assert feed.take(T_NOW, wait_s=0, features=feats[:-1])['status'] == 'ok' and os.path.getmtime(os.path.join(feed.root, f'meta_{T_NOW}.json')) > m0
+
+
+def test_holes_in_a_restarted_cache_go_back_to_the_backfill(tmp_path):
+    sess = FakeSession({'AAAUSDT': bars(2700, 1)})
+    feed, _ = make_feed(tmp_path, sess, symbols=('AAAUSDT',))
+    a = bars(2600, 1)
+    feed.cache.merge('AAAUSDT', a[np.r_[0:2000, 2003:2600]])
+    feed2, _ = make_feed(tmp_path, sess, symbols=('AAAUSDT',))                      # restart: the in-memory dirty map is empty
+    assert feed2.dirty == {} and feed2.scan_holes() == 1
+    feed2.backfill(T_NOW)
+    assert feed2.cache.holes('AAAUSDT') == [] and len(sess.calls) == 1
+
+
+def test_five_consecutive_rest_errors_stop_the_pass(tmp_path):
+    names = [f'C{i}USDT' for i in range(8)]
+
+    class Boom(FakeSession):
+        def get(self, url, params=None, timeout=None):
+            self.calls.append((url, dict(params)))
+            raise ConnectionError('down')
+
+    sess = Boom()
+    feed, _ = make_feed(tmp_path, sess, symbols=names)
+    fill_cache(feed, names, end_t=T_NOW - 2 * HOUR)
+    res = feed.backfill(T_NOW)
+    assert res['denied'] == 'errors' and len(sess.calls) == 5
