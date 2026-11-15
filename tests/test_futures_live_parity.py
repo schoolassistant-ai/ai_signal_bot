@@ -99,16 +99,97 @@ def test_tradifi_and_stable_symbols_never_enter_the_rank_population(built):
     assert not np.allclose(unfiltered[unfiltered.symbol.isin(base.symbol)]['xs_rank_ret24'].to_numpy(), base['xs_rank_ret24'].to_numpy())
 
 
-def test_no_lookahead_the_hour_does_not_change_when_later_bars_exist(built):
+def test_no_lookahead_changing_every_bar_after_t_changes_nothing_at_t(built):
     cfg, uni, raw, shards = built
     t_ms = T0 + 2700 * HOUR
     names = T.all_feature_names()
-    cut = U.live_hour(_window({s: a[a[:, 0] <= t_ms] for s, a in raw.items()}, t_ms), t_ms, names)
-    longer = U.live_hour(_window(raw, t_ms), t_ms, names)       # raw still holds hours after t; _window must not let them in, and nothing may depend on them
-    pd.testing.assert_frame_equal(cut, longer)
-    # and feeding later bars directly is refused: a coin whose last bar is not t is not in the population
-    late = U.live_hour(raw, t_ms, names)
-    assert late.empty or set(late.symbol) <= set(longer.symbol)
+    win = _window(raw, t_ms)
+    ref = U.live_hour(win, t_ms, names)
+    # row-level: coin_frame on a[:k] vs a[:k+m] at row k-1 (X, vol24, pop, trailing ATR median) - bars after k-1 are mutated wildly
+    a = raw['AAAUSDT']
+    k = 2700
+    btc = U.btc_features(raw['BTCUSDT'])
+    c1 = U.coin_frame(a[:k], U.btc_features(raw['BTCUSDT'][:k]))
+    mut = a.copy()
+    rng = np.random.default_rng(3)
+    mut[k:, 1:5] *= 1 + rng.normal(0, 0.2, (len(mut) - k, 4))
+    mut[k:, 5:7] *= 7
+    bm = raw['BTCUSDT'].copy(); bm[k:, 1:5] *= 3
+    c2 = U.coin_frame(mut[:k + 200], U.btc_features(bm[:k + 200]))
+    for col in c1['X'].columns:
+        x, y = c1['X'][col].to_numpy()[k - 1], c2['X'][col].to_numpy()[k - 1]
+        assert (pd.isna(x) and pd.isna(y)) or x == y, col
+    assert c1['v24'][k - 1] == c2['v24'][k - 1] and c1['pop'][k - 1] == c2['pop'][k - 1]
+    assert U.trailing_median_atrp(a[:k, 2], a[:k, 3], a[:k, 4])[-1] == U.trailing_median_atrp(mut[:k + 200, 2], mut[:k + 200, 3], mut[:k + 200, 4])[k - 1]
+    # hour-level: mutate every bar after t in every coin, then cut at t as the live window does -> identical hour
+    mraw = {s: np.where(np.arange(len(x))[:, None] > int((t_ms - x[0, 0]) // HOUR), x * np.r_[1, np.full(7, 1.7)], x) for s, x in raw.items()}
+    pd.testing.assert_frame_equal(U.live_hour(_window(mraw, t_ms), t_ms, names), ref)
+    # the window cut itself is what keeps later bars out: handing live_hour bars past t drops those coins instead of using them
+    assert U.live_hour(raw, t_ms, names).empty
+
+
+def test_warmup_parity_on_long_histories_window_2500_vs_full_history():
+    names = T.all_feature_names()
+    n = 9000
+    raw = {s + 'USDT': np.column_stack([T0 + np.arange(n) * HOUR, *_synth(n, 200 + i)[:, 1:7].T, np.zeros(n)])
+           for i, s in enumerate(['BTC', 'AAA', 'BBB', 'CCC', 'DDD', 'EEE', 'FFF', 'GGG'])}
+    for t_i in (6000, 8000, 8900):
+        t_ms = T0 + t_i * HOUR
+        full = {s: a[:t_i + 1] for s, a in raw.items()}
+        win = {s: a[t_i + 1 - config.WINDOW_BARS:t_i + 1] for s, a in raw.items()}
+        lf, lw = U.live_hour(full, t_ms, names), U.live_hour(win, t_ms, names)
+        assert len(lf) == len(lw) >= 6
+        for nme in names:
+            if nme.startswith('xs_'):
+                continue
+            x, y = lf[nme].to_numpy(np.float64), lw[nme].to_numpy(np.float64)
+            tol = TOL.get(nme, DEFAULT_TOL)
+            assert np.all((np.isnan(x) & np.isnan(y)) | (np.abs(x - y) <= tol + 1e-5 * np.abs(x))), (nme, t_i, np.nanmax(np.abs(x - y)))
+        # xs: ranks may only move where a tolerated feature moved; with this fixture they must agree to a small bound
+        for nme in names:
+            if nme.startswith('xs_'):
+                assert np.nanmax(np.abs(lf[nme].to_numpy(np.float64) - lw[nme].to_numpy(np.float64))) <= 0.15, (nme, t_i)
+
+
+def test_flat_range_coin_with_nan_features_is_still_a_row_like_in_training():
+    names = T.all_feature_names()
+    n = 3000
+    raw = {s + 'USDT': np.column_stack([T0 + np.arange(n) * HOUR, *_synth(n, 300 + i)[:, 1:7].T, np.zeros(n)]) for i, s in enumerate(['BTC', 'AAA', 'BBB', 'CCC'])}
+    a = raw['CCCUSDT'].copy()
+    a[-30:, 1:5] = a[-31, 4]            # a dead-flat tape: high == low -> clv / pos / bb_z are NaN, ret168 is not
+    raw['CCCUSDT'] = a
+    t_ms = int(a[-1, 0])
+    out = U.live_hour(raw, t_ms, names)
+    r = out[out.symbol == 'CCCUSDT']
+    assert len(r) == 1 and r[names].isna().any(axis=1).iloc[0]
+
+
+def test_stale_btc_gives_an_empty_hour_and_a_real_missing_hour_goes_through_fill_gaps():
+    names = T.all_feature_names()
+    n = 3000
+    raw = {s + 'USDT': np.column_stack([T0 + np.arange(n) * HOUR, *_synth(n, 400 + i)[:, 1:7].T]) for i, s in enumerate(['BTC', 'AAA', 'BBB'])}
+    dense = {s: U.fill_gaps(a)[0] for s, a in raw.items()}
+    t_ms = int(dense['AAAUSDT'][-1, 0])
+    assert len(U.live_hour(dense, t_ms, names)) == 3
+    stale = dict(dense)
+    stale['BTCUSDT'] = dense['BTCUSDT'][:-1]
+    assert U.live_hour(stale, t_ms, names).empty
+    holed = dict(raw)
+    holed['AAAUSDT'] = np.delete(raw['AAAUSDT'], 2900, axis=0)           # one missing hour 100 bars back
+    d, gaps = U.fill_gaps(holed['AAAUSDT'])
+    assert gaps == 1 and d[2900, 7] == 1.0
+    dense['AAAUSDT'] = d
+    out = U.live_hour(dense, t_ms, names)
+    r = out[out.symbol == 'AAAUSDT'].iloc[0]
+    assert not bool(r.train_elig) and not bool(r.trade_ok)                # synthetic bar inside the last 300 bars
+    assert bool(out[out.symbol == 'BBBUSDT'].iloc[0].train_elig)
+
+
+def test_live_features_are_float32_like_the_trainer_shards(built):
+    cfg, uni, raw, shards = built
+    t_ms = T0 + 2700 * HOUR
+    out = U.live_hour(_window(raw, t_ms), t_ms, T.all_feature_names())
+    assert all(out[n].dtype == np.float32 for n in T.all_feature_names())
 
 
 def test_population_rules_last_bar_age_synthetic_bar(built):

@@ -265,6 +265,8 @@ def live_hour(arrays, t_ms, feature_names, trade_min_vol=SHADOW_MIN_VOL_USD):
                   no synthetic bar in the last GAP_BACK_BARS bars) - the signal-rate monitor's denominator,
       trade_ok   (train_elig and vol24 >= trade_min_vol) - the coins a shadow book may open.
     Coins whose last bar is not t, or with < MIN_FEATURE_BARS bars, are not in the population (live has no later bar to fill from)."""
+    if 'BTCUSDT' not in arrays or int(arrays['BTCUSDT'][-1, 0]) < int(t_ms):
+        return pd.DataFrame()        # a stale/missing BTC reference makes every coin NaN: the caller must see an EMPTY hour, not a wrong one
     btc = btc_features(arrays['BTCUSDT'])
     xs_in, v24_in, rows = {}, {}, {}
     for s, a in arrays.items():
@@ -291,12 +293,16 @@ def live_hour(arrays, t_ms, feature_names, trade_min_vol=SHADOW_MIN_VOL_USD):
         if not pop:
             continue
         r = pd.concat([last[base_names].reset_index(drop=True), xs[s].drop(columns='time').reset_index(drop=True)], axis=1)
-        if r[feature_names].isna().any(axis=1).iloc[0]:
-            continue
+        if np.isnan(float(r['ret168'].iloc[0])):
+            continue        # == the trainer's validity rule (RL, RS, ret168 non-NaN); other NaNs (flat range, zero stdev) stay NaN for LightGBM exactly as in training
         elig = bool(v >= TRAIN_MIN_VOL_USD and atr_ok and not taint)
         r['symbol'], r['time'] = s, last['time'].iloc[0]
         r['close'], r['atr'] = float(arrays[s][-1, 4]), float(last['atr'].iloc[0])
         r['vol24'], r['train_elig'] = v, elig
         r['trade_ok'] = bool(elig and v >= trade_min_vol)
         out.append(r)
-    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+    if not out:
+        return pd.DataFrame()
+    res = pd.concat(out, ignore_index=True)
+    res[list(feature_names)] = res[list(feature_names)].astype(np.float32)      # the trainer stores float32 shards: same values into the model
+    return res
