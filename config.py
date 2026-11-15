@@ -145,3 +145,16 @@ DEFAULT_EXIT_PLAN = _DEFAULT_EXIT_PLAN if _DEFAULT_EXIT_PLAN in ('TP1', 'TP2', '
 # capability URL (bearer-token-like) - treated as a secret, never logged (see healthcheck.py).
 HEALTHCHECK_URL = os.getenv('HEALTHCHECK_URL', '')
 HEALTHCHECK_TIMEOUT_SECONDS = _i('HEALTHCHECK_TIMEOUT_SECONDS', 10)
+
+# T1.2 shadow runner (champion/challenger). OFF by default: nothing below has any effect on the live bot until SHADOW_ENABLED=true.
+# The shadow runner never sends a signal, never executes, never counts toward any limit; it runs AFTER all live work of the cycle,
+# outside trades.LOCK, in one worker thread the live cycle waits for at most SHADOW_BUDGET_S seconds.
+SHADOW_ENABLED = _b('SHADOW_ENABLED', False)
+SHADOW_MAX_CHALLENGERS = 3                                      # not an env var: the registry refuses a 4th
+SHADOW_BUDGET_S = _f('SHADOW_BUDGET_S', 60.0)                   # hard wall-clock budget per hourly cycle for ALL shadow books together
+SHADOW_MAX_RSS_MB = _f('SHADOW_MAX_RSS_MB', 0.0)                # 0 = no RSS cap (G5 measures the real number before one is set)
+SHADOW_FAIL_LIMIT = 3                                           # consecutive failed hours before a challenger is suspended
+SHADOW_COST_FRAC = _f('SHADOW_COST_FRAC', 0.0008)               # round-trip fees+slippage as a fraction of price; = the training label cost (features.coin_features COST)
+SHADOW_RATE_BAND_LO = _f('SHADOW_RATE_BAND_LO', 0.025)          # signal-rate monitor band (training rate is ~5 %)
+SHADOW_RATE_BAND_HI = _f('SHADOW_RATE_BAND_HI', 0.10)
+SHADOW_RATE_DAYS = _i('SHADOW_RATE_DAYS', 3)                    # consecutive UTC days outside the band before one alert + a drift flag

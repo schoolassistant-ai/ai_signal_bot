@@ -1,0 +1,579 @@
+"""T1.2 shadow runner: champion BASELINE + up to 3 challengers, hypothetical books only.
+
+What it does, once per hourly cycle, AFTER all live work (entries, exits, reconcile) and OUTSIDE the trades lock:
+  * every book (the champion baseline + each active challenger) turns the cycle's feature frame into hypothetical signals,
+    opens them with the SAME rules as the live bot layer (trades.new_signal / trades.update: identical SL/TP1-3/48 h semantics),
+    one position per coin and the live MAX_OPEN cap inside the book only, and tracks them to close;
+  * costs: every closed hypothetical trade also gets net_R = realized_R - cost_r(sig), ONE cost function for every book
+    (the live bot layer carries no fees/slippage, the training label bakes in SHADOW_COST_FRAC), so books are compared like for like;
+  * a signal-rate monitor (24 h / 7 d, band, 3 consecutive UTC days) per book; the champion only ever gets a message.
+
+What it can NOT do (tests/test_shadow.py): it imports no telegram / execution / bot / network module, never reads or writes the
+live state file or the trades lock, never sends a signal, never counts toward any limit. Its only outbound channel is the injected
+`alert_fn`, used for at most ONE health message per book per UTC day, always labelled with LABEL.
+
+Hard budget: the hour runs in ONE worker thread; the caller waits at most `budget_s` for it, then returns (status 'timeout') and
+sets an abort flag. A thread cannot be killed, so the worker stops at its next phase boundary and persists nothing from the aborted
+hour; while it is still alive the next hour is skipped (status 'busy'). The live cycle therefore never waits longer than the budget.
+"""
+import json
+import logging
+import os
+import threading
+import time
+
+import numpy as np
+import pandas as pd
+
+import config
+import registry as R
+import trades
+
+log = logging.getLogger('shadow')
+
+LABEL = '🧪 ظل | '
+CHAMPION = 'champion'
+CHAMPION_NAME_AR = 'الموديل الحالي'
+NO_DATA_CYCLES = 6                  # same rule as the live bot layer: this many cycles without candles force-close the hypothetical trade
+MAX_CLOSED_KEPT = 2000
+MAX_GAPS = 200
+_TAIL_BYTES = 256 * 1024
+
+
+class _Abort(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _Bad(Exception):
+    """A challenger produced something unusable (not an exception of the model itself)."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+# ---------------------------------------------------------------------------- cost model (one function for every book)
+def cost_r(sig):
+    """Round-trip fees+slippage (SHADOW_COST_FRAC of price) expressed in R for this trade: frac / (|entry - sl| / entry)."""
+    entry = float(sig['entry'])
+    risk_frac = abs(entry - float(sig['sl'])) / entry if entry else 0.0
+    return config.SHADOW_COST_FRAC / risk_frac if risk_frac > 0 else 0.0
+
+
+def net_r(sig):
+    return float(sig['realized_R']) - cost_r(sig)
+
+
+def book_stats(st):
+    closed = st.get('closed') or []
+    n = len(closed)
+    if not n:
+        return dict(n=0, open=len(st.get('open') or []), mean_R=float('nan'), mean_net_R=float('nan'))
+    return dict(n=n, open=len(st.get('open') or []), mean_R=float(np.mean([c['realized_R'] for c in closed])),
+                mean_net_R=float(np.mean([c['net_R'] for c in closed])))
+
+
+# ---------------------------------------------------------------------------- messages (Arabic, logical order, always labelled)
+def suspend_text(book_id, n):
+    return f'{LABEL}{book_id}: اتوقف تلقائي بعد {n} مرات فشل ورا بعض. مفيش أي تأثير على التداول الحقيقي.'
+
+
+def drift_text(book_id, rate, lo, hi, days):
+    name = CHAMPION_NAME_AR if book_id == CHAMPION else book_id
+    return (f'{LABEL}{name}: معدل الإشارات {rate * 100:.1f}% برّه النطاق ({lo * 100:.1f}%–{hi * 100:.1f}%) '
+            f'من {days} أيام ورا بعض. للمراقبة بس.')
+
+
+# ---------------------------------------------------------------------------- signal-rate monitor (pure)
+def rate_observe(rs, ts, cand, eligible, lo, hi, days, min_cycles):
+    """Feeds one cycle (cand = coins with edge > 0, eligible = coins scored) into the per-UTC-day tally `rs` (a plain dict that the
+    caller persists). When a NEW day starts the previous day is judged: rate = candidates / eligible coin-hours; outside [lo, hi] for
+    `days` consecutive judged days -> 'drift' (once); back inside for one judged day -> 'recovered' (re-arms). A day with fewer than
+    `min_cycles` cycles (restart/outage) is unknown: it neither extends nor resets the count. Returns 'drift' | 'recovered' | None."""
+    day = pd.Timestamp(ts).strftime('%Y-%m-%d')
+    cur = rs.get('cur')
+    ev = None
+    if cur and cur['day'] != day:
+        ev = _judge_day(rs, cur, lo, hi, days, min_cycles)
+        cur = None
+    if cur is None:
+        cur = {'day': day, 'cand': 0, 'elig': 0, 'cycles': 0}
+    cur['cand'] += int(cand)
+    cur['elig'] += int(eligible)
+    cur['cycles'] += 1
+    rs['cur'] = cur
+    return ev
+
+
+def _judge_day(rs, cur, lo, hi, days, min_cycles):
+    if cur['cycles'] < min_cycles or cur['elig'] <= 0:
+        return None
+    rate = cur['cand'] / cur['elig']
+    rs['last_rate'] = rate
+    rs.setdefault('days', []).append([cur['day'], round(rate, 5), cur['cycles']])
+    rs['days'] = rs['days'][-7:]
+    if rate < lo or rate > hi:
+        rs['out_days'] = rs.get('out_days', 0) + 1
+        if rs['out_days'] >= days and not rs.get('drift'):
+            rs['drift'] = True
+            return 'drift'
+        return None
+    rs['out_days'] = 0
+    if rs.get('drift'):
+        rs['drift'] = False
+        return 'recovered'
+    return None
+
+
+# ---------------------------------------------------------------------------- files
+def _json_default(o):
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating,)):
+        return float(o)
+    if isinstance(o, (np.bool_,)):
+        return bool(o)
+    if isinstance(o, (pd.Timestamp,)):
+        return o.isoformat()
+    raise TypeError(f'not serializable: {type(o).__name__}')
+
+
+def _atomic_write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _append_lines(path, lines):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'a', encoding='utf-8') as f:
+        for ln in lines:
+            f.write(ln + '\n')
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _tail_ids(path):
+    """ids already present in the tail of a signals.jsonl (used to flush log_pending without duplicating after a crash)."""
+    ids = set()
+    try:
+        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            f.seek(max(0, size - _TAIL_BYTES))
+            for ln in f.read().decode('utf-8', 'replace').splitlines():
+                try:
+                    ids.add(json.loads(ln).get('id'))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return ids
+
+
+def _new_state():
+    return {'open': [], 'closed': [], 'last_cycle': None, 'last_t': None, 'fails': 0, 'gaps': [], 'rate': {},
+            'log_pending': [], 'last_alert_day': None, 'suppressed': 0}
+
+
+class _LgbModel:
+    """Default loader product: LightGBM text models + meta.json (thresholds, feature list) of a registered version."""
+
+    def __init__(self, d):
+        import lightgbm as lgb
+        with open(os.path.join(d, 'meta.json'), encoding='utf-8') as f:
+            meta = json.load(f)
+        self.features = list(meta['features'])
+        self.thrL, self.thrS = float(meta['thr_L']), float(meta['thr_S'])
+        self._mL = lgb.Booster(model_file=os.path.join(d, 'model_L.txt'))
+        self._mS = lgb.Booster(model_file=os.path.join(d, 'model_S.txt'))
+
+    def predict(self, X):
+        X = X[self.features]
+        return self._mL.predict(X), self._mS.predict(X)
+
+
+def _default_loader(entry, d):
+    return _LgbModel(d)
+
+
+def _rss_mb():
+    """Current resident set in MB (Linux); None where unavailable (then no RSS cap can be enforced)."""
+    try:
+        with open('/proc/self/status') as f:
+            for line in f:
+                if line.startswith('VmRSS:'):
+                    return int(line.split()[1]) / 1024.0
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+# ---------------------------------------------------------------------------- the runner
+class Runner:
+    def __init__(self, registry=None, root=None, model_loader=None, budget_s=None, fail_limit=None, max_rss_mb=None, rss_fn=None):
+        self.registry = registry if registry is not None else R.Registry()
+        self.root = root or os.path.join(config.DATA_DIR, 'shadow')
+        self._loader = model_loader or _default_loader
+        self._budget_s, self._fail_limit, self._max_rss = budget_s, fail_limit, max_rss_mb
+        self._rss_fn = rss_fn or _rss_mb
+        self._models = {}
+        self._worker = None
+
+    # config read at call time so tests / a redeploy flag change take effect without re-creating the runner
+    @property
+    def budget_s(self):
+        return float(self._budget_s if self._budget_s is not None else config.SHADOW_BUDGET_S)
+
+    @property
+    def fail_limit(self):
+        return int(self._fail_limit if self._fail_limit is not None else config.SHADOW_FAIL_LIMIT)
+
+    @property
+    def max_rss(self):
+        return float(self._max_rss if self._max_rss is not None else config.SHADOW_MAX_RSS_MB)
+
+    # ------------------------------------------------------------------ state files
+    def _dir(self, book):
+        return os.path.join(self.root, book)
+
+    def _state_path(self, book):
+        return os.path.join(self._dir(book), 'state.json')
+
+    def _load(self, book):
+        """(state, corrupt). A corrupt file is quarantined and ONLY this book restarts empty."""
+        p = self._state_path(book)
+        if not os.path.exists(p):
+            return _new_state(), False
+        try:
+            with open(p, encoding='utf-8') as f:
+                st = json.load(f)
+            if not isinstance(st, dict) or not isinstance(st.get('open'), list) or not isinstance(st.get('closed'), list):
+                raise ValueError('shape')
+            base = _new_state()
+            base.update(st)
+            return base, False
+        except Exception:  # noqa: BLE001
+            try:
+                os.replace(p, f'{p}.corrupt-{int(time.time())}')
+            except OSError:
+                pass
+            log.warning('shadow book %s: state file corrupt - quarantined, the book restarts empty', book)
+            return _new_state(), True
+
+    def _save(self, book, st):
+        st['closed'] = st['closed'][-MAX_CLOSED_KEPT:]
+        st['gaps'] = st['gaps'][-MAX_GAPS:]
+        _atomic_write(self._state_path(book), json.dumps(st, default=_json_default))
+
+    # ------------------------------------------------------------------ public API
+    def join(self, timeout=None):
+        w = self._worker
+        if w is not None:
+            w.join(timeout)
+
+    def run_hour(self, ctx):
+        """Never raises. Returns {'status': 'ok'|'busy'|'timeout'|'error', 'books': {book_id: 'ok'|'idempotent'|'fail:<reason>'}}."""
+        try:
+            w = self._worker
+            if w is not None and w.is_alive():
+                log.warning('shadow: the previous hour is still running - skipping this hour')
+                return {'status': 'busy', 'books': {}}
+            c = self._prepare(ctx)
+        except Exception as e:  # noqa: BLE001
+            log.warning('shadow: bad input (%s)', e.__class__.__name__)
+            return {'status': 'error', 'books': {}}
+        out = {'status': 'ok', 'books': {}}
+        abort = threading.Event()
+        deadline = time.monotonic() + self.budget_s
+        t = threading.Thread(target=self._work, args=(c, out, abort, deadline), daemon=True, name='shadow-hour')
+        self._worker = t
+        try:
+            t.start()
+            t.join(self.budget_s)
+        except Exception as e:  # noqa: BLE001
+            log.warning('shadow: could not run the worker (%s)', e.__class__.__name__)
+            return {'status': 'error', 'books': {}}
+        if t.is_alive():
+            abort.set()
+            log.warning('shadow: budget of %.0fs exceeded for cycle %s - shadow skipped for this hour', self.budget_s, c['cycle_id'])
+            return {'status': 'timeout', 'books': dict(out['books'])}
+        return {'status': out['status'], 'books': dict(out['books'])}
+
+    # ------------------------------------------------------------------ internals
+    @staticmethod
+    def _prepare(ctx):
+        for k in ('cycle_id', 'last_closed', 'X', 'data', 'info'):
+            if ctx is None or k not in ctx:
+                raise ValueError(f'missing {k}')
+        if not isinstance(ctx['X'], pd.DataFrame) or not isinstance(ctx['data'], dict):
+            raise ValueError('bad types')
+        return dict(cycle_id=str(ctx['cycle_id']), last_closed=pd.Timestamp(ctx['last_closed']), X=ctx['X'].copy(),
+                    data=dict(ctx['data']), info=dict(ctx['info']), stale=bool(ctx.get('stale')), blocked=bool(ctx.get('blocked')),
+                    max_open=int(ctx.get('max_open', config.MAX_OPEN)), alert_fn=ctx.get('alert_fn'),
+                    model_version=ctx.get('model_version'), champion_meta=ctx.get('champion_meta'))
+
+    def _check(self, abort, deadline):
+        if abort.is_set() or time.monotonic() > deadline:
+            raise _Abort('budget')
+        cap = self.max_rss
+        if cap > 0:
+            rss = self._rss_fn()
+            if rss is not None and rss > cap:
+                raise _Abort('rss')
+
+    def _work(self, c, out, abort, deadline):
+        try:
+            if c['champion_meta']:
+                try:
+                    self.registry.ensure_champion(c['champion_meta'], kind='spot')
+                except Exception as e:  # noqa: BLE001
+                    log.warning('shadow: champion registration failed (%s)', e.__class__.__name__)
+            books = [CHAMPION] + [e['id'] for e in self.registry.active_challengers()]
+            stop = False
+            for bid in books:
+                if stop:
+                    self._record_failure(bid, 'budget_skipped', c, count=False)
+                    out['books'][bid] = 'fail:budget_skipped'
+                    continue
+                try:
+                    out['books'][bid] = self._one(bid, c, abort, deadline)
+                except _Abort as a:
+                    self._record_failure(bid, a.reason, c)
+                    out['books'][bid] = f'fail:{a.reason}'
+                    stop = a.reason == 'budget'
+                except _Bad as b:
+                    self._record_failure(bid, b.reason, c)
+                    out['books'][bid] = f'fail:{b.reason}'
+                except Exception as e:  # noqa: BLE001
+                    self._record_failure(bid, f'error:{e.__class__.__name__}', c)
+                    out['books'][bid] = f'fail:error:{e.__class__.__name__}'
+        except Exception as e:  # noqa: BLE001
+            log.exception('shadow worker crashed')
+            out['status'] = 'error'
+            out['error'] = e.__class__.__name__
+
+    def _model(self, entry):
+        m = self._models.get(entry['id'])
+        if m is None:
+            m = self._loader(entry, self.registry.model_dir(entry['id']))
+            self._models[entry['id']] = m
+        return m
+
+    def _predict(self, bid, X):
+        """Returns frame columns pL, pS, eL, eS, edge, side, thr for this book (baseline: the live model's own columns)."""
+        if bid == CHAMPION:
+            for col in ('pL', 'pS', 'eL', 'eS', 'edge', 'side'):
+                if col not in X.columns:
+                    raise _Bad('champion_columns_missing')
+            return X[['pL', 'pS', 'eL', 'eS', 'edge', 'side']].copy()
+        entry = self.registry.get(bid)
+        if entry is None:
+            raise _Bad('unknown_challenger')
+        model = self._model(entry)
+        missing = [f for f in model.features if f not in X.columns]
+        if missing:
+            raise _Bad('features_missing')
+        pL, pS = model.predict(X)
+        pL, pS = np.asarray(pL, dtype=float), np.asarray(pS, dtype=float)
+        if pL.shape != (len(X),) or pS.shape != (len(X),):
+            raise _Bad('bad_output_shape')
+        if not (np.isfinite(pL).all() and np.isfinite(pS).all()):
+            raise _Bad('nan_output')
+        eL, eS = pL - float(model.thrL), pS - float(model.thrS)
+        edge = np.maximum(eL, eS)
+        side = np.where(eL >= eS, 'LONG', 'SHORT')
+        return pd.DataFrame({'pL': pL, 'pS': pS, 'eL': eL, 'eS': eS, 'edge': edge, 'side': side}, index=X.index)
+
+    def _one(self, bid, c, abort, deadline):
+        st, corrupt = self._load(bid)
+        lc = c['last_closed']
+        if corrupt:
+            self._gap(st, 'state_corrupt', c)
+        if st.get('last_cycle') == c['cycle_id']:
+            return 'idempotent'
+        self._check(abort, deadline)
+        sigfile = os.path.join(self._dir(bid), 'signals.jsonl')
+        self._flush_log(st, sigfile)
+        # hours that passed while the bot was down are NOT back-filled (their live data is unknowable): recorded as a gap
+        if st.get('last_t'):
+            diff = (lc - pd.Timestamp(st['last_t'])) / pd.Timedelta(hours=1)
+            if diff > 1.5:
+                self._gap(st, 'missed_hours', c, hours=int(round(diff)) - 1)
+        self._advance_open(st, c)
+        self._check(abort, deadline)
+        pred = self._predict(bid, c['X'])
+        self._check(abort, deadline)
+        X = c['X']
+        valid = np.isfinite(X['atr'].astype(float)) & (X['atr'].astype(float) > 0) & (pred['edge'].astype(float) > 0)
+        n_cand = int(valid.sum())
+        opened = []
+        if not c['stale'] and not c['blocked']:
+            opened = self._open_new(bid, st, c, X, pred, valid)
+        events = []
+        ev = rate_observe(st['rate'], lc, n_cand, len(X), config.SHADOW_RATE_BAND_LO, config.SHADOW_RATE_BAND_HI,
+                          config.SHADOW_RATE_DAYS, 12)
+        if ev:
+            events.append(ev)
+        st['last_cycle'], st['last_t'], st['fails'] = c['cycle_id'], lc.isoformat(), 0
+        self._check(abort, deadline)                                   # an aborted hour persists nothing
+        self._save(bid, st)
+        if st['log_pending']:
+            self._flush_log(st, sigfile)
+            self._save(bid, st)
+        self._after(bid, st, c, events)
+        return 'ok'
+
+    def _flush_log(self, st, sigfile):
+        if not st['log_pending']:
+            return
+        have = _tail_ids(sigfile)
+        lines = [json.dumps(r, default=_json_default) for r in st['log_pending'] if r.get('id') not in have]
+        if lines:
+            _append_lines(sigfile, lines)
+        st['log_pending'] = []
+
+    def _gap(self, st, reason, c, **extra):
+        st['gaps'].append(dict(t=c['last_closed'].isoformat(), cycle_id=c['cycle_id'], reason=reason, **extra))
+
+    def _advance_open(self, st, c):
+        still = []
+        for sig in st['open']:
+            df = c['data'].get(sig['symbol'])
+            if df is not None and len(df):
+                sig['no_data_count'] = 0
+                sig['last_known_close'] = float(df.close.iloc[-1])
+                if sig['remaining'] > 0:
+                    trades.update(sig, df)
+            else:
+                sig['no_data_count'] = sig.get('no_data_count', 0) + 1
+                if sig['no_data_count'] >= NO_DATA_CYCLES and sig['remaining'] > 0:
+                    trades.close_no_data(sig, sig.get('last_known_close', sig['entry']))
+            if sig['remaining'] <= 0:
+                sig['cost_R'] = cost_r(sig)
+                sig['net_R'] = net_r(sig)
+                st['closed'].append(sig)
+            else:
+                still.append(sig)
+        st['open'] = still
+
+    def _open_new(self, bid, st, c, X, pred, valid):
+        open_syms = {s['symbol'] for s in st['open']}
+        order = pred.loc[valid, 'edge'].astype(float).sort_values(ascending=False, kind='stable').index
+        slots = max(0, c['max_open'] - len(st['open']))
+        out = []
+        rank = 0
+        for idx in order:
+            if len(out) >= slots:
+                break
+            sym = X.at[idx, 'symbol']
+            if sym in open_syms:
+                continue
+            i = c['info'].get(sym)
+            if not i:
+                continue
+            rank += 1
+            side = str(pred.at[idx, 'side'])
+            edge = float(pred.at[idx, 'edge'])
+            sig = trades.new_signal(sym, i['base'], i['tick'], side, c['last_closed'].to_pydatetime(), float(X.at[idx, 'close']),
+                                    float(X.at[idx, 'atr']), edge, i.get('futures'), i.get('min_notional'), i.get('step_size'),
+                                    1, c.get('model_version'), entry_fut=None, exit_plan='CURRENT')
+            sig['book'], sig['rank'] = bid, rank
+            thr = float(pred.at[idx, 'pL'] - pred.at[idx, 'eL']) if side == 'LONG' else float(pred.at[idx, 'pS'] - pred.at[idx, 'eS'])
+            st['open'].append(sig)
+            open_syms.add(sym)
+            st['log_pending'].append(dict(id=sig['id'], book=bid, cycle_id=c['cycle_id'], t=c['last_closed'].isoformat(), symbol=sym,
+                                          side=side, edge=edge, thr=thr, rank=rank, pL=float(pred.at[idx, 'pL']), pS=float(pred.at[idx, 'pS'])))
+            out.append(sig)
+        return out
+
+    # ------------------------------------------------------------------ failures / health messages
+    def _record_failure(self, bid, reason, c, count=True):
+        """Reload the book's last persisted state (the aborted hour persisted nothing), add the gap, count the failure, suspend a challenger
+        that failed `fail_limit` hours in a row. Never raises."""
+        try:
+            st, corrupt = self._load(bid)
+            if corrupt:
+                self._gap(st, 'state_corrupt', c)
+            self._gap(st, reason, c)
+            suspended = False
+            if count:
+                st['fails'] = st.get('fails', 0) + 1
+                if bid != CHAMPION and st['fails'] >= self.fail_limit:
+                    try:
+                        self.registry.set_status(bid, 'suspended', by='runner')
+                        suspended = True
+                    except Exception as e:  # noqa: BLE001
+                        log.warning('shadow: could not suspend %s (%s)', bid, e.__class__.__name__)
+            if suspended:
+                self._alert(bid, 'suspended', suspend_text(bid, st['fails']), c.get('alert_fn'), c['last_closed'], st=st)
+            self._save(bid, st)
+        except Exception as e:  # noqa: BLE001
+            log.warning('shadow: recording the failure of %s failed (%s)', bid, e.__class__.__name__)
+
+    def _after(self, bid, st, c, events):
+        changed = False
+        for ev in events:
+            if bid != CHAMPION:
+                try:
+                    self.registry.set_flag(bid, 'drift', ev == 'drift')
+                except Exception as e:  # noqa: BLE001
+                    log.warning('shadow: drift flag for %s not stored (%s)', bid, e.__class__.__name__)
+            if ev == 'drift':
+                rate = st['rate'].get('last_rate', float('nan'))
+                self._alert(bid, 'drift', drift_text(bid, rate, config.SHADOW_RATE_BAND_LO, config.SHADOW_RATE_BAND_HI,
+                                                     config.SHADOW_RATE_DAYS), c.get('alert_fn'), c['last_closed'], st=st)
+                changed = True
+        if changed:
+            self._save(bid, st)
+
+    def _alert(self, book, kind, text, alert_fn, ts, st=None):
+        """At most ONE health message per book per UTC day, always labelled. Never raises."""
+        own = st is None
+        try:
+            if own:
+                st, _ = self._load(book)
+            day = pd.Timestamp(ts).strftime('%Y-%m-%d')
+            if st.get('last_alert_day') == day:
+                st['suppressed'] = st.get('suppressed', 0) + 1
+            elif alert_fn is not None:
+                if not text.startswith(LABEL):
+                    text = LABEL + text
+                try:
+                    alert_fn(text)
+                    st['last_alert_day'] = day
+                except Exception as e:  # noqa: BLE001
+                    log.warning('shadow: health message for %s not sent (%s)', book, e.__class__.__name__)
+            if own:
+                self._save(book, st)
+        except Exception as e:  # noqa: BLE001
+            log.warning('shadow: alert bookkeeping failed (%s)', e.__class__.__name__)
+
+
+# ---------------------------------------------------------------------------- module-level entry used by bot.py
+_RUNNER = None
+_RUNNER_LOCK = threading.Lock()
+
+
+def get_runner():
+    global _RUNNER
+    with _RUNNER_LOCK:
+        if _RUNNER is None:
+            _RUNNER = Runner()
+        return _RUNNER
+
+
+def run_hour(ctx):
+    """The ONE entry point. A no-op unless SHADOW_ENABLED. Never raises."""
+    if not config.SHADOW_ENABLED:
+        return {'status': 'disabled'}
+    try:
+        return (_RUNNER or get_runner()).run_hour(ctx)
+    except Exception as e:  # noqa: BLE001
+        log.warning('shadow: run_hour failed (%s)', e.__class__.__name__)
+        return {'status': 'error', 'books': {}}

@@ -121,6 +121,7 @@ def make_cfg(mode, workdir=None, years=None, max_rss_mb=None, threads=None, end_
         coins=list(coins) if coins is not None else (SMALL_COINS if small else None),
         use_rest=bool(use_rest if use_rest is not None else (not small)),
         wf_min_train_days=120 if small else 365, wf_test_days=30 if small else 91,     # small = correctness only
+        wf_policies=[p.strip() for p in os.getenv('WF_POLICIES', 'train_q95,calib30').split(',') if p.strip()], calib_days=30,
     )
     if end_ms is None:
         now = int(time.time() * 1000)
@@ -527,16 +528,8 @@ def window_hours(uni, years):
     return end_h - int(years * 365 * 24), end_h - 48
 
 
-EMBARGO_HOURS = 48          # >= the label horizon (MAX_HOLD_H); T1.2/T1.4 walk-forward MUST use at least this
-
-
-def purged_train_mask(hidx, test_lo, test_hi, embargo=EMBARGO_HOURS):
-    """Walk-forward purge + embargo. hidx: grid-hour index of each candidate TRAIN row; the test fold is [test_lo, test_hi).
-    A train row is kept only if its label window [h, h + MAX_HOLD_H] cannot overlap the test fold (h + embargo < test_lo)
-    and it does not sit inside `embargo` hours after the fold (h >= test_hi + embargo), where slow state / overlapping
-    labels of the test fold could leak back. Training happens on both sides of the fold only when the caller asks for it."""
-    h = np.asarray(hidx, dtype=np.int64)
-    return (h + max(embargo, MAX_HOLD_H) < test_lo) | (h >= test_hi + max(embargo, MAX_HOLD_H))
+EMBARGO_HOURS = U.EMBARGO_HOURS      # T1.2: the purge/embargo rule lives in universe.py (shared by training, walk-forward and the registry)
+purged_train_mask = U.purged_train_mask
 
 
 def select_rows(hidx, lo, hi, stride=STRIDE):
@@ -628,25 +621,50 @@ def load_all_shards(cfg, uni):
     return D
 
 
-def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUANTILE, guard_fn=None, log=print):
+THR_POLICIES = ('train_q95', 'calib30')
+PREDICT_CHUNK = 100_000
+
+
+def _predict_rows(model, X, idx, chunk=PREDICT_CHUNK):
+    """model.predict on X[idx] in chunks (a 30-day slice of every coin is ~0.5 M rows: never copy it in one piece)."""
+    return np.concatenate([model.predict(X[idx[i:i + chunk]]) for i in range(0, len(idx), chunk)]) if len(idx) else np.zeros(0)
+
+
+def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUANTILE, guard_fn=None, log=print,
+                     thr_policy='train_q95', calib_days=30):
     """Fits L and S per fold on the purged past and returns the signals of every test row.
-    D rows are grouped by coin in time order."""
+    D rows are grouped by coin in time order.
+    thr_policy 'train_q95' (T1.1d, unchanged): thr = quantile of the fitted model's predictions on its own TRAIN rows.
+    thr_policy 'calib30' (T1.2): the model trains on rows whose 48 h label window ends before the calibration slice (the
+    `calib_days` before the test fold) and thr = quantile of its predictions on that slice - out of sample for the model, no
+    labels used there - so a shift of the prediction distribution between training and the test period is already in thr."""
     import lightgbm as lgb
     import wf_futures as W
+    if thr_policy not in THR_POLICIES:
+        raise ValueError(f'unknown threshold policy {thr_policy!r} (use one of {THR_POLICIES})')
+    calib_h = int(calib_days * 24)
     out = {k: [] for k in ('h', 'cid', 'side', 'R', 'hold', 'vol', 'score')}
     info = []
     for fi, (t_lo, t_hi) in enumerate(folds):
-        tr = np.nonzero((D['hidx'] >= lo_h) & purged_train_mask(D['hidx'], t_lo, t_hi) & (D['hidx'] < t_lo))[0]
+        if thr_policy == 'calib30':
+            tr = np.nonzero((D['hidx'] >= lo_h) & U.calib_train_mask(D['hidx'], t_lo, calib_h))[0]
+            ca = np.nonzero(U.calib_slice_mask(D['hidx'], t_lo, calib_h))[0]
+        else:
+            tr = np.nonzero((D['hidx'] >= lo_h) & purged_train_mask(D['hidx'], t_lo, t_hi) & (D['hidx'] < t_lo))[0]
+            ca = np.zeros(0, np.int64)
         tr = tr[W.per_coin_stride(D['cid'][tr], stride)]
         te = np.nonzero((D['hidx'] >= t_lo) & (D['hidx'] < t_hi))[0]
-        if len(tr) == 0 or len(te) == 0:
+        if len(tr) == 0 or len(te) == 0 or (thr_policy == 'calib30' and len(ca) == 0):
             continue
         preds, thr = {}, {}
         for side, ycol in (('L', 'RL'), ('S', 'RS')):
             if guard_fn:
                 guard_fn(f'F fold {fi} {side}')
             m = lgb.train(params, lgb.Dataset(D['X'][tr], D[ycol][tr].clip(-2, 2.2)), rounds)
-            thr[side] = float(np.quantile(m.predict(D['X'][tr]), quantile))     # TRAIN predictions only
+            if thr_policy == 'calib30':
+                thr[side] = float(np.quantile(_predict_rows(m, D['X'], ca), quantile))   # the calibration slice only (no test row, no label)
+            else:
+                thr[side] = float(np.quantile(m.predict(D['X'][tr]), quantile))     # TRAIN predictions only
             preds[side] = m.predict(D['X'][te])
             del m
         side_arr, score = W.pick_signals(preds['L'], preds['S'], thr['L'], thr['S'])
@@ -661,7 +679,7 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
         out['vol'].append(D['V'][idx].astype(np.float64))
         out['score'].append(score[sel])
         info.append(dict(fold=fi, test=[int(t_lo), int(t_hi)], train_rows=int(len(tr)), test_rows=int(len(te)),
-                         signals=int(sel.sum()), thr_L=thr['L'], thr_S=thr['S']))
+                         signals=int(sel.sum()), thr_L=thr['L'], thr_S=thr['S'], thr_policy=thr_policy, calib_rows=int(len(ca))))
         log(f'  fold {fi + 1}/{len(folds)} train {len(tr)} test {len(te)} signals {int(sel.sum())} '
             f'thr L {thr["L"]:.3f} S {thr["S"]:.3f}')
     cat = {k: (np.concatenate(v) if v else np.zeros(0)) for k, v in out.items()}
@@ -681,6 +699,11 @@ def universe_line(cfg, uni):
             f'{": " + " ".join(failed) if failed else ""}')
 
 
+def _wf_files(policy):
+    """train_q95 keeps the T1.1d file names; every other policy gets its own pair (a second policy never overwrites the first)."""
+    return ('wf_report.txt', 'wf_folds.json') if policy == 'train_q95' else (f'wf_report_{policy}.txt', f'wf_folds_{policy}.json')
+
+
 def stage_F(cfg):
     import wf_futures as W
     uni = _read_json(P(cfg, 'universe.json'))
@@ -691,28 +714,50 @@ def stage_F(cfg):
     if not folds:
         raise RuntimeError(f'not enough data for a walk-forward fold ({end_h - wf_lo} h after warm-up)')
     params = dict(PARAMS, num_threads=cfg['threads'])
-    tr, info = run_walk_forward(D, folds, wf_lo, params, ROUNDS, guard_fn=lambda w: guard(cfg['max_rss_mb'], w))
-    del D
+    policies = [p for p in cfg.get('wf_policies', ['train_q95']) if p in THR_POLICIES] or ['train_q95']
     kept = dropped = 0
     for s_ in uni['coins']:
         mk = _read_json(P(cfg, 'shards', s_ + '.done'))
         kept += int(mk.get('rows', 0))
         dropped += int(mk.get('drop_future', 0))
     span_h = folds[-1][1] - folds[0][0]
-    res = W.evaluate(tr, uni['grid_start_ms'], span_h)
 
     def ts(h):
         return str(pd.Timestamp(uni['grid_start_ms'] + int(h) * HOUR_MS, unit='ms'))[:10]
-    meta = dict(mode=cfg['mode'], n_folds=len(folds), test_from=ts(folds[0][0]), test_to=ts(folds[-1][1]),
-                test_days=cfg['wf_test_days'], min_train_days=cfg['wf_min_train_days'], drift_folds=W.drift_folds(info),
-                rows_kept=kept, rows_dropped_future=dropped)
-    text = W.format_report(res, meta) + '\n' + universe_line(cfg, uni)
-    print(text, flush=True)
-    with open(P(cfg, 'wf_report.txt'), 'w', encoding='utf-8') as f:
-        f.write(text + '\n')
-    _write_json(P(cfg, 'wf_folds.json'), info)
-    ok, _ = W.reproduction_verdict(res)
-    return dict(folds=len(folds), signals=int(len(tr['h'])), reproduced=bool(ok))
+    results, infos, summary = {}, {}, {}
+    for policy in policies:
+        print(f'== walk-forward threshold policy: {policy}', flush=True)
+        tr, info = run_walk_forward(D, folds, wf_lo, params, ROUNDS, guard_fn=lambda w: guard(cfg['max_rss_mb'], w),
+                                    thr_policy=policy, calib_days=cfg.get('calib_days', 30))
+        res = W.evaluate(tr, uni['grid_start_ms'], span_h)
+        meta = dict(mode=cfg['mode'], n_folds=len(folds), test_from=ts(folds[0][0]), test_to=ts(folds[-1][1]),
+                    test_days=cfg['wf_test_days'], min_train_days=cfg['wf_min_train_days'], drift_folds=W.drift_folds(info),
+                    rows_kept=kept, rows_dropped_future=dropped, thr_policy=policy, calib_days=cfg.get('calib_days', 30))
+        text = W.format_report(res, meta) + '\n' + universe_line(cfg, uni)
+        print(text, flush=True)
+        rep, fol = _wf_files(policy)
+        with open(P(cfg, rep), 'w', encoding='utf-8') as f:
+            f.write(text + '\n')
+        _write_json(P(cfg, fol), info)
+        results[policy], infos[policy] = res, info
+        ok, _ = W.reproduction_verdict(res)
+        summary[policy] = dict(signals=int(len(tr['h'])), reproduced=bool(ok))
+        del tr
+    del D
+    out = dict(folds=len(folds), policies=policies, **{k: v for k, v in summary.get(policies[0], {}).items()})
+    if 'calib30' in results:
+        lines = []
+        if 'train_q95' in results:
+            lines.append(W.control_line(results['train_q95']))
+            lines.append(W.policy_comparison(results['train_q95'], infos['train_q95'], results['calib30'], infos['calib30']))
+        ok30, vline = W.calib30_verdict(results['calib30'], infos['calib30'])
+        lines.append(vline)
+        text = '\n'.join(lines)
+        print(text, flush=True)
+        with open(P(cfg, 'wf_calib30_verdict.txt'), 'w', encoding='utf-8') as f:
+            f.write(text + '\n')
+        out['calib30_adopt'] = bool(ok30)
+    return out
 
 
 STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stage_E, 'F': stage_F}

@@ -1175,6 +1175,33 @@ def run_cycle():
     log.info('cycle %s: scanned %d, reference %d, candidates %d, sent %d, skipped(limit) %d, open %d, %.0fs, peak RSS %s',
              last_closed, len(X), len(ref_frames), len(cand), sent, max(0, skipped), len(STATE['open']), _secs,
              f'{_rss:.0f}MB' if _rss is not None else 'n/a')
+    # T1.2: LAST statement of the cycle - all live work (entries, exits, reconcile, journal, research) is already done and trades.LOCK
+    # is free. A no-op unless SHADOW_ENABLED; never raises; the live cycle waits at most config.SHADOW_BUDGET_S for it.
+    _run_shadow_hour(X, data, info, last_closed, stale, price_check_failed, cycle_id)
+
+
+SHADOW_LABEL = '🧪 ظل | '
+
+
+def _shadow_alert(text):
+    """The shadow runner's ONLY outbound channel: one labelled health message (never a signal, never a keyboard)."""
+    if not text.startswith(SHADOW_LABEL):
+        text = SHADOW_LABEL + text
+    telegram.send(text)
+
+
+def _run_shadow_hour(X, data, info, last_closed, stale, blocked, cycle_id):
+    """T1.2: hands the cycle's read-only inputs to the shadow runner. OFF by default. Everything is copied, nothing is shared with the
+    live cycle, and no exception (including a failing import) can leave this function."""
+    if not config.SHADOW_ENABLED:
+        return
+    try:
+        import shadow
+        shadow.run_hour(dict(cycle_id=cycle_id, last_closed=last_closed, X=X.copy(), data=dict(data), info=dict(info), stale=bool(stale),
+                             blocked=bool(blocked), max_open=config.MAX_OPEN, alert_fn=_shadow_alert,
+                             model_version=MODEL.model_version, champion_meta=dict(MODEL.meta)))
+    except Exception as e:  # noqa: BLE001
+        log.warning('shadow hook failed: %s', e.__class__.__name__)
 
 
 def maybe_retrain():

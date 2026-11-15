@@ -36,6 +36,9 @@ _MODEL_EXT = ('.txt', '.json')   # LightGBM text models + meta only (no pickles:
 MAIN_FILES = ('state.json', 'trades_export.csv')
 MODEL_DIR = 'models'
 RESEARCH_DIR = 'research'
+REGISTRY_DIR = 'registry'      # T1.2: registry.json + registry/<id>/{model_L.txt, model_S.txt, meta.json, wf_report.txt, wf_folds.json}
+REGISTRY_FILE = 'registry.json'
+_REGISTRY_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$')
 
 
 class BackupError(Exception):
@@ -108,6 +111,28 @@ def collect_main_files(data_dir=None, state_bytes=None):
             p = os.path.join(mdir, fn)
             if os.path.isfile(p) and not os.path.islink(p) and fn.lower().endswith(_MODEL_EXT):
                 out.append((f'{MODEL_DIR}/{fn}', _read(p)))
+    out.extend(_collect_registry(data_dir))
+    return out
+
+
+def _collect_registry(data_dir):
+    """T1.2 (decision 3): the registry is on the daily allowlist - registry.json and ONE level of per-version files (.txt/.json).
+    .bak / .tmp / .corrupt-* files, subdirectories, symlinks and anything else are not included. Shadow books are not backed up."""
+    rdir = os.path.join(data_dir, REGISTRY_DIR)
+    out = []
+    if not os.path.isdir(rdir):
+        return out
+    p = os.path.join(rdir, REGISTRY_FILE)
+    if os.path.isfile(p) and not os.path.islink(p):
+        out.append((f'{REGISTRY_DIR}/{REGISTRY_FILE}', _read(p)))
+    for vid in sorted(os.listdir(rdir)):
+        vdir = os.path.join(rdir, vid)
+        if not (os.path.isdir(vdir) and not os.path.islink(vdir) and _REGISTRY_ID_RE.match(vid)):
+            continue
+        for fn in sorted(os.listdir(vdir)):
+            fp = os.path.join(vdir, fn)
+            if os.path.isfile(fp) and not os.path.islink(fp) and fn.lower().endswith(_MODEL_EXT) and '/' not in fn:
+                out.append((f'{REGISTRY_DIR}/{vid}/{fn}', _read(fp)))
     return out
 
 
@@ -262,6 +287,11 @@ def _safe_name(name):
 def _allowed_name(name, kind):
     if kind == 'main':
         if name in MAIN_FILES:
+            return True
+        if name == f'{REGISTRY_DIR}/{REGISTRY_FILE}':
+            return True
+        parts = name.split('/')
+        if len(parts) == 3 and parts[0] == REGISTRY_DIR and _REGISTRY_ID_RE.match(parts[1]) and len(parts[2]) > 5                 and parts[2].lower().endswith(_MODEL_EXT) and not parts[2].startswith('.'):
             return True
         return name.startswith(MODEL_DIR + '/') and name.count('/') == 1 and name.lower().endswith(_MODEL_EXT)
     if kind == 'research':

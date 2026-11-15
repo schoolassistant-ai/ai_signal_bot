@@ -166,3 +166,37 @@ def cross_sectional_futures(frames, v24_by_sym, breadth_min_vol=BREADTH_MIN_VOL_
             d[name] = col
         out[s] = d
     return out
+
+
+# ---------------------------------------------------------------- T1.2: purge / embargo shared by training, walk-forward and the registry
+EMBARGO_HOURS = 48          # >= the label horizon (LABEL_FWD_BARS); every split that separates train from test uses at least this
+
+
+def purged_train_mask(hidx, test_lo, test_hi, embargo=EMBARGO_HOURS):
+    """Walk-forward purge + embargo. hidx: grid-hour index of each candidate TRAIN row; the test fold is [test_lo, test_hi).
+    A train row is kept only if its label window [h, h + LABEL_FWD_BARS] cannot overlap the test fold (h + embargo < test_lo)
+    and it does not sit inside `embargo` hours after the fold (h >= test_hi + embargo), where slow state / overlapping
+    labels of the test fold could leak back. The embargo can never be weakened below the label horizon."""
+    h = np.asarray(hidx, dtype=np.int64)
+    e = max(embargo, LABEL_FWD_BARS)
+    return (h + e < test_lo) | (h >= test_hi + e)
+
+
+def calib_slice(test_lo, calib_h):
+    """[calib_lo, calib_hi) = the `calib_h` hours right before the test fold: the out-of-sample slice on which the threshold is set."""
+    return int(test_lo) - int(calib_h), int(test_lo)
+
+
+def calib_train_mask(hidx, test_lo, calib_h, embargo=EMBARGO_HOURS):
+    """Train rows for a fold whose threshold is calibrated on the slice before it: a row's 48 h label window must end before the
+    slice starts (h + embargo < calib_lo), so no training label sees the slice, and a fortiori not the test fold."""
+    h = np.asarray(hidx, dtype=np.int64)
+    calib_lo, _ = calib_slice(test_lo, calib_h)
+    return h + max(embargo, LABEL_FWD_BARS) < calib_lo
+
+
+def calib_slice_mask(hidx, test_lo, calib_h):
+    h = np.asarray(hidx, dtype=np.int64)
+    lo, hi = calib_slice(test_lo, calib_h)
+    return (h >= lo) & (h < hi)
+
