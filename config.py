@@ -158,3 +158,19 @@ SHADOW_COST_FRAC = _f('SHADOW_COST_FRAC', 0.0008)               # round-trip fee
 SHADOW_RATE_BAND_LO = _f('SHADOW_RATE_BAND_LO', 0.025)          # signal-rate monitor band (training rate is ~5 %)
 SHADOW_RATE_BAND_HI = _f('SHADOW_RATE_BAND_HI', 0.10)
 SHADOW_RATE_DAYS = _i('SHADOW_RATE_DAYS', 3)                    # consecutive UTC days outside the band before one alert + a drift flag
+
+# T1.3 futures feed for the futures challenger (shadow only). OFF by default. Public market data only; it shares NOTHING with live order calls.
+FUTFEED_ENABLED = _b('FUTFEED_ENABLED', False)
+FUTFEED_WEIGHT_LIMIT = _i('FUTFEED_WEIGHT_LIMIT', 2400)         # fapi request weight per minute per IP (Binance default)
+FUTFEED_WEIGHT_PER_MIN = _i('FUTFEED_WEIGHT_PER_MIN', 480)      # REST backfill budget = 20 % of the limit
+FUTFEED_PAUSE_FRAC = _f('FUTFEED_PAUSE_FRAC', 0.5)              # self-pause for the rest of the minute when X-MBX-USED-WEIGHT-1M reaches this fraction
+FUTFEED_REST_GAP_S = _f('FUTFEED_REST_GAP_S', 0.5)              # minimum spacing between two REST calls (no bursts)
+FUTFEED_CACHE_BARS = _i('FUTFEED_CACHE_BARS', 2600)             # bars kept per coin (>= WINDOW_BARS)
+FUTFEED_MIN_COVERAGE = _f('FUTFEED_MIN_COVERAGE', 0.90)         # fraction of the expected population with a real bar at t; below it the hour is a gap
+FUTFEED_WAIT_S = _f('FUTFEED_WAIT_S', 30.0)                     # how long the shadow worker waits for x_<t> (never the cycle thread)
+FUTFEED_CHILD_TIMEOUT_S = _i('FUTFEED_CHILD_TIMEOUT_S', 150)
+FUTFEED_CHILD_MEM_MB = _i('FUTFEED_CHILD_MEM_MB', 2500)         # RLIMIT_AS of the feature-build child (Linux); measured in G5
+FUTFEED_MAX_DISK_MB = _i('FUTFEED_MAX_DISK_MB', 500)            # cache + every temp file together
+FUTFEED_WS_STREAMS_PER_CONN = _i('FUTFEED_WS_STREAMS_PER_CONN', 200)
+FUTFEED_BUILD_GRACE_S = _i('FUTFEED_BUILD_GRACE_S', 90)         # after the hour closes: wait this long for the WS closed candles, then backfill + build
+SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading universe of the futures challenger (vol24 on closed futures bars)

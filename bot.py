@@ -2290,6 +2290,11 @@ def main():
     except Exception as e:
         log.exception('starting live SL watchdog failed: %s', e)
     binance.BAN_NOTIFIER = _notify_ban
+    try:
+        import futfeed                      # T1.3: futures kline feed for the futures challenger (shadow only); a no-op unless FUTFEED_ENABLED
+        futfeed.start()
+    except Exception as e:
+        log.warning('futfeed start failed: %s', e)
 
     rows = []
     try:

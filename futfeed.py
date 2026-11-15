@@ -1,0 +1,658 @@
+"""T1.3 futures feed: the futures 1H kline cache for the futures challenger (shadow only).
+
+ISOLATION FROM LIVE ORDERS (Ahmed, 2026-11-15, DESIGN_T1.3 section 0):
+  * primary source = futures WebSocket `<symbol>@kline_1h` closed-candle events (no REST weight);
+  * REST only to BACKFILL a gap: spread out (>= FUTFEED_REST_GAP_S apart), at most FUTFEED_WEIGHT_PER_MIN (20 % of the fapi limit) per minute,
+    self-pause for the rest of the minute when the exchange reports X-MBX-USED-WEIGHT-1M >= FUTFEED_PAUSE_FRAC of the limit (that counter is the
+    IP-wide total, so it also sees the live engine's traffic), abort for the rest of the HOUR on any 418/429, and NEVER send a request while a
+    fapi back-off is active (binance._BACKOFF for config.FUTURES_BASE);
+  * history is seeded from data.binance.vision (no fapi weight);
+  * this module imports nothing from the order path (execution, binance_*execution, binance_account, account_sync, trades, telegram, bot) and
+    nothing in the order path imports it - a feed state (denied, paused, aborted, crashed) can therefore never gate a live call.
+The heavy feature build runs in a CHILD process (futfeed_build.py): own GIL, RLIMIT_AS, timeout, scrubbed environment.
+"""
+import collections
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import numpy as np
+import pandas as pd
+import requests
+
+import binance
+import config
+import futures_data as fd
+import universe as U
+
+log = logging.getLogger('futfeed')
+
+HOUR_MS = U.HOUR_MS
+HERE = os.path.dirname(os.path.abspath(__file__))
+GROUP = config.FUTURES_BASE                       # the shared back-off group of every fapi market-data call (binance._group)
+KEEP_X_FILES = 3
+ABSENT_DELETE_DAYS = 7
+WS_BACKOFF = (1, 2, 4, 8, 16, 32, 60)
+CHILD_ENV_KEYS = ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'LANG', 'LC_ALL', 'LD_LIBRARY_PATH')
+
+
+class Denied(RuntimeError):
+    """The governor refused a REST call (reason in .reason). Nothing was sent."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def hour_floor_ms(ms):
+    return int(ms) // HOUR_MS * HOUR_MS
+
+
+def klines_weight(limit):
+    """fapi /klines request weight by `limit` (Binance docs: <100 -> 1, <500 -> 2, <=1000 -> 5, else 10)."""
+    return 1 if limit < 100 else 2 if limit < 500 else 5 if limit <= 1000 else 10
+
+
+# ---------------------------------------------------------------------------------------------------- REST governor
+class Governor:
+    """Decides whether ONE REST call may be sent now. Pure bookkeeping, no I/O."""
+
+    def __init__(self, per_min=None, limit=None, pause_frac=None, clock=time.time, backoff_fn=None):
+        self.per_min = per_min if per_min is not None else config.FUTFEED_WEIGHT_PER_MIN
+        self.limit = limit if limit is not None else config.FUTFEED_WEIGHT_LIMIT
+        self.pause_frac = pause_frac if pause_frac is not None else config.FUTFEED_PAUSE_FRAC
+        self._clock = clock
+        self._backoff_fn = backoff_fn or (lambda: binance.backoff_remaining(GROUP))
+        self._spent = collections.deque()          # (time, weight) of the last 60 s
+        self.paused_until = 0.0
+        self.aborted_until = 0.0
+        self._lock = threading.Lock()
+
+    def _trim(self, now):
+        while self._spent and now - self._spent[0][0] >= 60:
+            self._spent.popleft()
+
+    def check(self, weight):
+        """None if allowed, else the reason string."""
+        now = self._clock()
+        if self._backoff_fn() > 0:
+            return 'fapi_backoff'
+        with self._lock:
+            if now < self.aborted_until:
+                return 'hour_aborted'
+            if now < self.paused_until:
+                return 'paused_high_usage'
+            self._trim(now)
+            if sum(w for _, w in self._spent) + weight > self.per_min:
+                return 'budget'
+        return None
+
+    def charge(self, weight):
+        with self._lock:
+            self._spent.append((self._clock(), weight))
+
+    def observe_used_weight(self, used):
+        """used = X-MBX-USED-WEIGHT-1M (IP-wide). At >= pause_frac * limit the feed stops until the minute rolls over."""
+        try:
+            used = float(used)
+        except (TypeError, ValueError):
+            return
+        if used >= self.pause_frac * self.limit:
+            now = self._clock()
+            with self._lock:
+                self.paused_until = max(self.paused_until, now + 61 - (now % 60))
+
+    def abort_hour(self, retry_after=None):
+        now = self._clock()
+        nxt = (int(now) // 3600 + 1) * 3600
+        with self._lock:
+            self.aborted_until = max(self.aborted_until, nxt, now + (retry_after or 0))
+
+
+class RestClient:
+    """The ONLY place the feed sends a REST request. Everything goes through the governor first."""
+
+    def __init__(self, governor, session=None, clock=time.time, sleep=time.sleep):
+        self.gov, self.S, self._clock, self._sleep = governor, session or requests.Session(), clock, sleep
+        self._last = 0.0
+        self.calls = []                              # (path, params) of every request actually sent (tests, G5)
+
+    def klines(self, symbol, start_ms, limit):
+        """Closed 1H bars from start_ms (float64 [n,7]: t,o,h,l,c,base_vol,quote_vol). Raises Denied (nothing sent) or RuntimeError."""
+        limit = max(1, min(int(limit), 1500))
+        w = klines_weight(limit)
+        why = self.gov.check(w)
+        if why:
+            raise Denied(why)
+        wait = config.FUTFEED_REST_GAP_S - (self._clock() - self._last)
+        if wait > 0:
+            self._sleep(wait)
+            why = self.gov.check(w)                  # a ban may have started while we spread the calls
+            if why:
+                raise Denied(why)
+        self._last = self._clock()
+        self.gov.charge(w)
+        params = {'symbol': symbol, 'interval': '1h', 'startTime': int(start_ms), 'limit': limit}
+        self.calls.append(('/fapi/v1/klines', params))
+        r = self.S.get(config.FUTURES_BASE + '/fapi/v1/klines', params=params, timeout=15)
+        hdrs = getattr(r, 'headers', None) or {}
+        self.gov.observe_used_weight(hdrs.get('X-MBX-USED-WEIGHT-1M'))
+        if r.status_code in (418, 429):
+            ra = None
+            try:
+                ra = float(hdrs.get('Retry-After'))
+            except (TypeError, ValueError):
+                pass
+            self.gov.abort_hour(ra)
+            raise binance._register_ban(GROUP, r, config.FUTURES_BASE, '/fapi/v1/klines')       # one shared back-off + one alert per ban
+        r.raise_for_status()
+        now_ms = self._clock() * 1000
+        rows = [(float(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7])) for k in r.json() if k[6] < now_ms]
+        return np.array(rows, dtype=np.float64).reshape(-1, 7)
+
+    def exchange_info(self):
+        """/fapi/v1/exchangeInfo (weight 1) through binance._get: honours and feeds the shared back-off."""
+        why = self.gov.check(1)
+        if why:
+            raise Denied(why)
+        self.gov.charge(1)
+        self.calls.append(('/fapi/v1/exchangeInfo', {}))
+        return binance._get('/fapi/v1/exchangeInfo', bases=[config.FUTURES_BASE], tries=1)
+
+
+# ---------------------------------------------------------------------------------------------------- cache
+class KlineCache:
+    """futcache/<SYMBOL>.npy float64 [n,7] (t, o, h, l, c, base_vol, quote_vol), last `bars` bars, atomic writes."""
+
+    def __init__(self, root, bars=None):
+        self.root = root
+        self.bars = bars or config.FUTFEED_CACHE_BARS
+        self._locks = collections.defaultdict(threading.Lock)
+        os.makedirs(root, exist_ok=True)
+
+    def path(self, sym):
+        return os.path.join(self.root, sym + '.npy')
+
+    def load(self, sym):
+        p = self.path(sym)
+        if not os.path.exists(p):
+            return np.empty((0, 7))
+        try:
+            a = np.load(p, allow_pickle=False)
+            if a.ndim != 2 or a.shape[1] != 7 or not np.isfinite(a).all() or (len(a) > 1 and np.any(np.diff(a[:, 0]) <= 0)):
+                raise ValueError('bad shape/values/order')
+            return a
+        except Exception as e:  # noqa: BLE001
+            log.warning('futcache %s unreadable (%s) - quarantined, only this coin is re-seeded', sym, e.__class__.__name__)
+            try:
+                os.replace(p, p + f'.corrupt-{int(time.time())}')
+            except OSError:
+                pass
+            return np.empty((0, 7))
+
+    def last_t(self, sym):
+        a = self.load(sym)
+        return int(a[-1, 0]) if len(a) else None
+
+    def merge(self, sym, bars):
+        """Adds closed bars (float64 [n,7]); duplicates keep the stored bar, order is restored, the file is trimmed. Returns the new last t."""
+        bars = np.asarray(bars, dtype=np.float64).reshape(-1, 7)
+        if not len(bars):
+            return self.last_t(sym)
+        with self._locks[sym]:
+            a = self.load(sym)
+            m = np.concatenate([a, bars]) if len(a) else bars
+            m = m[np.argsort(m[:, 0], kind='stable')]
+            keep = np.r_[True, np.diff(m[:, 0]) > 0]
+            m = m[keep][-self.bars:]
+            tmp = self.path(sym) + '.tmp'
+            with open(tmp, 'wb') as f:
+                np.save(f, m, allow_pickle=False)
+            os.replace(tmp, self.path(sym))
+            return int(m[-1, 0])
+
+    def holes(self, sym):
+        """[(from_ms, n_missing)] gaps inside the stored bars."""
+        a = self.load(sym)
+        if len(a) < 2:
+            return []
+        d = np.diff(a[:, 0]) // HOUR_MS
+        return [(int(a[i, 0]) + HOUR_MS, int(d[i]) - 1) for i in np.nonzero(d > 1)[0]]
+
+    def symbols(self):
+        return sorted(f[:-4] for f in os.listdir(self.root) if f.endswith('.npy') and '.tmp' not in f)
+
+    def delete(self, sym):
+        try:
+            os.remove(self.path(sym))
+        except OSError:
+            pass
+
+    def disk_bytes(self, extra_dirs=()):
+        total = 0
+        for base in (self.root,) + tuple(extra_dirs):
+            for dp, _, fs in os.walk(base):
+                for f in fs:
+                    try:
+                        total += os.path.getsize(os.path.join(dp, f))
+                    except OSError:
+                        pass
+        return total
+
+
+# ---------------------------------------------------------------------------------------------------- websocket
+def stream_url(symbols, base=None):
+    base = (base or config.BINANCE_FUTURES_WS_BASE).rstrip('/')
+    return f'{base}/stream?streams=' + '/'.join(f'{s.lower()}@kline_1h' for s in symbols)
+
+
+def chunk(symbols, n):
+    symbols = list(symbols)
+    return [symbols[i:i + n] for i in range(0, len(symbols), max(1, n))]
+
+
+def parse_closed_kline(raw):
+    """One combined-stream message -> (symbol, [t,o,h,l,c,base_vol,quote_vol]) for a CLOSED 1H candle, else None. Never raises."""
+    try:
+        d = json.loads(raw)
+        d = d.get('data', d)
+        k = d['k']
+        if d.get('e') != 'kline' or k.get('i') != '1h' or k.get('x') is not True:
+            return None
+        return str(d['s']), [float(k['t']), float(k['o']), float(k['h']), float(k['l']), float(k['c']), float(k['v']), float(k['q'])]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class WsStreams:
+    """Combined-stream connections with exponential reconnect back-off. `ws_factory(url, on_message)` returns an object whose run()
+    blocks until the connection ends (default: websocket-client). Messages go to on_message(raw)."""
+
+    def __init__(self, on_message, ws_factory=None, sleep=time.sleep, per_conn=None, clock=time.time):
+        self.on_message, self._sleep, self._clock = on_message, sleep, clock
+        self.per_conn = per_conn or config.FUTFEED_WS_STREAMS_PER_CONN
+        self._factory = ws_factory or self._default_factory
+        self._threads = []
+        self.stop = threading.Event()
+        self.connects = 0
+        self.last_message_at = None
+
+    @staticmethod
+    def _default_factory(url, on_message):
+        import websocket
+
+        class _W:
+            def run(self_inner):
+                websocket.WebSocketApp(url, on_message=lambda ws, m: on_message(m),
+                                       on_error=lambda ws, e: log.warning('futfeed websocket error: %s', e)).run_forever(ping_interval=150, ping_timeout=10)
+        return _W()
+
+    def _msg(self, raw):
+        self.last_message_at = self._clock()
+        self.on_message(raw)
+
+    def _loop(self, symbols):
+        attempt = 0
+        while not self.stop.is_set():
+            started = self._clock()
+            try:
+                self.connects += 1
+                self._factory(stream_url(symbols), self._msg).run()
+            except Exception as e:  # noqa: BLE001
+                log.warning('futfeed websocket loop failed: %s', e.__class__.__name__)
+            if self.stop.is_set():
+                return
+            attempt = 0 if self._clock() - started > 300 else attempt + 1
+            self._sleep(WS_BACKOFF[min(attempt, len(WS_BACKOFF)) - 1] if attempt else WS_BACKOFF[0])
+
+    def start(self, symbols):
+        for part in chunk(symbols, self.per_conn):
+            t = threading.Thread(target=self._loop, args=(part,), daemon=True, name='futfeed-ws')
+            t.start()
+            self._threads.append(t)
+
+    def shutdown(self):
+        self.stop.set()
+
+
+# ---------------------------------------------------------------------------------------------------- the feed
+class FutFeed:
+    def __init__(self, root=None, rest=None, cache=None, clock=time.time, sleep=time.sleep, features_fn=None, loader=None):
+        self.root = root or os.path.join(config.DATA_DIR, 'futcache')
+        self.cache = cache or KlineCache(self.root)
+        self.gov = Governor(clock=clock)
+        self.rest = rest or RestClient(self.gov, clock=clock, sleep=sleep)
+        self.gov = self.rest.gov
+        self._clock, self._sleep = clock, sleep
+        self._features_fn = features_fn or default_features
+        self._loader = loader or fd.load_symbol
+        self.expected = []                 # classified crypto perps that are TRADING (symbols)
+        self.info = {}                     # symbol -> {'base','tick','step_size','min_notional','futures'}
+        self.types = {}
+        self.absent = {}                   # symbol -> first time it was not in exchangeInfo (epoch s)
+        self.dirty = {}                    # symbol -> first missing bar (ms) that the WS did not deliver
+        self.built_t = None
+        self.last_build = {}
+        self.stop = threading.Event()
+        self._lock = threading.Lock()
+        self.ws = None
+
+    # ---------------------------------------------------------------- websocket input
+    def handle_ws_message(self, raw):
+        p = parse_closed_kline(raw)
+        if p is None:
+            return
+        sym, bar = p
+        if self.expected and sym not in self.info:
+            return
+        try:
+            last = self.cache.last_t(sym)
+            self.cache.merge(sym, [bar])
+            if last is not None and int(bar[0]) - last > HOUR_MS:
+                with self._lock:
+                    self.dirty.setdefault(sym, last + HOUR_MS)            # a hole: REST backfills exactly that gap, later and paced
+        except Exception as e:  # noqa: BLE001
+            log.warning('futfeed: could not store a closed candle of %s (%s)', sym, e.__class__.__name__)
+
+    # ---------------------------------------------------------------- universe
+    def refresh_universe(self):
+        """exchangeInfo -> TRADING USDT PERPETUAL, crypto only (U.classify_symbol with the SAME underlyingType map training uses)."""
+        raw = self.rest.exchange_info()
+        types, info = {}, {}
+        for s in raw.get('symbols', []):
+            ut = s.get('underlyingType') or 'COIN'
+            if s.get('contractType') == 'TRADIFI_PERPETUAL' and ut == 'COIN':
+                ut = 'TRADIFI'
+            types[s['symbol']] = ut
+            if s.get('contractType') == 'PERPETUAL' and s.get('quoteAsset') == 'USDT' and s.get('status') == 'TRADING':
+                tick = next((float(f['tickSize']) for f in s.get('filters', []) if f.get('filterType') == 'PRICE_FILTER'), None)
+                step = next((float(f['stepSize']) for f in s.get('filters', []) if f.get('filterType') == 'LOT_SIZE'), None)
+                mn = next((float(f.get('notional', f.get('minNotional'))) for f in s.get('filters', []) if f.get('filterType') == 'MIN_NOTIONAL'), None)
+                info[s['symbol']] = {'base': s['baseAsset'], 'tick': tick, 'step_size': step, 'min_notional': mn, 'futures': s['symbol']}
+        keep = U.crypto_population(sorted(info), types)
+        with self._lock:
+            self.types = types
+            self.info = {s: info[s] for s in keep}
+            self.expected = keep
+            now = self._clock()
+            for s in self.cache.symbols():
+                if s in self.info:
+                    self.absent.pop(s, None)
+                else:
+                    self.absent.setdefault(s, now)
+        self.prune()
+        return keep
+
+    def prune(self):
+        """Disk hygiene: coins gone for ABSENT_DELETE_DAYS, old build outputs, stray temp dirs."""
+        now = self._clock()
+        for s, since in list(self.absent.items()):
+            if now - since >= ABSENT_DELETE_DAYS * 86400:
+                self.cache.delete(s)
+                self.absent.pop(s, None)
+        xs = sorted(f for f in os.listdir(self.root) if f.startswith('x_') and f.endswith('.npz'))
+        for f in xs[:-KEEP_X_FILES]:
+            for g in (f, f.replace('x_', 'meta_').replace('.npz', '.json'), f.replace('x_', 'pop_').replace('.npz', '.json')):
+                try:
+                    os.remove(os.path.join(self.root, g))
+                except OSError:
+                    pass
+        for f in os.listdir(self.root):
+            if '.tmp' in f or '.corrupt-' in f:
+                p = os.path.join(self.root, f)
+                try:
+                    if now - os.path.getmtime(p) > 3600:
+                        os.remove(p)
+                except OSError:
+                    pass
+
+    def disk_ok(self):
+        return self.cache.disk_bytes() < config.FUTFEED_MAX_DISK_MB * 1024 * 1024
+
+    # ---------------------------------------------------------------- seeding (archive only: zero fapi weight)
+    def seed_symbol(self, sym, now_ms=None):
+        """Fills the cache of ONE coin from data.binance.vision (monthly + daily zips; NO REST: use_rest_tail=False). The bars the archive
+        does not have yet (the last day or two) are left to the paced REST backfill."""
+        now_ms = hour_floor_ms((now_ms if now_ms is not None else self._clock() * 1000))
+        if not self.disk_ok():
+            return 'disk_full'
+        start = now_ms - (self.cache.bars + 100) * HOUR_MS
+        tmp = os.path.join(self.root, f'tmp_seed_{sym}')
+        try:
+            a = self._loader(sym, tmp, start, now_ms, use_rest_tail=False)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if len(a):
+            self.cache.merge(sym, a[:, :7])
+            return 'seeded'
+        return 'empty'
+
+    def needs_seed(self, sym):
+        return len(self.cache.load(sym)) < config.WINDOW_BARS
+
+    def seed_some(self, max_seconds=60.0):
+        """Seeds coins in expected order until the time slice is used. Returns the number of coins that still need a seed."""
+        t0 = self._clock()
+        left = [s for s in self.expected if self.needs_seed(s)]
+        for s in left:
+            if self.stop.is_set() or self._clock() - t0 > max_seconds:
+                break
+            try:
+                if self.seed_symbol(s) == 'disk_full':
+                    log.warning('futfeed: disk cap reached - seeding stopped')
+                    break
+            except Exception as e:  # noqa: BLE001
+                log.warning('futfeed: seed %s failed (%s)', s, e.__class__.__name__)
+        return len([s for s in self.expected if self.needs_seed(s)])
+
+    # ---------------------------------------------------------------- REST backfill (gaps only)
+    def backfill(self, target_t):
+        """Fetches exactly the missing bars up to target_t for coins whose cache is behind or has WS holes. Paced and budgeted by the
+        governor; the first Denied/429 ends this pass (the hour is then simply a gap for those coins). Returns {'requests','denied'}."""
+        sent, denied = 0, None
+        for s in self.expected:
+            last = self.cache.last_t(s)
+            with self._lock:
+                frm = self.dirty.get(s)
+            if last is None or len(self.cache.load(s)) < config.WINDOW_BARS:
+                continue                                     # not seeded yet: seeding, not a REST job
+            if frm is None and last >= target_t:
+                continue
+            start = frm if frm is not None else last + HOUR_MS
+            missing = int((target_t - start) // HOUR_MS) + 1
+            if missing <= 0:
+                with self._lock:
+                    self.dirty.pop(s, None)
+                continue
+            try:
+                bars = self.rest.klines(s, start, missing + 2)
+            except Denied as d:
+                denied = d.reason
+                break
+            except binance.RateLimited:
+                denied = 'rate_limited'
+                break
+            except Exception as e:  # noqa: BLE001
+                log.warning('futfeed: backfill %s failed (%s)', s, e.__class__.__name__)
+                continue
+            sent += 1
+            if len(bars):
+                self.cache.merge(s, bars)
+            with self._lock:
+                self.dirty.pop(s, None)
+        return {'requests': sent, 'denied': denied}
+
+    # ---------------------------------------------------------------- coverage + build
+    def coverage(self, t_ms):
+        exp = [s for s in self.expected if len(self.cache.load(s)) >= U.MIN_AGE_BARS]
+        if not exp:
+            return 0.0, 0, 0
+        have = sum(1 for s in exp if self.cache.last_t(s) == t_ms)
+        return have / len(exp), have, len(exp)
+
+    def _scrubbed_env(self):
+        env = {k: os.environ[k] for k in CHILD_ENV_KEYS if k in os.environ}
+        env.update(PYTHONHASHSEED='0', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1')
+        return env
+
+    def build(self, t_ms, features=None):
+        """Runs the child for hour t. Returns a status dict (never raises). The output is x_<t>.npz + meta_<t>.json in the cache dir."""
+        feats = features or self._features_fn()
+        if not feats:
+            return {'status': 'no_features', 'detail': 'no active futures challenger with a feature list'}
+        if not self.disk_ok():
+            return {'status': 'disk_full'}
+        cov, have, n_exp = self.coverage(t_ms)
+        pop = os.path.join(self.root, f'pop_{t_ms}.json')
+        with open(pop, 'w', encoding='utf-8') as f:
+            json.dump({'t_ms': int(t_ms), 'features': list(feats), 'symbols': list(self.expected), 'info': self.info,
+                       'coverage': cov, 'have': have, 'expected': n_exp}, f)
+        cmd = [sys.executable, os.path.join(HERE, 'futfeed_build.py'), '--cache', self.root, '--pop', pop, '--mem-mb', str(config.FUTFEED_CHILD_MEM_MB)]
+        t0 = time.time()
+        try:
+            r = subprocess.run(cmd, env=self._scrubbed_env(), cwd=HERE, capture_output=True, timeout=config.FUTFEED_CHILD_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return {'status': 'timeout', 'seconds': round(time.time() - t0, 1)}
+        except Exception as e:  # noqa: BLE001
+            return {'status': f'spawn_failed:{e.__class__.__name__}'}
+        res = {'status': 'ok' if r.returncode == 0 else f'child_exit_{r.returncode}', 'seconds': round(time.time() - t0, 1), 'coverage': cov,
+               'have': have, 'expected': n_exp}
+        if r.returncode != 0:
+            res['stderr'] = (r.stderr or b'')[-400:].decode('utf-8', 'replace')
+        self.last_build = res
+        self.prune()
+        return res
+
+    # ---------------------------------------------------------------- consumer side (shadow worker)
+    def take(self, t_ms, wait_s=None):
+        """The hour-t feature frame for the futures books: {'status': 'ok', 'X', 'info', 'coverage', 'meta'} or {'status': 'not_ready' |
+        'low_coverage' | 'bad_file'}. Waits at most wait_s for the child (inside the shadow worker, never the cycle thread)."""
+        wait_s = config.FUTFEED_WAIT_S if wait_s is None else wait_s
+        x = os.path.join(self.root, f'x_{int(t_ms)}.npz')
+        m = os.path.join(self.root, f'meta_{int(t_ms)}.json')
+        deadline = self._clock() + wait_s
+        while not (os.path.exists(x) and os.path.exists(m)):
+            if self._clock() >= deadline:
+                return {'status': 'not_ready'}
+            self._sleep(0.5)
+        try:
+            with open(m, encoding='utf-8') as f:
+                meta = json.load(f)
+            z = np.load(x, allow_pickle=False)
+            names = [str(n) for n in z['names']]
+            X = pd.DataFrame(z['feat'], columns=names)
+            X['symbol'] = [str(s) for s in z['symbol']]
+            X['time'] = pd.to_datetime(z['time_ms'].astype(np.int64), unit='ms')
+            for c in ('close', 'atr', 'vol24'):
+                X[c] = z[c]
+            X['train_elig'], X['trade_ok'] = z['train_elig'].astype(bool), z['trade_ok'].astype(bool)
+        except Exception as e:  # noqa: BLE001
+            return {'status': 'bad_file', 'detail': e.__class__.__name__}
+        cov = float(meta.get('coverage', 0.0))
+        if cov < config.FUTFEED_MIN_COVERAGE:
+            return {'status': 'low_coverage', 'coverage': cov, 'meta': meta}
+        return {'status': 'ok', 'X': X, 'info': {s: self.info.get(s) or meta.get('info', {}).get(s) for s in X['symbol']}, 'coverage': cov, 'meta': meta}
+
+    def data_fn(self, symbols, bars=120):
+        """Candle frames (time, open, high, low, close, volume) of the last `bars` cached bars for the given symbols (open hypothetical trades)."""
+        out = {}
+        for s in symbols:
+            a = self.cache.load(s)
+            if len(a):
+                out[s] = U.to_frame(np.column_stack([a[-bars:], np.zeros(len(a[-bars:]))]))
+        return out
+
+    # ---------------------------------------------------------------- scheduler
+    def tick(self, now_ms=None):
+        """One scheduler step (the thread loop calls it every few seconds). Returns a short status string."""
+        now_ms = int(self._clock() * 1000) if now_ms is None else now_ms
+        t = hour_floor_ms(now_ms) - HOUR_MS
+        if self.built_t == t:
+            return 'idle'
+        if now_ms < t + HOUR_MS + config.FUTFEED_BUILD_GRACE_S * 1000:
+            cov, _, _ = self.coverage(t)
+            if cov < 0.99:
+                return 'waiting_ws'
+        if not self.expected:
+            return 'no_universe'
+        bf = self.backfill(t)
+        res = self.build(t)
+        self.built_t = t
+        log.info('futfeed hour %s: backfill %s, build %s', t, bf, {k: v for k, v in res.items() if k != 'stderr'})
+        return 'built:' + res['status']
+
+    def run_forever(self):
+        last_uni = 0.0
+        while not self.stop.is_set():
+            try:
+                if self._clock() - last_uni > 3600 or not self.expected:
+                    try:
+                        before = set(self.expected)
+                        self.refresh_universe()
+                        last_uni = self._clock()
+                        if self.ws is not None and set(self.expected) != before:
+                            log.info('futfeed: universe changed - restarting streams')
+                            self.start_ws()
+                    except (Denied, binance.RateLimited) as e:
+                        log.warning('futfeed: universe refresh skipped (%s)', getattr(e, 'reason', 'rate limited'))
+                    except Exception as e:  # noqa: BLE001
+                        log.warning('futfeed: universe refresh failed (%s)', e.__class__.__name__)
+                if self.expected and self.seed_some(max_seconds=20) == 0:
+                    self.tick()
+            except Exception as e:  # noqa: BLE001
+                log.exception('futfeed loop error: %s', e.__class__.__name__)
+            self._sleep(5)
+
+    def start_ws(self):
+        if self.ws is not None:
+            self.ws.shutdown()
+        self.ws = WsStreams(self.handle_ws_message)
+        self.ws.start(self.expected)
+
+
+def default_features():
+    """Feature list of the first active futures challenger of the registry (all fut1 models share one list)."""
+    try:
+        import registry
+        reg = registry.Registry()
+        for e in reg.active_challengers():
+            if e.get('kind') == 'futures':
+                with open(os.path.join(reg.model_dir(e['id']), 'meta.json'), encoding='utf-8') as f:
+                    return list(json.load(f)['features'])
+    except Exception as e:  # noqa: BLE001
+        log.warning('futfeed: cannot read the challenger feature list (%s)', e.__class__.__name__)
+    return None
+
+
+_FEED = None
+
+
+def start():
+    """Called once from bot.main() when FUTFEED_ENABLED. Starts the daemon thread; never raises."""
+    global _FEED
+    try:
+        if not config.FUTFEED_ENABLED or _FEED is not None:
+            return
+        _FEED = FutFeed()
+        threading.Thread(target=_FEED.run_forever, daemon=True, name='futfeed').start()
+        # the websocket connections start after the first universe refresh (run_forever); started here once the list exists
+        threading.Thread(target=_late_ws, daemon=True, name='futfeed-ws-start').start()
+    except Exception as e:  # noqa: BLE001
+        log.warning('futfeed start failed: %s', e.__class__.__name__)
+
+
+def _late_ws():
+    for _ in range(120):
+        if _FEED is not None and _FEED.expected:
+            _FEED.start_ws()
+            return
+        time.sleep(5)
+
+
+def get_feed():
+    return _FEED
