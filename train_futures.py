@@ -170,35 +170,8 @@ def _save_npz(path, **arrs):
 
 
 # ---------------------------------------------------------------- pure helpers (unit-tested)
-def fill_gaps(a):
-    """a: float64 [n,7] sorted bars (t, o, h, l, c, base_vol, quote_vol). Returns (dense array [n,8] with one row per hour
-    from the first to the last bar and a 8th column = 1.0 for a SYNTHETIC bar, number of missing hours). A missing hour
-    becomes a flat bar at the previous close with zero volume (never invented range or volume); the flag lets the
-    pipeline keep such bars out of the rank population and drop every training row whose windows touch one."""
-    if len(a) == 0:
-        return np.zeros((0, 8)), 0
-    t0, t1 = int(a[0, 0]), int(a[-1, 0])
-    n = (t1 - t0) // HOUR_MS + 1
-    out = np.zeros((n, 8))
-    out[:, 0] = t0 + np.arange(n) * HOUR_MS
-    pos = ((a[:, 0] - t0) // HOUR_MS).astype(np.int64)
-    have = np.zeros(n, bool)
-    have[pos] = True
-    out[pos, :7] = a[:, :7]
-    last_close = np.nan
-    for i in range(n):
-        if have[i]:
-            last_close = out[i, 4]
-        else:
-            out[i, 1:5] = last_close
-            out[i, 7] = 1.0
-    return out, int(n - len(a))
-
-
-def to_frame(a):
-    """Cached array -> the DataFrame coin_features() expects. `volume` is the QUOTE volume (roadmap T1.1)."""
-    return pd.DataFrame({'time': pd.to_datetime(a[:, 0].astype(np.int64), unit='ms'), 'open': a[:, 1], 'high': a[:, 2],
-                         'low': a[:, 3], 'close': a[:, 4], 'volume': a[:, 6], 'quote_volume': a[:, 6]})
+fill_gaps = U.fill_gaps          # T1.3: moved to universe.py (shared with the live futures feed)
+to_frame = U.to_frame
 
 
 def base_feature_names():
@@ -351,15 +324,13 @@ def _build_coin(cfg, uni, panel, btc, base_names, j, s):
         panel[:, :, j] = np.nan
         _empty_shard(cfg, s, len(base_names))
         return dict(end_ms=0, rows=0, drop_future=0, skipped_short=n)
-    g = to_frame(a)
-    X = F.coin_features(g, btc, with_labels=True, SL_ATR=SL_ATR, TP_ATR=TP_ATR[1], MAXB=MAX_HOLD_H)
+    cf = U.coin_frame(a, btc, with_labels=True, SL_ATR=SL_ATR, TP_ATR=TP_ATR[1], MAXB=MAX_HOLD_H)
+    X, filled, v24, pop_age = cf['X'], cf['filled'], cf['v24'], cf['pop']
     hidx = ((a[:, 0] - grid0) // HOUR_MS).astype(np.int64)
     inside = (hidx >= 0) & (hidx < uni['hours'])
-    filled = a[:, 7] > 0
-    v24 = U.vol24(a[:, 6])
     # rank / breadth population at hour h: the coin has >= MIN_AGE_BARS of history by h and the bar is a real one
-    # (live would not have a synthetic bar) - nothing about the coin's future decides this.
-    pop = inside & U.age_ok(n) & ~filled
+    # (live would not have a synthetic bar) - nothing about the coin's future decides this (U.coin_frame).
+    pop = inside & pop_age
     for i, c in enumerate(U.XS_COLS):
         panel[i, hidx[pop], j] = X[c].to_numpy(np.float64)[pop]
     panel[len(U.XS_COLS), hidx[pop], j] = v24[pop]
@@ -411,7 +382,7 @@ def stage_B(cfg):
     if mode == 'w+':
         panel[:] = np.nan
     btc_raw = np.load(P(cfg, 'raw', 'BTCUSDT.npy'), allow_pickle=False)
-    btc = F.btc_frame(to_frame(btc_raw)[['time', 'close']])
+    btc = U.btc_features(btc_raw)
     base_names = base_feature_names()
     ends, done, failed, short = {}, 0, {}, {}
     for j, s in enumerate(coins):
@@ -572,7 +543,7 @@ def stage_E(cfg):
     out = P(cfg, 'models_fut', version)
     os.makedirs(out, exist_ok=True)
     params = dict(PARAMS, num_threads=cfg['threads'])
-    meta = dict(kind='futures', version=version, feature_set='fut1', trained_at=str(end), train_rows=int(total),
+    meta = dict(kind='futures', version=version, feature_set=U.FUT_FEATURE_SET, trained_at=str(end), train_rows=int(total),
                 coins=len(uni['coins']), universe_hash=uni['hash'], features=feats, sl_atr=SL_ATR, tp_atr=TP_ATR,
                 max_hold_h=MAX_HOLD_H, embargo_hours=EMBARGO_HOURS, min_age_bars=U.MIN_AGE_BARS, quantile=QUANTILE, years=cfg['years'], rounds=ROUNDS, params=params,
                 data_window=[str(pd.Timestamp(uni['grid_start_ms'] + lo * HOUR_MS, unit='ms')), str(end)],

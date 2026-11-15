@@ -3,6 +3,19 @@
 Status: DESIGN ONLY (2026-11-15, branch rm/T1.3-design from origin/master b3b6f91). No code until Ahmed answers section 9.
 Live impact of the whole task: NONE while `SHADOW_ENABLED` and the new `FUTFEED_ENABLED` are false (both default false).
 
+## 0. DECISIONS (Ahmed, 2026-11-15) - these OVERRIDE any conflicting text below
+1. FEED ISOLATION FROM LIVE ORDERS. Primary source = futures WebSocket `<symbol>@kline_1h` closed-candle events (combined streams, reconnect with backoff, no REST weight).
+   REST only to BACKFILL gaps: spread out (no burst), capped at 20% of the fapi limit, self-pause at 50% used-weight (`X-MBX-USED-WEIGHT-1M`), abort for the hour on any 429/418.
+   Seed history from data.binance.vision. Tests: the feed runs NO REST call while a fapi backoff is active; live order calls are never gated by the feed
+   (the feed imports nothing from the live execution path and the live path imports nothing from the feed). The :00:30 hourly REST sweep of section 3/4 is replaced by:
+   WS closed candle -> cache append; a missing bar (reconnect, restart) -> paced REST backfill of exactly the gap.
+2. Child process for the feature build: yes.
+3. Delivery: Telegram package + OWNER-ONLY `/import_model` (sha256 manifest validated, registered as a CHALLENGER, never champion). Bucket = T1.5.
+4. The 2026-11-14 full-run model still exists on the trainer volume. Add a PACK-ONLY job mode (no retrain) that packages the existing model, meta.json and the WF summary.
+5. Coverage guard 90%, gaps without suspension: yes.  6. Rate-monitor denominator vol24 >= 5M$, trading >= 10M$: yes.
+7. Railway Pro; bot peak RSS 343-430 MB (daily health block). Bot volume 5 GB, ~220 MB used: kline cache + ALL temp files stay under 500 MB total and old files are pruned.
+8. Order = section 11 item 8, with an extra STOP after step 1 (builder refactor + train==live parity tests). One commit per step, RESUME line kept current, CI gates as usual.
+
 ## 1. Goals / non-goals
 - A futures-trained model (kind=futures, feature_set `fut1`) runs as a shadow challenger on FUTURES data: own 1H kline cache, own universe
   (futures volume, crypto only), the same cross-sectional definition as training, train_q95 thresholds, same caps and costs as the live bot layer.

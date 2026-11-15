@@ -22,6 +22,8 @@ import pandas as pd
 import features as F
 
 NAN = np.nan
+HOUR_MS = 3_600_000
+FUT_FEATURE_SET = 'fut1'                # feature-set tag the trainer writes into meta.json and the live futures builder produces
 VOL_WINDOW_BARS = 24
 TRAIN_MIN_VOL_USD = 5_000_000.0
 BREADTH_MIN_VOL_USD = 1_000_000.0
@@ -200,3 +202,101 @@ def calib_slice_mask(hidx, test_lo, calib_h):
     lo, hi = calib_slice(test_lo, calib_h)
     return (h >= lo) & (h < hi)
 
+
+
+# ---------------------------------------------------------------- T1.3: the ONE per-coin row builder (training stage B AND the live futures feed)
+def fill_gaps(a):
+    """a: float64 [n,7] sorted bars (t, o, h, l, c, base_vol, quote_vol). Returns (dense array [n,8] with one row per hour
+    from the first to the last bar and a 8th column = 1.0 for a SYNTHETIC bar, number of missing hours). A missing hour
+    becomes a flat bar at the previous close with zero volume (never invented range or volume); the flag lets the
+    pipeline keep such bars out of the rank population and drop every training row whose windows touch one."""
+    if len(a) == 0:
+        return np.zeros((0, 8)), 0
+    t0, t1 = int(a[0, 0]), int(a[-1, 0])
+    n = (t1 - t0) // HOUR_MS + 1
+    out = np.zeros((n, 8))
+    out[:, 0] = t0 + np.arange(n) * HOUR_MS
+    pos = ((a[:, 0] - t0) // HOUR_MS).astype(np.int64)
+    have = np.zeros(n, bool)
+    have[pos] = True
+    out[pos, :7] = a[:, :7]
+    last_close = np.nan
+    for i in range(n):
+        if have[i]:
+            last_close = out[i, 4]
+        else:
+            out[i, 1:5] = last_close
+            out[i, 7] = 1.0
+    return out, int(n - len(a))
+
+
+def to_frame(a):
+    """Dense array -> the DataFrame coin_features() expects. `volume` is the QUOTE volume (roadmap T1.1)."""
+    return pd.DataFrame({'time': pd.to_datetime(a[:, 0].astype(np.int64), unit='ms'), 'open': a[:, 1], 'high': a[:, 2],
+                         'low': a[:, 3], 'close': a[:, 4], 'volume': a[:, 6], 'quote_volume': a[:, 6]})
+
+
+def btc_features(btc_arr):
+    """BTC reference frame from the BTCUSDT FUTURES bars (dense array [n,8])."""
+    return F.btc_frame(to_frame(btc_arr)[['time', 'close']])
+
+
+def coin_frame(a, btc, with_labels=False, **label_kw):
+    """The per-coin step shared by training and live: dense bars [n,8] -> coin_features (the live feature code, unchanged), the
+    synthetic-bar flag, vol24 on closed futures quote volume, and `pop` = the bar is in the causal rank/breadth population
+    (>= MIN_AGE_BARS bars so far AND a real bar). Caller guarantees n >= MIN_FEATURE_BARS."""
+    X = F.coin_features(to_frame(a), btc, with_labels=with_labels, **label_kw)
+    filled = a[:, 7] > 0
+    v24 = vol24(a[:, 6])
+    return dict(X=X, filled=filled, v24=v24, pop=age_ok(len(a)) & ~filled)
+
+
+def crypto_population(symbols, types):
+    """Symbols that belong in the crypto universe (classify_symbol is None). types = exchangeInfo underlyingType map."""
+    return [s for s in symbols if classify_symbol(s, types) is None]
+
+
+def live_hour(arrays, t_ms, feature_names, trade_min_vol=SHADOW_MIN_VOL_USD):
+    """Live/shadow side of the futures model for ONE hour t (open time of the last closed bar), built from the last bars of each coin
+    exactly like training: arrays = {symbol: dense float64 [n,8] ending at t_ms} for the ALREADY classified crypto population,
+    must contain 'BTCUSDT'. Returns a DataFrame, one row per coin that is in the rank population at t and has all base features:
+      the model columns `feature_names` (base features + xs_*), plus symbol, time, close, atr, vol24,
+      train_elig (the training-row definition at t that needs no future: vol24 >= TRAIN_MIN_VOL_USD, trailing median ATR% >= MIN_MEDIAN_ATRP,
+                  no synthetic bar in the last GAP_BACK_BARS bars) - the signal-rate monitor's denominator,
+      trade_ok   (train_elig and vol24 >= trade_min_vol) - the coins a shadow book may open.
+    Coins whose last bar is not t, or with < MIN_FEATURE_BARS bars, are not in the population (live has no later bar to fill from)."""
+    btc = btc_features(arrays['BTCUSDT'])
+    xs_in, v24_in, rows = {}, {}, {}
+    for s, a in arrays.items():
+        if len(a) < MIN_FEATURE_BARS or int(a[-1, 0]) != int(t_ms):
+            continue
+        cf = coin_frame(a, btc, with_labels=False)
+        X = cf['X']
+        last = X.iloc[[-1]]
+        v = float(cf['v24'][-1])
+        pop = bool(cf['pop'][-1])
+        f = last[['time'] + F.XS_BASE_COLS].copy()
+        if not pop:
+            f.loc[:, F.XS_BASE_COLS] = np.nan
+        xs_in[s], v24_in[s] = f.reset_index(drop=True), np.array([v if pop else np.nan])
+        atr_ok = np.nan_to_num(trailing_median_atrp(a[:, 2], a[:, 3], a[:, 4])[-1], nan=-1.0) >= MIN_MEDIAN_ATRP
+        taint = bool(gap_taint(cf['filled'], fwd=0)[-1])
+        rows[s] = (last, pop, v, bool(atr_ok), taint)
+    if not xs_in:
+        return pd.DataFrame()
+    xs = cross_sectional_futures(xs_in, v24_in)
+    out = []
+    base_names = [n for n in feature_names if n not in F.XS_FEATURES]
+    for s, (last, pop, v, atr_ok, taint) in rows.items():
+        if not pop:
+            continue
+        r = pd.concat([last[base_names].reset_index(drop=True), xs[s].drop(columns='time').reset_index(drop=True)], axis=1)
+        if r[feature_names].isna().any(axis=1).iloc[0]:
+            continue
+        elig = bool(v >= TRAIN_MIN_VOL_USD and atr_ok and not taint)
+        r['symbol'], r['time'] = s, last['time'].iloc[0]
+        r['close'], r['atr'] = float(arrays[s][-1, 4]), float(last['atr'].iloc[0])
+        r['vol24'], r['train_elig'] = v, elig
+        r['trade_ok'] = bool(elig and v >= trade_min_vol)
+        out.append(r)
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
