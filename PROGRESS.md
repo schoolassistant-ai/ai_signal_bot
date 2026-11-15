@@ -22,7 +22,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T1.1 | Futures dataset + training pipeline | SMALL MODE DONE + pushed; full mode waits for T1.1b | rm/T1.1-futures-dataset | 2026-11-13 |
 | T1.1b | Causal universe + warm-up parity + gap/censor/embargo fixes (small mode only) | DONE (awaiting Ahmed push) | rm/T1.1b-causal-parity (from origin/master 9f4d52d) | 2026-11-13 |
 | T1.2 | Model registry + champion/challenger (up to 3 challengers at once) | DONE (pushed to master; SHADOW_ENABLED stays off; calib30 verdict DO NOT ADOPT, keep train_q95) | rm/T1.2-design | 2026-11-15 |
-| T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | TODO | | |
+| T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | DESIGN WRITTEN (DESIGN_T1.3.md), waiting for Ahmed's answers (section 11); no code yet | rm/T1.3-design (from origin/master b3b6f91) | 2026-11-15 |
 | T1.4 | Promotion flow | TODO | | |
 | T1.5 | Monthly retraining job | TODO | | |
 | T1.6 | Research: monthly refit, 4H model | TODO | | |
@@ -676,3 +676,8 @@ TESTS (tests/test_save_race.py, 5): writer thread + 3000 serialize passes (real 
 G1 local: c1=195 c2=175 c3=102 c4=117 c5=223 c6=115 c7=531 (chunks --check OK, 82 files). G2/G5 in CI next.
 SAFETY-REVIEWER (T0.10): NO BLOCKERS. Fixed: tests now redirect trades.PATH to tmp_path (never a real DATA_DIR); Grower.fired reset per run. Checked: the only caller of trades.save is bot._safe_save, which catches Exception (alert once). Documented, not changed: the retry gives per-signal consistency, not a cross-signal snapshot (no worse than before); 6 attempts bounded.
 CI (run 43711736288, branch head 8363ccd): G1 all 9 jobs green (c1-7, fuzz-fast, fuzz-slow), G5 green, G2 master/SHADOW=0/1/3 at 3% and 10% green - fingerprints to be read from the job logs (compare with new baselines 3% 0acda8f5.../601e1987..., 10% 86a438c1.../3bdb4ba4...).
+
+### T1.3 - design (2026-11-15, branch rm/T1.3-design from origin/master b3b6f91)
+DESIGN ONLY: DESIGN_T1.3.md (data flow, cache + weight budget, child-process feature build, shared row builder/parity, thresholds + monitor, RAM/time table, trainer->bot hand-off, tests/gates). 8 open decisions in section 11.
+Measured while designing: coin_features on 2500 bars = 0.045 s/coin on the PC (500 coins ~23 s single thread); fapi klines share ONE IP-weight pool with the live signed calls (binance._BACKOFF is not consulted by binance_live_execution); no trainer->bot hand-off exists yet (job and bot volumes are separate).
+RESUME FROM: Ahmed answers DESIGN_T1.3.md section 11; then implement in the order of decision 8 (tests first), SHADOW_ENABLED and FUTFEED_ENABLED stay false.
