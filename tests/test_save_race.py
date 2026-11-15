@@ -10,6 +10,12 @@ import pytest
 import trades
 
 
+@pytest.fixture(autouse=True)
+def _isolated_state_path(tmp_path, monkeypatch):
+    # never let these tests write to a real DATA_DIR/state.json (safety review finding 3)
+    monkeypatch.setattr(trades, 'PATH', str(tmp_path / 'state.json'))
+
+
 def _state(n=40):
     return {'open': [{'id': f'S{i}', 'f': {f'k{j}': j for j in range(30)}} for i in range(n)], 'closed': []}
 
@@ -115,6 +121,7 @@ def test_deterministic_mutation_during_serialization_is_retried():
                     raise RuntimeError('dictionary changed size during iteration')
                 yield k, v
 
+    Grower.fired = False
     st = {'open': [Grower(sig)], 'closed': []}
     trades.save(st)
     with open(trades.PATH) as f:
