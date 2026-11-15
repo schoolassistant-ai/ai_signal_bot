@@ -24,6 +24,7 @@ import backup
 import binance
 import binance_execution as be
 import binance_live_execution as live_be
+import challenger_pack as CP
 import config
 import execution
 import health
@@ -448,6 +449,36 @@ def maybe_check_performance_guard():
                   f"وقفنا الإشارات الجديدة تلقائي. استخدم /resume للرجوع.")
 
 
+def _shadow_book_data():
+    import shadow
+    import shadow_report
+    runner = shadow.get_runner()
+    both = {r.get('futures') or r['symbol'] for r in (UNIVERSE.get('rows') or [])}        # futures symbols the SPOT scan also covers
+    return shadow_report.collect(runner.root, runner.registry, both)
+
+
+def _shadow_daily_line():
+    """One labelled line for the daily report; '' when the shadow is off or has nothing yet. Never raises."""
+    if not config.SHADOW_ENABLED:
+        return ''
+    try:
+        import shadow_report
+        return shadow_report.daily_line(_shadow_book_data())
+    except Exception as e:  # noqa: BLE001
+        log.warning('shadow daily line skipped: %s', e.__class__.__name__)
+        return ''
+
+
+def _cmd_shadow():
+    import shadow_report
+    try:
+        text = shadow_report.shadow_text(_shadow_book_data())
+    except Exception as e:  # noqa: BLE001
+        log.warning('/shadow failed: %s', e)
+        text = shadow_report.LABEL + 'مقدرتش أقرا بيانات الظل دلوقتي.'
+    telegram.send_long(text)
+
+
 def maybe_send_daily_report():
     """Sends the daily report once per local day, the first cycle at/after 23:00 TIMEZONE.
     STATE['last_daily_report_date'] persists across restarts so a redeploy right around 23:00
@@ -456,6 +487,7 @@ def maybe_send_daily_report():
     if now_local.hour < 23:
         return
     today = now_local.date()
+    _shadow_line = _shadow_daily_line()          # T1.3: read-only file reads, done BEFORE trades.LOCK is taken
     with trades.LOCK:
         if STATE.get('last_daily_report_date') == today.isoformat():
             return
@@ -465,6 +497,8 @@ def maybe_send_daily_report():
             text += '\n\n' + health.report_block(STATE, _day0, trades.utcnow())
         except Exception as e:  # noqa: BLE001
             log.warning('health block skipped: %s', e)
+        if _shadow_line:
+            text += '\n\n' + _shadow_line
         STATE['last_daily_report_date'] = today.isoformat()
         _safe_save()
     health.prune()
@@ -786,6 +820,80 @@ def _restore_confirm(cq_id, mid, sid):
             except Exception as e2:
                 log.exception('restore rollback failed: %s', e2)
         text = f"⚠️ فشل الاسترجاع ({e.__class__.__name__})" + (' - رجّعنا الملفات القديمة.' if rolled else ' - راجع الملفات يدوي.')
+    telegram.edit_message(mid, text, reply_markup=None)
+
+
+IMPORT_PENDING_TTL = timedelta(minutes=10)
+_IMPORT_PENDING = {}  # token -> {'pkg', 'at'}; in memory only, the latest /import_model
+
+
+IMPORT_NEED_FILE_TEXT = 'ردّ بـ /import_model على ملف الموديل (fut_challenger_*.tar.gz).'
+IMPORT_DOWNLOAD_FAILED_TEXT = '⚠️ مقدرتش أنزّل الملف (الحد 20MB للبوت).'
+IMPORT_CANCEL_TEXT = 'تم الإلغاء - مفيش حاجة اتغيرت.'
+IMPORT_EXPIRED_TEXT = 'انتهت مهلة التأكيد - ابعت /import_model تاني.'
+
+
+def _import_describe(pkg):
+    meta, wf = pkg['meta'], pkg['wf']
+    s = wf.get('summary') or {}
+    q = lambda v, f: '؟' if v is None else f.format(v)  # noqa: E731
+    return (f"الاسم: {CP.model_id(meta)}\nاتدرّب: {meta.get('trained_at')}\nفترة البيانات: {meta.get('data_window')}\n"
+            f"Walk-forward (سيولة +10M$): n={q(s.get('n'), '{}')} | متوسط R {q(s.get('mean_R'), '{:+.3f}')} (SE {q(s.get('se_R'), '{:.3f}')}) | "
+            f"أقصى سحب {q(s.get('max_dd_realised_pct'), '{:+.1f}')}% (MTM {q(s.get('max_dd_mtm_pct'), '{:+.1f}')}%)\n"
+            f"العتبات: L {meta.get('thr_L'):.4f} / S {meta.get('thr_S'):.4f} | عدد المميزات: {len(meta.get('features') or [])}")
+
+
+def _cmd_import_model(m):
+    """/import_model as a REPLY to a futures-challenger package. Step 1 only validates and asks for confirmation; nothing is registered until
+    the owner taps the button. The model is registered as a CHALLENGER only (shadow: never trades, never sends a signal, never champion)."""
+    doc = ((m.get('reply_to_message') or {}).get('document')) or {}
+    if not doc.get('file_id'):
+        telegram.send(IMPORT_NEED_FILE_TEXT)
+        return
+    data = telegram.download_file(doc['file_id'], CP.MAX_PACKAGE_BYTES)
+    if data is None:
+        telegram.send(IMPORT_DOWNLOAD_FAILED_TEXT)
+        return
+    try:
+        pkg = CP.read_package(data)
+        entry = CP.entry_from_package(pkg)
+    except CP.PackageError as e:
+        telegram.send(f'⛔ الملف ده مش حزمة موديل سليمة: {e}')
+        return
+    _IMPORT_PENDING.clear()  # only the latest /import_model can be confirmed
+    token = _secrets.token_hex(4)
+    _IMPORT_PENDING[token] = {'pkg': pkg, 'entry': entry, 'at': trades.utcnow()}
+    telegram.send('🧪 <b>موديل مرشّح (Challenger) جديد</b>\n' + _import_describe(pkg) +
+                  '\nهيتسجل في الظل بس: مش بيتداول ولا بيبعت إشارات ومش بيبقى الموديل الأساسي. التأكيد؟',
+                  reply_markup={'inline_keyboard': [[
+                      {'text': '✅ سجّل', 'callback_data': f'import_confirm:yes|{token}'},
+                      {'text': '❌ إلغاء', 'callback_data': f'import_confirm:no|{token}'}]]})
+
+
+def _import_confirm(cq_id, mid, sid):
+    """Step 2 of /import_model (owner-gated by handle_callback)."""
+    answer, _, token = sid.partition('|')
+    pending = _IMPORT_PENDING.pop(token, None)
+    if answer != 'yes':
+        telegram.answer_callback(cq_id, 'إلغاء')
+        telegram.edit_message(mid, IMPORT_CANCEL_TEXT, reply_markup=None)
+        return
+    if pending is None or trades.utcnow() - pending['at'] > IMPORT_PENDING_TTL:
+        telegram.answer_callback(cq_id, 'انتهت المهلة', show_alert=True)
+        telegram.edit_message(mid, IMPORT_EXPIRED_TEXT, reply_markup=None)
+        return
+    tmp = tempfile.mkdtemp(prefix='smartbot_im_')
+    try:
+        import shadow
+        CP.write_artifacts(pending['pkg'], tmp)
+        rid = shadow.get_runner().registry.register(pending['entry'], artifacts=tmp)    # the runner's own registry object: it sees the new challenger at once
+        telegram.answer_callback(cq_id, 'تم')
+        text = f'✅ اتسجل كمرشّح في الظل: {rid}' + ('' if config.SHADOW_ENABLED else '\n(الظل مقفول SHADOW_ENABLED - هيشتغل لما يتفتح)')
+    except Exception as e:  # noqa: BLE001  (RegistryError: 4th challenger, duplicate id, bad meta ...)
+        telegram.answer_callback(cq_id, 'مرفوض', show_alert=True)
+        text = f'⛔ التسجيل اتمنع: {str(e)[:300]}'
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     telegram.edit_message(mid, text, reply_markup=None)
 
 
@@ -1344,6 +1452,11 @@ def handle_callback(cq):
     if action == 'restore_confirm':
         if _sender_is_owner(cq):
             _restore_confirm(cq_id, mid, sid)
+        return
+
+    if action == 'import_confirm':
+        if _sender_is_owner(cq):
+            _import_confirm(cq_id, mid, sid)
         return
 
     if action == 'panic_live_confirm':
@@ -2132,6 +2245,8 @@ def handle_message(m):
                       '/health [N] متوقع مقابل فعلي لآخر N صفقة لايف (تأخير الدخول/عمولات)\n'
                       '/backup نسخة احتياطية دلوقتي لجروب BACKUP_CHAT_ID\n'
                       '/restore (ردّ على ملف نسخة احتياطية) استرجاع الحالة - بتأكيد، ومش وقت صفقات مفتوحة\n'
+                      '/shadow مقارنة الموديلات المرشّحة بالأساسي (ظل، من غير تداول)\n'
+                      '/import_model (ردّ على ملف موديل مرشّح) تسجيله في الظل - بتأكيد، من غير تداول\n'
                       '/chatid (في أي جروب) رقم الجروب - ليك إنت بس\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
     elif low.startswith('/trades'):
@@ -2166,6 +2281,12 @@ def handle_message(m):
     elif low.startswith('/backup'):
         if _sender_is_owner(m):
             _cmd_backup()
+    elif low.startswith('/shadow'):
+        if _sender_is_owner(m):
+            _cmd_shadow()
+    elif low.startswith('/import_model'):
+        if _sender_is_owner(m):
+            _cmd_import_model(m)
     elif low.startswith('/restore'):
         if _sender_is_owner(m):
             _cmd_restore(m)

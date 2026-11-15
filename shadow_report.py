@@ -1,0 +1,135 @@
+"""T1.3: read-only shadow statistics for /shadow and the daily report line. Reads the per-book state files the runner wrote; never writes,
+never touches the live state, trades.LOCK, execution or the network. Texts are Arabic (logical order) and always start with the shadow label."""
+import json
+import math
+import os
+
+import numpy as np
+import pandas as pd
+
+import config
+import registry as R
+
+LABEL = '🧪 ظل | '
+CHAMPION = 'champion'
+CHAMPION_NAME = 'الموديل الحالي (الأساسي)'
+HOUR = pd.Timedelta(hours=1)
+
+
+def _load(root, book):
+    try:
+        with open(os.path.join(root, book, 'state.json'), encoding='utf-8') as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _first_t(st):
+    if st.get('first_t'):
+        return pd.Timestamp(st['first_t'])
+    ts = [pd.Timestamp(x['entry_time']) for x in (st.get('closed') or []) + (st.get('open') or []) if x.get('entry_time')]
+    return min(ts) if ts else None
+
+
+def _stats(trades):
+    n = len(trades)
+    if not n:
+        return dict(n=0, mean=float('nan'), se=float('nan'), win=float('nan'))
+    r = np.array([t['net_R'] for t in trades], float)
+    return dict(n=n, mean=float(r.mean()), se=float(r.std(ddof=1) / math.sqrt(n)) if n > 1 else float('nan'), win=float((r > 0).mean()))
+
+
+def _rate(st):
+    rs = st.get('rate') or {}
+    if rs.get('last_rate') is not None:
+        return float(rs['last_rate'])
+    cur = rs.get('cur')
+    return cur['cand'] / cur['elig'] if cur and cur.get('elig') else None
+
+
+def collect(root, registry, both_futures=None):
+    """{'period': (start, end) | None, 'hours': int, 'books': [row, ...]} - champion first, then every challenger slot (suspended too)."""
+    ids = [CHAMPION] + [e['id'] for e in registry.challengers()]
+    meta = {e['id']: e for e in registry.challengers()}
+    raw = {b: _load(root, b) for b in ids}
+    firsts = [_first_t(st) for st in raw.values() if st]
+    firsts = [f for f in firsts if f is not None]
+    ends = [pd.Timestamp(st['last_t']) for st in raw.values() if st and st.get('last_t')]
+    period = (max(firsts), max(ends)) if firsts and ends and max(ends) >= max(firsts) else None
+    hours = int((period[1] - period[0]) / HOUR) + 1 if period else 0
+    rows = []
+    for b in ids:
+        st = raw[b]
+        e = meta.get(b)
+        row = dict(id=b, name=CHAMPION_NAME if b == CHAMPION else b, status='champion' if b == CHAMPION else e['status'],
+                   feed='spot' if b == CHAMPION else e.get('feed', 'spot'), drift=bool((e or {}).get('flags', {}).get('drift')) if e else bool((st or {}).get('rate', {}).get('drift')),
+                   has_state=st is not None)
+        if st and period:
+            closed = [t for t in st.get('closed') or [] if pd.Timestamp(t['entry_time']) >= period[0]]
+            row.update(all=_stats(closed), open=len(st.get('open') or []), rate=_rate(st),
+                       gaps=len([g for g in st.get('gaps') or [] if pd.Timestamp(g['t']) >= period[0]]), fails=st.get('fails', 0))
+            if row['feed'] == 'futures' and both_futures is not None:
+                row['both'] = _stats([t for t in closed if t['symbol'] in both_futures])
+                row['extra'] = _stats([t for t in closed if t['symbol'] not in both_futures])
+        rows.append(row)
+    return dict(period=period, hours=hours, books=rows)
+
+
+def _fmt(s):
+    if not s['n']:
+        return 'صفقات 0'
+    se = '؟' if math.isnan(s['se']) else f"{s['se']:.2f}"
+    return f"صفقات {s['n']} | متوسط صافي R {s['mean']:+.2f} (SE {se}) | فوز {s['win'] * 100:.0f}%"
+
+
+def _verdict(a, b):
+    """vs the champion: |difference| below 2 combined SE = 'no evidence of a difference' (the two books' signals are NOT the same set)."""
+    if not a['n'] or not b['n'] or math.isnan(a['se']) or math.isnan(b['se']):
+        return 'الفرق عن الأساسي: لسه بدري (عينة صغيرة)'
+    d = a['mean'] - b['mean']
+    se = math.sqrt(a['se'] ** 2 + b['se'] ** 2)
+    tail = 'مفيش دليل على فرق (أقل من 2 SE)' if abs(d) < 2 * se else ('أحسن بدليل (فوق 2 SE)' if d > 0 else 'أسوأ بدليل (فوق 2 SE)')
+    return f'الفرق عن الأساسي: {d:+.2f}R - {tail}'
+
+
+def shadow_text(data):
+    if not data['period']:
+        return LABEL + 'لسه مفيش بيانات كفاية للمقارنة (الظل بيجمّع).'
+    s, e = data['period']
+    lines = [f"{LABEL}مقارنة الموديلات من {s:%Y-%m-%d %H:%M} لحد {e:%Y-%m-%d %H:%M} UTC ({data['hours']} ساعة، نفس الفترة لكل الموديلات)"]
+    champ = next((r for r in data['books'] if r['id'] == CHAMPION), None)
+    for r in data['books']:
+        if not r['has_state'] or 'all' not in r:
+            lines.append(f"{r['name']}: لسه مفيش بيانات")
+            continue
+        rate = '؟' if r['rate'] is None else f"{r['rate'] * 100:.1f}%"
+        status = '' if r['status'] in ('champion', 'challenger') else f" [{r['status']}]"
+        lines.append(f"{r['name']}{status}: {_fmt(r['all'])} | مفتوحة {r['open']} | معدل الإشارات {rate}" + (' | ⚠️ drift' if r['drift'] else ''))
+        if 'both' in r:
+            lines.append(f"  ↳ عملات موجودة في الاتنين: {_fmt(r['both'])}")
+            lines.append(f"  ↳ عملات زيادة (futures بس): {_fmt(r['extra'])}")
+        lines.append(f"  فجوات: {r['gaps']} من {data['hours']} ساعة")
+        if r['id'] != CHAMPION and champ and 'all' in champ:
+            lines.append('  ' + _verdict(r['all'], champ['all']))
+    lines.append('ملحوظة: الإشارات مش نفسها بين الموديلات (مقارنة مش مزدوجة). صافي R بعد التكلفة.')
+    return '\n'.join(lines)
+
+
+def daily_line(data):
+    """ONE line for the daily report (empty string when there is nothing to say)."""
+    if not data['period']:
+        return ''
+    parts = []
+    for r in data['books']:
+        if 'all' not in r:
+            continue
+        a = r['all']
+        nm = 'الأساسي' if r['id'] == CHAMPION else r['id']
+        parts.append(f"{nm} {a['mean']:+.2f}R ({a['n']})" if a['n'] else f'{nm} (0)')
+    return f"{LABEL}{data['hours']}س: " + ' | '.join(parts) if parts else ''
+
+
+def build(registry=None, root=None, both_futures=None):
+    registry = registry or R.Registry()
+    return collect(root or os.path.join(config.DATA_DIR, 'shadow'), registry, both_futures)

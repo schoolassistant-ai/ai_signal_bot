@@ -414,6 +414,7 @@ class Runner:
             if why:                                           # a gap: the feed had nothing usable for this hour (never a failure, never a suspension)
                 self._advance_open(st, c)
                 self._gap(st, why, c)
+                st.setdefault('first_t', lc.isoformat())
                 st['last_cycle'], st['last_t'] = c['cycle_id'], lc.isoformat()
                 self._check(abort, deadline)
                 self._save(bid, st)
@@ -437,6 +438,7 @@ class Runner:
                           config.SHADOW_RATE_DAYS, 12)
         if ev:
             events.append(ev)
+        st.setdefault('first_t', lc.isoformat())
         st['last_cycle'], st['last_t'], st['fails'] = c['cycle_id'], lc.isoformat(), 0
         self._check(abort, deadline)                                   # an aborted hour persists nothing
         self._save(bid, st)

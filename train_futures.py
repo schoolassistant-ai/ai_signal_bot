@@ -37,7 +37,8 @@ import universe as U
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOUR_MS = fd.HOUR_MS
 WARMUP_DAYS = 90
-EXIT_MEMORY = 3                                   # clean abort by the memory guard (state stays resumable)
+RESEARCH_AUTH_VAR = 'RESEARCH_TG_' + 'TOKEN'        # the JOB's own research bot (never the live bot's TELEGRAM_BOT_* variables)
+EXIT_MEMORY = 3                                  # clean abort by the memory guard (state stays resumable)
 FORBIDDEN_ENV = ('BINANCE_API_KEY', 'BINANCE_API_SECRET', 'BINANCE_TESTNET_API_KEY', 'BINANCE_TESTNET_API_SECRET',
                  'BINANCE_LIVE_TRADE_API_KEY', 'BINANCE_LIVE_TRADE_API_SECRET', 'TELEGRAM_BOT_TOKEN', 'HEALTHCHECK_URL',
                  'BACKUP_CHAT_ID', 'RESTORE_VIA_TELEGRAM')
@@ -872,10 +873,39 @@ def summary_table(cfg):
     return '\n'.join(rows)
 
 
+def run_pack(workdir=None):
+    """PACK-ONLY job mode (T1.3): no retraining, no data fetch. Packages the EXISTING model + meta.json + the walk-forward report/folds of
+    the same build into a hand-off .tar.gz (workdir/handoff/) and, if the job's own research-chat variables are set, sends it to that private
+    chat with the JOB's own bot (never the live bot's). The bot imports it with /import_model (registered as a challenger, never champion)."""
+    if os.getenv('JOB_ENABLED', '').lower() != 'true':
+        print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
+        return 0
+    import challenger_pack as CP
+    wd = workdir or make_cfg('full')['workdir']
+    try:
+        path = CP.build_package(wd, os.path.join(wd, 'handoff'))
+    except CP.PackageError as e:
+        print(f'PACK FAILED: {e}', flush=True)
+        return 2
+    sha = hashlib.sha256(open(path, 'rb').read()).hexdigest()
+    print(f'PACKAGE {path} {os.path.getsize(path)} bytes sha256={sha}', flush=True)
+    auth, chat = os.getenv(RESEARCH_AUTH_VAR, ''), os.getenv('RESEARCH_CHAT_ID', '')
+    if auth and chat:
+        try:
+            CP.send_document(path, auth, chat, caption=f'fut challenger package sha256 {sha[:16]}')
+            print('package sent to the research chat', flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f'sending failed ({e.__class__.__name__}); the file stays in {os.path.dirname(path)}', flush=True)
+            return 3
+    else:
+        print('research chat not configured: the package was NOT sent (fetch it from the volume)', flush=True)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--small', action='store_true')
-    ap.add_argument('--mode', choices=['small', 'full'])
+    ap.add_argument('--mode', choices=['small', 'full', 'pack'])
     ap.add_argument('--stage', choices=STAGES)
     ap.add_argument('--cfg')
     ap.add_argument('--from', dest='first', default='A')
@@ -886,8 +916,10 @@ def main(argv=None):
     if a.stage:
         return run_stage(a.stage, _read_json(a.cfg))
     mode = 'small' if a.small else (a.mode or os.getenv('JOB_MODE', ''))
-    if mode not in ('small', 'full'):
-        raise SystemExit('give --small or --mode full')
+    if mode not in ('small', 'full', 'pack'):
+        raise SystemExit('give --small, --mode full or --mode pack')
+    if mode == 'pack':
+        return run_pack(a.workdir)
     if mode == 'full' and os.getenv('JOB_ENABLED', '').lower() != 'true':
         print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
         return 0
