@@ -854,7 +854,8 @@ def pin_resume_window(cfg):
         fdone = os.path.exists(P(cfg, 'stage_F.json')) and _read_json(P(cfg, 'stage_F.json')).get('ok')
     except (OSError, ValueError):
         return cfg
-    if fdone or any(prev.get(k) != cfg.get(k) for k in ('mode', 'years', 'coins')) or 'end_ms' not in prev:
+    reuse = os.getenv('REUSE_WINDOW', '').strip().lower() in ('1', 'true', 'yes')      # T1.2: rerun stage F on the SAME finished build (same data -> the control reproduces T1.1d)
+    if (fdone and not reuse) or any(prev.get(k) != cfg.get(k) for k in ('mode', 'years', 'coins')) or 'end_ms' not in prev:
         return cfg
     cfg['end_ms'], cfg['grid_start_ms'] = int(prev['end_ms']), int(prev['grid_start_ms'])
     print(f'  resuming the unfinished run: data window pinned to end_ms {cfg["end_ms"]} '

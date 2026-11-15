@@ -732,6 +732,18 @@ def test_unfinished_full_run_reuses_its_data_window_so_finished_units_survive(jo
     assert T.pin_resume_window(dict(later))['end_ms'] == later['end_ms']
 
 
+def test_reuse_window_env_pins_the_window_of_a_finished_run_for_a_stage_f_rerun(job, monkeypatch):
+    cfg, _ = job
+    T.run_all(dict(cfg, max_rss_mb=0), 'A', 'A')
+    later = T.make_cfg('full', workdir=cfg['workdir'], years=cfg['years'], coins=cfg['coins'], use_rest=False, end_ms=cfg['end_ms'] + 5 * HOUR)
+    later['coins'], later['mode'] = cfg['coins'], cfg['mode']
+    json.dump(dict(stage='F', ok=True), open(T.P(cfg, 'stage_F.json'), 'w'))
+    monkeypatch.setenv('REUSE_WINDOW', 'true')
+    assert T.pin_resume_window(dict(later))['end_ms'] == cfg['end_ms']                  # same data -> the control can reproduce T1.1d
+    monkeypatch.setenv('REUSE_WINDOW', 'false')
+    assert T.pin_resume_window(dict(later))['end_ms'] == later['end_ms']                # default unchanged
+
+
 def test_stages_c_and_d_refuse_a_partial_stage_b_and_a_rebuild_drops_old_models(job):
     cfg, _ = job
     _run(cfg, 'ABCDE')
