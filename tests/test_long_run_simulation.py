@@ -478,6 +478,53 @@ def _patch_fake_model(monkeypatch, symbols, every_n_hours=9):
     return counter
 
 
+def _install_shadow_sim(monkeypatch, tmp_path):
+    """T1.2 G2: SIM_SHADOW=0 (default) installs nothing. 1 = one spot-clone challenger; 3 = a clone + one that raises every 5th hour +
+    one that is slower than the budget every 11th hour. The shadow alert channel is a recorder (shadow sends nothing and draws NO fault
+    RNG), so the live SIGNALS/OUTCOMES fingerprints must equal the SIM_SHADOW=0 run exactly."""
+    n = int(os.environ.get('SIM_SHADOW', '0'))
+    if not n:
+        return None
+    import time as _time
+    import registry as R
+    import shadow as S
+    monkeypatch.setattr(config, 'SHADOW_ENABLED', True)
+    reg = R.Registry(str(tmp_path / 'sim_registry'))
+    fakes, calls = {}, Counter()
+
+    def make_rule(kind):
+        def predict(X):
+            calls[kind] += 1
+            if kind == 'raising' and calls[kind] % 5 == 0:
+                raise RuntimeError('simulated challenger failure')
+            if kind == 'slow' and calls[kind] % 11 == 0:
+                _time.sleep(0.8)
+            t = pd.Timestamp(X['time'].iloc[0])
+            hour = int(t.value // 3_600_000_000_000)
+            syms = X['symbol'].to_numpy()
+            q = np.array([(hour + sum(str(s).encode()) % 9) % 9 == 0 for s in syms])
+            return np.where(q, 10.3, -9.7), np.full(len(X), -9.7)
+        return predict
+
+    class Fake:
+        def __init__(self, kind):
+            self.features, self.thrL, self.thrS, self.predict = list(bot.MODEL.features), 0.3, 0.3, make_rule(kind)
+    for i, kind in enumerate(['clone', 'raising', 'slow'][:n], 1):
+        art = tmp_path / f'sim_art{i}'
+        art.mkdir()
+        for fn in ('model_L.txt', 'model_S.txt', 'meta.json'):
+            (art / fn).write_text('{}' if fn.endswith('json') else 'x')
+        rid = reg.register(dict(id=f'sim-{kind}', type='entry', kind='spot', feature_set='sim', trained_at='2026-11-0%d' % i,
+                                data_window=['a', 'b'], universe_hash='h', params={}, thr_policy={'name': 'train_q95'},
+                                wf={'embargo_hours': 48, 'purged': True}, source='sim', notes=''), artifacts=str(art))
+        fakes[rid] = Fake(kind)
+    alerts = []
+    monkeypatch.setattr(S, '_RUNNER', S.Runner(reg, root=str(tmp_path / 'sim_shadow'), model_loader=lambda e, d: fakes[e['id']],
+                                               budget_s=0.5, fail_limit=3, max_rss_mb=0))
+    monkeypatch.setattr(bot, '_shadow_alert', lambda text: alerts.append(text))
+    return dict(n=n, reg=reg, runner=S._RUNNER, alerts=alerts, calls=calls)
+
+
 # ---------------- the simulation itself ----------------
 
 def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
@@ -644,6 +691,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     exit_stats = {'events': 0, 'live_checked': 0, 'testnet_checked': 0, 'alert_excused': 0, 'live_open_at_exit': 0, 'testnet_open_at_exit': 0,
                   'live_nonflat_at_check': 0, 'testnet_nonflat_at_check': 0}
     _patch_fake_model(monkeypatch, SYMBOLS)
+    shadow_sim = _install_shadow_sim(monkeypatch, tmp_path)      # T1.2: SIM_SHADOW=0 (default, nothing installed) | 1 | 3
     monkeypatch.setattr(account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
     monkeypatch.setattr(research, 'log_cycle', lambda *a, **k: None)
     monkeypatch.setattr(bot, '_price_scale_and_mismatches', lambda info, data: ({}, {}, set(), False))
@@ -1131,6 +1179,31 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
             violations.append(f'stats_by_plan_text accounted for {counted} trades, expected {len(user_closed)}')
     print(f'exit plans exercised: {sorted(plans_seen)}')
 
+    if shadow_sim:
+        import json as _json
+        shadow_sim['runner'].join(10)
+        print(f'T1.2 shadow: SIM_SHADOW={shadow_sim["n"]} alerts sent through the recorder: {len(shadow_sim["alerts"])} (all labelled: '
+              f'{all(a.startswith("🧪 ظل | ") for a in shadow_sim["alerts"])}); model calls {dict(shadow_sim["calls"])}')
+        shadow_root = shadow_sim['runner'].root
+        for book in sorted(os.listdir(shadow_root)):
+            bst = _json.load(open(os.path.join(shadow_root, book, 'state.json'), encoding='utf-8'))
+            ids = [x['id'] for x in bst['open'] + bst['closed']]
+            reasons = Counter(g['reason'] for g in bst['gaps'])
+            print(f'  shadow book {book}: closed {len(bst["closed"])} open {len(bst["open"])} fails {bst["fails"]} gaps {dict(reasons)} '
+                  f'status {(shadow_sim["reg"].get(book) or {}).get("status", "baseline")}')
+            if len(ids) != len(set(ids)):
+                violations.append(f'shadow book {book} holds duplicate signal ids')
+            if len(bst['open']) > config.MAX_OPEN:
+                violations.append(f'shadow book {book} has {len(bst["open"])} open > MAX_OPEN')
+            if len({x['symbol'] for x in bst['open']}) != len(bst['open']):
+                violations.append(f'shadow book {book} has two open positions on one coin')
+            if book == 'champion' and not (len(bst['closed']) + len(bst['open'])):
+                violations.append('the shadow champion baseline never produced a hypothetical signal')
+            for c in bst['closed']:
+                if abs(c['net_R'] - (c['realized_R'] - c['cost_R'])) > 1e-9:
+                    violations.append(f'shadow {book} {c["id"]}: net_R != realized_R - cost_R')
+        if set(os.listdir(str(tmp_path))) & {'sim_registry', 'sim_shadow'} != {'sim_registry', 'sim_shadow'}:
+            violations.append('shadow/registry directories missing')
     # ROADMAP G2 fingerprints: SIGNALS = which bot-layer signals exist (must be identical to
     # origin/master when every new flag is off); OUTCOMES also covers how each one ended.
     import hashlib
