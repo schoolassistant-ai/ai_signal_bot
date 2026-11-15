@@ -532,6 +532,56 @@ def _install_shadow_sim(monkeypatch, tmp_path):
     return dict(n=n, reg=reg, runner=S._RUNNER, alerts=alerts, calls=calls)
 
 
+class _SimTime:
+    """T0.11c: a deterministic stand-in for the `time` module inside the code under simulation. time() / monotonic() follow the
+    SIMULATED clock (hourly cycle time + the 10 s watchdog ticks) instead of the wall clock, sleep() returns immediately, everything else
+    delegates to the real module. Before this, execution's real-time rules (the 300 s orphan-scan interval, the 30 s reconcile claim,
+    the retry client-id suffix int(time.time())) fired a different number of times depending on machine speed and thread timing, which
+    shifted the per-method fault call indices and gave a different fingerprint run to run (master itself: 1 run in 5 at 3 % and 10 %)."""
+
+    def __init__(self, clock):
+        import time as _real
+        self._real, self._clock, self._calls = _real, clock, 0
+
+    def _epoch(self):
+        now = self._clock['now']
+        if now is None:
+            return 0.0
+        return (now - datetime(1970, 1, 1)).total_seconds()
+
+    def time(self):
+        return self._epoch()
+
+    def monotonic(self):
+        return self._epoch()
+
+    def perf_counter(self):
+        return self._epoch()
+
+    def sleep(self, seconds):
+        return None
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _install_sim_time(monkeypatch, clock):
+    import random as _random
+    import sys
+    import time as _real
+    shim = _SimTime(clock)
+    for name in ('execution', 'binance_execution', 'binance_live_execution', 'account_sync', 'bot', 'research', 'binance',
+                 'binance_account', 'telegram', 'journal', 'health', 'healthcheck'):
+        mod = sys.modules.get(name)
+        if mod is not None and getattr(mod, 'time', None) is _real:
+            monkeypatch.setattr(mod, 'time', shim)
+    execution._last_orphan_scan.clear()          # module-level real-time state must not leak between runs
+    execution._reconcile_claims.clear()
+    _random.seed(20261115)
+    np.random.seed(20261115)
+    return shim
+
+
 # ---------------- the simulation itself ----------------
 
 def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
@@ -722,6 +772,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     clock = {'now': None}  # mutable so the SL-watchdog simulation below can advance it in small
                             # increments independently of the hourly t-driven cycle clock.
     monkeypatch.setattr(trades, 'utcnow', lambda: clock['now'])
+    _install_sim_time(monkeypatch, clock)      # T0.11c: no wall-clock dependence anywhere in the live code under simulation
     sl_missing_since = {}  # (field_prefix, signal id) -> clock time this missing-SL episode started
     max_seconds_without_sl = {'v': 0.0}
     SL_WATCHDOG_TICK_SECONDS = config.SL_WATCHDOG_INTERVAL_SECONDS  # 10s in production

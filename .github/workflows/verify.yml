@@ -170,6 +170,9 @@ jobs:
           set -o pipefail
           mkdir -p master/tests/fixtures
           cp branch/tests/fixtures/longrun_cache.pkl master/tests/fixtures/longrun_cache.pkl
+          # the HARNESS (deterministic sim clock, cache check, fingerprint lines) comes from the branch; the code under test is master's
+          cp branch/tests/test_long_run_simulation.py master/tests/test_long_run_simulation.py
+          cp branch/tests/fixtures/longrun_cache.sha256 master/tests/fixtures/longrun_cache.sha256
           sha=$(sha256sum master/tests/fixtures/longrun_cache.pkl | cut -d' ' -f1)
           echo "cache sha256: $sha (expected $(cut -d' ' -f1 branch/tests/fixtures/longrun_cache.sha256))"
           cd master
