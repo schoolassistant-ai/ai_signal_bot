@@ -52,16 +52,23 @@ CACHE_PATH = os.path.join(os.path.dirname(__file__), 'fixtures', 'longrun_cache.
 DAYS_BACK = 63  # 9 weeks fetched, comfortably over the 8-week target
 
 
+CACHE_SHA_PATH = os.path.join(os.path.dirname(__file__), 'fixtures', 'longrun_cache.sha256')
+
+
+def cache_sha256():
+    with open(CACHE_PATH, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
 def _load_history():
-    os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
-    if os.path.exists(CACHE_PATH):
-        with open(CACHE_PATH, 'rb') as f:
-            return pickle.load(f)
-    start_ms = int((datetime.utcnow() - timedelta(days=DAYS_BACK)).timestamp() * 1000)
-    data = {s: binance.klines_range(s, start_ms) for s in SYMBOLS}
-    with open(CACHE_PATH, 'wb') as f:
-        pickle.dump(data, f)
-    return data
+    """T0.11a: ONE canonical history file. It is verified against the committed sha256 and is NEVER refetched silently (a refetch
+    would give different candles and therefore different G2 fingerprints)."""
+    expected = open(CACHE_SHA_PATH, encoding='utf-8').read().split()[0].strip().lower()
+    got = cache_sha256()
+    assert got == expected, (f'tests/fixtures/longrun_cache.pkl sha256 {got} != committed {expected}: the G2 fingerprints are not comparable. '
+                             'Restore the committed file (git checkout) - do not regenerate it.')
+    with open(CACHE_PATH, 'rb') as f:
+        return pickle.load(f)
 
 
 # ---------------- a minimal, stateful, price-driven fake of binance_execution's testnet API ----
@@ -1213,7 +1220,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     out_fp = hashlib.sha256(repr([(c['id'], round(c.get('realized_R', 0.0), 6), trades.exit_plan(c))
                                   for c in _all]).encode()).hexdigest()[:16]
     print(f'\n--- long-run simulation summary ---')
-    print(f'fault rate: {SIM_FAULT_RATE}  fingerprint SIGNALS={sig_fp} OUTCOMES={out_fp} (n={len(_all)})')
+    print(f'fault rate: {SIM_FAULT_RATE}  fingerprint SIGNALS={sig_fp} OUTCOMES={out_fp} (n={len(_all)})  cache_sha256={cache_sha256()}')
+    print(f'G2LINE shadow={os.environ.get("SIM_SHADOW", "0")} rate={SIM_FAULT_RATE} cache={cache_sha256()[:12]} SIGNALS={sig_fp} OUTCOMES={out_fp} n={len(_all)}')
     print(f'T0.5b bot-layer exits checked (both engines flat): {exit_stats}')
     assert exit_stats['events'] > 0 and exit_stats['live_checked'] > 0, f'the T0.5b invariant never saw a live bot-layer exit: {exit_stats}'
     print(f'hours simulated: {len(hours) - 20} ({(len(hours) - 20) / 24:.0f} days)')

@@ -16,6 +16,5 @@ parity_report.json
 prod_models/
 prod_predictions.csv
 
-# audit-v3 Layer 9: fetched once (read-only) and cached by tests/test_long_run_simulation.py -
-# reproducible via a real (if slow) network call, not source
-tests/fixtures/longrun_cache.pkl
+# T0.11a: tests/fixtures/longrun_cache.pkl IS tracked (685 KB) and pinned by tests/fixtures/longrun_cache.sha256: the G2 fingerprints
+# depend on it, so it must be one canonical file (a refetch would give different history and different fingerprints).
