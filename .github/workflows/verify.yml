@@ -24,6 +24,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PYTHONHASHSEED: '0'      # T0.11c: set/dict iteration order of str keys must not vary between processes (it re-orders exchange calls and so the fault call indices)
+
 concurrency:
   group: verify-${{ github.ref }}
   cancel-in-progress: true
