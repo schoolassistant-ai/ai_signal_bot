@@ -604,3 +604,25 @@ RESUME FROM: Ahmed publishes branch rm/T0.9-panic-not-behind-lock to origin mast
 ### T1.2 - design (2026-11-14, branch rm/T1.2-design from origin/master 25619f8)
 DESIGN ONLY: DESIGN_T1.2.md (registry, shadow runner with up to 3 challengers, purge/embargo, threshold-drift handling, MTM maxDD). No code yet; 6 open decisions for Ahmed in section 8 of that file. T0.10 (save race) is scheduled right after T1.2, before T1.3.
 RESUME FROM: Ahmed answers DESIGN_T1.2.md section 8; then implement T1.2 on this branch (tests first), gates G1, G2 (1 and 3 challengers; live fingerprints identical to shadow-off), G5, safety-reviewer + no-lookahead-reviewer, STOP with the push command.
+
+### T1.2 - implementation (2026-11-15, branch rm/T1.2-design; session 2)
+STATE AT START: clean tree, branch = origin/master (contains T0.9, 25619f8) + 2 doc commits (990a5ba, aa16901); no T1.2 code existed.
+DECISIONS (Ahmed, DESIGN_T1.2.md section 8, all six as recommended, with conditions):
+1. thr policy = calibration slice (C = 30 d), monitor-only for the live champion; no rolling variant (T1.7 candidate).
+2. Shadow runs AFTER all live work of the cycle (entries, exits, reconcile), OUTSIDE trades.LOCK, with a HARD wall-clock budget per cycle; exceeded -> shadow skipped for that hour and logged. It must never delay a live action.
+3. Registry (registry.json + model files) goes into the daily backup ALLOWLIST.
+4. Max ONE health message per challenger per day, labelled "🧪 ظل" (shadow), never mixed with live messages.
+5. Same caps (MAX_OPEN, one position per coin) AND the same cost model as live (fees + slippage) inside each shadow book, so the comparison is fair.
+6. calib30 walk-forward runs on Railway inside T1.2; protocol + success criteria PRE-REGISTERED below BEFORE the run; the verdict line is printed.
+IMPLEMENTATION NOTES (choices made within those decisions):
+- Hard budget = the shadow hour runs in ONE worker thread; run_cycle joins it with the budget and returns when it expires (the worker sees an abort flag at its next phase boundary and persists nothing). A still-running worker makes the next hour skip shadow. Threads cannot be killed, so the guarantee is "the live cycle never waits more than SHADOW_BUDGET_S", not "the worker stops instantly".
+- Cost model: the live bot layer (trades.update) reports R with NO fees/slippage; the training label bakes in COST=0.0008 (features.coin_features). Shadow books therefore report net_R = realized_R - SHADOW_COST_FRAC/risk_frac (risk_frac = |entry-sl|/entry) with ONE function used for every book incl. the champion baseline, so the comparison is like for like. SHADOW_COST_FRAC default 0.0008 (round trip: fees+slippage, = the label cost).
+- The current champion also runs as a BASELINE book through the same shadow pipeline (its predictions are already in X, zero extra predict cost, does NOT use one of the 3 challenger slots), so challengers are compared with the champion under identical caps/costs/signal rule, not with the live bot layer (which has no costs and user-layer limits).
+PRE-REGISTRATION: calib30 walk-forward (T1.1d protocol with one change; written 2026-11-15 BEFORE any calib30 number exists)
+- Same data, folds (8 quarterly, min train 365 d, test 91 d), params, seed, stride 3, 150 rounds, tier >= 10M$ portfolio (cap 5, risk 0.25%) as T1.1d.
+- Policy calib30: per fold train rows h with h + 48 < t_lo - 720 (48 h purge before the calibration slice); thr_side = 95th percentile of the FITTED model's predictions on ALL eligible rows with hidx in [t_lo - 720, t_lo) (out of sample for the model, no labels used); test fold unchanged. C = 30 d is fixed, never tuned.
+- Control: policy train_q95 re-run in the same job on the same folds; integrity check that it reproduces T1.1d (n=2320, meanR +0.137, maxDD -9.3%); a mismatch is reported as non-determinism and does not change the calib30 verdict.
+- Criteria (tier >= 10M$, calib30), ALL must hold: C1 signal rate: no fold above 15% (the T1.1d drift flag) AND >= 7 of 8 folds inside [2.5%, 10%]. C2 no harm: portfolio mean R >= +0.081 (= T1.1d +0.137 minus 2 SE of 0.028) AND mean R > 0 in >= 4 of the half-years that have trades, AND the mark-to-market maxDD at 0.25% risk >= -25%.
+- Verdict line printed: "CALIB30 VERDICT: ADOPT" if C1 and C2 hold, else "CALIB30 VERDICT: DO NOT ADOPT" (train_q95 stays; nothing is re-tuned, no other C is tried). Side by side per fold: signal rate, thr_L/thr_S, signals, for both policies; mean-R differences below 2 SE are "no evidence of a difference". ADOPT is a recommendation; Ahmed decides.
+- MTM maxDD: per-bar paths are not stored in the shards, so the MTM equity uses a LINEAR path from 0R at entry to the realised R at exit (labelled "linear-path approximation" in the report); it can understate intra-trade excursions.
+RESUME FROM: tests first (registry, shadow, purge/calib, MTM, backup, bot hook), then registry.py, shadow.py, universe/train_futures/wf_futures changes, backup allowlist, bot hook; then gates.
