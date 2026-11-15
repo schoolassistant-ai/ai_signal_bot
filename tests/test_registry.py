@@ -141,3 +141,18 @@ def test_flags_are_stored_and_do_not_change_status(tmp_path):
     assert reg.get(rid)['flags']['drift'] is True and reg.get(rid)['status'] == 'challenger'
     reg.set_flag(rid, 'drift', False)
     assert reg.get(rid)['flags']['drift'] is False
+
+
+def test_orphan_artifact_dir_from_a_crash_does_not_block_the_id(tmp_path):
+    reg = R.Registry(str(tmp_path / 'reg'))
+    os.makedirs(reg.model_dir('fut-2026-11-01-fut1'))                                   # left behind by a killed registration
+    open(os.path.join(reg.model_dir('fut-2026-11-01-fut1'), 'stale.txt'), 'w').write('x')
+    reg.register(_entry(1), artifacts=_art(tmp_path))
+    assert not os.path.exists(os.path.join(reg.model_dir('fut-2026-11-01-fut1'), 'stale.txt'))
+
+
+def test_two_models_trained_the_same_day_get_different_champion_ids(tmp_path):
+    reg = R.Registry(str(tmp_path / 'reg'))
+    a = reg.ensure_champion({'trained_at': '2026-10-30T01:00:00', 'feature_set': 'xs1'}, kind='spot')
+    b = reg.ensure_champion({'trained_at': '2026-10-30T09:00:00', 'feature_set': 'xs1'}, kind='spot')
+    assert a != b and reg.get(a)['status'] == 'retired'

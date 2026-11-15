@@ -182,7 +182,12 @@ class Registry:
             copied = False
             try:
                 if artifacts:
-                    os.makedirs(dest, exist_ok=False)
+                    if os.path.isdir(dest):               # orphan of a crash between the copy and the save (the id is not registered)
+                        shutil.rmtree(dest, ignore_errors=True)
+                    try:
+                        os.makedirs(dest, exist_ok=False)
+                    except OSError as oe:
+                        raise RegistryError(f'cannot create the artifact directory ({oe.__class__.__name__})')
                     copied = True
                     for fn in sorted(os.listdir(artifacts)):
                         src = os.path.join(artifacts, fn)
@@ -206,7 +211,7 @@ class Registry:
         in its own directory. Returns the champion id."""
         with self._lock:
             tag = str(meta.get('feature_set', 'base'))
-            rid = f"{kind}-{str(meta.get('trained_at', 'unknown'))[:10]}-{tag}"
+            rid = f"{kind}-{str(meta.get('trained_at', 'unknown'))}-{tag}"
             rid = re.sub(r'[^A-Za-z0-9._-]', '_', rid)
             cur = self._find(rid)
             if cur and cur['status'] == 'champion':
