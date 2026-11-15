@@ -459,15 +459,23 @@ def _shadow_book_data():
 
 
 def _shadow_daily_line():
-    """One labelled line for the daily report; '' when the shadow is off or has nothing yet. Never raises."""
-    if not config.SHADOW_ENABLED:
-        return ''
+    """The shadow part of the daily report: the shadow comparison line (SHADOW_ENABLED) and the one WS-vs-archive candle-check line (feed
+    running). '' when there is nothing to say. Never raises."""
+    lines = []
+    if config.SHADOW_ENABLED:
+        try:
+            import shadow_report
+            lines.append(shadow_report.daily_line(_shadow_book_data()))
+        except Exception as e:  # noqa: BLE001
+            log.warning('shadow daily line skipped: %s', e.__class__.__name__)
     try:
-        import shadow_report
-        return shadow_report.daily_line(_shadow_book_data())
+        import futfeed
+        feed = futfeed.get_feed()
+        if feed is not None:
+            lines.append(feed.audit_line())
     except Exception as e:  # noqa: BLE001
-        log.warning('shadow daily line skipped: %s', e.__class__.__name__)
-        return ''
+        log.warning('futures candle check line skipped: %s', e.__class__.__name__)
+    return chr(10).join(x for x in lines if x)
 
 
 def _cmd_shadow():
@@ -2429,7 +2437,7 @@ def main():
     binance.BAN_NOTIFIER = _notify_ban
     try:
         import futfeed                      # T1.3: futures kline feed for the futures challenger (shadow only); a no-op unless FUTFEED_ENABLED
-        futfeed.start()
+        futfeed.start(alert_fn=_shadow_alert)
     except Exception as e:
         log.warning('futfeed start failed: %s', e)
 

@@ -166,7 +166,7 @@ FUTFEED_WEIGHT_PER_MIN = _i('FUTFEED_WEIGHT_PER_MIN', 480)      # REST backfill 
 FUTFEED_PAUSE_FRAC = _f('FUTFEED_PAUSE_FRAC', 0.5)              # self-pause for the rest of the minute when X-MBX-USED-WEIGHT-1M reaches this fraction
 FUTFEED_REST_GAP_S = _f('FUTFEED_REST_GAP_S', 0.5)              # minimum spacing between two REST calls (no bursts)
 FUTFEED_CACHE_BARS = _i('FUTFEED_CACHE_BARS', 2600)             # bars kept per coin (>= WINDOW_BARS)
-FUTFEED_MIN_COVERAGE = _f('FUTFEED_MIN_COVERAGE', 0.90)         # fraction of the expected population with a real bar at t; below it the hour is a gap
+FUTFEED_MIN_COVERAGE = _f('FUTFEED_MIN_COVERAGE', 0.98)         # fraction of the expected population with a real bar at t; below it the hour is a gap
 FUTFEED_WAIT_S = _f('FUTFEED_WAIT_S', 30.0)                     # how long the shadow worker waits for x_<t> (never the cycle thread)
 FUTFEED_CHILD_TIMEOUT_S = _i('FUTFEED_CHILD_TIMEOUT_S', 150)
 FUTFEED_CHILD_MEM_MB = _i('FUTFEED_CHILD_MEM_MB', 2500)         # RLIMIT_AS of the feature-build child (Linux); measured in G5

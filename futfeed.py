@@ -29,6 +29,7 @@ import requests
 
 import binance
 import config
+import futfeed_audit as AU
 import futures_data as fd
 import universe as U
 
@@ -368,7 +369,8 @@ class WsStreams:
 
 # ---------------------------------------------------------------------------------------------------- the feed
 class FutFeed:
-    def __init__(self, root=None, rest=None, cache=None, clock=time.time, sleep=time.sleep, features_fn=None, loader=None):
+    def __init__(self, root=None, rest=None, cache=None, clock=time.time, sleep=time.sleep, features_fn=None, loader=None, alert_fn=None,
+                 archive_fn=None):
         self.root = root or os.path.join(config.DATA_DIR, 'futcache')
         self.cache = cache or KlineCache(self.root)
         self.gov = Governor(clock=clock)
@@ -386,6 +388,14 @@ class FutFeed:
         self._pending_lock = threading.Lock()
         self.features_hash = None
         self._seeded_all = False
+        self.alert_fn = alert_fn                          # the ONLY outbound channel (injected by bot.py, labelled shadow health message)
+        self._archive_fn = archive_fn or (lambda sym, day: fd.fetch_archive_file(fd.month_url(sym, day, kind='daily')))
+        self._ws_seen = collections.defaultdict(set)      # symbol -> bar open times the WebSocket delivered (last 3 days, memory only)
+        self._audit = None                                # latest audit result (also stored as futcache/audit_<day>.json)
+        self._audit_day = None                            # UTC day already audited (or being audited)
+        self._audit_last_try = 0.0
+        self._audit_alerted = set()
+        self._audit_thread = None
         self._seed_tried = set()           # young coins (< WINDOW_BARS of history) are 'seeded' once the archive has been asked for them
         self.built_t = None
         self.last_build = {}
@@ -415,6 +425,11 @@ class FutFeed:
                 last = self.cache.last_t(sym)
                 first = min(r[0] for r in rows)
                 self.cache.merge(sym, rows)
+                seen = self._ws_seen[sym]
+                seen.update(int(r[0]) for r in rows)
+                horizon = max(seen) - 3 * 24 * HOUR_MS
+                if len(seen) > 80:
+                    self._ws_seen[sym] = {t for t in seen if t >= horizon}
                 if last is not None and int(first) - last > HOUR_MS:
                     with self._lock:
                         self.dirty.setdefault(sym, last + HOUR_MS)
@@ -691,6 +706,94 @@ class FutFeed:
             out[s] = U.to_frame(np.column_stack([a, np.zeros(len(a))]))
         return out
 
+    # ---------------------------------------------------------------- daily WS-vs-archive audit (T1.3, Ahmed 2026-11-15)
+    def audit_day_for(self, now=None):
+        now = self._clock() if now is None else now
+        return time.strftime('%Y-%m-%d', time.gmtime(now - 86400))
+
+    def run_audit(self, day):
+        """Compares every cached bar of UTC `day` with yesterday's data.binance.vision daily file, coin by coin (paced; the archive is a
+        public CDN: no fapi weight). Returns the summary dict, or {'day', 'unavailable': True} when the archive has not published it yet."""
+        per, skipped = {}, []
+        probe = 'BTCUSDT' if 'BTCUSDT' in self.expected else (self.expected[0] if self.expected else None)
+        if probe is None:
+            return {'day': day, 'unavailable': True}
+        try:
+            if self._archive_fn(probe, day) is None:
+                return {'day': day, 'unavailable': True}
+        except Exception as e:  # noqa: BLE001
+            log.warning('futfeed audit: probe failed (%s)', e.__class__.__name__)
+            return {'day': day, 'unavailable': True}
+        for s in sorted(self.expected):
+            if self.stop.is_set():
+                break
+            try:
+                arch = self._archive_fn(s, day)
+            except fd.RateLimited:
+                log.warning('futfeed audit: archive rate-limited - stopping this pass')
+                break
+            except Exception as e:  # noqa: BLE001
+                skipped.append(s)
+                log.warning('futfeed audit: %s archive failed (%s)', s, e.__class__.__name__)
+                continue
+            if arch is None or not len(arch):
+                skipped.append(s)
+                continue
+            per[s] = AU.compare_coin(self.cache.load(s), arch, day, ws_times=self._ws_seen.get(s) or None)
+            self._sleep(0.05)
+        res = AU.summarize(day, per, skipped)
+        try:
+            AU.save(self.root, res)
+            AU.prune(self.root)
+        except OSError as e:
+            log.warning('futfeed audit: could not store the result (%s)', e.__class__.__name__)
+        log.info('futfeed audit %s: %d coins, %d bars compared, max rel diff %.2e, %d differing, %d missing, worst %s', day, res['coins'], res['bars'],
+                 res['max_rel'], res['bad'], res['missing'], res['worst'])
+        if res['alert'] and day not in self._audit_alerted and self.alert_fn is not None:
+            self._audit_alerted.add(day)
+            try:
+                self.alert_fn(AU.alert_text(res))
+            except Exception as e:  # noqa: BLE001
+                log.warning('futfeed audit: alert not sent (%s)', e.__class__.__name__)
+        return res
+
+    def audit_due(self, now=None):
+        now = self._clock() if now is None else now
+        day = self.audit_day_for(now)
+        return day if (self._audit_day != day and now - self._audit_last_try >= 3600 and self.expected and self._seeded_all) else None
+
+    def audit_tick(self, now=None):
+        """Starts at most ONE background audit pass when yesterday's archive may exist (retried hourly until it does). Never blocks the loop."""
+        t = self._audit_thread
+        if t is not None and t.is_alive():
+            return 'running'
+        day = self.audit_due(now)
+        if not day:
+            return 'idle'
+        self._audit_last_try = self._clock() if now is None else now
+
+        def work():
+            try:
+                res = self.run_audit(day)
+                self._audit = res
+                if not res.get('unavailable'):
+                    self._audit_day = day
+            except Exception as e:  # noqa: BLE001
+                log.warning('futfeed audit failed: %s', e.__class__.__name__)
+        self._audit_thread = threading.Thread(target=work, daemon=True, name='futfeed-audit')
+        self._audit_thread.start()
+        return 'started'
+
+    def audit_result(self):
+        return self._audit or AU.load_latest(self.root)
+
+    def audit_line(self):
+        try:
+            return AU.line(self.audit_result())
+        except Exception as e:  # noqa: BLE001
+            log.warning('futfeed audit line skipped: %s', e.__class__.__name__)
+            return ''
+
     # ---------------------------------------------------------------- scheduler
     def tick(self, now_ms=None):
         """One scheduler step (the thread loop calls it every few seconds). Returns a short status string."""
@@ -731,6 +834,7 @@ class FutFeed:
                         self._seeded_all = True
                         self.scan_holes()
                     self.tick()
+                    self.audit_tick()
             except Exception as e:  # noqa: BLE001
                 log.exception('futfeed loop error: %s', e.__class__.__name__)
             self._sleep(5)
@@ -759,13 +863,14 @@ def default_features():
 _FEED = None
 
 
-def start():
-    """Called once from bot.main() when FUTFEED_ENABLED. Starts the daemon thread; never raises."""
+def start(alert_fn=None):
+    """Called once from bot.main() when FUTFEED_ENABLED. `alert_fn` = the labelled shadow health message (the only outbound channel). Starts
+    the daemon thread; never raises."""
     global _FEED
     try:
         if not config.FUTFEED_ENABLED or _FEED is not None:
             return
-        _FEED = FutFeed()
+        _FEED = FutFeed(alert_fn=alert_fn)
         threading.Thread(target=_FEED.run_forever, daemon=True, name='futfeed').start()      # also starts the websockets after the first universe refresh
     except Exception as e:  # noqa: BLE001
         log.warning('futfeed start failed: %s', e.__class__.__name__)

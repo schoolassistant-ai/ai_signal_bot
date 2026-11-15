@@ -547,7 +547,7 @@ def test_feed_is_off_by_default_and_start_is_a_noop():
 
 def test_bot_starts_the_feed_only_from_main_behind_the_flag():
     src = open(os.path.join(HERE, 'bot.py'), encoding='utf-8').read()
-    assert src.count('futfeed.start()') == 1 and src.index('futfeed.start()') > src.index('def main')
+    assert src.count('futfeed.start(') == 1 and src.index('futfeed.start(') > src.index('def main')
 
 
 # ------------------------------------------------------------------------------------------------ review fixes (safety-reviewer, step 2)

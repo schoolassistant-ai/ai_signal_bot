@@ -14,6 +14,7 @@ Live impact of the whole task: NONE while `SHADOW_ENABLED` and the new `FUTFEED_
 4. The 2026-11-14 full-run model still exists on the trainer volume. Add a PACK-ONLY job mode (no retrain) that packages the existing model, meta.json and the WF summary.
 5. Coverage guard 90%, gaps without suspension: yes.  6. Rate-monitor denominator vol24 >= 5M$, trading >= 10M$: yes.
 7. Railway Pro; bot peak RSS 343-430 MB (daily health block). Bot volume 5 GB, ~220 MB used: kline cache + ALL temp files stay under 500 MB total and old files are pruned.
+9. (Ahmed, after step 5) FUTFEED_MIN_COVERAGE default = 0.98 (not 0.90). Daily automatic WS-vs-archive candle check: yesterday's data.binance.vision daily file vs the cached bars (OHLCV per coin), max difference logged, ONE line in the daily report, ONE labelled alert on any difference beyond rounding (relative > 1e-6) or > 2% missing bars.
 8. Order = section 11 item 8, with an extra STOP after step 1 (builder refactor + train==live parity tests). One commit per step, RESUME line kept current, CI gates as usual.
 
 ## 1. Goals / non-goals
