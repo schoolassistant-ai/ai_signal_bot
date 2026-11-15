@@ -316,7 +316,8 @@ class Runner:
         return dict(cycle_id=str(ctx['cycle_id']), last_closed=pd.Timestamp(ctx['last_closed']), X=ctx['X'].copy(),
                     data=dict(ctx['data']), info=dict(ctx['info']), stale=bool(ctx.get('stale')), blocked=bool(ctx.get('blocked')),
                     max_open=int(ctx.get('max_open', config.MAX_OPEN)), alert_fn=ctx.get('alert_fn'),
-                    model_version=ctx.get('model_version'), champion_meta=ctx.get('champion_meta'))
+                    model_version=ctx.get('model_version'), champion_meta=ctx.get('champion_meta'),
+                    fut_take=ctx.get('fut_take'), fut_data=ctx.get('fut_data'), _fut_cache={})
 
     def _check(self, abort, deadline):
         if abort.is_set() or time.monotonic() > deadline:
@@ -405,18 +406,34 @@ class Runner:
             diff = (lc - pd.Timestamp(st['last_t'])) / pd.Timedelta(hours=1)
             if diff > 1.5:
                 self._gap(st, 'missed_hours', c, hours=int(round(diff)) - 1)
-        self._advance_open(st, c)
+        entry = None if bid == CHAMPION else self.registry.get(bid)
+        futures = bool(entry and entry.get('feed') == 'futures')
+        elig = trade = None
+        if futures:
+            c, X, why = self._futures_view(entry, st, c, lc)
+            if why:                                           # a gap: the feed had nothing usable for this hour (never a failure, never a suspension)
+                self._advance_open(st, c)
+                self._gap(st, why, c)
+                st['last_cycle'], st['last_t'] = c['cycle_id'], lc.isoformat()
+                self._check(abort, deadline)
+                self._save(bid, st)
+                return f'gap:{why}'
+            elig, trade = X['train_elig'].to_numpy(bool), X['trade_ok'].to_numpy(bool)
+            self._advance_open(st, c)
+        else:
+            self._advance_open(st, c)
+            X = c['X']
         self._check(abort, deadline)
-        pred = self._predict(bid, c['X'])
+        pred = self._predict(bid, X)
         self._check(abort, deadline)
-        X = c['X']
         valid = np.isfinite(X['atr'].astype(float)) & (X['atr'].astype(float) > 0) & (pred['edge'].astype(float) > 0)
-        n_cand = int(valid.sum())
+        n_cand = int((valid & elig).sum()) if futures else int(valid.sum())         # futures: the train-row population (5M$), as the 5 % rate is defined on it
+        n_elig = int(elig.sum()) if futures else len(X)
         opened = []
         if not c['stale'] and not c['blocked']:
-            opened = self._open_new(bid, st, c, X, pred, valid)
+            opened = self._open_new(bid, st, c, X, pred, (valid & trade) if futures else valid)
         events = []
-        ev = rate_observe(st['rate'], lc, n_cand, len(X), config.SHADOW_RATE_BAND_LO, config.SHADOW_RATE_BAND_HI,
+        ev = rate_observe(st['rate'], lc, n_cand, n_elig, config.SHADOW_RATE_BAND_LO, config.SHADOW_RATE_BAND_HI,
                           config.SHADOW_RATE_DAYS, 12)
         if ev:
             events.append(ev)
@@ -428,6 +445,41 @@ class Runner:
             self._save(bid, st)
         self._after(bid, st, c, events)
         return 'ok'
+
+    def _futures_view(self, entry, st, c, lc):
+        """The futures feed of this hour for a futures-feed challenger: (ctx copy with the futures frame/info/candles, X, None) or
+        (ctx, None, reason). The take() may wait (inside this worker thread only). Open hypothetical trades are advanced from the
+        futures kline cache, so a missed hour is caught up by trades.update at the next good hour."""
+        model = self._model(entry)
+        key = tuple(model.features)
+        if key not in c['_fut_cache']:
+            take = c.get('fut_take')
+            if take is None:
+                res = {'status': 'no_futures_feed'}
+            else:
+                try:
+                    res = take(int(lc.value // 10**6), list(model.features))
+                except Exception as e:  # noqa: BLE001
+                    log.warning('shadow: futures feed take failed (%s)', e.__class__.__name__)
+                    res = {'status': 'feed_error'}
+            c['_fut_cache'][key] = res
+        res = c['_fut_cache'][key]
+        data = {}
+        fn = c.get('fut_data')
+        if fn is not None and st['open']:
+            try:
+                data = dict(fn(sorted({sg['symbol'] for sg in st['open']})))
+            except Exception as e:  # noqa: BLE001
+                log.warning('shadow: futures candles unavailable (%s)', e.__class__.__name__)
+        c2 = dict(c, data=data, info=(res.get('info') or {}), stale=False, blocked=False)
+        if res.get('status') != 'ok':
+            return c2, None, str(res.get('status', 'feed_error'))
+        X = res['X']
+        if not isinstance(X, pd.DataFrame) or X.empty or 'train_elig' not in X.columns or 'trade_ok' not in X.columns:
+            return c2, None, 'bad_frame'
+        if (pd.to_datetime(X['time']) != lc).any():
+            return c2, None, 'time_mismatch'
+        return c2, X.reset_index(drop=True), None
 
     def _flush_log(self, st, sigfile):
         if not st['log_pending']:

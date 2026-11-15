@@ -1197,9 +1197,18 @@ def _run_shadow_hour(X, data, info, last_closed, stale, blocked, cycle_id):
         return
     try:
         import shadow
+        fut_take = fut_data = None
+        try:
+            import futfeed
+            _feed = futfeed.get_feed()                   # None unless FUTFEED_ENABLED: then the futures books record a gap, nothing else
+            if _feed is not None:
+                fut_take = lambda t, feats: _feed.take(t, features=feats)  # noqa: E731  (waits only inside the shadow worker thread)
+                fut_data = _feed.data_fn
+        except Exception as e:  # noqa: BLE001
+            log.warning('futures feed unavailable for shadow: %s', e.__class__.__name__)
         shadow.run_hour(dict(cycle_id=cycle_id, last_closed=last_closed, X=X.copy(), data=dict(data), info=dict(info), stale=bool(stale),
                              blocked=bool(blocked), max_open=config.MAX_OPEN, alert_fn=_shadow_alert,
-                             model_version=MODEL.model_version, champion_meta=dict(MODEL.meta)))
+                             model_version=MODEL.model_version, champion_meta=dict(MODEL.meta), fut_take=fut_take, fut_data=fut_data))
     except Exception as e:  # noqa: BLE001
         log.warning('shadow hook failed: %s', e.__class__.__name__)
 

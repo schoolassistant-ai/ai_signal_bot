@@ -157,6 +157,38 @@ class Registry:
         if wf.get('purged') is not True:
             raise RegistryError('walk-forward report must state purged = true')
 
+    @staticmethod
+    def _check_model_meta(e, artifacts):
+        """T1.3: a model whose meta.json carries a feature_set must match the entry's, and a futures-feature-set model is only ever scored
+        on the FUTURES feed (e['feed'] = 'futures'; never on the spot frame: that would be train/serve skew). Entries without a feature_set in
+        their meta (the T1.2 test clones) keep the spot feed."""
+        e['feed'] = 'spot'
+        if not artifacts or not os.path.exists(os.path.join(artifacts, 'meta.json')):
+            return
+        try:
+            with open(os.path.join(artifacts, 'meta.json'), encoding='utf-8') as f:
+                meta = json.load(f)
+        except Exception:  # noqa: BLE001
+            raise RegistryError('meta.json is not valid JSON')
+        fs = meta.get('feature_set')
+        if fs is None:
+            return
+        if fs != e.get('feature_set'):
+            raise RegistryError(f"entry feature_set {e.get('feature_set')!r} does not match the model's meta.json ({fs!r})")
+        if fs == U.FUT_FEATURE_SET:
+            if e.get('kind') != 'futures':
+                raise RegistryError(f'feature_set {fs} is a futures model: kind must be futures')
+            feats = meta.get('features')
+            if not (isinstance(feats, list) and feats and all(isinstance(x, str) for x in feats) and set(U.F.XS_FEATURES) <= set(feats)):
+                raise RegistryError('futures model meta.json needs a feature list that includes every xs_* feature')
+            for k in ('thr_L', 'thr_S'):
+                v = meta.get(k)
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v:
+                    raise RegistryError(f'futures model meta.json needs a numeric {k}')
+            if meta.get('min_age_bars') not in (None, config.MIN_BARS):
+                raise RegistryError('model was trained with a different min_age_bars than the live bot uses')
+            e['feed'] = 'futures'
+
     def register(self, entry, artifacts=None):
         """Adds a CHALLENGER. `artifacts` = a directory whose .txt/.json files are copied to registry/<id>/. Returns the id."""
         with self._lock:
@@ -175,6 +207,7 @@ class Registry:
             if len(self.challengers()) >= MAX_CHALLENGERS:
                 raise RegistryError(f'at most {MAX_CHALLENGERS} challengers (suspended ones count): retire one first')
             self.validate_wf(e.get('wf'))
+            self._check_model_meta(e, artifacts)
             e['status'] = 'challenger'
             e['created_at'] = _now_iso()
             e.setdefault('flags', {})
