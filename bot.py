@@ -1,6 +1,7 @@
 """AI 1H crypto signal bot -> Telegram.
 Every hour after the candle closes: scan all liquid USDT coins, run the LightGBM long/short models,
 send the strongest signals (entry / SL / TP1-3 / leverage sizing) and follow up on open signals."""
+import html
 import json
 import logging
 import os
@@ -836,11 +837,16 @@ IMPORT_EXPIRED_TEXT = 'انتهت مهلة التأكيد - ابعت /import_mod
 def _import_describe(pkg):
     meta, wf = pkg['meta'], pkg['wf']
     s = wf.get('summary') or {}
-    q = lambda v, f: '؟' if v is None else f.format(v)  # noqa: E731
-    return (f"الاسم: {CP.model_id(meta)}\nاتدرّب: {meta.get('trained_at')}\nفترة البيانات: {meta.get('data_window')}\n"
+    def q(v, f):
+        try:
+            return '؟' if v is None else f.format(v)
+        except (TypeError, ValueError):
+            return '؟'
+    esc = lambda v: html.escape(str(v))  # noqa: E731  (package-controlled text goes into an HTML-mode message)
+    return (f"الاسم: {esc(CP.model_id(meta))}\nاتدرّب: {esc(meta.get('trained_at'))}\nفترة البيانات: {esc(meta.get('data_window'))}\n"
             f"Walk-forward (سيولة +10M$): n={q(s.get('n'), '{}')} | متوسط R {q(s.get('mean_R'), '{:+.3f}')} (SE {q(s.get('se_R'), '{:.3f}')}) | "
             f"أقصى سحب {q(s.get('max_dd_realised_pct'), '{:+.1f}')}% (MTM {q(s.get('max_dd_mtm_pct'), '{:+.1f}')}%)\n"
-            f"العتبات: L {meta.get('thr_L'):.4f} / S {meta.get('thr_S'):.4f} | عدد المميزات: {len(meta.get('features') or [])}")
+            f"العتبات: L {q(meta.get('thr_L'), '{:.4f}')} / S {q(meta.get('thr_S'), '{:.4f}')} | عدد المميزات: {len(meta.get('features') or [])}")
 
 
 def _cmd_import_model(m):
@@ -858,7 +864,7 @@ def _cmd_import_model(m):
         pkg = CP.read_package(data)
         entry = CP.entry_from_package(pkg)
     except CP.PackageError as e:
-        telegram.send(f'⛔ الملف ده مش حزمة موديل سليمة: {e}')
+        telegram.send(f'⛔ الملف ده مش حزمة موديل سليمة: {html.escape(str(e))}')
         return
     _IMPORT_PENDING.clear()  # only the latest /import_model can be confirmed
     token = _secrets.token_hex(4)
@@ -886,12 +892,13 @@ def _import_confirm(cq_id, mid, sid):
     try:
         import shadow
         CP.write_artifacts(pending['pkg'], tmp)
+        CP.validate_models_in_child(tmp, len(pending['pkg']['meta']['features']))       # the live process never parses an unchecked model first
         rid = shadow.get_runner().registry.register(pending['entry'], artifacts=tmp)    # the runner's own registry object: it sees the new challenger at once
         telegram.answer_callback(cq_id, 'تم')
         text = f'✅ اتسجل كمرشّح في الظل: {rid}' + ('' if config.SHADOW_ENABLED else '\n(الظل مقفول SHADOW_ENABLED - هيشتغل لما يتفتح)')
     except Exception as e:  # noqa: BLE001  (RegistryError: 4th challenger, duplicate id, bad meta ...)
         telegram.answer_callback(cq_id, 'مرفوض', show_alert=True)
-        text = f'⛔ التسجيل اتمنع: {str(e)[:300]}'
+        text = f'⛔ التسجيل اتمنع: {html.escape(str(e)[:300])}'
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     telegram.edit_message(mid, text, reply_markup=None)

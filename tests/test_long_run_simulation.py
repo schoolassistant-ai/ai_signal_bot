@@ -20,6 +20,7 @@ already covered by test_replay.py and Layer 2's parity_check.
 Run explicitly with: pytest -m replay -s tests/test_long_run_simulation.py
 """
 import hashlib
+import json
 import logging
 import math
 import os
@@ -489,8 +490,10 @@ def _install_shadow_sim(monkeypatch, tmp_path):
     """T1.2 G2: SIM_SHADOW=0 (default) installs nothing. 1 = one spot-clone challenger; 3 = a clone + one that raises every 5th hour +
     one that is slower than the budget every 11th hour. The shadow alert channel is a recorder (shadow sends nothing and draws NO fault
     RNG), so the live SIGNALS/OUTCOMES fingerprints must equal the SIM_SHADOW=0 run exactly."""
-    n = int(os.environ.get('SIM_SHADOW', '0'))
-    if not n:
+    raw = os.environ.get('SIM_SHADOW', '0').strip()
+    with_fut = raw.endswith('f')                      # T1.3: '2f' = two spot-style challengers + ONE futures-feed challenger (fake futures feed)
+    n = int(raw.rstrip('f') or '0')
+    if not n and not with_fut:
         return None
     import time as _time
     import registry as R
@@ -525,11 +528,44 @@ def _install_shadow_sim(monkeypatch, tmp_path):
                                 data_window=['a', 'b'], universe_hash='h', params={}, thr_policy={'name': 'train_q95'},
                                 wf={'embargo_hours': 48, 'purged': True}, source='sim', notes=''), artifacts=str(art))
         fakes[rid] = Fake(kind)
+    if with_fut:
+        import futfeed
+        art = tmp_path / 'sim_art_fut'
+        art.mkdir()
+        for fn in ('model_L.txt', 'model_S.txt'):
+            (art / fn).write_text('x')
+        (art / 'meta.json').write_text(json.dumps({'thr_L': 0.3, 'thr_S': 0.3, 'features': list(dict.fromkeys(list(bot.MODEL.features) + list(bot.F.XS_FEATURES))), 'feature_set': 'fut1',
+                                                   'kind': 'futures', 'min_age_bars': config.MIN_BARS}))
+        rid = reg.register(dict(id='sim-futures', type='entry', kind='futures', feature_set='fut1', trained_at='2026-11-09', data_window=['a', 'b'],
+                                universe_hash='h', params={}, thr_policy={'name': 'train_q95'}, wf={'embargo_hours': 48, 'purged': True},
+                                source='sim', notes=''), artifacts=str(art))
+        fakes[rid] = Fake('clone')
+
+        class FakeFeed:
+            # What futfeed.FutFeed looks like to the runner: the hour's futures frame built from the cycle's own spot frame (deterministic,
+            # no clock, no RNG, no network) and the same candles for the open trades.
+            X, data, info = None, {}, {}
+
+            def take(self, t_ms, features):
+                X = self.X.copy()
+                X['train_elig'], X['trade_ok'], X['vol24'] = True, True, 2e7
+                return {'status': 'ok', 'X': X, 'info': self.info, 'coverage': 1.0}
+
+            def data_fn(self, symbols, upto_ms=None):
+                return {s: self.data[s] for s in symbols if s in self.data}
+        feed = FakeFeed()
+        monkeypatch.setattr(futfeed, '_FEED', feed)
+        orig_hook = bot._run_shadow_hour
+
+        def hook(X, data, info, last_closed, stale, blocked, cycle_id):
+            feed.X, feed.data, feed.info = X, data, dict(info)
+            return orig_hook(X, data, info, last_closed, stale, blocked, cycle_id)
+        monkeypatch.setattr(bot, '_run_shadow_hour', hook)
     alerts = []
     monkeypatch.setattr(S, '_RUNNER', S.Runner(reg, root=str(tmp_path / 'sim_shadow'), model_loader=lambda e, d: fakes[e['id']],
                                                budget_s=0.5, fail_limit=3, max_rss_mb=0))
     monkeypatch.setattr(bot, '_shadow_alert', lambda text: alerts.append(text))
-    return dict(n=n, reg=reg, runner=S._RUNNER, alerts=alerts, calls=calls)
+    return dict(n=raw, reg=reg, runner=S._RUNNER, alerts=alerts, calls=calls)
 
 
 class _SimTime:

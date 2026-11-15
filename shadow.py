@@ -470,7 +470,7 @@ class Runner:
         fn = c.get('fut_data')
         if fn is not None and st['open']:
             try:
-                data = dict(fn(sorted({sg['symbol'] for sg in st['open']})))
+                data = dict(fn(sorted({sg['symbol'] for sg in st['open']}), int(lc.value // 10**6)))        # never bars after the decision hour
             except Exception as e:  # noqa: BLE001
                 log.warning('shadow: futures candles unavailable (%s)', e.__class__.__name__)
         c2 = dict(c, data=data, info=(res.get('info') or {}), stale=False, blocked=False)

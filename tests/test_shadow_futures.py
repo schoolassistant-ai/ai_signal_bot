@@ -61,8 +61,9 @@ class Feed:
         t = pd.Timestamp(t_ms, unit='ms')
         return {'status': 'ok', 'X': fut_frame(self.symbols, t=t, **self.kw), 'info': make_info(self.symbols), 'coverage': 1.0}
 
-    def data_fn(self, symbols):
+    def data_fn(self, symbols, upto_ms=None):
         self.data_calls.append(list(symbols))
+        self.upto = upto_ms
         return {s: self.candles[s] for s in symbols if s in self.candles}
 
 
@@ -252,3 +253,13 @@ def test_a_raising_futures_model_fails_only_its_own_book(tmp_path):
     ctx, _ = ctx_for(Feed())
     out = env.runner.run_hour(ctx)
     assert out['books'][env.ids[0]] == 'ok' and out['books'][env.ids[1]].startswith('fail:') and out['books'][S.CHAMPION] == 'ok'
+
+
+def test_the_runner_bounds_the_futures_candles_at_the_decision_hour(tmp_path):
+    env = build(tmp_path)
+    feed = Feed(symbols=['AAAUSDT'])
+    ctx, _ = ctx_for(feed)
+    env.runner.run_hour(ctx)
+    ctx2, _ = ctx_for(feed, last_closed=T0 + H)
+    env.runner.run_hour(ctx2)
+    assert feed.upto == int((T0 + H).value // 10**6)

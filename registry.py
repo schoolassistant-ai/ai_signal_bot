@@ -164,6 +164,8 @@ class Registry:
         their meta (the T1.2 test clones) keep the spot feed."""
         e['feed'] = 'spot'
         if not artifacts or not os.path.exists(os.path.join(artifacts, 'meta.json')):
+            if e.get('feature_set') == U.FUT_FEATURE_SET:
+                raise RegistryError('a futures-feature-set entry needs its meta.json (it could not be routed to the futures feed)')
             return
         try:
             with open(os.path.join(artifacts, 'meta.json'), encoding='utf-8') as f:

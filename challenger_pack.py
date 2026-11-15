@@ -35,6 +35,7 @@ _TIER10 = re.compile(r'-- trade tier vol24 >= 10M\$ --(.*?)(?=-- trade tier|\Z)'
 _PORT = re.compile(r'PORTFOLIO\s+n=(\d+)\s+meanR=([+-][\d.]+) SE=([\d.]+) win=(\d+)% PF=([\d.]+) /mo=[\d.]+\s+maxDD=([+-][\d.]+)%')
 _MTM = re.compile(r'maxDD\(MTM[^)]*\)=([+-][\d.]+)%')
 _HALF_LINE = re.compile(r'by half\s*:(.*)')
+_PURGE = re.compile(r'purge>=(\d+)h')
 _HALF = re.compile(r'(\d{4}H[12]): n=(\d+)(?: ([+-][\d.]+))?')
 
 
@@ -91,7 +92,10 @@ def build_package(workdir, out_dir, version=None):
         raise PackageError('wf_report.txt / wf_folds.json missing: the model needs the walk-forward report of its own build')
     report = open(rp, encoding='utf-8').read()
     folds = json.load(open(fp, encoding='utf-8'))
-    wf = {'embargo_hours': U.EMBARGO_HOURS, 'purged': True, 'policy': 'train_q95', 'model_version': ver, 'data_window': meta.get('data_window'),
+    pm = _PURGE.search(report)
+    if not pm:
+        raise PackageError('the walk-forward report does not state its purge/embargo (purge>=Nh): refusing to attest it')
+    wf = {'embargo_hours': int(pm.group(1)), 'purged': True, 'policy': 'train_q95', 'model_version': ver, 'data_window': meta.get('data_window'),
           'summary': parse_wf(report, folds.get('folds') if isinstance(folds, dict) else folds), 'source': 'stage F of the same job build'}
     blobs = {'model_L.txt': open(os.path.join(mdir, 'model_L.txt'), 'rb').read(), 'model_S.txt': open(os.path.join(mdir, 'model_S.txt'), 'rb').read(),
              'meta.json': meta_b, 'wf.json': json.dumps(wf, indent=1).encode(), 'wf_report.txt': report.encode('utf-8')}
@@ -133,13 +137,28 @@ def read_package(data):
         tf = tarfile.open(fileobj=io.BytesIO(data), mode='r:gz')
     except Exception:  # noqa: BLE001
         raise PackageError('not a valid .tar.gz')
+    try:
+        return _read_open(tf)
+    except PackageError:
+        raise
+    except (ValueError, RecursionError, TypeError, KeyError, OSError, EOFError, tarfile.TarError) as e:
+        raise PackageError(f'unreadable package ({e.__class__.__name__})')
+
+
+def _read_open(tf):
     files, names = {}, []
+    total = 0
     with tf:
-        for m in tf.getmembers():
+        for m in tf:                                   # LAZY: never build the whole member list of a hostile archive
+            if len(names) >= len(FILES) + 1:
+                raise PackageError('too many members')
             if not m.isreg() or m.name not in ('manifest.json',) + FILES or m.name in names:
                 raise PackageError(f'unexpected member {m.name!r}')
             if m.size > MAX_FILE_BYTES:
                 raise PackageError(f'{m.name} is too large')
+            total += m.size
+            if total > MAX_PACKAGE_BYTES:
+                raise PackageError('package expands to too much data')
             names.append(m.name)
             files[m.name] = tf.extractfile(m).read(MAX_FILE_BYTES + 1)
             if len(files[m.name]) != m.size:
@@ -169,6 +188,12 @@ def read_package(data):
         raise PackageError(f'the model is not a {U.FUT_FEATURE_SET} futures model')
     if not isinstance(wf.get('embargo_hours'), (int, float)) or wf['embargo_hours'] < U.EMBARGO_HOURS or wf.get('purged') is not True:
         raise PackageError(f'the walk-forward report must state embargo_hours >= {U.EMBARGO_HOURS} and purged = true')
+    for k in ('thr_L', 'thr_S'):
+        v = meta.get(k)
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v or abs(v) > 1e6:
+            raise PackageError(f'meta.json needs a numeric {k}')
+    if not (isinstance(meta.get('features'), list) and all(isinstance(x, str) for x in meta['features'])):
+        raise PackageError('meta.json needs a feature list')
     for n in ('model_L.txt', 'model_S.txt'):
         head = files[n][:64].decode('utf-8', 'replace')
         if not head.startswith('tree'):
@@ -196,3 +221,23 @@ def write_artifacts(pkg, dest):
         with open(os.path.join(dest, n), 'wb') as f:
             f.write(pkg['files'][n])
     return dest
+
+
+_VALIDATE = "import sys\nimport numpy as np\nimport lightgbm as lgb\nd, n = sys.argv[1], int(sys.argv[2])\nfor side in 'LS':\n    b = lgb.Booster(model_file=d + '/model_' + side + '.txt')\n    if b.num_feature() != n:\n        sys.exit(3)\n    if not np.isfinite(b.predict(np.zeros((2, n)))).all():\n        sys.exit(4)\n"
+_CHILD_ENV = ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'LANG', 'LC_ALL', 'LD_LIBRARY_PATH')
+
+
+def validate_models_in_child(dirpath, n_features, timeout=60):
+    """A crafted LightGBM text file must not be parsed by the live bot's own process first: load both models and predict one dummy row in a
+    CHILD process (scrubbed environment, timeout). Raises PackageError on any failure."""
+    import subprocess
+    import sys
+    env = {k: os.environ[k] for k in _CHILD_ENV if k in os.environ}
+    try:
+        r = subprocess.run([sys.executable, '-c', _VALIDATE, dirpath, str(int(n_features))], env=env, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise PackageError('model check timed out')
+    except Exception as e:  # noqa: BLE001
+        raise PackageError(f'model check could not run ({e.__class__.__name__})')
+    if r.returncode != 0:
+        raise PackageError(f'LightGBM cannot load/predict with these models (exit {r.returncode})')

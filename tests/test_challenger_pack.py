@@ -20,6 +20,7 @@ import wf_futures as W
 from test_wf_futures import T0 as WF_T0
 
 FEATS = ['f1', 'f2'] + list(F.XS_FEATURES)
+REAL_VALIDATE = CP.validate_models_in_child
 
 
 def meta_dict(**over):
@@ -201,7 +202,11 @@ def env(tmp_path, monkeypatch, pkg_path):
     runner = shadow.Runner(R.Registry(str(tmp_path / 'reg')), root=str(tmp_path / 'sh'))
     monkeypatch.setattr(shadow, '_RUNNER', runner)
     bot._IMPORT_PENDING.clear()
-    return Tg(monkeypatch, open(pkg_path, 'rb').read()), runner
+    checks = []
+    monkeypatch.setattr(CP, 'validate_models_in_child', lambda d, n, timeout=60: checks.append((d, n)))     # the fake 'tree' files are not real models
+    tg = Tg(monkeypatch, open(pkg_path, 'rb').read())
+    tg.checks = checks
+    return tg, runner
 
 
 def msg(text='/import_model', uid=555, doc=True):
@@ -301,3 +306,88 @@ def test_the_command_is_listed_in_help_and_nothing_here_can_promote(env):
     assert '/import_model (ردّ على ملف موديل مرشّح) تسجيله في الظل - بتأكيد، من غير تداول' in tg.msgs[-1]
     src = open(os.path.join(os.path.dirname(__file__), '..', 'challenger_pack.py'), encoding='utf-8').read()
     assert "'champion'" not in src and 'set_status' not in src                                            # the package side has no way to promote
+
+
+# ------------------------------------------------------------------------------------------------ review fixes (safety-reviewer, steps 3-5)
+def real_models(dirpath, n_features):
+    import lightgbm as lgb
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(300, n_features))
+    for side in 'LS':
+        lgb.train({'objective': 'regression', 'verbose': -1, 'num_leaves': 4, 'min_data_in_leaf': 20, 'num_threads': 1},
+                  lgb.Dataset(X, rng.normal(size=300)), 3).save_model(os.path.join(dirpath, f'model_{side}.txt'))
+
+
+def test_real_lightgbm_models_pass_the_child_check_and_broken_or_mismatched_ones_do_not(tmp_path):
+    d = tmp_path / 'm'
+    d.mkdir()
+    real_models(str(d), len(FEATS))
+    CP.validate_models_in_child(str(d), len(FEATS))
+    with pytest.raises(CP.PackageError):
+        CP.validate_models_in_child(str(d), len(FEATS) + 1)                      # feature count differs from meta.json
+    (d / 'model_S.txt').write_text('tree\nthis is not a model')
+    with pytest.raises(CP.PackageError):
+        CP.validate_models_in_child(str(d), len(FEATS))
+
+
+def test_confirm_refuses_models_the_child_cannot_load_and_registers_nothing(env, monkeypatch):
+    tg, runner = env
+    monkeypatch.setattr(CP, 'validate_models_in_child', REAL_VALIDATE)
+    bot.handle_message(msg())
+    tap(tg, 'yes')
+    assert tg.edits[-1].startswith('⛔ التسجيل اتمنع: LightGBM cannot load/predict') and runner.registry.challengers() == []
+
+
+def test_tar_bomb_shapes_are_refused_without_building_a_member_list(pkg_path):
+    def many(m):
+        return m + [(f'x{i}', b'') for i in range(500)]
+    with pytest.raises(CP.PackageError, match='too many members|unexpected member'):
+        CP.read_package(repack(pkg_path, many))
+    seen = []
+    orig = tarfile.TarFile.getmembers
+    tarfile.TarFile.getmembers = lambda self: seen.append(1) or orig(self)
+    try:
+        CP.read_package(open(pkg_path, 'rb').read())
+    finally:
+        tarfile.TarFile.getmembers = orig
+    assert seen == []                                                          # lazy iteration only
+
+
+def test_hostile_json_and_non_numeric_thresholds_become_a_package_error_not_a_crash(pkg_path):
+    deep = b'[' * 100000 + b']' * 100000
+    for name in ('meta.json', 'wf.json'):
+        with pytest.raises(CP.PackageError):
+            CP.read_package(repack(pkg_path, lambda m, name=name: fix_manifest([(n, deep if n == name else b) for n, b in m])))
+    for bad in ('x', None, True, float('nan'), 1e12):
+        with pytest.raises(CP.PackageError, match='thr_L'):
+            CP.read_package(repack(pkg_path, lambda m, bad=bad: fix_manifest([(n, json.dumps({**json.loads(b), 'thr_L': bad}).encode()) if n == 'meta.json' else (n, b) for n, b in m])))
+
+
+def test_package_text_is_html_escaped_in_the_confirm_and_error_messages(env, pkg_path):
+    tg, runner = env
+    tg.blob = repack(pkg_path, lambda m: fix_manifest([(n, json.dumps({**json.loads(b), 'data_window': ['<a href="x">y</a>', 'b'], 'trained_at': '<b>t'}).encode()) if n == 'meta.json' else (n, b) for n, b in m]))
+    bot.handle_message(msg())
+    assert '<a href' not in tg.msgs[-1] and '&lt;a href=&quot;x&quot;&gt;' in tg.msgs[-1] and '&lt;b&gt;t' in tg.msgs[-1]
+    tg.blob = repack(pkg_path, lambda m: [(('<script>.txt' if n == 'wf_report.txt' else n), b) for n, b in m])
+    bot.handle_message(msg())
+    assert '<script>' not in tg.msgs[-1] and '&lt;script&gt;' in tg.msgs[-1]
+
+
+def test_a_futures_feature_set_entry_without_meta_json_is_refused(tmp_path):
+    reg = R.Registry(str(tmp_path / 'reg'))
+    with pytest.raises(R.RegistryError, match='needs its meta.json'):
+        reg.register(dict(id='fut-x-fut1', type='entry', kind='futures', feature_set='fut1', trained_at='x', data_window=['a', 'b'], universe_hash='h',
+                          params={}, thr_policy={}, wf={'embargo_hours': 48, 'purged': True}, source='t', notes=''))
+
+
+def test_the_embargo_in_the_package_is_read_from_the_report_not_hard_coded(tmp_path):
+    wd, _ = make_workdir(tmp_path)
+    rep = os.path.join(wd, 'wf_report.txt')
+    text = open(rep, encoding='utf-8').read()
+    assert 'purge>=48h' in text
+    open(rep, 'w', encoding='utf-8').write(text.replace('purge>=48h', 'purge>=24h'))
+    with pytest.raises(CP.PackageError, match='embargo_hours'):
+        CP.read_package(open(CP.build_package(wd, str(tmp_path / 'o')), 'rb').read())
+    open(rep, 'w', encoding='utf-8').write(text.replace('purge>=48h', 'no purge stated'))
+    with pytest.raises(CP.PackageError, match='purge'):
+        CP.build_package(wd, str(tmp_path / 'o2'))

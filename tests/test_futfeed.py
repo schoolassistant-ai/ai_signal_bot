@@ -669,3 +669,38 @@ def test_five_consecutive_rest_errors_stop_the_pass(tmp_path):
     fill_cache(feed, names, end_t=T_NOW - 2 * HOUR)
     res = feed.backfill(T_NOW)
     assert res['denied'] == 'errors' and len(sess.calls) == 5
+
+
+# ------------------------------------------------------------------------------------------------ review fixes (no-lookahead-reviewer, steps 2-3)
+def test_a_young_coin_never_blocks_the_feed_is_seeded_once_and_still_gets_ws_hole_repairs(tmp_path):
+    sess = FakeSession({'NEWUSDT': bars(1300, 3), 'AAAUSDT': bars(2700, 1)})
+    feed, _ = make_feed(tmp_path, sess, symbols=('AAAUSDT', 'NEWUSDT'))
+    fill_cache(feed, ['AAAUSDT'])
+    calls = []
+
+    def loader(sym, d, s, e, use_rest_tail=True):
+        calls.append(sym)
+        return bars(1200, 3, end_t=e - HOUR)                       # listed ~1200 h ago: the archive can never give 2500 bars
+
+    feed._loader = loader
+    assert feed.needs_seed('NEWUSDT') and feed.seed_some(5) == 0 and calls == ['NEWUSDT']      # 0 left: the loop proceeds to tick()
+    assert feed.seed_some(5) == 0 and calls == ['NEWUSDT'] and feed.is_seeded('NEWUSDT')         # never asked twice in this process
+    a = feed.cache.load('NEWUSDT')
+    feed.cache.merge('NEWUSDT', a[:-1])
+    feed.cache.delete('NEWUSDT')
+    feed.cache.merge('NEWUSDT', a[:-3])                                                         # a young coin missing its last bars
+    res = feed.backfill(feed.cache.last_t('AAAUSDT'))
+    assert res['requests'] >= 1 and any(c[1]['symbol'] == 'NEWUSDT' for c in sess.calls)
+    assert feed.coverage(T_NOW)[2] == 2                                                         # it counts in the coverage denominator (>= 1000 bars)
+
+
+def test_data_fn_never_returns_bars_after_the_decision_hour_and_skips_a_coin_with_a_recent_hole(tmp_path):
+    feed, _ = make_feed(tmp_path)
+    fill_cache(feed, ['AAAUSDT'])
+    d = feed.data_fn(['AAAUSDT'], bars=120, upto_ms=T_NOW - 5 * HOUR)['AAAUSDT']
+    assert d.time.iloc[-1] == pd.Timestamp(T_NOW - 5 * HOUR, unit='ms') and len(d) == 120
+    a = feed.cache.load('AAAUSDT')
+    feed.cache.delete('BBBUSDT')
+    feed.cache.merge('BBBUSDT', np.delete(a, 2590, axis=0))                                     # one missing hour 10 bars back
+    assert 'BBBUSDT' not in feed.data_fn(['AAAUSDT', 'BBBUSDT'])
+    assert 'AAAUSDT' in feed.data_fn(['AAAUSDT', 'BBBUSDT'])

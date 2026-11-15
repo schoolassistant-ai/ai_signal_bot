@@ -386,6 +386,7 @@ class FutFeed:
         self._pending_lock = threading.Lock()
         self.features_hash = None
         self._seeded_all = False
+        self._seed_tried = set()           # young coins (< WINDOW_BARS of history) are 'seeded' once the archive has been asked for them
         self.built_t = None
         self.last_build = {}
         self.stop = threading.Event()
@@ -500,13 +501,19 @@ class FutFeed:
             a = self._loader(sym, tmp, start, now_ms, use_rest_tail=False)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+        self._seed_tried.add(sym)
         if len(a):
             self.cache.merge(sym, a[:, :7])
             return 'seeded'
         return 'empty'
 
     def needs_seed(self, sym):
-        return self.cache.index(sym)[0] < config.WINDOW_BARS
+        """A coin listed less than WINDOW_BARS hours ago can never reach WINDOW_BARS: it is seeded once (what the archive has), not forever."""
+        return self.cache.index(sym)[0] < config.WINDOW_BARS and sym not in self._seed_tried
+
+    def is_seeded(self, sym):
+        n = self.cache.index(sym)[0]
+        return n >= config.WINDOW_BARS or (n > 0 and sym in self._seed_tried)
 
     def seed_some(self, max_seconds=60.0):
         """Seeds coins in expected order until the time slice is used. Returns the number of coins that still need a seed."""
@@ -533,7 +540,7 @@ class FutFeed:
             last = self.cache.last_t(s)
             with self._lock:
                 frm = self.dirty.get(s)
-            if last is None or self.cache.index(s)[0] < config.WINDOW_BARS:
+            if last is None or not self.is_seeded(s):
                 continue                                     # not seeded yet: seeding, not a REST job
             if frm is None and last >= target_t:
                 continue
@@ -571,7 +578,7 @@ class FutFeed:
         """Once per process, after seeding: holes inside the stored bars (a restart forgets the in-memory `dirty` map) go back to the backfill."""
         n = 0
         for s in self.expected:
-            if self.cache.index(s)[0] < config.WINDOW_BARS:
+            if not self.is_seeded(s):
                 continue
             h = self.cache.holes(s)
             if h:
@@ -663,13 +670,25 @@ class FutFeed:
             return {'status': 'low_coverage', 'coverage': cov, 'meta': meta}
         return {'status': 'ok', 'X': X, 'info': {s: self.info.get(s) or meta.get('info', {}).get(s) for s in X['symbol']}, 'coverage': cov, 'meta': meta}
 
-    def data_fn(self, symbols, bars=120):
-        """Candle frames (time, open, high, low, close, volume) of the last `bars` cached bars for the given symbols (open hypothetical trades)."""
+    HOLE_WINDOW = 50
+
+    def data_fn(self, symbols, bars=120, upto_ms=None):
+        """Candle frames (time, open, high, low, close, volume) of the last `bars` cached bars up to and INCLUDING `upto_ms` (the decision hour:
+        a late worker must never see later bars) for the given symbols (open hypothetical trades). A coin with a hole in its most recent
+        HOLE_WINDOW bars is left out (never a silently skipped bar: a missed SL inside it would be optimistic) - the backfill repairs it."""
         out = {}
         for s in symbols:
             a = self.cache.load(s)
-            if len(a):
-                out[s] = U.to_frame(np.column_stack([a[-bars:], np.zeros(len(a[-bars:]))]))
+            if upto_ms is not None:
+                a = a[a[:, 0] <= upto_ms]
+            a = a[-bars:]
+            if not len(a):
+                continue
+            tail = a[-self.HOLE_WINDOW:, 0]
+            if len(tail) > 1 and np.any(np.diff(tail) != HOUR_MS):
+                log.warning('futfeed: %s has a hole in its recent candles - left out of the trade tracking until the backfill repairs it', s)
+                continue
+            out[s] = U.to_frame(np.column_stack([a, np.zeros(len(a))]))
         return out
 
     # ---------------------------------------------------------------- scheduler
