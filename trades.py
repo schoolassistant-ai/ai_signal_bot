@@ -18,6 +18,7 @@ import logging
 import math
 import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import config
@@ -105,21 +106,41 @@ def load():
     return {'open': [], 'closed': []}
 
 
+# T0.10: leaf lock serialising state.json writes (never acquires another lock, no network inside).
+# Without it two saves (cycle thread + a Telegram handler) shared one '.tmp' path and could rename
+# each other's half-written file away.
+_SAVE_LOCK = threading.Lock()
+SAVE_SERIALIZE_ATTEMPTS = 6
+
+
+def _serialize(st):
+    """json.dumps of the live STATE. Engines write signal fields WITHOUT trades.LOCK (T0.9), so a
+    dict can change size mid-iteration -> RuntimeError. Serialising to a string first (nothing is
+    written yet) makes a retry free and can never leave a torn file; each attempt is a fresh,
+    consistent-enough pass (every signal is a complete dict at any instant)."""
+    last = None
+    for _ in range(SAVE_SERIALIZE_ATTEMPTS):
+        try:
+            return json.dumps(st, indent=1, default=str)
+        except RuntimeError as e:  # 'dictionary changed size during iteration'
+            last = e
+            time.sleep(0.001)
+    raise last
+
+
 def save(st):
     tmp = PATH + '.tmp'
-    # AUDIT v3 / Layer 6: explicit close (via `with`) before the renames below, rather than
-    # relying on the un-named file object's refcount dropping to 0 and CPython's GC closing it
-    # implicitly - that happens to work today, but isn't guaranteed by the language and would be
-    # a silent, hard-to-diagnose corruption risk (data still buffered, not yet flushed to disk)
-    # if it ever didn't.
-    with open(tmp, 'w') as f:
-        json.dump(st, f, indent=1, default=str)
-    if os.path.exists(PATH):
-        try:
-            os.replace(PATH, PATH + '.bak')
-        except OSError as e:
-            log.warning('rotating state.json.bak failed: %s', e)
-    os.replace(tmp, PATH)
+    with _SAVE_LOCK:
+        data = _serialize(st)
+        # AUDIT v3 / Layer 6: explicit close (via `with`) before the renames below.
+        with open(tmp, 'w') as f:
+            f.write(data)
+        if os.path.exists(PATH):
+            try:
+                os.replace(PATH, PATH + '.bak')
+            except OSError as e:
+                log.warning('rotating state.json.bak failed: %s', e)
+        os.replace(tmp, PATH)
 
 
 def decimals(tick, price):

@@ -21,7 +21,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T0.5 | Exchange SL never cancelled while the position is open (close -> verify flat -> cancel); reconcile exclusion; /status anchored SL | DONE (awaiting Ahmed push) | rm/T0.5-sl-never-cancelled-before-flat (from origin/master 0e13cfa) | 2026-11-13 |
 | T1.1 | Futures dataset + training pipeline | SMALL MODE DONE + pushed; full mode waits for T1.1b | rm/T1.1-futures-dataset | 2026-11-13 |
 | T1.1b | Causal universe + warm-up parity + gap/censor/embargo fixes (small mode only) | DONE (awaiting Ahmed push) | rm/T1.1b-causal-parity (from origin/master 9f4d52d) | 2026-11-13 |
-| T1.2 | Model registry + champion/challenger (up to 3 challengers at once) | TODO | | |
+| T1.2 | Model registry + champion/challenger (up to 3 challengers at once) | DONE (pushed to master; SHADOW_ENABLED stays off; calib30 verdict DO NOT ADOPT, keep train_q95) | rm/T1.2-design | 2026-11-15 |
 | T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | TODO | | |
 | T1.4 | Promotion flow | TODO | | |
 | T1.5 | Monthly retraining job | TODO | | |
@@ -660,3 +660,17 @@ RESUME FROM: Ahmed decides the G2 nondeterminism question (see STOP report), pus
   All invariants held in all 40 jobs; each job 210-513 s. The OLD fingerprints (bb24cea6..., 11473f3a..., 7ea6a5a0..., 9cff4fd4...) are obsolete: they came from a wall-clock-dependent harness.
 - This resolves the T1.2 G2 open item: shadow ON (1 and 3 challengers incl. one raising and one over-budget) leaves the live SIGNALS/OUTCOMES fingerprints byte-identical to shadow off and to master, at 3% and 10%.
 RESUME FROM: Ahmed pushes rm/T0.11c-deterministic-sim; then T0.10 (save race), then T1.3.
+
+### T1.2 - calib30 result (Railway run 2026-11-15 10:34 UTC, pasted by Ahmed)
+- CONTROL train_q95 reproduced T1.1d exactly: n=2320, meanR +0.137, maxDD -9.3%, MTM maxDD -8.8%.
+- calib30: n=3379, meanR +0.117 (SE 0.023), maxDD -15.3% (MTM -15.4%), fold signal rates 10.7-17.5% (0 of 8 folds inside the [2.5%, 10%] band).
+- CALIB30 VERDICT: DO NOT ADOPT (C1 fails). DECISION: keep train_q95; the live signal-rate monitor stays alert-only. Pre-registered criteria not edited, no other C tried.
+- INSIGHT: a 95th percentile taken from a RECENT slice gave LOWER thresholds and MORE signals out of sample, so the prediction drift is not fixed by recency. calib30 is DROPPED as a T1.7 candidate.
+- T1.1d acceptance is CONFIRMED by the mark-to-market maxDD -8.8% (follow-up (a) of the 2026-11-14 acceptance; linear-path approximation).
+- T1.2 and T0.11c are pushed to master (origin/master 0a75f24). SHADOW_ENABLED stays off.
+
+### T0.10 - save race (branch rm/T0.10-save-race from origin/master 0a75f24)
+STATUS: IN PROGRESS. Design note below is written before coding.
+DESIGN: trades.save() (1) serialises with json.dumps to a STRING first, retrying up to SAVE_SERIALIZE_ATTEMPTS=6 on RuntimeError ('dictionary changed size') - nothing is written until a pass succeeds, so no torn file; a persistent failure still raises (bot._safe_save alerts as before); (2) a leaf lock _SAVE_LOCK serialises the tmp-write + rotate + replace, fixing a second race found on the way: two concurrent saves shared one '.tmp' path and could rename each other's file away. No change to who holds trades.LOCK; no per-signal lock (the retry is enough, and writers stay untouched = no live-path change). Files: trades.py, tests/test_save_race.py (chunk 7).
+TESTS (tests/test_save_race.py, 5): writer thread + 3000 serialize passes (real save every 500th) no failure; 4 threads x 60 saves no clobber/no leftover .tmp; forced mid-iteration growth retried; transient error retried once; persistent error raised after bounded attempts. Mutation check: SAVE_SERIALIZE_ATTEMPTS=1 fails 3 of them. Note: the raw race is rare (0 of 600 passes with a hot writer), so the deterministic test carries the proof; 10k iterations was cut to 3000 because a hot writer makes each pass ~10 ms on Windows.
+G1 local: c1=195 c2=175 c3=102 c4=117 c5=223 c6=115 c7=531 (chunks --check OK, 82 files). G2/G5 in CI next.
