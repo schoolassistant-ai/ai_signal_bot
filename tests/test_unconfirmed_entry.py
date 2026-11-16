@@ -144,7 +144,7 @@ def test_definitive_rejection_is_an_error_immediately(monkeypatch, sent):
     assert 'exec_entry_unconfirmed_at' not in sig
 
 
-@pytest.mark.parametrize('code', [-1007, -1006, -1001, -1000])
+@pytest.mark.parametrize('code', [-1007, -1006, -1001, -1000, -9999, -4116])
 def test_execution_status_unknown_api_error_stays_entering(monkeypatch, code):
     monkeypatch.setattr(be, 'new_order', lambda *a, **k: (_ for _ in ()).throw(be.BinanceAPIError(code, 'status unknown')))
     monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)

@@ -891,6 +891,11 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                 return
             _real_maint()
         monkeypatch.setattr(bot, 'run_exchange_maintenance', _maint_second_only)
+    if os.environ.get('SIM_OLD_UNCONFIRMED'):
+        # PROOF instrument (T0.13): restores the pre-T0.13 entry behaviour (unconfirmed entry -> 'error' at once) so a run can show
+        # that the fingerprint change vs the previous baselines is caused by that behaviour change and nothing else. Never set in CI.
+        monkeypatch.setattr(execution, '_mark_entry_unconfirmed', lambda sig, fsym, ctx, save_fn=None: execution._mark_error(
+            sig, 'entry order could not be confirmed', ctx, expect=('entering',)))
     market_faults = IndependentFaults(20261101, 'market_data')
     ban_cycles = {'n': 0}
 

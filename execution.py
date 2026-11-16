@@ -295,7 +295,9 @@ def round_qty_for_order(fsym, qty, fallback_step=None, ctx=_TESTNET_CTX):
 # only ever held for dict reads/writes, never across a network call, a Telegram send or a save.
 _ENTRY_STATE_LOCK = threading.Lock()
 _ERR_CLIENT_ID_DUPLICATED = -4116        # "ClientOrderId is duplicated" (plain AND algo endpoints)
-_ENTRY_UNKNOWN_STATUS_CODES = {-1000, -1001, -1006, -1007}   # T0.13: Binance 'unknown error / disconnected / unexpected response / timeout: execution status UNKNOWN'
+# T0.13: Binance codes that mean 'this order was REJECTED, nothing was placed' (reviewer: allow-list, not deny-list). Everything else - timeouts,
+# -1000/-1001/-1006/-1007 'execution status unknown', -4116 duplicate id, any code not listed - stays unconfirmed and is settled by recovery.
+_ENTRY_REJECT_CODES = {-1013, -1111, -2010, -2019, -2027, -2028, -4003, -4028, -4061, -4164}
 _ALGO_OPEN_STATUSES = {'NEW'}
 _ORDER_OPEN_STATUSES = {'NEW', 'PARTIALLY_FILLED'}
 
@@ -933,8 +935,7 @@ def _place_entry_idempotent(symbol, side, qty, client_id, ctx=_TESTNET_CTX):
         # a timeout / transport error / "execution status unknown" is not - that one stays unconfirmed (None).
         api_err = getattr(ctx.be, 'BinanceAPIError', None)
         definitive = (api_err is not None and isinstance(e, api_err)
-                      and getattr(e, 'code', None) not in _ENTRY_UNKNOWN_STATUS_CODES
-                      and getattr(e, 'code', None) != _ERR_CLIENT_ID_DUPLICATED)
+                      and getattr(e, 'code', None) in _ENTRY_REJECT_CODES)      # allow-list: any unknown code stays unconfirmed
         try:
             found = ctx.be.query_order(symbol, client_id)
         except Exception as e2:
