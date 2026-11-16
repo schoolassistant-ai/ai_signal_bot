@@ -726,3 +726,22 @@ BASELINES (updated, code with T0.13): 3% SIGNALS=d036afa4f5e601be OUTCOMES=456f9
 NOTE: G6 per the verify-change skill = /exec_debug, /e2e x3 (each 13/13), /exec_debug.
 STATUS: DONE, CI green.
 RESUME FROM: Ahmed runs git push origin rm/T0.13-unconfirmed-entry:master (between :10 and :50, no live positions open; the local head also holds the G7-test + PROGRESS commits, push the branch first so CI re-runs on them).
+
+### T0.12 - commissions missing from the journal PnL (2026-11-16, branch rm/T0.12-commissions from origin/master f52c84c)
+DESIGN (before code). Cause (confirmed by Ahmed from the numbers: journal PnL = gross price PnL, no COMMISSION rows):
+1. WINDOW START: `journal._RESOLVERS['exec'/'live']['start_field']` = `{p}_opened_at`, which `_execute_entry_inner` sets AFTER the entry
+   response. The entry fill's COMMISSION row is stamped at the fill time, i.e. BEFORE opened_at, so it is outside [opened_at, closed_at+10min].
+2. FIRST MATCH IS FINAL: `_resolve` stores the sum the moment ANY REALIZED_PNL/COMMISSION row exists. Binance income rows post with a lag;
+   the REALIZED_PNL row can be there while the exit COMMISSION/FUNDING_FEE rows are not yet - the figure is then frozen at the gross value
+   (`_recheck_late_income` only revisits 'paper'/'estimate_final').
+Fix:
+- new `{p}_entry_sent_at` (set with status 'entering', just before the entry order) = window start for exec/live; legacy records fall back to
+  `opened_at - LEGACY_ENTRY_PAD_S` (90 s). No other order-path change.
+- SETTLING: a resolved exec/live figure gets `{p}_income_settle_until = closed_at + 45 min`; each hourly cycle re-fetches until then and
+  updates pnl/R/commission/funding if the sum changed (via the existing prefetch path, never under trades.LOCK). A settled trade with no COMMISSION row at all logs a WARNING.
+- ONE-OFF REPAIR `journal.repair_costs(st, apply)` + `/repair_costs` (DRY-RUN by default; `/repair_costs apply` writes): re-computes closed exec/live
+  trades with the new window + a 60 min tail, reports old/new $ and R, skips ambiguous windows (overlap with another trade on the same symbol)
+  and failed fetches, keeps `{p}_pnl_before_repair`, idempotent.
+- The daily-loss limit and the rolling guard read `{p}_realized_R/usd` directly, so they see the corrected numbers; risk settings untouched.
+STATUS: tests first, then code.
+RESUME FROM: T0.12 on branch rm/T0.12-commissions: write tests/test_commissions.py (failing first), implement journal.py + one line in execution.py + /repair_costs in bot.py.
