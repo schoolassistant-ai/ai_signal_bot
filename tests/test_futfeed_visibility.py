@@ -323,3 +323,100 @@ def test_the_loader_never_sees_the_order_path_or_the_futfeed_status_a_raising_st
     monkeypatch.setattr(feed, 'status_text', lambda now=None: (_ for _ in ()).throw(RuntimeError('x')))
     assert feed.status_tick(10.0) is None
     assert feed.seed_some(5) == 0
+
+
+# ------------------------------------------------------------------------------------------------ safety-review fixes (T1.3c)
+def test_a_crash_between_the_download_and_the_cache_write_never_loses_the_coin(tmp_path, monkeypatch):
+    feed, _ = make_feed(tmp_path, symbols=('NEWUSDT',))
+    feed._loader = lambda sym, d, s, e, use_rest_tail=True: bars(300, 3, end_t=e - HOUR)
+    monkeypatch.setattr(feed.cache, 'merge', lambda *a, **k: (_ for _ in ()).throw(OSError('disk error')))
+    with pytest.raises(OSError):
+        feed.seed_symbol('NEWUSDT')
+    assert 'NEWUSDT' not in feed._seed_tried and not os.path.exists(os.path.join(feed.root, FF.SEED_TRIED_FILE))
+    feed2, _ = make_feed(tmp_path, symbols=('NEWUSDT',))                       # restart: the coin is asked again
+    assert feed2.needs_seed('NEWUSDT')
+
+
+def test_an_empty_archive_answer_is_asked_once_per_process_but_never_persisted(tmp_path):
+    feed, _ = make_feed(tmp_path, symbols=('NEWUSDT',))
+    feed._loader = lambda sym, d, s, e, use_rest_tail=True: bars(0, 3, end_t=e - HOUR) if False else __import__('numpy').empty((0, 7))
+    assert feed.seed_symbol('NEWUSDT') == 'empty' and not feed.needs_seed('NEWUSDT')
+    assert not os.path.exists(os.path.join(feed.root, FF.SEED_TRIED_FILE))
+    feed2, _ = make_feed(tmp_path, symbols=('NEWUSDT',))
+    assert feed2.needs_seed('NEWUSDT')
+
+
+def test_concurrent_seed_tried_saves_always_leave_a_valid_file(tmp_path):
+    feed, _ = make_feed(tmp_path)
+    for i in range(40):
+        feed._seed_tried.add(f'C{i}USDT')
+    errs = []
+
+    def go():
+        try:
+            for _ in range(25):
+                feed._save_seed_tried()
+        except Exception as e:  # noqa: BLE001
+            errs.append(e)
+    ts = [threading.Thread(target=go) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    with open(os.path.join(feed.root, FF.SEED_TRIED_FILE), encoding='utf-8') as f:
+        assert sorted(json.load(f)) == sorted(feed._seed_tried)
+    assert errs == [] and not os.path.exists(os.path.join(feed.root, FF.SEED_TRIED_FILE + '.tmp'))
+
+
+def test_index_never_overwrites_a_newer_merge_and_status_line_does_no_file_io(tmp_path, monkeypatch):
+    feed, _ = make_feed(tmp_path, symbols=('AAAUSDT', 'BBBUSDT'))
+    fill_cache(feed, ['AAAUSDT'], n=config.WINDOW_BARS)
+    feed.cache._idx.clear()
+    assert feed.cache.peek('AAAUSDT') is None
+    monkeypatch.setattr(feed.cache, 'load', lambda s: pytest.fail('the command thread must not load a coin file'))
+    assert feed.status_line() == 'فيد الفيوتشرز: بيحمّل البيانات الأولية 0/2 عملة (0%) - الفجوات لحد ما يخلص طبيعية'
+    monkeypatch.undo()
+    feed.cache._idx['AAAUSDT'] = (config.WINDOW_BARS, 123)             # a merge() landed first
+    assert feed.cache.index('AAAUSDT') == (config.WINDOW_BARS, 123)
+    assert feed.seed_progress(io=False) == (1, 2) and feed.status_line().startswith('فيد الفيوتشرز: بيحمّل البيانات الأولية 1/2 عملة (50%)')
+
+
+def test_ws_candles_are_flushed_while_a_slow_archive_download_is_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(FF, 'SEED_WAIT_S', 0.05)
+    feed, _ = make_feed(tmp_path, symbols=('AAAUSDT', 'SLOWUSDT'))
+    fill_cache(feed, ['AAAUSDT'], n=2600, end_t=T_NOW - HOUR)
+    done = threading.Event()
+
+    def loader(sym, d, s, e, use_rest_tail=True):
+        feed.handle_ws_message(kline_msg('AAAUSDT', T_NOW))
+        deadline = time.time() + 5
+        while time.time() < deadline and feed.cache.last_t('AAAUSDT') != T_NOW:      # only the seeding loop's flush can store it
+            time.sleep(0.02)
+        done.set()
+        return bars(2700, 5, end_t=e - HOUR)
+    feed._loader = loader
+    feed.seed_some(30)
+    assert done.is_set() and feed.cache.last_t('AAAUSDT') == T_NOW
+
+
+def test_stop_flag_ends_the_slice_without_starting_new_coins(tmp_path):
+    syms = tuple(f'C{i}USDT' for i in range(10))
+    feed, _ = make_feed(tmp_path, symbols=syms)
+    calls = []
+
+    def loader(sym, d, s, e, use_rest_tail=True):
+        calls.append(sym)
+        feed.stop.set()
+        return bars(2700, 5, end_t=e - HOUR)
+    feed._loader = loader
+    feed.seed_some(30, workers=1)
+    assert len(calls) == 1
+
+
+def test_stderr_tail_is_redacted_before_it_reaches_the_log(tmp_path, monkeypatch, caplog):
+    assert FF.redact_text('boom api_key=abc123 SECRET: s3cr3t') == 'boom api_key=*** SECRET: ***'
+    assert '***' in FF.redact_text('x ' + 'A1' * 25) and 'A1A1A1A1A1A1A1A1A1A1A1A1A1' not in FF.redact_text('x ' + 'A1' * 25)
+    feed, _ = _feed3(tmp_path, full=('AAAUSDT', 'BBBUSDT', 'CCCUSDT'))
+    caplog.set_level(logging.WARNING, logger='futfeed')
+    monkeypatch.setattr(FF.subprocess, 'run', _Run(rc=1, err=b'File "x.py"\nValueError: token=LEAK-CANARY-123 failed'))
+    feed.build(T_NOW, features=['ret1'])
+    msgs = ' '.join(r.getMessage() for r in caplog.records)
+    assert 'ValueError' in msgs and 'LEAK-CANARY-123' not in msgs and 'token=***' in msgs
