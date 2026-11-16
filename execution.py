@@ -295,6 +295,7 @@ def round_qty_for_order(fsym, qty, fallback_step=None, ctx=_TESTNET_CTX):
 # only ever held for dict reads/writes, never across a network call, a Telegram send or a save.
 _ENTRY_STATE_LOCK = threading.Lock()
 _ERR_CLIENT_ID_DUPLICATED = -4116        # "ClientOrderId is duplicated" (plain AND algo endpoints)
+_ENTRY_UNKNOWN_STATUS_CODES = {-1000, -1001, -1006, -1007}   # T0.13: Binance 'unknown error / disconnected / unexpected response / timeout: execution status UNKNOWN'
 _ALGO_OPEN_STATUSES = {'NEW'}
 _ORDER_OPEN_STATUSES = {'NEW', 'PARTIALLY_FILLED'}
 
@@ -350,6 +351,29 @@ def _mark_error(sig, msg, ctx=_TESTNET_CTX, expect=None):
     log.error('%s execution error for %s: %s', ctx.field_prefix, sig.get('symbol'), msg)
     try:
         telegram.send(f"{ctx.telegram_prefix} ⚠️ {sig.get('futures') or sig['symbol']}: فشل التنفيذ - {str(msg)[:200]}")
+    except Exception:
+        pass
+
+
+def _mark_entry_unconfirmed(sig, fsym, ctx, save_fn=None):
+    """T0.13: the entry order's fate is unknown (call failed/timed out AND the by-id lookup failed). The signal stays
+    'entering' with a timestamp; recovery decides later. Never places, cancels or changes any order."""
+    p = ctx.field_prefix
+    changed, prev = _cas_status(sig, ctx, ('entering',), 'entering',
+                                {f'{p}_entry_unconfirmed_at': trades.utcnow().isoformat()})
+    if not changed:
+        log.error('%s [%s]: entry unconfirmed but the status is already %r - left alone', fsym, p, prev)
+        return
+    log.error('%s [%s]: entry order could not be confirmed - staying "entering"; recovery will adopt/protect the '
+              'position or close the signal once the order is known to be gone', fsym, p)
+    if save_fn:
+        try:
+            save_fn()
+        except Exception as e:
+            log.warning('unconfirmed-entry save failed for %s (%s) - continuing anyway', fsym, e)
+    try:
+        telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: مقدرناش نأكد أمر الدخول - بنفضل نراقب المركز كل "
+                      f"{config.SL_WATCHDOG_INTERVAL_SECONDS} ثواني ولو اتفتح هنحميه فوراً")
     except Exception:
         pass
 
@@ -822,8 +846,14 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         except Exception as e:
             log.warning('pre-entry breadcrumb save failed for %s (%s) - continuing anyway', fsym, e)
     order = _place_entry_idempotent(fsym, side, qty, client_id, ctx)
+    if order is not None and order.get('_rejected'):
+        _mark_error(sig, f"entry order rejected by the exchange ({order['_rejected']})", ctx, expect=('entering',))
+        return
     if order is None:
-        _mark_error(sig, 'entry order could not be confirmed', ctx, expect=('entering',))
+        # T0.13: NOT an error. The order may have FILLED (timeout + failed lookup); marking 'error' here left a real,
+        # unprotected position untracked forever. Stay 'entering': recovery / the 10 s watchdog adopt + protect it, or
+        # close the signal as an error once the exchange shows the order is gone (see _settle_unconfirmed_flat).
+        _mark_entry_unconfirmed(sig, fsym, ctx, save_fn)
         return
     fill_price = float(order.get('avgPrice') or 0) or e_disp
     filled_qty = float(order.get('executedQty') or 0)
@@ -899,11 +929,20 @@ def _place_entry_idempotent(symbol, side, qty, client_id, ctx=_TESTNET_CTX):
     except Exception as e:
         log.warning('entry order call failed/timed out for %s (%s) - checking by clientOrderId '
                     'before any retry', client_id, e)
+        # T0.13: a well-formed Binance rejection (insufficient margin, bad quantity, ...) is a DEFINITIVE "no order";
+        # a timeout / transport error / "execution status unknown" is not - that one stays unconfirmed (None).
+        api_err = getattr(ctx.be, 'BinanceAPIError', None)
+        definitive = (api_err is not None and isinstance(e, api_err)
+                      and getattr(e, 'code', None) not in _ENTRY_UNKNOWN_STATUS_CODES
+                      and getattr(e, 'code', None) != _ERR_CLIENT_ID_DUPLICATED)
         try:
-            return ctx.be.query_order(symbol, client_id)
+            found = ctx.be.query_order(symbol, client_id)
         except Exception as e2:
             log.warning('post-failure order lookup also failed for %s: %s', client_id, e2)
-            return None
+            found = None
+        if found is None and definitive:
+            return {'_rejected': f'{getattr(e, "code", "?")}: {getattr(e, "msg", e)}'}
+        return found
 
 
 def _record_sl_latency(sig, p):
@@ -1570,10 +1609,10 @@ def reconcile(st, ctx=_TESTNET_CTX):
 #   hidden   - a tracked-open position whose signal is not in STATE['open'] (so /status would not list it)
 #   stuck    - the bot layer closed the signal (remaining 0) but the last exchange read still shows a position
 #              (the T0.5 close failed or was never attempted; the exchange SL/TPs are untouched)
-#   orphan   - an exchange position that no tracked signal and no manual position explains, but whose resting orders carry
-#              OUR client-id pattern (<SYMBOL>-<YYYYMMDDHH>-...): bot-owned, untracked
-_OWN_ID_RE = re.compile(r'^[A-Z0-9]+-\d{10}-')
-HIDDEN_ORPHAN_MIN_INTERVAL_S = 300          # the orphan scan costs 1 + 2/symbol REST calls: not on every stream-triggered pass
+#   orphan   - an exchange position that no tracked signal (entering/open) and no manual position (account_sync) explains.
+#              T0.13: with OR without bot-prefixed orders (before, only a position with own-prefix orders alerted, so an
+#              unprotected position left by an unconfirmed entry was silent)
+HIDDEN_ORPHAN_MIN_INTERVAL_S = 300          # the orphan scan costs 1 position_risk call: not on every stream-triggered pass
 _last_orphan_scan = {}
 
 
@@ -1621,24 +1660,20 @@ def check_hidden_positions(st, ctx=_TESTNET_CTX, scan_orphans=None):
         known = {(s.get('futures') or s['symbol']) for s in st['open'] + st['closed']
                  if s.get(f'{p}_status') in ('entering', 'open')}
         known |= {m.get('symbol') for m in (st.get('manual_positions') or [])}
-        orphans, unreadable = set(), set()
+        # T0.13: ANY untracked position is alerted - with or without bot-prefixed orders (an unprotected position left by an
+        # unconfirmed entry has NO orders at all). Only what account_sync tracks as manual (above) is exempt. Alert only:
+        # the position is never touched, and no order read is needed any more.
+        orphans = set()
         for r in rows:
             sym = r['symbol']
             if sym in known or abs(r.get('position_amt') or 0) <= 0:
                 continue
-            try:
-                ids = [(a.get('clientAlgoId') or '') for a in ctx.be.open_algo_orders(sym)] +                       [(o.get('clientOrderId') or '') for o in ctx.be.open_orders(sym)]
-            except Exception as e:
-                log.warning('orphan scan: order read failed for %s: %s', sym, e)
-                unreadable.add(sym)                            # unknown, not 'cleared': keep its alert armed (no repeat every 5 min)
-                continue
-            if any(_OWN_ID_RE.match(i) for i in ids):
-                orphans.add(sym)
-                k = f'{p}:{sym}:orphan'
-                if _hidden_alert(st, ctx, k, f'{sym}: مركز حقيقي مفتوح وأوامره بتاعت البوت لكن مفيش إشارة بتتابعه - '
-                                              f'البوت مش بيديره. راجعه فوراً'):
-                    sent.append(k)
-        for k in [k for k in list(alerted) if k.startswith(p + ':') and k.endswith(':orphan') and k.split(':')[1] not in orphans | unreadable]:
+            orphans.add(sym)
+            k = f'{p}:{sym}:orphan'
+            if _hidden_alert(st, ctx, k, f'{sym}: مركز حقيقي مفتوح ومفيش إشارة بتتابعه ومش مسجل كمركز يدوي - '
+                                          f'البوت مش بيديره ومفيش ضمان إن عليه SL. راجعه فوراً'):
+                sent.append(k)
+        for k in [k for k in list(alerted) if k.startswith(p + ':') and k.endswith(':orphan') and k.split(':')[1] not in orphans]:
             alerted.pop(k, None)
     return sent
 
@@ -2040,59 +2075,121 @@ def recover_orphaned_entries(st, ctx=_TESTNET_CTX):
     for sig in st['open'] + st['closed']:
         if sig.get(f'{p}_status') != 'entering':
             continue
-        # Defense in depth: {p}_status='entering' and {p}_client_id are always set together, in
-        # the same two lines, right before the risky entry call (see _execute_entry) - so this
-        # should never actually differ in practice. Requiring BOTH explicitly means a signal can
-        # only ever be adopted here if it carries the bot's OWN entry clientOrderId breadcrumb,
-        # never just because its status happens to read 'entering'.
-        if sig.get(f'{p}_client_id') != f"{sig['id']}-E":
-            log.warning('%s: %s_status is "entering" but %s_client_id is missing/unexpected '
-                        '(%r) - skipping recovery for this signal defensively',
-                        sig.get('symbol'), p, p, sig.get(f'{p}_client_id'))
-            continue
-        fsym = sig.get('futures') or sig['symbol']
-        # T0.4c: an entry that is still in flight in THIS process is not an orphan (see _inflight_begin).
-        if is_entry_in_flight(sig, ctx):
-            log.info('%s [%s]: entry still in flight - not an orphan, recovery skips it', fsym, p)
-            continue
-        try:
-            positions = be.position_risk(fsym)
-        except Exception as e:
-            log.warning('recovery: position_risk failed for %s: %s', fsym, e)
-            continue
-        amt = abs(positions[0]['position_amt']) if positions else 0.0
-        if amt <= 0:
-            changed, prev = _cas_status(
-                sig, ctx, ('entering',), 'error',
-                {f'{p}_skip_reason': 'recovered after a restart: entry never confirmed on the exchange - not retried'},
-                unless_inflight=True)
-            if not changed:
-                log.info('%s [%s]: recovery found no position but the signal changed meanwhile (%r) - left alone', fsym, p, prev)
-                continue
-            log.error('%s [%s]: entry left in "entering" state with no real position after a restart '
-                      '- marking as failed, not retrying', fsym, p)
-            continue
-        log.warning('%s [%s]: recovered an orphaned real position after a restart - adopting and protecting it', fsym, p)
-        try:
-            _, sl_disp, tp_disp = trades._futures_anchor(sig)
-        except Exception as e:
-            log.error('cannot protect recovered position %s - futures_anchor failed: %s', fsym, e)
-            telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} عنده صفقة حقيقية بعد إعادة التشغيل بس مقدرناش "
-                          f"نحسب مستوياتها - تدخل يدوي فوري! ({e})")
-            continue
-        opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
+        _recover_entering_one(st, sig, ctx)
+
+
+def _recover_entering_one(st, sig, ctx=_TESTNET_CTX):
+    """One 'entering' signal of recover_orphaned_entries (also called every watchdog tick for an UNCONFIRMED entry,
+    T0.13). Returns nothing; every decision is a compare-and-set on the status."""
+    be = ctx.be
+    p = ctx.field_prefix
+    # Defense in depth: {p}_status='entering' and {p}_client_id are always set together, in
+    # the same two lines, right before the risky entry call (see _execute_entry) - so this
+    # should never actually differ in practice. Requiring BOTH explicitly means a signal can
+    # only ever be adopted here if it carries the bot's OWN entry clientOrderId breadcrumb,
+    # never just because its status happens to read 'entering'.
+    if sig.get(f'{p}_client_id') != f"{sig['id']}-E":
+        log.warning('%s: %s_status is "entering" but %s_client_id is missing/unexpected '
+                    '(%r) - skipping recovery for this signal defensively',
+                    sig.get('symbol'), p, p, sig.get(f'{p}_client_id'))
+        return
+    fsym = sig.get('futures') or sig['symbol']
+    # T0.4c: an entry that is still in flight in THIS process is not an orphan (see _inflight_begin).
+    if is_entry_in_flight(sig, ctx):
+        log.info('%s [%s]: entry still in flight - not an orphan, recovery skips it', fsym, p)
+        return
+    try:
+        positions = be.position_risk(fsym)
+    except Exception as e:
+        log.warning('recovery: position_risk failed for %s: %s', fsym, e)
+        return
+    amt = abs(positions[0]['position_amt']) if positions else 0.0
+    if amt <= 0:
+        if sig.get(f'{p}_entry_unconfirmed_at'):
+            _settle_unconfirmed_flat(sig, fsym, ctx)       # T0.13: the order may still fill / be unknown - ask the exchange
+            return
         changed, prev = _cas_status(
-            sig, ctx, ('entering',), 'open',
-            {f'{p}_entry_price': positions[0].get('entry_price') or sig.get(f'{p}_entry_price'),
-             f'{p}_qty': amt,
-             f'{p}_opened_at': sig.get(f'{p}_opened_at') or trades.utcnow().isoformat()},
+            sig, ctx, ('entering',), 'error',
+            {f'{p}_skip_reason': 'recovered after a restart: entry never confirmed on the exchange - not retried'},
             unless_inflight=True)
         if not changed:
-            log.info('%s [%s]: recovery lost the race (status now %r or entry in flight) - not adopting', fsym, p, prev)
-            continue
-        _fire_on_fill(st, sig, fsym, ctx)
-        _place_protective_orders(sig, fsym, opp_side, amt, sl_disp, tp_disp, ctx)
-        telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
+            log.info('%s [%s]: recovery found no position but the signal changed meanwhile (%r) - left alone', fsym, p, prev)
+            return
+        log.error('%s [%s]: entry left in "entering" state with no real position after a restart '
+                  '- marking as failed, not retrying', fsym, p)
+        return
+    log.warning('%s [%s]: recovered an orphaned real position after a restart - adopting and protecting it', fsym, p)
+    try:
+        _, sl_disp, tp_disp = trades._futures_anchor(sig)
+    except Exception as e:
+        log.error('cannot protect recovered position %s - futures_anchor failed: %s', fsym, e)
+        telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} عنده صفقة حقيقية بعد إعادة التشغيل بس مقدرناش "
+                      f"نحسب مستوياتها - تدخل يدوي فوري! ({e})")
+        return
+    opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
+    changed, prev = _cas_status(
+        sig, ctx, ('entering',), 'open',
+        {f'{p}_entry_price': positions[0].get('entry_price') or sig.get(f'{p}_entry_price'),
+         f'{p}_qty': amt,
+         f'{p}_opened_at': sig.get(f'{p}_opened_at') or trades.utcnow().isoformat()},
+        unless_inflight=True)
+    if not changed:
+        log.info('%s [%s]: recovery lost the race (status now %r or entry in flight) - not adopting', fsym, p, prev)
+        return
+    _fire_on_fill(st, sig, fsym, ctx)
+    _place_protective_orders(sig, fsym, opp_side, amt, sl_disp, tp_disp, ctx)
+    telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
+
+
+_ORDER_GONE_STATUSES = {'CANCELED', 'CANCELLED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'REJECTED'}
+
+
+def _unconfirmed_age_seconds(sig, ctx):
+    try:
+        return (trades.utcnow() - datetime.fromisoformat(sig[f'{ctx.field_prefix}_entry_unconfirmed_at'])).total_seconds()
+    except Exception:
+        return 0.0          # unreadable marker: treat as fresh, never as expired (a closure needs positive evidence)
+
+
+def _settle_unconfirmed_flat(sig, fsym, ctx):
+    """T0.13: an UNCONFIRMED entry (see _mark_entry_unconfirmed) and the position read shows FLAT. Close the signal as an
+    error only on positive evidence: the exchange says the order is canceled/expired/rejected, or the order is still NOT
+    FOUND ENTRY_UNCONFIRMED_GRACE_SECONDS after the failure. A lookup that itself fails, or an order still working, keeps
+    waiting. A FILLED order with a flat position is alerted (and closed as an error only after the grace, because a
+    position read right after a fill can lag). Never places or cancels anything."""
+    p = ctx.field_prefix
+    age = _unconfirmed_age_seconds(sig, ctx)
+    grace = config.ENTRY_UNCONFIRMED_GRACE_SECONDS
+    try:
+        order = ctx.be.query_order(fsym, sig[f'{p}_client_id'])
+    except Exception as e:
+        log.warning('%s [%s]: unconfirmed entry - order lookup failed (%s) - still waiting', fsym, p, e)
+        return
+    status = str((order or {}).get('status') or '').upper()
+    if order is None:
+        if age >= grace:
+            _mark_error(sig, f'entry order not found {int(grace)}s after the failed confirmation - no position was opened',
+                        ctx, expect=('entering',))
+        return
+    if status in _ORDER_GONE_STATUSES:
+        _mark_error(sig, f'entry order {status.lower()} on the exchange - no position was opened', ctx, expect=('entering',))
+        return
+    try:
+        executed = float(order.get('executedQty') or 0)
+    except (TypeError, ValueError):
+        executed = 0.0
+    if status in ('FILLED', 'PARTIALLY_FILLED') or executed > 0:
+        if not sig.get(f'{p}_unconfirmed_alerted'):
+            sig[f'{p}_unconfirmed_alerted'] = True
+            telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: أمر الدخول اتنفذ على المنصة بس المركز مسطح - "
+                          f"اتقفل برة البوت أو القراءة متأخرة. راجعه يدوي")
+        if age >= grace:
+            _mark_error(sig, 'entry order filled but the position is flat (closed outside the bot?)', ctx, expect=('entering',))
+        return
+    if age >= grace and not sig.get(f'{p}_unconfirmed_alerted'):
+        sig[f'{p}_unconfirmed_alerted'] = True
+        telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: أمر الدخول لسه شغال على المنصة ({status or 'غير معروف'}) "
+                      f"بعد {int(grace)} ثانية - لسه بنراقبه")
 
 
 def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
@@ -2431,6 +2528,14 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
     SECONDS caps are what actually force a close; this just gives them a chance to fire much
     sooner than waiting for the next hourly cycle would."""
     p = ctx.field_prefix
+    # T0.13: an entry whose order could not be confirmed may hold a REAL, unprotected position - adopt + protect it (or
+    # settle it) on this 10 s tick, not at the next hourly reconcile. Zero extra calls when nothing is unconfirmed.
+    for sig in list(st['open'] + st['closed']):
+        if sig.get(f'{p}_status') == 'entering' and sig.get(f'{p}_entry_unconfirmed_at'):
+            try:
+                _recover_entering_one(st, sig, ctx)
+            except Exception as e:
+                log.warning('SL watchdog: unconfirmed-entry recovery failed for %s: %s', sig.get('symbol'), e)
     for sig in _tracked_open(st, ctx):
         if not sig.get(f'{p}_sl_missing'):
             continue

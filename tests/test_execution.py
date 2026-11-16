@@ -612,15 +612,21 @@ def test_entry_already_placed_is_never_re_placed(monkeypatch):
     assert sig['exec_entry_price'] == 99.5
 
 
-def test_entry_timeout_with_order_truly_not_found_marks_error_not_a_blind_retry(monkeypatch):
-    monkeypatch.setattr(be, 'new_order', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('timeout')))
-    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)  # genuinely never placed
+def test_entry_timeout_with_order_not_found_stays_entering_not_error_and_never_blind_retries(monkeypatch):
+    """T0.13 (was '..._marks_error_not_a_blind_retry'): a timeout + 'order not found' is NOT proof that nothing was
+    placed (the request may still be in flight), so the signal stays 'entering' with the unconfirmed marker and
+    recovery decides later (tests/test_unconfirmed_entry.py). Still exactly one entry call - never a blind retry."""
+    entry_calls = []
+    monkeypatch.setattr(be, 'new_order', lambda *a, **k: entry_calls.append(k) or (_ for _ in ()).throw(RuntimeError('timeout')))
+    monkeypatch.setattr(be, 'query_order', lambda symbol, client_id: None)  # not visible (yet)
     sig = _signal(entry=100.0, atr=2.0)
     st = {'open': [sig], 'closed': []}
 
     execution.on_signal_sent(st, sig)  # must not raise
 
-    assert sig['exec_status'] == 'error'
+    assert sig['exec_status'] == 'entering'
+    assert sig['exec_entry_unconfirmed_at']
+    assert len(entry_calls) == 1
 
 
 # ---------------- 6) partial fill ----------------

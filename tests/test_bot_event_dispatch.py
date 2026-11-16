@@ -212,15 +212,17 @@ class _OrphanBook:
         monkeypatch.setattr(mod, 'open_orders', lambda sym: [])
 
 
-def test_orphan_position_with_our_order_ids_alerts_but_manual_and_foreign_do_not(monkeypatch):
+def test_orphan_position_alerts_with_or_without_our_order_ids_but_manual_does_not(monkeypatch):
+    """T0.13 (was '..._with_our_order_ids_alerts_but_manual_and_foreign_do_not'): the alert no longer needs bot-prefixed
+    orders. LTC (own-prefix orders) AND ETH (only a foreign id) AND AVAX (no orders at all) alert; SOL (manual) does not."""
     sent = _capture(monkeypatch)
     ctx = execution._LIVE_CTX
-    _OrphanBook(monkeypatch, ctx, [('LTCUSDT', 1.0), ('ETHUSDT', 2.0), ('SOLUSDT', 3.0)],
+    _OrphanBook(monkeypatch, ctx, [('LTCUSDT', 1.0), ('ETHUSDT', 2.0), ('SOLUSDT', 3.0), ('AVAXUSDT', 4.0)],
                 {'LTCUSDT': ['LTCUSDT-2026111315-SL'], 'ETHUSDT': ['web_abcdef'], 'SOLUSDT': ['SOLUSDT-2026111315-SL']})
     st = _st()
     st['manual_positions'] = [{'symbol': 'SOLUSDT'}]
     keys = execution.check_hidden_positions(st, ctx, scan_orphans=True)
-    assert keys == ['live:LTCUSDT:orphan'] and len(sent) == 1
+    assert keys == ['live:LTCUSDT:orphan', 'live:ETHUSDT:orphan', 'live:AVAXUSDT:orphan'] and len(sent) == 3
     assert execution.check_hidden_positions(st, ctx, scan_orphans=True) == []             # deduplicated
     execution.live_be.position_risk = lambda symbol=None: []                              # gone -> re-armed
     execution.check_hidden_positions(st, ctx, scan_orphans=True)
@@ -236,15 +238,15 @@ def test_tracked_position_is_not_an_orphan(monkeypatch):
     assert execution.check_hidden_positions(_st(sig), ctx, scan_orphans=True) == [] and sent == []
 
 
-def test_orphan_alert_is_not_rearmed_by_a_failed_order_read(monkeypatch):
+def test_orphan_alert_is_not_rearmed_by_a_failed_position_read(monkeypatch):
     sent = _capture(monkeypatch)
     ctx = execution._LIVE_CTX
     book = _OrphanBook(monkeypatch, ctx, [('LTCUSDT', 1.0)], {'LTCUSDT': ['LTCUSDT-2026111315-SL']})
     st = _st()
     assert execution.check_hidden_positions(st, ctx, scan_orphans=True) == ['live:LTCUSDT:orphan']
 
-    def boom(sym):
+    def boom(symbol=None):
         raise RuntimeError('flaky')
-    monkeypatch.setattr(ctx.be, 'open_algo_orders', boom)
+    monkeypatch.setattr(ctx.be, 'position_risk', boom)       # T0.13: the orphan scan no longer reads orders; its only read is position_risk
     assert execution.check_hidden_positions(st, ctx, scan_orphans=True) == [] and len(sent) == 1
     assert 'live:LTCUSDT:orphan' in st['hidden_alerts']
