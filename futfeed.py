@@ -422,6 +422,9 @@ class FutFeed:
         self._seed_pause_until = 0.0
         self.built_t = None
         self.last_build = {}
+        self.ws_subscribed = 0                       # T1.3d: symbols handed to the WebSocket connections
+        self.last_backfill = {}                      # T1.3d: the latest backfill pass (requests, denial reason, coins still behind)
+        self.catchup_started = None
         self.stop = threading.Event()
         self._lock = threading.Lock()
         self.ws = None
@@ -629,12 +632,18 @@ class FutFeed:
         return len([s for s in self.expected if self.needs_seed(s)])
 
     # ---------------------------------------------------------------- REST backfill (gaps only)
-    def backfill(self, target_t):
+    def backfill(self, target_t, max_seconds=None):
         """Fetches exactly the missing bars up to target_t for coins whose cache is behind or has WS holes. Paced and budgeted by the
-        governor; the first Denied/429 ends this pass (the hour is then simply a gap for those coins). Returns {'requests','denied'}."""
+        governor; the first Denied/429 ends this PASS (T1.3d: tick() keeps calling it, so the next pass resumes where this one stopped
+        - coins already caught up are skipped), and `max_seconds` ends a pass early so the loop thread is never held for minutes.
+        Returns {'requests','denied'}; self.last_backfill also carries `left` = coins still behind target_t after this pass."""
         self.flush_pending()
         sent, denied, fails = 0, None, 0
+        t_end = self._clock() + max_seconds if max_seconds else None
         for s in self.expected:
+            if t_end is not None and self._clock() >= t_end:
+                denied = denied or 'slice'
+                break
             last = self.cache.last_t(s)
             with self._lock:
                 frm = self.dirty.get(s)
@@ -670,6 +679,8 @@ class FutFeed:
             with self._lock:
                 if len(bars) < missing + 2 or self.cache.holes(s) == []:
                     self.dirty.pop(s, None)                    # a capped (> 1500 bars) gap stays marked for the next pass
+        left = sum(1 for s in self.expected if self.is_seeded(s) and (self.cache.last_t(s) or 0) < target_t)
+        self.last_backfill = {'t': target_t, 'requests': sent, 'denied': denied, 'left': left}
         return {'requests': sent, 'denied': denied}
 
     def scan_holes(self):
@@ -924,6 +935,9 @@ class FutFeed:
             parts.append(f'coverage {cov:.3f} ({have}/{n_exp})')
         else:
             parts.append('coverage n/a (seeding)')
+        parts.append(self.ws_text())
+        if self._seeded_all:
+            parts.append(self.missing_text(t))
         lb = self.last_build or {}
         if lb:
             parts.append(f"last build hour {lb.get('t')}: {lb.get('status')} {lb.get('seconds', '?')}s rss {lb.get('rss_mb', '?')} MB")
@@ -933,6 +947,43 @@ class FutFeed:
         parts.append(f"last gap reason: {lt.get('status')} (hour {lt.get('t')})" if lt and lt.get('status') != 'ok' else
                      ('last take: ok' if lt else 'last gap reason: none yet'))
         return 'futfeed status: ' + ', '.join(parts)
+
+    def missing_reasons(self, t_ms):
+        """T1.3d: why each coin of the population lacks the bar of hour t_ms. Returns (have, {reason: [symbols]}); reasons:
+        too_young (below MIN_AGE_BARS: not in the coverage denominator), not_seeded, gap_not_backfilled (the cache is more than one bar
+        behind - the archive->WS gap, REST not done yet), no_ws_bar (only the bar t_ms is missing: the WebSocket did not deliver it)."""
+        have, why = 0, {'too_young': [], 'not_seeded': [], 'gap_not_backfilled': [], 'no_ws_bar': []}
+        for s in self.expected:
+            n, last = self.cache.index(s)[0], self.cache.last_t(s)
+            if last == t_ms:
+                have += 1
+            elif n < U.MIN_AGE_BARS:
+                why['too_young'].append(s)
+            elif not self.is_seeded(s):
+                why['not_seeded'].append(s)
+            elif last is None or last < t_ms - HOUR_MS:
+                why['gap_not_backfilled'].append(s)
+            else:
+                why['no_ws_bar'].append(s)
+        return have, why
+
+    def missing_text(self, t_ms):
+        have, why = self.missing_reasons(t_ms)
+        bf = self.last_backfill or {}
+        out = (f"with bar t {have}/{len(self.expected)}, missing: no_ws_bar {len(why['no_ws_bar'])}, gap_not_backfilled "
+               f"{len(why['gap_not_backfilled'])}, not_seeded {len(why['not_seeded'])}, too_young {len(why['too_young'])}")
+        if bf:
+            out += f", last backfill: {bf.get('requests')} req, denied {bf.get('denied')}, {bf.get('left')} left"
+        return out
+
+    def ws_text(self):
+        ws = self.ws
+        if ws is None:
+            return 'ws: not started'
+        last = getattr(ws, 'last_message_at', None)
+        age = 'never' if last is None else f'{max(0, self._clock() - last):.0f}s ago'
+        return (f"ws: {self.ws_subscribed} symbols subscribed in {len(getattr(ws, '_threads', []))} connections "
+                f"(connects {getattr(ws, 'connects', 0)}, last message {age})")
 
     def status_tick(self, now=None):
         """Called every loop pass: logs the status every FUTFEED_STATUS_SEED_S while seeding, every FUTFEED_STATUS_S after. Never raises."""
@@ -979,7 +1030,16 @@ class FutFeed:
                 return 'waiting_ws'
         if not self.expected:
             return 'no_universe'
-        bf = self.backfill(t)
+        bf = self.backfill(t, max_seconds=config.FUTFEED_BACKFILL_SLICE_S)
+        cov, _, _ = self.coverage(t)
+        if (cov < config.FUTFEED_MIN_COVERAGE and self.last_backfill.get('left')
+                and now_ms < t + HOUR_MS + (config.FUTFEED_BUILD_GRACE_S + config.FUTFEED_CATCHUP_S) * 1000):
+            # T1.3d: a REST pass that was denied (budget / the bot's own hourly burst / a pause) used to END the hour as a gap; now the next
+            # loop pass resumes the backfill until the coverage is there or the catch-up window is over (then the hour is built as a gap).
+            if self.catchup_started != t:
+                self.catchup_started = t
+                log.info('futfeed hour %s: catching up %s coin(s) behind, coverage %.3f, backfill %s', t, self.last_backfill.get('left'), cov, bf)
+            return 'catching_up'
         res = self.build(t)
         self.built_t = t
         log.info('futfeed hour %s: backfill %s, build %s', t, bf, {k: v for k, v in res.items() if k != 'stderr'})
@@ -1017,6 +1077,7 @@ class FutFeed:
             self.ws.shutdown()
         self.ws = WsStreams(self.handle_ws_message)
         self.ws.start(self.expected)
+        self.ws_subscribed = len(self.expected)
 
 
 def default_features():

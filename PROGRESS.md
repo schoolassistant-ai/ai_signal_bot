@@ -743,3 +743,21 @@ SAFETY-REVIEWER: NO BLOCKERS, 6 findings, fixed: (1) coin persisted as tried BEF
 After deploy Ahmed checks: Railway log lines 'futfeed status: seeded N/M ...' every 5 min (hourly after seeding); /shadow shows 'فيد الفيوتشرز: ...' under the header; a deploy during seeding no longer restarts it from 0 (coins already seeded are skipped).
 STATUS: DONE locally, waiting for CI.
 RESUME FROM: Ahmed pushes rm/T1.3c-futfeed-visibility, CI green, then git push origin rm/T1.3c-futfeed-visibility:master.
+
+
+### T1.3d - futfeed coverage 8% (2026-11-16, PRIORITY, branch rm/T1.3d-futfeed-coverage from rm/T1.3c-futfeed-visibility e6d0756; T0.12 paused on rm/T0.12-commissions)
+SYMPTOM: /shadow 'جاهز | تغطية 8.0% (41/513) | آخر بناء 0.4ث', every hour a low_coverage gap.
+DIAGNOSIS (code): (b) WS subscriptions are NOT the problem - start_ws(self.expected) hands every population coin to WsStreams, 200 per connection
+(513 -> 3 connections, matches the 3 'Websocket connected' lines); a new test proves the union of the connection URLs is exactly the population.
+(c) written-but-not-stored: flush_pending runs every loop pass and only logs a WARNING on a failed write. (a) is the cause: seeded coins end at the
+archive's last day (T-1 day), so almost every coin is 10-40 bars behind and only REST can fix that; tick() ran backfill() ONCE per hour right after the 90 s
+grace; backfill ends at the FIRST Denied (budget / fapi_backoff / paused_high_usage = IP weight >= 50 % of the limit, which the bot's own hourly scan
+reaches at exactly that minute) and then build() ran and built_t=t - the hour was a gap, no retry. ~41 coins = what one pass sent before the first denial.
+FIX: backfill(target, max_seconds) resumes where it stopped (done coins are skipped); tick() returns 'catching_up' and the loop (every 5 s) calls it again
+until coverage >= FUTFEED_MIN_COVERAGE or FUTFEED_CATCHUP_S (1500 s) after the grace period (then the low-coverage hour is built and logged as before).
+Pacing unchanged: REST_GAP 0.5 s (<= 120 req/min), weight 1 per call, budget 480/min, pause at 50 % usage -> ~470 coins in ~4-5 minutes.
+VISIBILITY: the 'futfeed status' line now adds 'ws: N symbols subscribed in C connections (connects, last message age)' and 'with bar t H/E, missing:
+no_ws_bar a, gap_not_backfilled b, not_seeded c, too_young d, last backfill: R req, denied <reason>, L left'. The hourly 'futfeed hour ...' line already
+logs the backfill result. Old tests changed: test_futfeed_visibility exact status text gains 'ws: not started'.
+STATUS: tests + G1 running, then safety-reviewer.
+RESUME FROM: finish T1.3d gates, STOP with the push command; then return to rm/T0.12-commissions (code done, 10% G2 + push pending).

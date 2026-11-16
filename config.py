@@ -176,5 +176,7 @@ FUTFEED_SEED_WORKERS = _i('FUTFEED_SEED_WORKERS', 4)             # T1.3c: parall
 FUTFEED_STATUS_SEED_S = _i('FUTFEED_STATUS_SEED_S', 300)        # T1.3c: one INFO status line this often while seeding ...
 FUTFEED_STATUS_S = _i('FUTFEED_STATUS_S', 3600)                 # ... and this often afterwards
 FUTFEED_WS_STREAMS_PER_CONN = _i('FUTFEED_WS_STREAMS_PER_CONN', 200)
+FUTFEED_BACKFILL_SLICE_S = _i('FUTFEED_BACKFILL_SLICE_S', 25)     # T1.3d: one catch-up slice of the REST backfill (the loop then goes back to the WS queue/status)
+FUTFEED_CATCHUP_S = _i('FUTFEED_CATCHUP_S', 1500)               # T1.3d: keep catching up this long after the grace period before building a low-coverage hour
 FUTFEED_BUILD_GRACE_S = _i('FUTFEED_BUILD_GRACE_S', 90)         # after the hour closes: wait this long for the WS closed candles, then backfill + build
 SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading universe of the futures challenger (vol24 on closed futures bars)

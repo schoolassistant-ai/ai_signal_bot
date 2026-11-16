@@ -42,7 +42,7 @@ def test_status_text_while_seeding_exact(tmp_path):
     txt = feed.status_text()
     mb = feed.cache.disk_bytes() / 1048576
     assert txt == (f'futfeed status: seeded 1/3 coins (33%) - still seeding, cache {mb:.0f} MB, '
-                   f'ws bars: hour {t} -> 2, current hour so far 1, coverage n/a (seeding), last build: none yet, last gap reason: none yet')
+                   f'ws bars: hour {t} -> 2, current hour so far 1, coverage n/a (seeding), ws: not started, last build: none yet, last gap reason: none yet')
 
 
 def test_status_text_after_seeding_has_coverage_last_build_rss_and_gap_reason(tmp_path):
