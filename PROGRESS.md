@@ -24,6 +24,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T1.2 | Model registry + champion/challenger (up to 3 challengers at once) | DONE (pushed to master; SHADOW_ENABLED stays off; calib30 verdict DO NOT ADOPT, keep train_q95) | rm/T1.2-design | 2026-11-15 |
 | T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | DESIGN WRITTEN (DESIGN_T1.3.md), waiting for Ahmed's answers (section 11); no code yet | rm/T1.3-design (from origin/master b3b6f91) | 2026-11-15 |
 | T0.13 | Unconfirmed entry must stay 'entering' (recover/adopt/protect) + orphan alert on ANY untracked non-manual position | DONE locally, awaiting CI + Ahmed's push | rm/T0.13-unconfirmed-entry (from origin/master c538fce) | 2026-11-16 |
+| T1.3c | futfeed visibility + restart-proof, parallel seeding | IN PROGRESS | rm/T1.3c-futfeed-visibility (from origin/master f52c84c) | 2026-11-16 |
 | T1.4 | Promotion flow | TODO | | |
 | T1.5 | Monthly retraining job | TODO | | |
 | T1.6 | Research: monthly refit, 4H model | TODO | | |
@@ -726,3 +727,14 @@ BASELINES (updated, code with T0.13): 3% SIGNALS=d036afa4f5e601be OUTCOMES=456f9
 NOTE: G6 per the verify-change skill = /exec_debug, /e2e x3 (each 13/13), /exec_debug.
 STATUS: DONE, CI green.
 RESUME FROM: Ahmed runs git push origin rm/T0.13-unconfirmed-entry:master (between :10 and :50, no live positions open; the local head also holds the G7-test + PROGRESS commits, push the branch first so CI re-runs on them).
+
+### T1.3c - futfeed visibility, restart-proof and parallel seeding (2026-11-16, branch rm/T1.3c-futfeed-visibility from origin/master f52c84c)
+DIAGNOSIS (from code, confirmed by Ahmed's numbers: 474 coins cached, 67 MB, ~4 coins/min): run_forever only calls tick() (the ONLY place that logs, checks coverage and builds) after seed_some() returned 0, so a multi-hour seeding is completely silent; seeding is one coin at a time, ~38 sequential archive GETs per coin (4 monthly + ~15 daily, each + checksum); the gap reason lives only in each book's state.json and /shadow shows just the count.
+DESIGN (futfeed.py, shadow_report.py, bot._shadow_book_data one line, config.py; nothing in the order path):
+ 1. Status: FutFeed.status_text() -> ONE INFO line from the loop, every FUTFEED_STATUS_SEED_S=300 s while seeding and every 3600 s after: seeded N/M (%), cache MB, WS bars of the last closed hour / this hour, coverage (have/exp), last build status+seconds+child peak RSS (read from meta), last gap reason (new FutFeed.last_take recorded by take()).
+ 2. Child failures: build() wrapper logs a WARNING for EVERY non-ok status (child_exit_N with the stderr tail, timeout, spawn_failed, no_features, disk_full) and always stores last_build.
+ 3. /shadow: FutFeed.status_line() (Arabic, exact-text tested) printed under the header (also when there is no comparison period yet); the gaps line gets '(آخر سبب: <reason>)' when gaps > 0 (existing exact-text test updated).
+ 4. Restart-proof seeding: a coin with >= WINDOW_BARS bars is never re-requested (already true: needs_seed reads the persisted file - now pinned by a test); young coins: seed_tried persisted in futcache/seed_tried.json; archive month files cached in futcache/archive/<SYM>/ (counted in the 500 MB cap), dropped when the coin is seeded, kept after a failed attempt, pruned after 3 days.
+ 5. Parallel seeding: seed_some runs a pool of FUTFEED_SEED_WORKERS=4 threads (data.binance.vision only, zero fapi weight); disk_full or an archive 418/429 stops the slice (429 pauses seeding 5 min).
+GATES: G1 chunks + new tests/test_futfeed_visibility.py (chunk 7); G2/G6 n/a unless bot.py hot path changes (only /shadow data helper) - CI g2 must still equal the T0.13 baselines; G4 greps; safety-reviewer.
+RESUME FROM: implement step 1-5, tests, G1, safety-review, CI, STOP with the push command.
