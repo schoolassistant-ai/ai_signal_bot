@@ -180,6 +180,7 @@ def test_recovery_adopts_and_protects_a_filled_unconfirmed_entry(monkeypatch, se
     sig = _unconfirmed()
     execution.recover_orphaned_entries({'open': [sig], 'closed': []})
     assert sig['exec_status'] == 'open' and sig['exec_qty'] == 2.5 and sig['exec_entry_price'] == 100.0
+    assert sent == [f"{TESTNET.telegram_prefix} ⚠️ PEPEUSDT: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي"]
     assert len(algo) == 1 and algo[0]['client_algo_id'] == f"{sig['id']}-SL"          # SL first
     assert len(orders) == 2                                                             # TP legs
 
@@ -291,7 +292,9 @@ def test_flat_order_still_working_waits_and_alerts_once_after_the_grace(monkeypa
     sig['exec_entry_unconfirmed_at'] = (trades.utcnow() - timedelta(seconds=300)).isoformat()
     execution.recover_orphaned_entries(st)
     execution.recover_orphaned_entries(st)
-    assert sig['exec_status'] == 'entering' and len(sent) == 1
+    assert sig['exec_status'] == 'entering'
+    assert sent == [f"{TESTNET.telegram_prefix} ⚠️ PEPEUSDT: أمر الدخول لسه شغال على المنصة (NEW) "
+                    f"بعد 120 ثانية - لسه بنراقبه"]                                   # G7: exact text, exactly one alert
 
 
 def test_unreadable_marker_is_treated_as_fresh_never_as_expired(monkeypatch):
