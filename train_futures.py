@@ -915,7 +915,12 @@ def main(argv=None):
     check_env()
     if a.stage:
         return run_stage(a.stage, _read_json(a.cfg))
-    mode = 'small' if a.small else (a.mode or os.getenv('JOB_MODE', ''))
+    env_mode = os.getenv('JOB_MODE', '').strip().lower()
+    if env_mode not in ('', 'small', 'full', 'pack'):
+        raise SystemExit(f'JOB_MODE={env_mode!r} is not one of full | pack: refusing to guess')
+    # JOB_MODE=pack wins over the start command's --mode full (Railway config-as-code pins the command; the variable is the switch). It is
+    # one-way on purpose: no variable can turn a pack/small start command INTO a full rebuild.
+    mode = 'pack' if env_mode == 'pack' else ('small' if a.small else (a.mode or env_mode))
     if mode not in ('small', 'full', 'pack'):
         raise SystemExit('give --small, --mode full or --mode pack')
     if mode == 'pack':

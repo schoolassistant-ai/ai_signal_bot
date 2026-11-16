@@ -391,3 +391,64 @@ def test_the_embargo_in_the_package_is_read_from_the_report_not_hard_coded(tmp_p
     open(rep, 'w', encoding='utf-8').write(text.replace('purge>=48h', 'no purge stated'))
     with pytest.raises(CP.PackageError, match='purge'):
         CP.build_package(wd, str(tmp_path / 'o2'))
+
+
+# ------------------------------------------------------------------------------------------------ JOB_MODE switch (T1.3b)
+def _job_env(monkeypatch):
+    for k in list(os.environ):
+        if k.startswith(('JOB_', 'RESEARCH_')):
+            monkeypatch.delenv(k)
+
+
+def test_job_mode_pack_overrides_the_start_commands_mode_full_and_never_runs_a_stage(tmp_path, monkeypatch, capsys):
+    wd, _ = make_workdir(tmp_path)
+    _job_env(monkeypatch)
+    monkeypatch.setattr(T, 'run_all', lambda *a, **k: pytest.fail('a full build must not run'))
+    monkeypatch.setattr(T, 'run_stage', lambda *a, **k: pytest.fail('no stage may run'))
+    monkeypatch.setenv('JOB_MODE', 'pack')
+    assert T.main(['--mode', 'full', '--workdir', wd]) == 0                       # JOB_ENABLED unset: nothing happens
+    assert 'JOB_ENABLED is not true' in capsys.readouterr().out and not os.path.exists(os.path.join(wd, 'handoff'))
+    monkeypatch.setenv('JOB_ENABLED', 'true')
+    assert T.main(['--mode', 'full', '--workdir', wd]) == 0
+    assert 'PACKAGE' in capsys.readouterr().out and os.listdir(os.path.join(wd, 'handoff')) == ['fut_challenger_fut-20261114-full.tar.gz']
+
+
+def test_without_job_mode_or_with_full_the_start_command_behaves_exactly_as_before(tmp_path, monkeypatch):
+    wd, _ = make_workdir(tmp_path)
+    _job_env(monkeypatch)
+    monkeypatch.setenv('JOB_ENABLED', 'true')
+    ran = []
+    monkeypatch.setattr(T, 'run_all', lambda cfg, first, last: ran.append(cfg['mode']) or 0)
+    monkeypatch.setattr(T, 'pin_resume_window', lambda cfg: cfg)
+    monkeypatch.setattr(T, 'run_pack', lambda *a, **k: pytest.fail('pack must not run'))
+    assert T.main(['--mode', 'full', '--workdir', wd]) == 0 and ran == ['full']
+    monkeypatch.setenv('JOB_MODE', 'full')
+    assert T.main(['--mode', 'full', '--workdir', wd]) == 0 and ran == ['full', 'full']
+
+
+def test_an_unknown_job_mode_is_refused_not_guessed_and_the_variable_cannot_start_a_full_build(tmp_path, monkeypatch):
+    wd, _ = make_workdir(tmp_path)
+    _job_env(monkeypatch)
+    monkeypatch.setenv('JOB_ENABLED', 'true')
+    monkeypatch.setattr(T, 'run_all', lambda *a, **k: pytest.fail('a full build must not run'))
+    monkeypatch.setenv('JOB_MODE', 'pakc')
+    with pytest.raises(SystemExit, match='not one of'):
+        T.main(['--mode', 'full', '--workdir', wd])
+    monkeypatch.setenv('JOB_MODE', 'full')                                          # JOB_MODE=full cannot override an explicit pack either
+    monkeypatch.setattr(T, 'run_pack', lambda wd_: 'packed')
+    assert T.main(['--mode', 'pack', '--workdir', wd]) == 'packed'
+
+
+def test_the_pack_needs_only_the_two_research_variables_beyond_job_enabled_and_data_dir(tmp_path, monkeypatch):
+    wd, _ = make_workdir(tmp_path)
+    _job_env(monkeypatch)
+    for k in ('YEARS', 'MAX_RSS_MB', 'NUM_THREADS', 'WF_POLICIES', 'REUSE_WINDOW'):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv('JOB_MODE', 'pack')
+    monkeypatch.setenv('JOB_ENABLED', 'true')
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    sent = []
+    monkeypatch.setattr(CP, 'send_document', lambda path, auth, chat, caption='', timeout=60: sent.append((auth, chat)) or True)
+    monkeypatch.setenv(T.RESEARCH_AUTH_VAR, 'job-bot')
+    monkeypatch.setenv('RESEARCH_CHAT_ID', '-100123')
+    assert T.main([]) == 0 and sent == [('job-bot', '-100123')]                      # no --mode at all, workdir = DATA_DIR/full
