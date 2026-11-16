@@ -455,7 +455,15 @@ def _shadow_book_data():
     import shadow_report
     runner = shadow.get_runner()
     both = {r.get('futures') or r['symbol'] for r in (UNIVERSE.get('rows') or [])}        # futures symbols the SPOT scan also covers
-    return shadow_report.collect(runner.root, runner.registry, both)
+    data = shadow_report.collect(runner.root, runner.registry, both)
+    try:
+        import futfeed
+        feed = futfeed.get_feed()                                    # None unless FUTFEED_ENABLED
+        if feed is not None:
+            data['feed_line'] = feed.status_line()
+    except Exception as e:  # noqa: BLE001
+        log.warning('feed status line skipped: %s', e.__class__.__name__)
+    return data
 
 
 def _shadow_daily_line():
