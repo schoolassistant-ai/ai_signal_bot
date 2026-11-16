@@ -12,6 +12,7 @@ ISOLATION FROM LIVE ORDERS (Ahmed, 2026-11-15, DESIGN_T1.3 section 0):
 The heavy feature build runs in a CHILD process (futfeed_build.py): own GIL, RLIMIT_AS, timeout, scrubbed environment.
 """
 import collections
+import concurrent.futures
 import hashlib
 import json
 import logging
@@ -43,6 +44,11 @@ KEEP_X_FILES = 3
 POP_MAX_AGE_S = 3 * 3600
 SEED_TMP_MAX_AGE_S = 3600
 ABSENT_DELETE_DAYS = 7
+ARCHIVE_DIR = 'archive'                      # T1.3c: futcache/archive/<SYM>/<YYYY-MM>.npy = downloaded monthly archive files of a coin being seeded
+ARCHIVE_MAX_AGE_S = 3 * 86400
+SEED_TRIED_FILE = 'seed_tried.json'
+RATE_PAUSE_S = 300
+SEED_WAIT_S = 2.0                            # the seeding loop wakes this often to flush the WS queue and look at the stop flag
 WS_BACKOFF = (1, 2, 4, 8, 16, 32, 60)
 CHILD_ENV_KEYS = ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'LANG', 'LC_ALL', 'LD_LIBRARY_PATH')
 
@@ -53,6 +59,14 @@ class Denied(RuntimeError):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
+
+
+_SECRET_RE = re.compile(r'(?i)((?:key|secret|token|auth\w*|healthcheck[_-]?url)\S*\s*[=:]\s*)\S+|\b[A-Za-z0-9_\-]{40,}\b')
+
+
+def redact_text(text):
+    """Best-effort scrub of a child's stderr before it reaches a log: key=value secrets and any 40+ character token-looking word."""
+    return _SECRET_RE.sub(lambda m: (m.group(1) + '***') if m.group(1) else '***', str(text))
 
 
 def hour_floor_ms(ms):
@@ -192,9 +206,12 @@ class KlineCache:
         v = self._idx.get(sym)
         if v is None:
             a = self.load(sym)
-            v = (len(a), int(a[-1, 0]) if len(a) else None)
-            self._idx[sym] = v
+            v = self._idx.setdefault(sym, (len(a), int(a[-1, 0]) if len(a) else None))     # never overwrite a newer merge()
         return v
+
+    def peek(self, sym):
+        """(n, last_t) ONLY if already indexed (no file I/O): for threads that must not touch the disk (the Telegram command thread)."""
+        return self._idx.get(sym)
 
     def load(self, sym):
         p = self.path(sym)
@@ -396,9 +413,20 @@ class FutFeed:
         self._audit_last_try = 0.0
         self._audit_alerted = set()
         self._audit_thread = None
-        self._seed_tried = set()           # young coins (< WINDOW_BARS of history) are 'seeded' once the archive has been asked for them
+        self._tried_lock = threading.Lock()
+        self._save_lock = threading.Lock()
+        self._seed_tried = self._load_seed_tried()   # young coins (< WINDOW_BARS of history) are 'seeded' once the archive has been asked for them (persisted: T1.3c)
+        self._ws_bars = collections.Counter()        # T1.3c: bar open time (ms) -> closed candles the WebSocket delivered (status line only)
+        self.last_take = {}                          # T1.3c: the latest take() verdict = the latest gap reason the shadow worker saw
+        self._status_t = 0.0
+        self._seed_pause_until = 0.0
         self.built_t = None
         self.last_build = {}
+        self.ws_subscribed = 0                       # T1.3d: symbols handed to the WebSocket connections
+        self._bf_empty = (None, set())
+        self._bf_pause_until = 0.0
+        self.last_backfill = {}                      # T1.3d: the latest backfill pass (requests, denial reason, coins still behind)
+        self.catchup_started = None
         self.stop = threading.Event()
         self._lock = threading.Lock()
         self.ws = None
@@ -413,6 +441,7 @@ class FutFeed:
             return
         with self._pending_lock:
             self._pending[sym].append(bar)                   # memory only: the WS thread does no file I/O
+            self._ws_bars[int(bar[0])] += 1
 
     def flush_pending(self, pace_s=0.0):
         """Writes the queued candles, one merge per coin (paced so the top-of-the-hour burst is not a CPU spike). A candle that arrives
@@ -491,6 +520,12 @@ class FutFeed:
             p = os.path.join(self.root, f)
             try:
                 age = now - os.path.getmtime(p)
+                if f == ARCHIVE_DIR and os.path.isdir(p):
+                    for d in os.listdir(p):                           # T1.3c: a coin's month files older than 3 days are never needed again
+                        dp = os.path.join(p, d)
+                        if now - os.path.getmtime(dp) > ARCHIVE_MAX_AGE_S:
+                            shutil.rmtree(dp, ignore_errors=True)
+                    continue
                 if ('.tmp' in f or '.corrupt-' in f) and age > 3600 and os.path.isfile(p):
                     os.remove(p)
                 elif f.startswith('pop_') and age > POP_MAX_AGE_S:
@@ -511,16 +546,38 @@ class FutFeed:
         if not self.disk_ok():
             return 'disk_full'
         start = now_ms - (self.cache.bars + 100) * HOUR_MS
-        tmp = os.path.join(self.root, f'tmp_seed_{sym}')
-        try:
-            a = self._loader(sym, tmp, start, now_ms, use_rest_tail=False)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        self._seed_tried.add(sym)
+        arch = os.path.join(self.root, ARCHIVE_DIR)          # T1.3c: downloaded month files survive a failed attempt / a restart (pruned below)
+        a = self._loader(sym, arch, start, now_ms, use_rest_tail=False)
         if len(a):
-            self.cache.merge(sym, a[:, :7])
+            self.cache.merge(sym, a[:, :7])                       # the bars are on disk FIRST: a crash before this line re-seeds the coin
+            with self._tried_lock:
+                self._seed_tried.add(sym)
+            self._save_seed_tried()                               # only a REAL seed is persisted (an empty answer is asked again after a restart)
+            shutil.rmtree(os.path.join(arch, sym), ignore_errors=True)    # asked and answered: the cache file holds the bars now
             return 'seeded'
+        with self._tried_lock:
+            self._seed_tried.add(sym)                             # this process asks once; not persisted
+        shutil.rmtree(os.path.join(arch, sym), ignore_errors=True)
         return 'empty'
+
+    def _load_seed_tried(self):
+        try:
+            with open(os.path.join(self.root, SEED_TRIED_FILE), encoding='utf-8') as f:
+                return {s for s in json.load(f) if isinstance(s, str) and SYMBOL_RE.match(s)}
+        except Exception:  # noqa: BLE001  (missing / unreadable: young coins are simply asked once more)
+            return set()
+
+    def _save_seed_tried(self):
+        try:
+            with self._save_lock:                                 # 4 pool workers: one writer at a time (snapshot taken inside the lock)
+                with self._tried_lock:
+                    data = sorted(self._seed_tried)
+                tmp = os.path.join(self.root, SEED_TRIED_FILE + '.tmp')
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump(data, f)
+                os.replace(tmp, os.path.join(self.root, SEED_TRIED_FILE))
+        except Exception as e:  # noqa: BLE001
+            log.warning('futfeed: could not persist the seed-tried list (%s)', e.__class__.__name__)
 
     def needs_seed(self, sym):
         """A coin listed less than WINDOW_BARS hours ago can never reach WINDOW_BARS: it is seeded once (what the archive has), not forever."""
@@ -530,28 +587,70 @@ class FutFeed:
         n = self.cache.index(sym)[0]
         return n >= config.WINDOW_BARS or (n > 0 and sym in self._seed_tried)
 
-    def seed_some(self, max_seconds=60.0):
-        """Seeds coins in expected order until the time slice is used. Returns the number of coins that still need a seed."""
+    def seed_some(self, max_seconds=60.0, workers=None):
+        """Seeds coins in expected order with a small thread pool (data.binance.vision only: zero fapi weight) until the time slice is used.
+        Returns the number of coins that still need a seed. A full disk or an archive 418/429 ends the slice (429 also pauses seeding)."""
         t0 = self._clock()
         left = [s for s in self.expected if self.needs_seed(s)]
-        for s in left:
-            if self.stop.is_set() or self._clock() - t0 > max_seconds:
-                break
+        if not left or self._clock() < self._seed_pause_until:
+            return len(left)
+        workers = max(1, int(workers or config.FUTFEED_SEED_WORKERS))
+        halt = threading.Event()
+
+        def work(sym):
+            if halt.is_set() or self.stop.is_set():
+                return
             try:
-                if self.seed_symbol(s) == 'disk_full':
+                if self.seed_symbol(sym) == 'disk_full':
                     log.warning('futfeed: disk cap reached - seeding stopped')
-                    break
+                    halt.set()
+            except fd.RateLimited:
+                log.warning('futfeed: the archive answered 418/429 - seeding paused for %d s', RATE_PAUSE_S)
+                self._seed_pause_until = self._clock() + RATE_PAUSE_S
+                halt.set()
             except Exception as e:  # noqa: BLE001
-                log.warning('futfeed: seed %s failed (%s)', s, e.__class__.__name__)
+                log.warning('futfeed: seed %s failed (%s)', sym, e.__class__.__name__)
+
+        pending, it = set(), iter(left)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix='futseed') as ex:
+            exhausted = False
+            while True:
+                while not exhausted and len(pending) < workers and not halt.is_set() and not self.stop.is_set() \
+                        and self._clock() - t0 <= max_seconds:
+                    sym = next(it, None)
+                    if sym is None:
+                        exhausted = True
+                        break
+                    pending.add(ex.submit(work, sym))
+                if not pending:
+                    break
+                done, pending = concurrent.futures.wait(pending, timeout=SEED_WAIT_S, return_when=concurrent.futures.FIRST_COMPLETED)
+                if self.stop.is_set():
+                    halt.set()
+                try:
+                    self.flush_pending(pace_s=0.0)                  # WS candles must not pile up in memory behind a slow archive
+                except Exception as e:  # noqa: BLE001
+                    log.warning('futfeed: flush during seeding failed (%s)', e.__class__.__name__)
         return len([s for s in self.expected if self.needs_seed(s)])
 
     # ---------------------------------------------------------------- REST backfill (gaps only)
-    def backfill(self, target_t):
+    def backfill(self, target_t, max_seconds=None):
         """Fetches exactly the missing bars up to target_t for coins whose cache is behind or has WS holes. Paced and budgeted by the
-        governor; the first Denied/429 ends this pass (the hour is then simply a gap for those coins). Returns {'requests','denied'}."""
+        governor; the first Denied/429 ends this PASS (T1.3d: tick() keeps calling it, so the next pass resumes where this one stopped
+        - coins already caught up are skipped), and `max_seconds` ends a pass early so the loop thread is never held for minutes.
+        Returns {'requests','denied'}; self.last_backfill also carries `left` = coins still behind target_t after this pass."""
         self.flush_pending()
         sent, denied, fails = 0, None, 0
+        t_end = self._clock() + max_seconds if max_seconds else None
+        if self._bf_empty[0] != target_t:
+            self._bf_empty = (target_t, set())            # per-hour set of coins whose REST answer had no bar (halted/delisted): not asked again
+        empty = self._bf_empty[1]
         for s in self.expected:
+            if s in empty:
+                continue
+            if t_end is not None and self._clock() >= t_end:
+                denied = denied or 'slice'
+                break
             last = self.cache.last_t(s)
             with self._lock:
                 frm = self.dirty.get(s)
@@ -584,9 +683,16 @@ class FutFeed:
             sent += 1
             if len(bars):
                 self.cache.merge(s, bars)
+            else:
+                empty.add(s)
             with self._lock:
                 if len(bars) < missing + 2 or self.cache.holes(s) == []:
                     self.dirty.pop(s, None)                    # a capped (> 1500 bars) gap stays marked for the next pass
+        left = sum(1 for s in self.expected if s not in empty and self.is_seeded(s) and self.cache.index(s)[0] >= U.MIN_AGE_BARS
+                   and (self.cache.last_t(s) or 0) < target_t)
+        if denied == 'errors':
+            self._bf_pause_until = self._clock() + 60       # network trouble: the next pass waits a minute instead of 5 s
+        self.last_backfill = {'t': target_t, 'requests': sent, 'denied': denied, 'left': left}
         return {'requests': sent, 'denied': denied}
 
     def scan_holes(self):
@@ -617,7 +723,23 @@ class FutFeed:
         return env
 
     def build(self, t_ms, features=None):
-        """Runs the child for hour t. Returns a status dict (never raises). The output is x_<t>.npz + meta_<t>.json in the cache dir."""
+        """Runs the child for hour t. Returns a status dict (never raises). The output is x_<t>.npz + meta_<t>.json in the cache dir.
+        T1.3c: EVERY non-ok outcome is a WARNING (with the child's stderr tail), and the result is always kept as last_build."""
+        res = self._build(t_ms, features)
+        res['t'] = int(t_ms)
+        if res.get('status') == 'ok':
+            try:
+                with open(os.path.join(self.root, f'meta_{int(t_ms)}.json'), encoding='utf-8') as f:
+                    res['rss_mb'] = (json.load(f) or {}).get('peak_rss_mb')
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            log.warning('futfeed child build FAILED for hour %s: %s after %ss%s', int(t_ms), res.get('status'), res.get('seconds', '?'),
+                        (' | stderr tail: ' + redact_text(str(res.get('stderr', '')).strip().replace('\n', ' | '))) if res.get('stderr') else '')
+        self.last_build = res
+        return res
+
+    def _build(self, t_ms, features=None):
         feats = features or self._features_fn()
         if not feats:
             return {'status': 'no_features', 'detail': 'no active futures challenger with a feature list'}
@@ -655,6 +777,11 @@ class FutFeed:
         return hashlib.sha256('\n'.join(feats).encode()).hexdigest()[:16]
 
     def take(self, t_ms, wait_s=None, features=None):
+        r = self._take(t_ms, wait_s, features)
+        self.last_take = {'t': int(t_ms), 'status': r.get('status'), 'detail': r.get('detail') or (r.get('coverage') if r.get('status') == 'low_coverage' else None)}
+        return r
+
+    def _take(self, t_ms, wait_s=None, features=None):
         """The hour-t feature frame for the futures books: {'status': 'ok', 'X', 'info', 'coverage', 'meta'} or {'status': 'not_ready' |
         'low_coverage' | 'bad_file'}. Waits at most wait_s for the child (inside the shadow worker, never the cycle thread)."""
         wait_s = config.FUTFEED_WAIT_S if wait_s is None else wait_s
@@ -794,6 +921,114 @@ class FutFeed:
             log.warning('futfeed audit line skipped: %s', e.__class__.__name__)
             return ''
 
+    # ---------------------------------------------------------------- T1.3c: visibility
+    def seed_progress(self, io=True):
+        """(seeded, expected). io=False (the /shadow command thread) reads only the in-memory index: coins not indexed yet count as not seeded."""
+        exp = list(self.expected)
+        if io:
+            return sum(1 for s in exp if self.is_seeded(s)), len(exp)
+        n = 0
+        for s in exp:
+            v = self.cache.peek(s)
+            if v and (v[0] >= config.WINDOW_BARS or (v[0] > 0 and s in self._seed_tried)):
+                n += 1
+        return n, len(exp)
+
+    def status_text(self, now=None):
+        """The one-line English status the loop logs (INFO): seeding progress, cache size, WS bars, coverage, last build, last gap reason."""
+        now = self._clock() if now is None else now
+        done, total = self.seed_progress()
+        t = hour_floor_ms(now * 1000) - HOUR_MS                       # the last CLOSED hour
+        parts = [f'seeded {done}/{total} coins ({(done / total * 100 if total else 0):.0f}%)' + ('' if self._seeded_all else ' - still seeding'),
+                 f'cache {self.cache.disk_bytes() / 1048576:.0f} MB',
+                 f'ws bars: hour {t} -> {self._ws_bars.get(t, 0)}, current hour so far {self._ws_bars.get(t + HOUR_MS, 0)}']
+        if self._seeded_all:
+            cov, have, n_exp = self.coverage(t)
+            parts.append(f'coverage {cov:.3f} ({have}/{n_exp})')
+        else:
+            parts.append('coverage n/a (seeding)')
+        parts.append(self.ws_text())
+        if self._seeded_all:
+            parts.append(self.missing_text(t))
+        lb = self.last_build or {}
+        if lb:
+            parts.append(f"last build hour {lb.get('t')}: {lb.get('status')} {lb.get('seconds', '?')}s rss {lb.get('rss_mb', '?')} MB")
+        else:
+            parts.append('last build: none yet')
+        lt = self.last_take or {}
+        parts.append(f"last gap reason: {lt.get('status')} (hour {lt.get('t')})" if lt and lt.get('status') != 'ok' else
+                     ('last take: ok' if lt else 'last gap reason: none yet'))
+        return 'futfeed status: ' + ', '.join(parts)
+
+    def missing_reasons(self, t_ms):
+        """T1.3d: why each coin of the population lacks the bar of hour t_ms. Returns (have, {reason: [symbols]}); reasons:
+        too_young (below MIN_AGE_BARS: not in the coverage denominator), not_seeded, gap_not_backfilled (the cache is more than one bar
+        behind - the archive->WS gap, REST not done yet), no_ws_bar (only the bar t_ms is missing: the WebSocket did not deliver it)."""
+        have, why = 0, {'too_young': [], 'not_seeded': [], 'gap_not_backfilled': [], 'no_ws_bar': []}
+        for s in self.expected:
+            n, last = self.cache.index(s)[0], self.cache.last_t(s)
+            if last == t_ms:
+                have += 1
+            elif n < U.MIN_AGE_BARS:
+                why['too_young'].append(s)
+            elif not self.is_seeded(s):
+                why['not_seeded'].append(s)
+            elif last is None or last < t_ms - HOUR_MS:
+                why['gap_not_backfilled'].append(s)
+            else:
+                why['no_ws_bar'].append(s)
+        return have, why
+
+    def missing_text(self, t_ms):
+        have, why = self.missing_reasons(t_ms)
+        bf = self.last_backfill or {}
+        out = (f"with bar t {have}/{len(self.expected)}, missing: no_ws_bar {len(why['no_ws_bar'])}, gap_not_backfilled "
+               f"{len(why['gap_not_backfilled'])}, not_seeded {len(why['not_seeded'])}, too_young {len(why['too_young'])}")
+        if bf:
+            out += f", last backfill: {bf.get('requests')} req, denied {bf.get('denied')}, {bf.get('left')} left"
+        return out
+
+    def ws_text(self):
+        ws = self.ws
+        if ws is None:
+            return 'ws: not started'
+        last = getattr(ws, 'last_message_at', None)
+        age = 'never' if last is None else f'{max(0, self._clock() - last):.0f}s ago'
+        return (f"ws: {self.ws_subscribed} symbols subscribed in {len(getattr(ws, '_threads', []))} connections "
+                f"(connects {getattr(ws, 'connects', 0)}, last message {age})")
+
+    def status_tick(self, now=None):
+        """Called every loop pass: logs the status every FUTFEED_STATUS_SEED_S while seeding, every FUTFEED_STATUS_S after. Never raises."""
+        now = self._clock() if now is None else now
+        every = config.FUTFEED_STATUS_S if self._seeded_all else config.FUTFEED_STATUS_SEED_S
+        if now - self._status_t < every:
+            return None
+        self._status_t = now
+        for k in [k for k in list(self._ws_bars) if k < hour_floor_ms(now * 1000) - 6 * HOUR_MS]:
+            self._ws_bars.pop(k, None)
+        try:
+            msg = self.status_text(now)
+        except Exception as e:  # noqa: BLE001
+            log.warning('futfeed status failed: %s', e.__class__.__name__)
+            return None
+        log.info(msg)
+        return msg
+
+    def status_line(self):
+        """The Arabic feed line printed in /shadow (read-only; no I/O beyond the in-memory index)."""
+        done, total = self.seed_progress(io=False)
+        if not total:
+            return 'فيد الفيوتشرز: لسه بيجهّز قايمة العملات'
+        if not self._seeded_all:
+            return f'فيد الفيوتشرز: بيحمّل البيانات الأولية {done}/{total} عملة ({done * 100 // total}%) - الفجوات لحد ما يخلص طبيعية'
+        lb = self.last_build or {}
+        if not lb:
+            return 'فيد الفيوتشرز: جاهز، مستني أول بناء'
+        if lb.get('status') != 'ok':
+            return f"فيد الفيوتشرز: آخر بناء فشل ({lb.get('status')})"
+        return (f"فيد الفيوتشرز: جاهز | تغطية {float(lb.get('coverage') or 0) * 100:.1f}% ({lb.get('have')}/{lb.get('expected')}) | "
+                f"آخر بناء {lb.get('seconds')}ث")
+
     # ---------------------------------------------------------------- scheduler
     def tick(self, now_ms=None):
         """One scheduler step (the thread loop calls it every few seconds). Returns a short status string."""
@@ -807,7 +1042,18 @@ class FutFeed:
                 return 'waiting_ws'
         if not self.expected:
             return 'no_universe'
-        bf = self.backfill(t)
+        if self._clock() < self._bf_pause_until and now_ms < t + HOUR_MS + (config.FUTFEED_BUILD_GRACE_S + config.FUTFEED_CATCHUP_S) * 1000:
+            return 'catching_up'
+        bf = self.backfill(t, max_seconds=config.FUTFEED_BACKFILL_SLICE_S)
+        cov, _, _ = self.coverage(t)
+        if (cov < config.FUTFEED_MIN_COVERAGE and self.last_backfill.get('left')
+                and now_ms < t + HOUR_MS + (config.FUTFEED_BUILD_GRACE_S + config.FUTFEED_CATCHUP_S) * 1000):
+            # T1.3d: a REST pass that was denied (budget / the bot's own hourly burst / a pause) used to END the hour as a gap; now the next
+            # loop pass resumes the backfill until the coverage is there or the catch-up window is over (then the hour is built as a gap).
+            if self.catchup_started != t:
+                self.catchup_started = t
+                log.info('futfeed hour %s: catching up %s coin(s) behind, coverage %.3f, backfill %s', t, self.last_backfill.get('left'), cov, bf)
+            return 'catching_up'
         res = self.build(t)
         self.built_t = t
         log.info('futfeed hour %s: backfill %s, build %s', t, bf, {k: v for k, v in res.items() if k != 'stderr'})
@@ -829,6 +1075,7 @@ class FutFeed:
                     except Exception as e:  # noqa: BLE001
                         log.warning('futfeed: universe refresh failed (%s)', e.__class__.__name__)
                 self.flush_pending(pace_s=0.01)
+                self.status_tick()
                 if self.expected and (self._seeded_all or self.seed_some(max_seconds=20) == 0):
                     if not self._seeded_all:
                         self._seeded_all = True
@@ -844,6 +1091,7 @@ class FutFeed:
             self.ws.shutdown()
         self.ws = WsStreams(self.handle_ws_message)
         self.ws.start(self.expected)
+        self.ws_subscribed = len(self.expected)
 
 
 def default_features():

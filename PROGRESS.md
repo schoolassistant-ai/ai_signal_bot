@@ -24,6 +24,7 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T1.2 | Model registry + champion/challenger (up to 3 challengers at once) | DONE (pushed to master; SHADOW_ENABLED stays off; calib30 verdict DO NOT ADOPT, keep train_q95) | rm/T1.2-design | 2026-11-15 |
 | T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | DESIGN WRITTEN (DESIGN_T1.3.md), waiting for Ahmed's answers (section 11); no code yet | rm/T1.3-design (from origin/master b3b6f91) | 2026-11-15 |
 | T0.13 | Unconfirmed entry must stay 'entering' (recover/adopt/protect) + orphan alert on ANY untracked non-manual position | DONE locally, awaiting CI + Ahmed's push | rm/T0.13-unconfirmed-entry (from origin/master c538fce) | 2026-11-16 |
+| T1.3c | futfeed visibility + restart-proof, parallel seeding | DONE locally, awaiting CI + Ahmed's push | rm/T1.3c-futfeed-visibility (from origin/master f52c84c) | 2026-11-16 |
 | T1.4 | Promotion flow | TODO | | |
 | T1.5 | Monthly retraining job | TODO | | |
 | T1.6 | Research: monthly refit, 4H model | TODO | | |
@@ -746,3 +747,36 @@ Fix:
 GATES: tests/test_commissions.py 21 tests (failing first: 9.4 vs 9.0 = the missing entry commission); G1 c1 195, c2 175, c3 102, c4 117, c5 223, c6 115, c7 709, fuzz 1+1, failed=0; G2 3% d036afa4f5e601be/456f98fd3620e2e0 n=360 and 10% 3cc746d95a48036b/adcc9fc8c0408498 n=361 = unchanged baselines. Safety review: no blockers; 4 findings fixed (late REALIZED_PNL rows ignored in the repair tail, settle skipped on overlapping windows, save on every apply + generic error text, /repair_costs command tests).
 STATUS: PAUSED for the priority task T1.3d (code done, not pushed).
 RESUME FROM: push rm/T0.12-commissions (CI), then git push origin rm/T0.12-commissions:master; after deploy run /repair_costs (dry-run) and review before /repair_costs apply.
+### T1.3c - futfeed visibility, restart-proof and parallel seeding (2026-11-16, branch rm/T1.3c-futfeed-visibility from origin/master f52c84c)
+DIAGNOSIS (from code, confirmed by Ahmed's numbers: 474 coins cached, 67 MB, ~4 coins/min): run_forever only calls tick() (the ONLY place that logs, checks coverage and builds) after seed_some() returned 0, so a multi-hour seeding is completely silent; seeding is one coin at a time, ~38 sequential archive GETs per coin (4 monthly + ~15 daily, each + checksum); the gap reason lives only in each book's state.json and /shadow shows just the count.
+DESIGN (futfeed.py, shadow_report.py, bot._shadow_book_data one line, config.py; nothing in the order path):
+ 1. Status: FutFeed.status_text() -> ONE INFO line from the loop, every FUTFEED_STATUS_SEED_S=300 s while seeding and every 3600 s after: seeded N/M (%), cache MB, WS bars of the last closed hour / this hour, coverage (have/exp), last build status+seconds+child peak RSS (read from meta), last gap reason (new FutFeed.last_take recorded by take()).
+ 2. Child failures: build() wrapper logs a WARNING for EVERY non-ok status (child_exit_N with the stderr tail, timeout, spawn_failed, no_features, disk_full) and always stores last_build.
+ 3. /shadow: FutFeed.status_line() (Arabic, exact-text tested) printed under the header (also when there is no comparison period yet); the gaps line gets '(آخر سبب: <reason>)' when gaps > 0 (existing exact-text test updated).
+ 4. Restart-proof seeding: a coin with >= WINDOW_BARS bars is never re-requested (already true: needs_seed reads the persisted file - now pinned by a test); young coins: seed_tried persisted in futcache/seed_tried.json; archive month files cached in futcache/archive/<SYM>/ (counted in the 500 MB cap), dropped when the coin is seeded, kept after a failed attempt, pruned after 3 days.
+ 5. Parallel seeding: seed_some runs a pool of FUTFEED_SEED_WORKERS=4 threads (data.binance.vision only, zero fapi weight); disk_full or an archive 418/429 stops the slice (429 pauses seeding 5 min).
+GATES: G1 chunks + new tests/test_futfeed_visibility.py (chunk 7); G2/G6 n/a unless bot.py hot path changes (only /shadow data helper) - CI g2 must still equal the T0.13 baselines; G4 greps; safety-reviewer.
+IMPLEMENTED: futfeed.py (status_text/status_tick/status_line, build() wrapper = WARNING on every non-ok child outcome + last_build + child peak RSS from meta, take() wrapper = last_take, seed_tried.json, archive/<SYM> month cache, ThreadPoolExecutor seeding pool), config (FUTFEED_SEED_WORKERS=4, FUTFEED_STATUS_SEED_S=300, FUTFEED_STATUS_S=3600), shadow_report (feed line + '(آخر سبب: <reason>)'), bot._shadow_book_data (feed_line, 10 lines). tests/test_futfeed_visibility.py (29 tests, chunk 7). OLD TEST CHANGED: test_shadow_report 'same_period...' gaps line now '  فجوات: 2 من 23 ساعة (آخر سبب: not_ready)' (0 gaps: unchanged). Mutation: the new tests on master's futfeed.py/shadow_report.py fail.
+G1 (local): c1 195 c2 175 c3 102 c4 117 c5 223 c6 115 c7 716 (after the review fixes) fuzz 1+1 failed=0; chunks --check OK (90 files). G4: live-write grep 0, secrets grep 0, futfeed imports nothing from the order path, guard files 23 passed. G2/G6 n/a (no order path / execution file touched; CI g2 must equal the T0.13 baselines). G5: no hourly work; seeding memory = 4 coins in flight (~1 MB); REAL throughput can only be measured on Railway (the status line shows seeded N/M every 5 min).
+SAFETY-REVIEWER: NO BLOCKERS, 6 findings, fixed: (1) coin persisted as tried BEFORE the cache merge (a crash would lose it forever) -> merge first, persist only a real seed, an empty answer is never persisted; (2) 4 workers shared one tmp file -> save lock; (3) /shadow command thread did file I/O via index() and could overwrite a newer merge -> status_line reads only the in-memory index (peek), index() uses setdefault; (4) seeding blocked the loop without flushing the WS queue -> the wait loop flushes + checks stop every 2 s; (6) stderr tail redacted (key/secret/token/auth values and 40+ char words). (5) accepted: archive prune runs inside build() (after seeding); a repeatedly failing coin keeps its month files (reused on retry, bounded by the 500 MB cap).
+After deploy Ahmed checks: Railway log lines 'futfeed status: seeded N/M ...' every 5 min (hourly after seeding); /shadow shows 'فيد الفيوتشرز: ...' under the header; a deploy during seeding no longer restarts it from 0 (coins already seeded are skipped).
+STATUS: DONE locally, waiting for CI.
+RESUME FROM: Ahmed pushes rm/T1.3c-futfeed-visibility, CI green, then git push origin rm/T1.3c-futfeed-visibility:master.
+
+
+### T1.3d - futfeed coverage 8% (2026-11-16, PRIORITY, branch rm/T1.3d-futfeed-coverage from rm/T1.3c-futfeed-visibility e6d0756; T0.12 paused on rm/T0.12-commissions)
+SYMPTOM: /shadow 'جاهز | تغطية 8.0% (41/513) | آخر بناء 0.4ث', every hour a low_coverage gap.
+DIAGNOSIS (code): (b) WS subscriptions are NOT the problem - start_ws(self.expected) hands every population coin to WsStreams, 200 per connection
+(513 -> 3 connections, matches the 3 'Websocket connected' lines); a new test proves the union of the connection URLs is exactly the population.
+(c) written-but-not-stored: flush_pending runs every loop pass and only logs a WARNING on a failed write. (a) is the cause: seeded coins end at the
+archive's last day (T-1 day), so almost every coin is 10-40 bars behind and only REST can fix that; tick() ran backfill() ONCE per hour right after the 90 s
+grace; backfill ends at the FIRST Denied (budget / fapi_backoff / paused_high_usage = IP weight >= 50 % of the limit, which the bot's own hourly scan
+reaches at exactly that minute) and then build() ran and built_t=t - the hour was a gap, no retry. ~41 coins = what one pass sent before the first denial.
+FIX: backfill(target, max_seconds) resumes where it stopped (done coins are skipped); tick() returns 'catching_up' and the loop (every 5 s) calls it again
+until coverage >= FUTFEED_MIN_COVERAGE or FUTFEED_CATCHUP_S (1500 s) after the grace period (then the low-coverage hour is built and logged as before).
+Pacing unchanged: REST_GAP 0.5 s (<= 120 req/min), weight 1 per call, budget 480/min, pause at 50 % usage -> ~470 coins in ~4-5 minutes.
+VISIBILITY: the 'futfeed status' line now adds 'ws: N symbols subscribed in C connections (connects, last message age)' and 'with bar t H/E, missing:
+no_ws_bar a, gap_not_backfilled b, not_seeded c, too_young d, last backfill: R req, denied <reason>, L left'. The hourly 'futfeed hour ...' line already
+logs the backfill result. Old tests changed: test_futfeed_visibility exact status text gains 'ws: not started'.
+STATUS: tests + G1 running, then safety-reviewer.
+RESUME FROM: finish T1.3d gates, STOP with the push command; then return to rm/T0.12-commissions (code done, 10% G2 + push pending).

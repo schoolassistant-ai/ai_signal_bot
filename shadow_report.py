@@ -69,6 +69,8 @@ def collect(root, registry, both_futures=None):
             closed = [t for t in st.get('closed') or [] if pd.Timestamp(t['entry_time']) >= period[0]]
             row.update(all=_stats(closed), open=len(st.get('open') or []), rate=_rate(st),
                        gaps=len([g for g in st.get('gaps') or [] if pd.Timestamp(g['t']) >= period[0]]), fails=st.get('fails', 0))
+            in_period = [g for g in st.get('gaps') or [] if pd.Timestamp(g['t']) >= period[0]]
+            row['last_gap'] = in_period[-1].get('reason') if in_period else None
             if row['feed'] == 'futures' and both_futures is not None:
                 row['both'] = _stats([t for t in closed if t['symbol'] in both_futures])
                 row['extra'] = _stats([t for t in closed if t['symbol'] not in both_futures])
@@ -95,9 +97,11 @@ def _verdict(a, b):
 
 def shadow_text(data):
     if not data['period']:
-        return LABEL + 'لسه مفيش بيانات كفاية للمقارنة (الظل بيجمّع).'
+        return LABEL + 'لسه مفيش بيانات كفاية للمقارنة (الظل بيجمّع).' + (f"\n{data['feed_line']}" if data.get('feed_line') else '')
     s, e = data['period']
     lines = [f"{LABEL}مقارنة الموديلات من {s:%Y-%m-%d %H:%M} لحد {e:%Y-%m-%d %H:%M} UTC ({data['hours']} ساعة، نفس الفترة لكل الموديلات)"]
+    if data.get('feed_line'):
+        lines.append(data['feed_line'])
     champ = next((r for r in data['books'] if r['id'] == CHAMPION), None)
     for r in data['books']:
         if not r['has_state'] or 'all' not in r:
@@ -109,7 +113,7 @@ def shadow_text(data):
         if 'both' in r:
             lines.append(f"  ↳ عملات موجودة في الاتنين: {_fmt(r['both'])}")
             lines.append(f"  ↳ عملات زيادة (futures بس): {_fmt(r['extra'])}")
-        lines.append(f"  فجوات: {r['gaps']} من {data['hours']} ساعة")
+        lines.append(f"  فجوات: {r['gaps']} من {data['hours']} ساعة" + (f" (آخر سبب: {r['last_gap']})" if r['gaps'] and r.get('last_gap') else ''))
         if r['id'] != CHAMPION and champ and 'all' in champ:
             lines.append('  ' + _verdict(r['all'], champ['all']))
     lines.append('ملحوظة: الإشارات مش نفسها بين الموديلات (مقارنة مش مزدوجة). صافي R بعد التكلفة.')

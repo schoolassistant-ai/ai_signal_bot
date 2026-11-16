@@ -194,7 +194,7 @@ jobs:
 
   g2-entry-timeout:
     # T0.13: SIM_ENTRY_TIMEOUT_FILLED=0.3 - 30% of entry orders FILL on the exchange but the call times out and the first lookup fails.
-    # The branch code MUST pass every invariant; origin/master's code run with the SAME harness MUST FAIL on the T0.13 invariant
+    # The branch code MUST pass every invariant; the pinned pre-T0.13 code (c538fce) run with the SAME harness MUST FAIL on the T0.13 invariant
     # (a filled position given up on as an error, unprotected and untracked). The master leg "passes" only when it fails.
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -209,7 +209,9 @@ jobs:
       - uses: actions/checkout@v4
         if: matrix.code == 'master'
         with:
-          ref: master
+          # pinned PRE-T0.13 commit (c538fce = master before T0.13 was merged). 'ref: master' stopped being a
+          # valid negative control the moment T0.13 itself landed on master (the leg then passed -> job failed).
+          ref: c538fce58eca65ebadd3ffd05f1c45b202f92596
           path: master
       - uses: actions/setup-python@v5
         with:
