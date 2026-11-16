@@ -192,6 +192,66 @@ jobs:
           name: g2-master-rate${{ matrix.rate }}-rep${{ matrix.rep }}
           path: g2-master.txt
 
+  g2-entry-timeout:
+    # T0.13: SIM_ENTRY_TIMEOUT_FILLED=0.3 - 30% of entry orders FILL on the exchange but the call times out and the first lookup fails.
+    # The branch code MUST pass every invariant; origin/master's code run with the SAME harness MUST FAIL on the T0.13 invariant
+    # (a filled position given up on as an error, unprotected and untracked). The master leg "passes" only when it fails.
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        code: ['branch', 'master']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: branch
+      - uses: actions/checkout@v4
+        if: matrix.code == 'master'
+        with:
+          ref: master
+          path: master
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: branch/requirements.txt
+      - name: install
+        run: pip install -r branch/requirements.txt pytest psutil hypothesis
+      - name: G2 SIM_ENTRY_TIMEOUT_FILLED=0.3 on ${{ matrix.code }} code
+        shell: bash
+        env:
+          SIM_FAULT_RATE: '0.03'
+          SIM_ENTRY_TIMEOUT_FILLED: '0.3'
+        run: |
+          if [ "${{ matrix.code }}" = "master" ]; then
+            mkdir -p master/tests/fixtures
+            cp branch/tests/fixtures/longrun_cache.pkl master/tests/fixtures/longrun_cache.pkl
+            cp branch/tests/test_long_run_simulation.py master/tests/test_long_run_simulation.py
+            cp branch/tests/fixtures/longrun_cache.sha256 master/tests/fixtures/longrun_cache.sha256
+            cd master
+          else
+            cd branch
+          fi
+          echo "code under test: ${{ matrix.code }} @ $(git rev-parse --short HEAD)"
+          set +e
+          python -m pytest -m replay -s tests/test_long_run_simulation.py -q > ../g2-entry-timeout.txt 2>&1
+          rc=$?
+          set -e
+          grep -E 'T0\.13|G2LINE|signals closed|[0-9]+ passed|[0-9]+ failed' ../g2-entry-timeout.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+          if [ "${{ matrix.code }}" = "branch" ]; then
+            echo "branch exit code $rc (must be 0)" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$rc" -eq 0 ]
+          else
+            echo "master exit code $rc (must be NON-zero, with a T0.13 violation)" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$rc" -ne 0 ] && grep -q 'T0.13 ' ../g2-entry-timeout.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g2-entry-timeout-${{ matrix.code }}
+          path: g2-entry-timeout.txt
+
   g5:
     runs-on: ubuntu-latest
     timeout-minutes: 30

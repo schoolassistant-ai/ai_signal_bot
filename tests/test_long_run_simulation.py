@@ -131,6 +131,12 @@ class FakeExchange:
         self.entry_hook_rate = 0.0
         self.entry_hooks_fired = 0
         self.dup_rejections = 0
+        # T0.13 / SIM_ENTRY_TIMEOUT_FILLED: the entry MARKET order FILLS on the exchange but the call raises (timeout) and the
+        # first by-id lookup after it fails too (so the bot cannot confirm the order). 0 = off (the default; fingerprints unchanged).
+        self.entry_timeout_rate = 0.0
+        self.timeout_filled = {}        # entry client id -> remaining failing lookups
+        self.timeout_filled_at = {}     # entry client id -> simulated time of the fault
+        self.now_fn = None
 
     def _fault(self, where):
         if self._faults.fires(where, self.fault_rate):
@@ -183,6 +189,9 @@ class FakeExchange:
 
     def query_order(self, symbol, client_id):
         self._fault('query_order')
+        if self.timeout_filled.get(client_id, 0) > 0:
+            self.timeout_filled[client_id] -= 1
+            raise RuntimeError('injected lookup blackout after the entry timeout')
         return self.orders.get(client_id)
 
     def query_algo_order(self, client_algo_id):
@@ -249,6 +258,11 @@ class FakeExchange:
                     and self._faults.fires('entry_stream_event', self.entry_hook_rate)):
                 self.entry_hooks_fired += 1
                 self.entry_hook()
+            if (self.entry_timeout_rate > 0 and (new_client_order_id or '').endswith('-E')
+                    and self._faults.fires('entry_timeout_filled', self.entry_timeout_rate)):
+                self.timeout_filled[new_client_order_id] = 1
+                self.timeout_filled_at[new_client_order_id] = self.now_fn() if self.now_fn else None
+                raise RuntimeError('injected timeout: the entry order filled but the response never arrived')
         else:
             order = {'orderId': oid, 'symbol': symbol, 'side': side, 'type': order_type, 'price': price,
                      'quantity': quantity, 'clientOrderId': new_client_order_id, 'reduceOnly': bool(reduce_only),
@@ -712,6 +726,13 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     def _live_reconcile_event():
         execution.reconcile(bot.STATE, execution._LIVE_CTX)
     fake.entry_hook, fake.entry_hook_rate = _testnet_stream_event, SIM_ENTRY_STREAM_RATE
+    # T0.13: SIM_ENTRY_TIMEOUT_FILLED=<rate> (default 0 = off): that fraction of entry orders FILL but the call times out and the
+    # first lookup fails. The invariants below (after the SL watchdog bursts) must hold: the filled position is adopted and
+    # protected within the 60 s SL window (+ one tick) and its signal is NEVER closed as an error while the position exists.
+    SIM_ENTRY_TIMEOUT_FILLED = float(os.environ.get('SIM_ENTRY_TIMEOUT_FILLED', '0'))
+    fake.entry_timeout_rate = live_fake.entry_timeout_rate = SIM_ENTRY_TIMEOUT_FILLED
+    fake.now_fn = live_fake.now_fn = lambda: clock['now']
+    tf_reported = set()
     live_fake.entry_hook, live_fake.entry_hook_rate = _live_reconcile_event, SIM_ENTRY_STREAM_RATE
 
     class _ExecLogCounter(logging.Handler):
@@ -974,6 +995,9 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
             p = ctx.field_prefix
             for tick_n in range(SL_WATCHDOG_MAX_TICKS + 1):
                 still_missing = False
+                for sig in bot.STATE['open'] + bot.STATE['closed']:     # T0.13: an unconfirmed entry is the watchdog's job too
+                    if sig.get(f'{p}_status') == 'entering' and sig.get(f'{p}_entry_unconfirmed_at'):
+                        still_missing = True
                 for sig in execution._tracked_open(bot.STATE, ctx):
                     key = (p, sig['id'])
                     if sig.get(f'{p}_sl_missing'):
@@ -1000,6 +1024,29 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                     break
         _simulate_sl_watchdog(execution._TESTNET_CTX)
         _simulate_sl_watchdog(execution._LIVE_CTX)
+
+        # T0.13 invariant (only when SIM_ENTRY_TIMEOUT_FILLED > 0): an entry whose order FILLED but could not be confirmed
+        # must never be given up on while the real position exists, and must be 'open' (adopted, SL placed by the same pass)
+        # or still 'entering' no later than one 60 s SL window + one tick after the fault.
+        for _fx, _ctx in ((fake, execution._TESTNET_CTX), (live_fake, execution._LIVE_CTX)):
+            _p = _ctx.field_prefix
+            for _cid, _t_fault in list(_fx.timeout_filled_at.items()):
+                _sid = _cid[:-2]
+                _o = next((x for x in bot.STATE['open'] + bot.STATE['closed'] if x['id'] == _sid), None)
+                if _o is None or (_p, _sid) in tf_reported:
+                    continue
+                _fsym = _o.get('futures') or _o['symbol']
+                _amt = abs(_fx.positions.get(_fsym, {}).get('amt', 0) or 0)
+                _status = _o.get(f'{_p}_status')
+                if _amt > 0 and _status not in ('entering', 'open', 'closed'):
+                    tf_reported.add((_p, _sid))
+                    violations.append(f'{t}: T0.13 {_fsym} ({_sid}) {_p}: the entry FILLED (response lost) but the signal is '
+                                      f'{_status!r} while the real position ({_amt:g}) exists - unprotected and untracked')
+                elif _amt > 0 and _status == 'entering' and _t_fault is not None and \
+                        (clock['now'] - _t_fault).total_seconds() > 60 + SL_WATCHDOG_TICK_SECONDS:
+                    tf_reported.add((_p, _sid))
+                    violations.append(f'{t}: T0.13 {_fsym} ({_sid}) {_p}: filled-but-unconfirmed entry still unadopted '
+                                      f'{(clock["now"] - _t_fault).total_seconds():.0f}s after the fault (> 60 s + one tick)')
 
         # invariant: open positions <= limits, every cycle
         taken_open = sum(1 for o in bot.STATE['open'] if trades.status(o) == 'taken')
@@ -1208,6 +1255,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         violations.append(f'-4116 treated as a failure {len(exec_log_counter.dup_failures)}x: {exec_log_counter.dup_failures[:3]}')
     if SIM_BAN_RATE > 0:
         assert ban_cycles['n'] > 0, 'the 418-burst fault never fired'
+    if SIM_ENTRY_TIMEOUT_FILLED > 0:
+        assert len(fake.timeout_filled_at) + len(live_fake.timeout_filled_at) > 0, 'the entry-timeout-but-filled fault never fired'
     if SIM_ENTRY_STREAM_RATE > 0:
         assert fake.entry_hooks_fired + live_fake.entry_hooks_fired > 0, 'the mid-entry stream event never fired'
     assert restart_kinds['planned_resumed'] >= 1 and restart_kinds['crash'] >= 1, (
@@ -1325,6 +1374,14 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
           f'(rate {SIM_ENTRY_STREAM_RATE}); duplicate-id rejections testnet={fake.dup_rejections} live={live_fake.dup_rejections}; '
           f'-4116 accepted after lookup={exec_log_counter.dup_accepted}; -4116 treated as failure={len(exec_log_counter.dup_failures)}; verified mismatches={exec_log_counter.mismatches}; '
           f'orphan recoveries logged={exec_log_counter.orphan_recoveries}; in-flight skips={exec_log_counter.in_flight_skips}')
+    if SIM_ENTRY_TIMEOUT_FILLED > 0:
+        _tf = Counter()
+        for _fx, _p in ((fake, 'exec'), (live_fake, 'live')):
+            for _cid in _fx.timeout_filled_at:
+                _o = next((x for x in all_sigs_final if x['id'] == _cid[:-2]), None)
+                _tf[(_p, (_o or {}).get(f'{_p}_status'))] += 1
+        print(f'T0.13: entries that FILLED but timed out (rate {SIM_ENTRY_TIMEOUT_FILLED}): testnet={len(fake.timeout_filled_at)} '
+              f'live={len(live_fake.timeout_filled_at)}; final statuses {dict(_tf)}; invariant violations reported={len(tf_reported)}')
     print(f'final state.json size: {os.path.getsize(trades.PATH)} bytes')
     print(f'realized_R total (bot layer): {sum(c["realized_R"] for c in bot.STATE["closed"]):+.2f}')
     print(f'max seconds any tracked position spent without a confirmed SL: {max_seconds_without_sl["v"]:.0f}s')
