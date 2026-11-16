@@ -841,6 +841,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
 
     client_id = f"{sig['id']}-E"
     sig[f'{p}_client_id'] = client_id
+    sig[f'{p}_entry_sent_at'] = trades.utcnow().isoformat()   # T0.12: income window start (the entry commission pre-dates opened_at)
     sig[f'{p}_status'] = 'entering'
     if save_fn:
         try:

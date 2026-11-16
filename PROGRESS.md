@@ -743,5 +743,6 @@ Fix:
   trades with the new window + a 60 min tail, reports old/new $ and R, skips ambiguous windows (overlap with another trade on the same symbol)
   and failed fetches, keeps `{p}_pnl_before_repair`, idempotent.
 - The daily-loss limit and the rolling guard read `{p}_realized_R/usd` directly, so they see the corrected numbers; risk settings untouched.
-STATUS: tests first, then code.
-RESUME FROM: T0.12 on branch rm/T0.12-commissions: write tests/test_commissions.py (failing first), implement journal.py + one line in execution.py + /repair_costs in bot.py.
+GATES: tests/test_commissions.py 21 tests (failing first: 9.4 vs 9.0 = the missing entry commission); G1 c1 195, c2 175, c3 102, c4 117, c5 223, c6 115, c7 709, fuzz 1+1, failed=0; G2 3% d036afa4f5e601be/456f98fd3620e2e0 n=360 and 10% 3cc746d95a48036b/adcc9fc8c0408498 n=361 = unchanged baselines. Safety review: no blockers; 4 findings fixed (late REALIZED_PNL rows ignored in the repair tail, settle skipped on overlapping windows, save on every apply + generic error text, /repair_costs command tests).
+STATUS: PAUSED for the priority task T1.3d (code done, not pushed).
+RESUME FROM: push rm/T0.12-commissions (CI), then git push origin rm/T0.12-commissions:master; after deploy run /repair_costs (dry-run) and review before /repair_costs apply.

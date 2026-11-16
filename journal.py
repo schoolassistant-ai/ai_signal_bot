@@ -45,6 +45,13 @@ TRADE_INCOME_TYPES = {'REALIZED_PNL', 'COMMISSION'}
 # (Binance 429s, delayed settlement). Keep re-checking for this long, once per hourly cycle, and
 # upgrade to a real figure if it appears. Bounded so old records don't cost an API call forever.
 LATE_INCOME_RECHECK_HOURS = 24
+# T0.12: the entry fill's COMMISSION row is stamped BEFORE {p}_opened_at (set after the entry response), and the exit
+# COMMISSION/FUNDING rows can post after the first match. So (1) exec/live windows start at {p}_entry_sent_at (older records:
+# opened_at minus a short pad) and (2) a resolved exec/live figure is re-fetched each hourly cycle until it settles.
+LEGACY_ENTRY_PAD_S = 90
+INCOME_SETTLE_MINUTES = 45
+REPAIR_TAIL_MINUTES = 60
+_ENGINE_PREFIXES = ('exec', 'live')
 
 
 def _account_risk_fn(sig):
@@ -70,6 +77,23 @@ _RESOLVERS = {
                  end_field='live_closed_at', r_field='live_realized_R',
                  risk_fn=lambda sig: sig.get('live_risk_usd') or (config.ACCOUNT_BALANCE * config.RISK_PCT / 100)),
 }
+
+
+def _start_of(sig, prefix):
+    """T0.12: the income-window start of one trade (a datetime, or None if it has no usable timestamp). exec/live: the moment
+    the entry order was SENT (the entry commission is older than opened_at); records without it: opened_at minus a short pad."""
+    cfg = _RESOLVERS[prefix]
+    if prefix in _ENGINE_PREFIXES:
+        sent = sig.get(f'{prefix}_entry_sent_at')
+        if sent:
+            try:
+                return datetime.fromisoformat(sent)
+            except Exception:
+                pass
+        opened = sig.get(cfg['start_field'])
+        return datetime.fromisoformat(opened) - timedelta(seconds=LEGACY_ENTRY_PAD_S) if opened else None
+    start = sig.get(cfg['start_field'])
+    return datetime.fromisoformat(start) if start else None
 
 
 def _real_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes=MATCH_BUFFER_MINUTES):
@@ -101,7 +125,7 @@ def _real_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes=MATCH_BUFFER
     return _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes)
 
 
-def _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes):
+def _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes, realized_cutoff=None):
     start_ms = int(start_dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
     end_ms = int((end_dt + timedelta(minutes=buffer_minutes)).replace(tzinfo=timezone.utc).timestamp() * 1000)
     try:
@@ -110,6 +134,11 @@ def _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes):
         log.warning('income fetch failed for %s: %s', fsym, e)
         return None, False
     relevant = [r for r in rows if r.get('incomeType') in client.INCOME_TYPES_FOR_PNL]
+    if realized_cutoff is not None:
+        # T0.12 repair tail: after the cutoff only COMMISSION/FUNDING_FEE rows count - a REALIZED_PNL row that late belongs to
+        # something else on the symbol (a manual close, the next trade), never to this trade.
+        cut_ms = int(realized_cutoff.replace(tzinfo=timezone.utc).timestamp() * 1000)
+        relevant = [r for r in relevant if not (r.get('incomeType') == 'REALIZED_PNL' and int(r.get('time', 0)) > cut_ms)]
     # T0.1c: a lone FUNDING_FEE row is NOT proof of a real trade (funding accrues on any position
     # the symbol has, e.g. a manual one overlapping this window). A trade of ours always leaves
     # its own REALIZED_PNL or COMMISSION row.
@@ -164,7 +193,7 @@ def _is_candidate(sig):
     """Deliberately BROAD: any record with a pending/late-check marker, or a stored 0.0 from a
     'binance' source. Over-including only costs a copy; under-including would never fetch."""
     for prefix, cfg in _RESOLVERS.items():
-        if sig.get(cfg['pending_field']) or sig.get(f'{prefix}_late_check_until'):
+        if sig.get(cfg['pending_field']) or sig.get(f'{prefix}_late_check_until') or sig.get(f'{prefix}_income_settle_until'):
             return True
         if sig.get(cfg['source_field']) == 'binance' and sig.get(cfg['pnl_field']) == 0.0:
             return True
@@ -222,6 +251,9 @@ def _resolve(sig, prefix, fsym, start_dt, end_dt):
         risk_usd = cfg['risk_fn'](sig)
         if risk_usd:
             sig[cfg['r_field']] = real / risk_usd
+        if prefix in _ENGINE_PREFIXES and not sig.get(f'{prefix}_costs_repaired_at'):
+            # T0.12: the exit commission/funding rows may not have posted yet - keep re-fetching until this deadline
+            sig.setdefault(f'{prefix}_income_settle_until', (end_dt + timedelta(minutes=INCOME_SETTLE_MINUTES)).isoformat())
         return True, False
     sig.setdefault(cfg['pending_field'], trades.utcnow().isoformat())
     sig[cfg['source_field']] = 'estimate'
@@ -248,10 +280,10 @@ def resolve_close(sig, prefix, fsym):
     found this call, False if it's now pending (or the timestamps aren't set yet - defensive,
     should not happen for a signal this is ever called on)."""
     cfg = _RESOLVERS[prefix]
-    start, end = sig.get(cfg['start_field']), sig.get(cfg['end_field'])
+    start, end = _start_of(sig, prefix), sig.get(cfg['end_field'])
     if not start or not end:
         return False
-    resolved, _ = _resolve(sig, prefix, fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
+    resolved, _ = _resolve(sig, prefix, fsym, start, datetime.fromisoformat(end))
     return resolved
 
 
@@ -349,10 +381,10 @@ def _recheck_late_income(st):
                 if now > datetime.fromisoformat(until):
                     sig.pop(f'{prefix}_late_check_until', None)  # window over - done
                     continue
-                start, end = sig.get(cfg['start_field']), sig.get(cfg['end_field'])
+                start, end = _start_of(sig, prefix), sig.get(cfg['end_field'])
                 if not start or not end:
                     continue
-                res = _real_pnl_window(cfg['client'], fsym, datetime.fromisoformat(start), datetime.fromisoformat(end))
+                res = _real_pnl_window(cfg['client'], fsym, start, datetime.fromisoformat(end))
                 real, found = res
             except Exception as e:
                 log.warning('late-income re-check failed for %s/%s: %s', fsym, prefix, e)
@@ -373,6 +405,72 @@ def _recheck_late_income(st):
     return upgraded
 
 
+def _window_overlaps_another(recs, sig, prefix, fsym, start, end):
+    """True if another exec/live record of the same symbol+engine has an income window that intersects this one
+    (each window = entry sent .. closed + MATCH_BUFFER_MINUTES)."""
+    my_end = end + timedelta(minutes=MATCH_BUFFER_MINUTES)
+    cfg = _RESOLVERS[prefix]
+    for o in recs:
+        if o is sig or (o.get('futures') or o['symbol']) != fsym or not o.get(cfg['end_field']):
+            continue
+        try:
+            o_start, o_end = _start_of(o, prefix), datetime.fromisoformat(o[cfg['end_field']])
+        except Exception:
+            continue
+        if o_start and o_start < my_end and start < o_end + timedelta(minutes=MATCH_BUFFER_MINUTES):
+            return True
+    return False
+
+
+def _recheck_settling_income(st):
+    """T0.12: a resolved exec/live figure is re-fetched once per hourly cycle until `{p}_income_settle_until` (closed_at + 45 min),
+    because the exit COMMISSION/FUNDING_FEE rows can post after the REALIZED_PNL row that made the first match final. Updates pnl,
+    R, commission and funding when the sum changed; a failed fetch changes nothing and is retried (bounded by a 6 h grace). At the
+    final fetch the marker is removed; a settled trade with no COMMISSION row at all logs a WARNING (a real fill always has one)."""
+    now = trades.utcnow()
+    allrecs = st['open'] + st['closed']
+    for sig in allrecs:
+        fsym = sig.get('futures') or sig['symbol']
+        for prefix in _ENGINE_PREFIXES:
+            until = sig.get(f'{prefix}_income_settle_until')
+            cfg = _RESOLVERS[prefix]
+            if not until or sig.get(cfg['source_field']) != 'binance':
+                continue
+            try:
+                until_dt = datetime.fromisoformat(until)
+                start, end = _start_of(sig, prefix), sig.get(cfg['end_field'])
+                if not start or not end:
+                    continue
+                if _window_overlaps_another(allrecs, sig, prefix, fsym, start, datetime.fromisoformat(end)):
+                    # the same rows could belong to the neighbouring trade: keep the first-match figure, stop re-fetching
+                    log.warning('%s: signal %s (prefix=%s) overlaps another trade on the symbol - income not re-settled',
+                                fsym, sig.get('id'), prefix)
+                    sig.pop(f'{prefix}_income_settle_until', None)
+                    continue
+                res = _real_pnl_window(cfg['client'], fsym, start, datetime.fromisoformat(end))
+                real, found = res
+            except _NotPrefetched:
+                continue
+            except Exception as e:
+                log.warning('income settle re-check failed for %s/%s: %s', fsym, prefix, e)
+                continue
+            if found:
+                costs = getattr(res, 'costs', None)
+                if abs(real - (sig.get(cfg['pnl_field']) or 0.0)) > 1e-9:
+                    log.info('%s: income settled for signal %s (prefix=%s): %+.4f -> %+.4f', fsym, sig.get('id'), prefix,
+                             sig.get(cfg['pnl_field']) or 0.0, real)
+                    sig[cfg['pnl_field']] = real
+                    risk_usd = cfg['risk_fn'](sig)
+                    if risk_usd:
+                        sig[cfg['r_field']] = real / risk_usd
+                _store_costs(prefix, sig, res)
+                if now > until_dt and costs is not None and costs[0] == 0.0:
+                    log.warning('%s: signal %s (prefix=%s) settled with no COMMISSION row at all - the figure is gross', fsym,
+                                sig.get('id'), prefix)
+            if now > until_dt and (real is not None or now > until_dt + timedelta(hours=6)):
+                sig.pop(f'{prefix}_income_settle_until', None)
+
+
 def resolve_pending(st, send=True):
     """Called once per hourly cycle (bot.run_cycle, wrapped in try/except like account_sync.sync()
     - a failure here must never affect the signal loop). Retries every signal with a pending
@@ -387,6 +485,7 @@ def resolve_pending(st, send=True):
     if upgraded:
         syms = '، '.join(dict.fromkeys(upgraded))
         msgs.append(f"✅ ظهر الربح/الخسارة الحقيقي متأخر لـ {len(upgraded)} صفقة ({syms}) - اتحولت من ورقية/تقديرية لحقيقية.")
+    _recheck_settling_income(st)
     _resolve_pending_core(st)
     if send:
         for m in msgs:
@@ -409,12 +508,11 @@ def _resolve_pending_core(st):
             except Exception:
                 continue
             if (now - since_dt).total_seconds() > PENDING_MATCH_DEADLINE_HOURS * 3600:
-                start, end = sig.get(cfg['start_field']), sig.get(cfg['end_field'])
+                start, end = _start_of(sig, prefix), sig.get(cfg['end_field'])
                 confirmed_empty = False
                 if start and end:
                     try:
-                        resolved, confirmed_empty = _resolve(sig, prefix, fsym,
-                                                             datetime.fromisoformat(start), datetime.fromisoformat(end))
+                        resolved, confirmed_empty = _resolve(sig, prefix, fsym, start, datetime.fromisoformat(end))
                     except _NotPrefetched:
                         continue  # no fetch was made for this window: do NOT give up, retry next cycle
                     except Exception as e:
@@ -431,6 +529,95 @@ def _resolve_pending_core(st):
                 resolve_close(sig, prefix, fsym)
             except Exception as e:
                 log.warning('resolve_pending failed for %s/%s: %s', fsym, prefix, e)
+
+
+# ---- T0.12: one-off repair of closed exec/live figures that were frozen at the gross value ----
+
+def _repair_candidates(st):
+    """Under trades.LOCK: closed exec/live trades with a 'binance' figure that has not been repaired yet."""
+    out = []
+    for sig in list(st['open']) + list(st['closed']):
+        fsym = sig.get('futures') or sig['symbol']
+        for prefix in _ENGINE_PREFIXES:
+            cfg = _RESOLVERS[prefix]
+            if (sig.get(f'{prefix}_status') != 'closed' or sig.get(cfg['source_field']) != 'binance'
+                    or sig.get(f'{prefix}_costs_repaired_at') or sig.get(cfg['pnl_field']) is None):
+                continue
+            start, end = _start_of(sig, prefix), sig.get(cfg['end_field'])
+            if not start or not end:
+                continue
+            end_dt = datetime.fromisoformat(end) + timedelta(minutes=REPAIR_TAIL_MINUTES)
+            out.append(dict(sig=sig, prefix=prefix, fsym=fsym, id=sig.get('id'), start=start, end=datetime.fromisoformat(end),
+                            span_end=end_dt, old=float(sig[cfg['pnl_field']])))
+    return out
+
+
+def repair_costs(st, apply=False):
+    """T0.12 one-off: re-computes the real income (REALIZED_PNL + COMMISSION + FUNDING_FEE) of every closed exec/live trade with
+    the corrected window (entry order sent -> closed + REPAIR_TAIL_MINUTES). DRY-RUN by default: nothing is written. With
+    apply=True each changed trade gets the new pnl/R/commission/funding, `{p}_pnl_before_repair` and `{p}_costs_repaired_at`
+    (so a second run is a no-op). A trade whose window overlaps another trade of the same symbol and engine is AMBIGUOUS (the
+    rows could belong to either) and is left alone; a failed fetch changes nothing. The network runs with NO lock held; the
+    writes re-check each record under trades.LOCK. Call WITHOUT holding trades.LOCK."""
+    with trades.LOCK:
+        cands = _repair_candidates(st)
+    rows, counts = [], dict(checked=0, changed=0, unchanged=0, ambiguous=0, failed=0)
+    plans = []
+    for c in cands:
+        counts['checked'] += 1
+        clash = any(o is not c and o['prefix'] == c['prefix'] and o['fsym'] == c['fsym']
+                    and o['start'] < c['span_end'] and c['start'] < o['span_end'] for o in cands)
+        if clash:
+            counts['ambiguous'] += 1
+            continue
+        cfg = _RESOLVERS[c['prefix']]
+        res = _fetch_pnl_window(cfg['client'], c['fsym'], c['start'], c['end'], REPAIR_TAIL_MINUTES,
+                                realized_cutoff=c['end'] + timedelta(minutes=MATCH_BUFFER_MINUTES))
+        real, found = res
+        if real is None:
+            counts['failed'] += 1
+            continue
+        if not found or abs(real - c['old']) <= 0.005:
+            counts['unchanged'] += 1
+            if apply and found:
+                plans.append((c, res, False))
+            continue
+        counts['changed'] += 1
+        rows.append(dict(id=c['id'], symbol=c['fsym'], prefix=c['prefix'], old=c['old'], new=real, delta=real - c['old']))
+        plans.append((c, res, True))
+    if apply and plans:
+        now_iso = trades.utcnow().isoformat()
+        with trades.LOCK:
+            for c, res, changed in plans:
+                sig, prefix, cfg = c['sig'], c['prefix'], _RESOLVERS[c['prefix']]
+                if (sig.get(f'{prefix}_status') != 'closed' or sig.get(cfg['source_field']) != 'binance'
+                        or float(sig.get(cfg['pnl_field']) or 0.0) != c['old'] or sig.get(f'{prefix}_costs_repaired_at')):
+                    continue                                    # the record moved on since the snapshot
+                if changed:
+                    sig[f'{prefix}_pnl_before_repair'] = c['old']
+                    sig[cfg['pnl_field']] = res[0]
+                    risk_usd = cfg['risk_fn'](sig)
+                    if risk_usd:
+                        sig[cfg['r_field']] = res[0] / risk_usd
+                    _store_costs(prefix, sig, res)
+                sig[f'{prefix}_costs_repaired_at'] = now_iso
+                sig.pop(f'{prefix}_income_settle_until', None)
+    return dict(applied=bool(apply), rows=rows, delta_usd=sum(r['delta'] for r in rows), **counts)
+
+
+def repair_text(rep, limit=30):
+    head = '🧾 إصلاح العمولات (اتنفذ)' if rep['applied'] else '🧾 إصلاح العمولات (تجربة بدون تنفيذ - ولا حاجة اتغيرت)'
+    lines = [head,
+             f"صفقات اتفحصت: {rep['checked']} | هتتغير: {rep['changed']} | من غير تغيير: {rep['unchanged']} | "
+             f"غامضة (تداخل): {rep['ambiguous']} | فشل الجلب: {rep['failed']}",
+             f"فرق إجمالي: {rep['delta_usd']:+.2f}$"]
+    for r in rep['rows'][:limit]:
+        lines.append(f"{r['symbol']} {r['prefix']}: {r['old']:+.2f}$ → {r['new']:+.2f}$ ({r['delta']:+.2f}$)")
+    if len(rep['rows']) > limit:
+        lines.append(f"... و {len(rep['rows']) - limit} كمان")
+    if not rep['applied'] and rep['changed']:
+        lines.append('للتنفيذ الفعلي ابعت: /repair_costs apply')
+    return '\n'.join(lines)
 
 
 # ---- ROI% / account% (A1) ----

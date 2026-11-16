@@ -2200,6 +2200,23 @@ def handle_message(m):
         with trades.LOCK:
             text = execution.debug_orders_text(symbol, STATE, ctx)
         telegram.send_long(text)
+    elif low.startswith('/repair_costs'):
+        # T0.12: dry-run by default; only the explicit word 'apply' writes. The income fetches run in a worker thread,
+        # with no lock held, so the command loop is never blocked.
+        apply_now = 'apply' in txt.lower().split()[1:]
+
+        def _repair_job():
+            try:
+                rep = journal.repair_costs(STATE, apply=apply_now)
+                if apply_now:
+                    with trades.LOCK:
+                        _safe_save()
+                telegram.send_long(journal.repair_text(rep))
+            except Exception as e:
+                log.warning('repair_costs failed: %s', e)
+                telegram.send('⚠️ /repair_costs فشل - التفاصيل في اللوج')
+        telegram.send('🧾 بفحص العمولات الحقيقية... ' + ('(تنفيذ فعلي)' if apply_now else '(تجربة بدون تنفيذ)'))
+        threading.Thread(target=_repair_job, name='repair_costs', daemon=True).start()
     elif low.startswith('/e2e'):
         if config.EXECUTION_MODE != 'testnet':
             telegram.send(f"🧪 EXECUTION_MODE={config.EXECUTION_MODE!r} - /e2e بيشتغل بس لما يكون testnet. اتخطينا.")
@@ -2253,6 +2270,7 @@ def handle_message(m):
                       '/model بيانات الموديل الحالي\n/account حساب Binance (رصيد/صفقات مباشرة/يدوية)\n'
                       '/orders صفقات وأوامر Testnet المفتوحة\n/panic قفل كل صفقات Testnet فوراً (بتأكيد)\n'
                       '/exec_debug SYMBOL [testnet|live] فحص قراءة فقط لأوامر العملة الحقيقية مقابل المتوقع\n'
+                      '/repair_costs [apply] إعادة حساب عمولات/تمويل الصفقات المقفولة (تجربة بدون تنفيذ، apply بينفذ)\n'
                       '/e2e [SYMBOL] فحص تكامل Testnet كامل (دخول/SL/TP/قفل/تنضيف) - بتأكيد\n'
                       '/trades [testnet] [week|month|all|N] سجل الصفقات المقفولة (حقيقي)\n'
                       '/export_trades تحميل كل الصفقات الحقيقية كـ CSV\n'
