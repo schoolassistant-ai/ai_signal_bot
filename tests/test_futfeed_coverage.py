@@ -162,3 +162,33 @@ def test_ws_candles_and_the_backfill_together_cover_the_population(tmp_path):
     assert built == [T_NOW]
     assert all(feed.cache.last_t(s) == T_NOW for s in NAMES)
     assert feed.cache.holes(NAMES[0]) == [] or feed.dirty.get(NAMES[0]) is not None
+
+
+# ---- safety-review follow-ups ----
+
+def test_a_coin_with_no_bar_for_the_hour_is_asked_once_not_every_pass(tmp_path):
+    feed, clock, sess, built = _behind_feed(tmp_path, per_min=10_000)
+    sess.bars['C00USDT'] = bars(2700, 0)[bars(2700, 0)[:, 0] < T_NOW - 5 * HOUR]   # halted: REST has nothing newer
+    feed.backfill(T_NOW)                                                        # pass 1: the bars REST has (no bar for t)
+    feed.backfill(T_NOW)                                                        # pass 2: nothing newer -> remembered as empty
+    n = sum(1 for c in sess.calls if c[1]['symbol'] == 'C00USDT')
+    feed.backfill(T_NOW)
+    feed.backfill(T_NOW)
+    assert n == 2 and sum(1 for c in sess.calls if c[1]['symbol'] == 'C00USDT') == 2
+    assert feed.last_backfill['left'] == 0                                      # an empty-answer coin is not 'left'
+
+
+def test_a_failed_pass_waits_a_minute_before_the_next(tmp_path):
+    feed, clock, sess, built = _behind_feed(tmp_path, per_min=10_000)
+
+    def boom(url, params=None, timeout=None):
+        sess.calls.append((url, dict(params or {})))
+        raise OSError('down')
+    sess.get = boom
+    assert feed.tick(now_ms=int(clock.t * 1000)) == 'catching_up'
+    n = len(sess.calls)
+    assert n == 5                                                               # five consecutive failures end the pass
+    assert feed.tick(now_ms=int(clock.t * 1000)) == 'catching_up' and len(sess.calls) == n      # still inside the one-minute wait
+    clock.t += 61
+    feed.tick(now_ms=int(clock.t * 1000))
+    assert len(sess.calls) > n

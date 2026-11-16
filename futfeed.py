@@ -423,6 +423,8 @@ class FutFeed:
         self.built_t = None
         self.last_build = {}
         self.ws_subscribed = 0                       # T1.3d: symbols handed to the WebSocket connections
+        self._bf_empty = (None, set())
+        self._bf_pause_until = 0.0
         self.last_backfill = {}                      # T1.3d: the latest backfill pass (requests, denial reason, coins still behind)
         self.catchup_started = None
         self.stop = threading.Event()
@@ -640,7 +642,12 @@ class FutFeed:
         self.flush_pending()
         sent, denied, fails = 0, None, 0
         t_end = self._clock() + max_seconds if max_seconds else None
+        if self._bf_empty[0] != target_t:
+            self._bf_empty = (target_t, set())            # per-hour set of coins whose REST answer had no bar (halted/delisted): not asked again
+        empty = self._bf_empty[1]
         for s in self.expected:
+            if s in empty:
+                continue
             if t_end is not None and self._clock() >= t_end:
                 denied = denied or 'slice'
                 break
@@ -676,10 +683,15 @@ class FutFeed:
             sent += 1
             if len(bars):
                 self.cache.merge(s, bars)
+            else:
+                empty.add(s)
             with self._lock:
                 if len(bars) < missing + 2 or self.cache.holes(s) == []:
                     self.dirty.pop(s, None)                    # a capped (> 1500 bars) gap stays marked for the next pass
-        left = sum(1 for s in self.expected if self.is_seeded(s) and (self.cache.last_t(s) or 0) < target_t)
+        left = sum(1 for s in self.expected if s not in empty and self.is_seeded(s) and self.cache.index(s)[0] >= U.MIN_AGE_BARS
+                   and (self.cache.last_t(s) or 0) < target_t)
+        if denied == 'errors':
+            self._bf_pause_until = self._clock() + 60       # network trouble: the next pass waits a minute instead of 5 s
         self.last_backfill = {'t': target_t, 'requests': sent, 'denied': denied, 'left': left}
         return {'requests': sent, 'denied': denied}
 
@@ -1030,6 +1042,8 @@ class FutFeed:
                 return 'waiting_ws'
         if not self.expected:
             return 'no_universe'
+        if self._clock() < self._bf_pause_until and now_ms < t + HOUR_MS + (config.FUTFEED_BUILD_GRACE_S + config.FUTFEED_CATCHUP_S) * 1000:
+            return 'catching_up'
         bf = self.backfill(t, max_seconds=config.FUTFEED_BACKFILL_SLICE_S)
         cov, _, _ = self.coverage(t)
         if (cov < config.FUTFEED_MIN_COVERAGE and self.last_backfill.get('left')
