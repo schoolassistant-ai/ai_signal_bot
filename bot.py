@@ -2211,10 +2211,15 @@ def handle_message(m):
     elif low.startswith('/repair_costs'):
         # T0.12: dry-run by default; only the explicit word 'apply' writes. The income fetches run in a worker thread,
         # with no lock held, so the command loop is never blocked.
-        apply_now = 'apply' in txt.lower().split()[1:]
+        toks = txt.lower().split()[1:]
+        apply_now = 'apply' in toks
+        rows_sym = toks[toks.index('rows') + 1].upper() if 'rows' in toks and toks.index('rows') + 1 < len(toks) else None
 
         def _repair_job():
             try:
+                if rows_sym:
+                    telegram.send_long(journal.repair_rows_text(STATE, rows_sym))        # read-only: income rows per trade window
+                    return
                 rep = journal.repair_costs(STATE, apply=apply_now)
                 if apply_now:
                     with trades.LOCK:

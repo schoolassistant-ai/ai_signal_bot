@@ -449,7 +449,9 @@ def income_paginated(symbol=None, start_ms=None, end_ms=None, page_limit=1000, m
             break
         new_rows = []
         for r in rows:
-            key = (r.get('tranId'), r.get('time'))
+            # T0.12b: a closing fill's REALIZED_PNL and COMMISSION rows share tranId AND time - the key must include the type/asset/amount,
+            # or the second of the two (the exit commission) is dropped as a 'duplicate'. Only a row identical in every field is a repeat.
+            key = (r.get('tranId'), r.get('time'), r.get('incomeType'), r.get('asset'), r.get('income'), r.get('symbol'))
             if key in seen:
                 continue
             seen.add(key)
