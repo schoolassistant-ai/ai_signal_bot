@@ -10,6 +10,7 @@ one JSON object per line: {"t": <UTC iso>, "k": <kind>, ...}. Kinds:
 Skipped entries and SL placement latency are NOT events: they are read from the signal records."""
 import json
 import logging
+import math
 import os
 import threading
 from datetime import datetime, timedelta, timezone
@@ -243,7 +244,7 @@ def exit_slippage_r(sig, prefix):
         risk, qty = sig.get(f'{prefix}_risk_usd'), sig.get(f'{prefix}_qty')
         fill, signal, exp_r = sig.get(f'{prefix}_entry_price'), sig.get(f'{prefix}_signal_entry'), sig.get('realized_R')
         vals = (pnl, comm, fund, risk, qty, fill, signal, exp_r)
-        if any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in vals) or risk <= 0 or qty <= 0 or sig.get('side') not in ('LONG', 'SHORT'):
+        if any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) for v in vals) or risk <= 0 or qty <= 0 or sig.get('side') not in ('LONG', 'SHORT'):
             return None
         adverse = (fill - signal) if sig['side'] == 'LONG' else (signal - fill)
         gross_r = (pnl - comm - fund) / risk
@@ -253,13 +254,15 @@ def exit_slippage_r(sig, prefix):
         return None
 
 
-def exit_slippage_text(st, prefix, n=HEALTH_DEFAULT_N):
+def exit_slippage_text(st, prefix, n=HEALTH_DEFAULT_N, rows=None):
     """Mean/median exit slippage (R) over the last `n` closed trades of one engine; |R| > EXIT_SLIP_OUTLIER_R are listed separately and never enter
     the statistics. '' when nothing is known."""
-    rows = [s for s in st.get('closed', []) + st.get('open', []) if s.get(f'{prefix}_status') == 'closed']
-    rows.sort(key=lambda s: s.get(f'{prefix}_closed_at') or '')
+    if rows is None:
+        rows = [s for s in st.get('closed', []) + st.get('open', []) if s.get(f'{prefix}_status') == 'closed']
+        rows.sort(key=lambda s: s.get(f'{prefix}_closed_at') or '')
+        rows = rows[-n:]
     vals = []
-    for s in rows[-n:]:
+    for s in rows:
         r = exit_slippage_r(s, prefix)
         if r is not None:
             vals.append((s.get('futures') or s.get('symbol'), r['R']))
@@ -300,7 +303,7 @@ def health_command_text(st, n=HEALTH_DEFAULT_N, prefix='live'):
     fund = [s[f'{prefix}_funding_usdt'] for s in rows if isinstance(s.get(f'{prefix}_funding_usdt'), (int, float))]
     if comm or fund:
         lines.append(f"عمولات: {sum(comm):+.2f}$ | تمويل: {sum(fund):+.2f}$ ({max(len(comm), len(fund))} صفقة)")
-    ex = exit_slippage_text(st, prefix, n)
+    ex = exit_slippage_text(st, prefix, n, rows)       # the SAME window as the header above
     if ex:
         lines.append(ex)
     return '\n'.join(lines)

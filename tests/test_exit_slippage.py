@@ -99,3 +99,25 @@ def test_testnet_health_text_and_dispatch(monkeypatch):
     sent.clear()
     bot.handle_message({'text': '/health 5 testnet'})
     assert sent[-1] == txt
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf')])
+def test_nan_and_inf_inputs_give_none(bad):
+    assert health.exit_slippage_r(_sig(pnl=bad), 'live') is None
+    assert health.exit_slippage_r(_sig(exp_R=bad), 'live') is None
+
+
+def test_the_exit_block_uses_the_same_trades_as_the_header():
+    a, b = _sig(sym='AAAUSDT', closed_at='2026-11-12T01:00:00'), _sig(sym='BBBUSDT', closed_at='2026-11-12T02:00:00')
+    b.pop('realized_R')                                                                          # not in the header window (no tracker R) -> not in the exit block either
+    txt = health.health_command_text({'open': [], 'closed': [a, b]}, 20)
+    assert 'آخر 1 صفقة' in txt and txt.split('\n')[-1].endswith('(1 صفقة)')
+
+
+def test_health_arg_out_of_range_falls_back_to_the_default(monkeypatch):
+    got = []
+    monkeypatch.setattr(health, 'health_command_text', lambda st, n, prefix='live': got.append((n, prefix)) or 'x')
+    monkeypatch.setattr(telegram, 'send_long', lambda *a, **k: 1)
+    for cmd in ('/health 0', '/health 500', '/health testnet', '/health 7'):
+        bot.handle_message({'text': cmd})
+    assert got == [(20, 'live'), (20, 'live'), (20, 'exec'), (7, 'live')]
