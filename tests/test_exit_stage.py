@@ -97,3 +97,34 @@ def test_the_research_module_imports_nothing_from_the_bot_and_touches_no_order_p
     src = open(os.path.join(os.path.dirname(T.__file__), 'exit_research.py'), encoding='utf-8').read()
     for bad in ('import bot', 'import execution', 'import trades', 'import telegram', 'new_order', 'requests.', 'urllib'):
         assert bad not in src, bad
+
+
+def test_a_failing_stage_g_leaves_the_finished_build_untouched(monkeypatch, tmp_path, capsys):
+    wd = tmp_path
+    (wd / 'cfg.json').write_text(json.dumps(dict(workdir=str(wd), max_rss_mb=0, threads=3)))
+    (wd / 'stage_F.json').write_text(json.dumps(dict(ok=True)))
+    (wd / 'shards').mkdir()
+    (wd / 'shards' / 'AAAUSDT.full.npz').write_bytes(b'x')
+    (wd / 'exits_report.txt').write_text('old')                                                   # a previous run's output is removed ...
+    before = {p.relative_to(wd).as_posix(): p.read_bytes() for p in wd.rglob('*') if p.is_file()}
+    monkeypatch.setenv('JOB_ENABLED', 'true')
+    monkeypatch.setenv('NUM_THREADS', '9')
+
+    class R:
+        returncode = 1
+    seen = {}
+    monkeypatch.setattr(T.subprocess, 'run', lambda cmd, **k: seen.setdefault('cmd', cmd) and R())
+    monkeypatch.setattr(T, 'report_stage_failure', lambda *a, **k: None)
+    assert T.run_exits(str(wd)) == 1
+    after = {p.relative_to(wd).as_posix(): p.read_bytes() for p in wd.rglob('*') if p.is_file()}
+    changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+    assert changed == {'exits_report.txt', 'cfg_exits.json', 'stage_G.stderr'}                       # nothing of the build (cfg.json, stage_F.json, shards) changed
+    assert json.load(open(wd / 'cfg_exits.json'))['threads'] == 3                                    # the build's thread count, NOT NUM_THREADS (the control check needs the same run)
+    assert seen['cmd'][-4:-2] == ['--stage', 'G']
+
+
+def test_a_non_dict_stage_f_file_is_a_clean_not_run(monkeypatch, tmp_path, capsys):
+    (tmp_path / 'cfg.json').write_text(json.dumps(dict(workdir=str(tmp_path))))
+    (tmp_path / 'stage_F.json').write_text('[1, 2]')
+    monkeypatch.setenv('JOB_ENABLED', 'true')
+    assert T.run_exits(str(tmp_path)) == 2 and 'EXITS NOT RUN' in capsys.readouterr().out

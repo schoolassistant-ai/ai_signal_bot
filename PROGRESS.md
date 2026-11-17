@@ -896,3 +896,9 @@ NO-LOOKAHEAD REVIEW (2026-11-17, no-lookahead-reviewer): decision logic clean (r
 and the pre-registered 'never-firing rule == baseline' check runs on up to 300 real taken trades (INTEGRITY 3), dropped signals are reported; label integrity covers EVERY signal; c2 uses the portfolio's own order; rows must be one contiguous time-ordered block per coin; kept predictions are float64.
 DECLARED (not fixable without changing the data definition): (2) a shard row exists only if no filled bar lies in [t-300, t+48] and the horizon fits - a1/a2 cannot decide on hours without a row (suppresses exits, conservative, not strictly causal); the report prints the share of open hours that had a row.
 STATUS: tests green; G1 + CI + final check next.
+SECOND REVIEW PASS + SAFETY REVIEW (2026-11-17), all fixed without touching a frozen rule/criterion: INTEGRITY 3 now covers EVERY taken trade of both plans and compares R/hold/ehold/fired/path; label integrity reports skipped signals and fails above 0.5 % skipped;
+the declared row-filter caveat is reworded ('direction NOT established') and the report adds a1/a2 re-run restricted to trades with a row on every open hour; memory guard covers the kept predictions and the study (per coin); run_exits uses the BUILD's thread count (the control
+check compares n exactly), writes the report atomically and tolerates a malformed stage_F.json; tests: failing stage G leaves the finished build untouched.
+RUN STEPS (Ahmed, Railway futures-trainer service): see the STOP report; output = log + <workdir>/exits_report.txt + exits_results.json.
+STATUS: DONE locally, waiting for CI + Ahmed's master push (the trainer builds from master).
+RESUME FROM: Ahmed pushes rm/T2.0-exit-research-prereg to master, then sets JOB_MODE=exits and redeploys the futures-trainer once; paste exits_report.txt back for research/RESULTS_T2_0.md / RESULTS_T2_1.md.

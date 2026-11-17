@@ -749,6 +749,11 @@ def stage_G(cfg):
     span_h = folds[-1][1] - folds[0][0]
     params = dict(PARAMS, num_threads=cfg['threads'])
     total = len(D['hidx'])
+    extra_mb = total * 32 / 1048576.0 * 1.3                  # the 4 float64 `keep` arrays, on top of load_all_shards' own estimate
+    if cfg['max_rss_mb']:
+        cur, _peak = mem_mb()
+        if cur and cur + extra_mb > cfg['max_rss_mb']:
+            raise MemoryGuard(f'G: {cur:.0f} MB resident + {extra_mb:.0f} MB for the kept predictions > MAX_RSS_MB {cfg["max_rss_mb"]:.0f}')
     keep = {k: np.full(total, np.nan, np.float64) for k in ('pL', 'pS', 'thrL', 'thrS')}          # float64: a1 compares p >= thr exactly like pick_signals
     tr, info = run_walk_forward(D, folds, wf_lo, params, ROUNDS, guard_fn=lambda w: guard(cfg['max_rss_mb'], w), thr_policy='train_q95', keep=keep)
     res = W.evaluate(tr, uni['grid_start_ms'], span_h)
@@ -774,17 +779,20 @@ def stage_G(cfg):
     print(line2b, flush=True)
     if not same:
         raise RuntimeError('integrity check 2b failed: the study portfolio differs from the walk-forward portfolio - STOP (NEEDS DECISION)')
-    ok1, n1, share, worst = XR.label_integrity(sig['h'], sig['cid'], sig['side'], tr['R'][m], coin_loader, uni['grid_start_ms'])
-    line1 = f"INTEGRITY 1 (label plan): {n1} signals re-simulated, {share * 100:.2f} % identical (<= 1e-4 R), worst |diff| {worst:.4f} R -> {'OK' if ok1 else 'FAILED'}"
+    ok1, n1, share, worst, skipped = XR.label_integrity(sig['h'], sig['cid'], sig['side'], tr['R'][m], coin_loader, uni['grid_start_ms'])
+    line1 = (f"INTEGRITY 1 (label plan): {n1} signals re-simulated ({skipped} skipped: data end / no ATR / no file), {share * 100:.2f} % identical (<= 1e-4 R), "
+             f"worst |diff| {worst:.4f} R -> {'OK' if ok1 else 'FAILED'}")
     print(line1, flush=True)
     if not ok1:
         raise RuntimeError('integrity check 1 failed: the simulator does not reproduce the walk-forward labels - STOP (NEEDS DECISION)')
     btc = coin_loader(coins.index('BTCUSDT'))
-    out, text = XR.run_study(sig, rows, coin_loader, btc, uni['grid_start_ms'], span_h, log=lambda *a: print(*a, flush=True))
+    out, text = XR.run_study(sig, rows, coin_loader, btc, uni['grid_start_ms'], span_h, log=lambda *a: print(*a, flush=True),
+                             guard_fn=lambda w: guard(cfg['max_rss_mb'], w))
     text = '\n'.join([line2, line2b, line1, text])
     print(text, flush=True)
-    with open(P(cfg, 'exits_report.txt'), 'w', encoding='utf-8') as f:
+    with open(P(cfg, 'exits_report.txt.tmp'), 'w', encoding='utf-8') as f:
         f.write(text + '\n')
+    os.replace(P(cfg, 'exits_report.txt.tmp'), P(cfg, 'exits_report.txt'))
     _write_json(P(cfg, 'exits_results.json'), json.loads(json.dumps(out, default=lambda o: None if isinstance(o, float) and o != o else str(o))))
     return dict(signals=int(len(sig['h'])), stop=bool(out.get('stop')), report=P(cfg, 'exits_report.txt'))
 
@@ -972,11 +980,12 @@ def run_exits(workdir=None):
         cfg = _read_json(cfg_path)
         if not _read_json(fdone).get('ok'):
             raise ValueError('stage F not ok')
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError, TypeError):
         print(f'EXITS NOT RUN: {wd} has no finished build (cfg.json + stage_F.json ok). Run the normal full job first.', flush=True)
         return 2
     cfg['max_rss_mb'] = float(os.getenv('MAX_RSS_MB', cfg.get('max_rss_mb', 3500)))
-    cfg['threads'] = int(os.getenv('NUM_THREADS', cfg.get('threads', 2)))
+    # NUM_THREADS is deliberately NOT applied: the control check compares n exactly, so the walk-forward must run with the thread count the build used
+    cfg['threads'] = int(cfg.get('threads', 2))
     cfg['workdir'] = wd
     run_cfg = os.path.join(wd, 'cfg_exits.json')
     _write_json(run_cfg, cfg)

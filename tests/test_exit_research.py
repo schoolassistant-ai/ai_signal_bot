@@ -288,5 +288,28 @@ def test_study_refuses_rows_that_are_not_one_contiguous_block_per_coin():
 def test_study_report_carries_the_integrity_3_availability_and_c2_lines():
     sig, rows, coins, btc = _world(preds=True)
     out, text = X.run_study(sig, rows, lambda c: coins[c], btc, T0, 1400, log=lambda *a: None)
-    assert text.startswith('INTEGRITY 3 (never-firing rule == baseline)') and '0 differences -> OK' in text
+    assert text.startswith('INTEGRITY 3 (never-firing rule == baseline') and '0 differences -> OK' in text
     assert 'a1/a2 availability:' in text and 'c2 note:' in text and out['integrity3']['bad'] == 0
+
+
+def test_report_has_the_restricted_a1_a2_robustness_lines_and_the_softened_caveat():
+    sig, rows, coins, btc = _world(preds=True)
+    out, text = X.run_study(sig, rows, lambda c: coins[c], btc, T0, 1400, log=lambda *a: None)
+    assert text.count('restricted to trades with a row on every open hour') == 4            # a1, a2 x two baselines
+    assert 'the direction of the bias is NOT established' in text and 'conservative for a1/a2' not in text
+
+
+def test_label_integrity_checks_every_signal_and_counts_the_skipped_ones():
+    o, h, l, c, atr = _walk(n=600, seed=21)
+    a = _dense(o, h, l, c)
+    RL, RS, *_ = F.labels(o, h, l, c, atr, 2.0, 4.0, 48, 0.0008)
+    hh = np.array([30, 40, 50, 590])                                                               # the last one has no room for 48 bars: skipped
+    side = np.array([1, -1, 1, 1])
+    lab = np.array([RL[30], RS[40], RL[50], 0.0])
+    ok, checked, share, worst, skipped = X.label_integrity(hh, np.zeros(4, dtype=int), side, lab, lambda c_: a, T0)
+    assert checked == 3 and skipped == 1 and share == 1.0 and worst < 1e-9
+    assert not ok                                                                                  # 1 skipped of 4 is far above the 0.5 % allowance
+    ok_all, n_all, _s, _w, sk0 = X.label_integrity(hh[:3], np.zeros(3, dtype=int), side[:3], lab[:3], lambda c_: a, T0)
+    assert ok_all and n_all == 3 and sk0 == 0
+    ok2, *_ = X.label_integrity(hh[:3], np.zeros(3, dtype=int), side[:3], lab[:3] + 0.5, lambda c_: a, T0)
+    assert not ok2

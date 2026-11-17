@@ -318,7 +318,7 @@ def _stats(R):
                 pf=float(gp / gl) if gl > 0 else np.inf)
 
 
-def run_study(sig, rows, coin_loader, btc, grid0_ms, span_h, log=print):
+def run_study(sig, rows, coin_loader, btc, grid0_ms, span_h, log=print, guard_fn=None):
     """sig: dict h, cid, side, score, vol (all test-fold signals of the primary tier, vol24 >= 10M$).
     rows: dict hidx, cid (the walk-forward rows, grouped by coin in time order) + pL, pS, thrL, thrS per row (NaN where the row was not a test row).
     coin_loader(cid) -> dense float64 [n,8] raw bars of that coin (t,o,h,l,c,bv,qv,filled) or None. btc: the BTCUSDT dense array.
@@ -354,6 +354,8 @@ def run_study(sig, rows, coin_loader, btc, grid0_ms, span_h, log=print):
     base = {p: dict(R=np.full(n, np.nan), hold=np.zeros(n, np.int64)) for p in BASELINES}
     valid = np.zeros(n, bool)
     for c, idxs in by_coin.items():
+        if guard_fn:
+            guard_fn(f'G study phase 1 coin {c}')
         ctx = coin_ctx(c)
         if ctx is None:
             continue
@@ -387,12 +389,14 @@ def run_study(sig, rows, coin_loader, btc, grid0_ms, span_h, log=print):
     oracle = {p: np.full(n, np.nan) for p in BASELINES}
     sl_exit = {p: np.zeros(n, bool) for p in BASELINES}
     mfe = {p: np.full(n, np.nan) for p in BASELINES}
-    avail = np.full(n, np.nan)                                # share of a trade's open hours that had a shard row (a1/a2 can only decide on those)
+    avail = {p: np.full(n, np.nan) for p in BASELINES}                                # share of a trade's open hours that had a shard row (a1/a2 can only decide on those)
     flip = {p: np.full(n, np.nan) for p in BASELINES}         # (d) report only: the a1 exit followed by the OPPOSITE trade under the same plan
     for c, idxs in by_coin.items():
         idxs = idxs[need[idxs]]
         if not len(idxs):
             continue
+        if guard_fn:
+            guard_fn(f'G study phase 2 coin {c}')
         ctx = coin_ctx(c)
         for k in idxs:
             i = bar_index(ctx['a'], h[k])
@@ -419,8 +423,7 @@ def run_study(sig, rows, coin_loader, btc, grid0_ms, span_h, log=print):
                 b = simulate(ctx['o'], ctx['h'], ctx['l'], ctx['c'], i, ctx['atr'][i], s, PLANS[p])
                 for key, v in (('R', b['R']), ('hold', b['hold']), ('ehold', b['ehold']), ('fired', False), ('path', b['path'])):
                     res[p]['base'][key][k] = v
-                if p == 'CURRENT':
-                    avail[k] = float(np.mean(np.isfinite(own[1:max(b['hold'], 1)]))) if b['hold'] > 1 else 1.0
+                avail[p][k] = float(np.mean(np.isfinite(own[1:max(b['hold'], 1)]))) if b['hold'] > 1 else 1.0
                 oracle[p][k] = max([b['R']] + b['exit_now'])
                 mfe[p][k] = max(b['path']) if b['path'] else 0.0
                 sl_exit[p][k] = b['R'] < 0 and b['hold'] < MAXB
@@ -436,18 +439,29 @@ def run_study(sig, rows, coin_loader, btc, grid0_ms, span_h, log=print):
     grid_half = _half_years(h, grid0_ms)
     out = dict(n_signals=int(n), n_dropped=n_dropped, baselines={})
     # integrity 3 (pre-registered): a rule that never fires is bit-identical to its baseline - on a real sample of the taken trades
-    chk = np.nonzero(taken['CURRENT'])[0][:300]
-    bad = 0
-    for k in chk:
-        ctx = coin_ctx(int(cid[k]))
-        i = bar_index(ctx['a'], h[k])
-        r0 = simulate(ctx['o'], ctx['h'], ctx['l'], ctx['c'], i, ctx['atr'][i], int(side[k]), PLANS['CURRENT'])
-        r1 = simulate(ctx['o'], ctx['h'], ctx['l'], ctx['c'], i, ctx['atr'][i], int(side[k]), PLANS['CURRENT'], rule=lambda m: False)
-        bad += int((r0['R'], r0['hold'], r0['path']) != (r1['R'], r1['hold'], r1['path']) or abs(r0['R'] - res['CURRENT']['base']['R'][k]) > 1e-12)
-    out['integrity3'] = dict(checked=int(len(chk)), bad=bad)
+    bad = checked3 = 0
+    for c in sorted(by_coin):
+        ks = [k for k in by_coin[c] if taken['CURRENT'][k] or taken['TP1'][k]]
+        if not ks:
+            continue
+        ctx = coin_ctx(int(c))
+        for k in ks:
+            i = bar_index(ctx['a'], h[k])
+            for p in BASELINES:
+                if not taken[p][k]:
+                    continue
+                r0 = simulate(ctx['o'], ctx['h'], ctx['l'], ctx['c'], i, ctx['atr'][i], int(side[k]), PLANS[p])
+                r1 = simulate(ctx['o'], ctx['h'], ctx['l'], ctx['c'], i, ctx['atr'][i], int(side[k]), PLANS[p], rule=lambda m: False)
+                b0 = res[p]['base']
+                same = ((r0['R'], r0['hold'], r0['ehold'], r0['fired'], r0['path']) == (r1['R'], r1['hold'], r1['ehold'], r1['fired'], r1['path'])
+                        and r0['R'] == b0['R'][k] and r0['hold'] == b0['hold'][k] and r0['ehold'] == b0['ehold'][k])
+                bad += int(not same)
+                checked3 += 1
+    chk = range(checked3)
+    out['integrity3'] = dict(checked=int(checked3), bad=bad)
     if bad:
-        raise StudyStop(f'integrity check 3 failed: a never-firing rule differs from its baseline on {bad} of {len(chk)} trades')
-    lines = [f'INTEGRITY 3 (never-firing rule == baseline): {len(chk)} taken trades, {bad} differences -> OK',
+        raise StudyStop(f'integrity check 3 failed: a never-firing rule differs from its baseline on {bad} of {checked3} trades')
+    lines = [f'INTEGRITY 3 (never-firing rule == baseline, R/hold/ehold/fired/path, every taken trade of both plans): {checked3} checks, {bad} differences -> OK',
              f'EXIT RULES STUDY (pre-registered, PROGRESS.md T2.0/T2.1, frozen 2026-11-17): {n} signals (tier >= 10M$; {n_dropped} dropped before it), '
              f'{int(taken["CURRENT"].sum())} taken under CURRENT / {int(taken["TP1"].sum())} under TP1 (portfolio cap 5, one position per coin, risk 0.25 %)']
     # ---- T2.0 first
@@ -535,6 +549,13 @@ def run_study(sig, rows, coin_loader, btc, grid0_ms, span_h, log=print):
                          f'{verdict} | Calmar {calmar:.2f} vs {base_calmar:.2f} | MTM maxDD diff {(mtm - base_mtm) * 100:+.1f} pt, bootstrap maxDD diff median {bo[0] * 100:+.1f} '
                          f'[{bo[1] * 100:+.1f}, {bo[2] * 100:+.1f}] pt')
         out['baselines'][p] = dict(n=int(len(t_idx)), mean=sb['mean'], maxdd=base_dd, mtm=base_mtm, rows=rows_out)
+        # robustness for a1/a2 (declared caveat): the same paired comparison on trades whose open hours ALL had a shard row
+        full = avail[p][t_idx] >= 1.0
+        for name in ('a1', 'a2'):
+            dd_ = res[p][name]['R'][t_idx][full] - B['R'][t_idx][full]
+            sp = paired(dd_)
+            lines.append(f'{name} restricted to trades with a row on every open hour: {int(full.sum())} of {len(t_idx)} trades, paired diff {sp["mean"]:+.3f} (SE {sp["se"]:.3f}, t {sp["t"]:+.1f}) '
+                         f'vs {rows_out[name]["diff"]:+.3f} on all (verdicts must agree; if not, the filter matters)')
         # report-only: reverse (d) = the a1 exit followed by the opposite trade (same plan), on the trades a1 closed
         fl = flip[p][t_idx]
         fa = res[p]['a1']['fired'][t_idx] & np.isfinite(fl)
@@ -545,8 +566,8 @@ def run_study(sig, rows, coin_loader, btc, grid0_ms, span_h, log=print):
             lines.append('d (reverse, REPORT ONLY): a1 closed no trade, nothing to report.')
     lines.append('')
     lines.append(f'a1/a2 availability: the per-hour re-score exists only on hours with a shard row (vol24 >= 5M$, no filled bar within [t-300, t+48], label horizon inside the data); '
-                 f'a missing row = no decision (this can only SUPPRESS exits, so it is conservative for a1/a2, but the row filter looks forward 48 bars, i.e. it is not strictly causal). '
-                 f'On the taken trades {np.nanmean(avail[need]) * 100:.1f} % of the open hours had a row (mean over trades).')
+                 f'a missing row = no decision. The row filter looks forward 48 bars, i.e. it is NOT strictly causal, and suppressing a decision removes harmful AND helpful exits: the direction of the bias is NOT established. '
+                 f'On the taken trades {np.nanmean(avail['CURRENT'][need]) * 100:.1f} % of the open hours had a row (mean over trades).')
     lines.append('c2 note: half-size positions do not change mean R per trade (R is size-agnostic), so its (c-i) difference is 0 by construction; c2 is judged on (c-ii)..(c-iv).')
     lines.append('CAVEATS: normal approximation for p-values; same-entries comparison (a rule that exits earlier does not let another signal in); MTM = real bar-close paths; '
                  'the maxDD bootstrap for c1/c2 is on the realised curve; early exits pay the extra 0.0004 taker side, the plan legs get no maker rebate.')
@@ -565,14 +586,17 @@ def label_integrity(sig_h, sig_cid, sig_side, label_R, coin_loader, grid0_ms):
     exact = 0
     worst = 0.0
     checked = 0
+    skipped = 0
     for c in np.unique(sig_cid):
         a = coin_loader(int(c))
         if a is None:
+            skipped += int((sig_cid == c).sum())
             continue
         atr = F.rma(F.tr(a[:, 2].astype(np.float64), a[:, 3].astype(np.float64), a[:, 4].astype(np.float64)), 14)
         for k in np.nonzero(sig_cid == c)[0]:
             i = int((grid0_ms + int(sig_h[k]) * HOUR_MS - int(a[0, 0])) // HOUR_MS)
             if i < 0 or i + MAXB >= len(a) or not np.isfinite(atr[i]) or atr[i] <= 0:
+                skipped += 1
                 continue
             r = simulate(a[:, 1], a[:, 2], a[:, 3], a[:, 4], i, atr[i], int(sig_side[k]), PLANS['LABEL'])
             d = abs(r['R'] - float(label_R[k]))
@@ -580,4 +604,4 @@ def label_integrity(sig_h, sig_cid, sig_side, label_R, coin_loader, grid0_ms):
             exact += int(d <= 1e-4)
             checked += 1
     share = exact / checked if checked else 0.0
-    return bool(checked and share >= 0.995 and worst <= 0.02), checked, share, worst
+    return bool(checked and share >= 0.995 and worst <= 0.02 and skipped <= 0.005 * (checked + skipped)), checked, share, worst, skipped
