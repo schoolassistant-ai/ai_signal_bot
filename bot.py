@@ -2319,10 +2319,12 @@ def handle_message(m):
             path = journal.export_csv(STATE)
         telegram.send_document(path, caption='كل الصفقات الحقيقية (بوت + يدوي)')
     elif low.startswith('/health'):
-        _arg = low.split()[1:2]
-        _n = int(_arg[0]) if _arg and _arg[0].isdigit() and 0 < int(_arg[0]) <= 200 else health.HEALTH_DEFAULT_N
+        _args = low.split()[1:]
+        _num = next((a for a in _args if a.isdigit()), None)
+        _n = int(_num) if _num and 0 < int(_num) <= 200 else health.HEALTH_DEFAULT_N
+        _prefix = 'exec' if 'testnet' in _args else 'live'
         with trades.LOCK:
-            _txt = health.health_command_text(STATE, _n)
+            _txt = health.health_command_text(STATE, _n, _prefix)
         telegram.send_long(_txt)
     elif low.startswith('/backup'):
         if _sender_is_owner(m):

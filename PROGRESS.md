@@ -813,3 +813,12 @@ row (time, type, asset, amount) of the last 3 closed exec/live trades of the sym
 NOTE: step 1 of Ahmed's request (print HBAR's real rows) needs the live API; I cannot call it - run `/repair_costs rows HBARUSDT` after deploy.
 STATUS: tests green locally; gates running.
 RESUME FROM: push rm/T0.12b-exit-commission, CI, then Ahmed pushes :master; after deploy: `/repair_costs rows HBARUSDT`, `/repair_costs` (expect 2 commissions per trade; 3+ on partial fills), then apply.
+
+### T2.slip - exit slippage in R, both engines + testnet outliers (2026-11-17, branch rm/T2.exit-slippage from origin/master f2ca5cd)
+DEFINITION (read-only, from fields the journal already holds - no new exchange call, no order path): for a closed trade whose pnl is REAL Binance income:
+gross_R = (pnl - commission - funding)/risk_usd; entry_R = adverse(fill - signal entry) x qty / risk_usd; exit_slip_R = tracker realized_R - gross_R - entry_R (+ = the exit was worse
+than the tracker assumed: SL/TP fill vs level, market-close timing, plan differences). Any unknown input (source not binance, commission/funding/risk/qty/fill/signal entry missing) -> the trade
+is skipped, never guessed. Outliers |R| > 3 (EXIT_SLIP_OUTLIER_R) are listed separately and never enter the mean/median. `/health [N]` (live, unchanged lines + the exit block) and
+`/health [N] testnet` (same report for the exec engine). The tracker's own realized_R is gross of fees, so costs are subtracted before comparing.
+STATUS: tests green (health + exit_slippage).
+RESUME FROM: gates (G1, G2 unchanged expected: no order path touched), push branch, CI, STOP with `git push origin rm/T2.exit-slippage:master`.

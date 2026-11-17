@@ -226,32 +226,81 @@ def report_block(st, since, until):
 
 HEALTH_DEFAULT_N = 20
 HEALTH_NO_TRADES_TEXT = 'لسه مفيش صفقات لايف مقفولة أقارنها.'
+HEALTH_NO_TRADES_TESTNET_TEXT = 'لسه مفيش صفقات تستنت مقفولة أقارنها.'
 
 
-def health_command_text(st, n=HEALTH_DEFAULT_N):
+EXIT_SLIP_OUTLIER_R = 3.0
+
+
+def exit_slippage_r(sig, prefix):
+    """Exit slippage of one closed trade in R (+ = the exit was worse than the tracker assumed), or None when any input is unknown.
+    gross_R = (real pnl - commission - funding) / risk_usd; entry_R = adverse (fill - signal entry) x qty / risk_usd;
+    R = tracker realized_R - gross_R - entry_R. Only real Binance income counts; nothing is ever guessed."""
+    try:
+        if sig.get(f'{prefix}_pnl_source') != 'binance':
+            return None
+        pnl, comm, fund = (sig.get(f'{prefix}_realized_pnl_usdt'), sig.get(f'{prefix}_commission_usdt'), sig.get(f'{prefix}_funding_usdt'))
+        risk, qty = sig.get(f'{prefix}_risk_usd'), sig.get(f'{prefix}_qty')
+        fill, signal, exp_r = sig.get(f'{prefix}_entry_price'), sig.get(f'{prefix}_signal_entry'), sig.get('realized_R')
+        vals = (pnl, comm, fund, risk, qty, fill, signal, exp_r)
+        if any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in vals) or risk <= 0 or qty <= 0 or sig.get('side') not in ('LONG', 'SHORT'):
+            return None
+        adverse = (fill - signal) if sig['side'] == 'LONG' else (signal - fill)
+        gross_r = (pnl - comm - fund) / risk
+        entry_r = adverse * qty / risk
+        return {'R': exp_r - gross_r - entry_r, 'gross_R': gross_r, 'entry_R': entry_r}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def exit_slippage_text(st, prefix, n=HEALTH_DEFAULT_N):
+    """Mean/median exit slippage (R) over the last `n` closed trades of one engine; |R| > EXIT_SLIP_OUTLIER_R are listed separately and never enter
+    the statistics. '' when nothing is known."""
+    rows = [s for s in st.get('closed', []) + st.get('open', []) if s.get(f'{prefix}_status') == 'closed']
+    rows.sort(key=lambda s: s.get(f'{prefix}_closed_at') or '')
+    vals = []
+    for s in rows[-n:]:
+        r = exit_slippage_r(s, prefix)
+        if r is not None:
+            vals.append((s.get('futures') or s.get('symbol'), r['R']))
+    ok = sorted(v for _, v in vals if abs(v) <= EXIT_SLIP_OUTLIER_R)
+    out = [(sym, v) for sym, v in vals if abs(v) > EXIT_SLIP_OUTLIER_R]
+    lines = []
+    if ok:
+        med = ok[len(ok) // 2] if len(ok) % 2 else (ok[len(ok) // 2 - 1] + ok[len(ok) // 2]) / 2
+        lines.append(f"فرق الخروج عن المتوقع (R، + = أسوأ): متوسط {sum(ok) / len(ok):+.3f}R | وسيط {med:+.3f}R ({len(ok)} صفقة)")
+    if out:
+        lines.append('قيم شاذة (أكتر من 3R) مش داخلة في المتوسط: ' + '، '.join(f'{sym} {v:+.2f}R' for sym, v in out))
+    return '\n'.join(lines)
+
+
+def health_command_text(st, n=HEALTH_DEFAULT_N, prefix='live'):
     """Expected vs actual R over the last `n` closed LIVE trades. Expected = the bot-layer signal's
     realized_R under the same exit plan (what the signal tracker says the trade should have made);
     actual = what the live account got (live_realized_R, real income when resolved). Read-only."""
     rows = [s for s in st.get('closed', []) + st.get('open', [])
-            if s.get('live_status') == 'closed' and isinstance(s.get('live_realized_R'), (int, float))
+            if s.get(f'{prefix}_status') == 'closed' and isinstance(s.get(f'{prefix}_realized_R'), (int, float))
             and isinstance(s.get('realized_R'), (int, float))]
-    rows.sort(key=lambda s: s.get('live_closed_at') or '')
+    rows.sort(key=lambda s: s.get(f'{prefix}_closed_at') or '')
     rows = rows[-n:]
     if not rows:
-        return HEALTH_NO_TRADES_TEXT
+        return HEALTH_NO_TRADES_TEXT if prefix == 'live' else HEALTH_NO_TRADES_TESTNET_TEXT
     k = len(rows)
     exp = sum(s['realized_R'] for s in rows) / k
-    act = sum(s['live_realized_R'] for s in rows) / k
-    real = sum(1 for s in rows if s.get('live_pnl_source') == 'binance')
-    lines = [f"🩺 <b>صحة التنفيذ</b> - آخر {k} صفقة لايف",
+    act = sum(s[f'{prefix}_realized_R'] for s in rows) / k
+    real = sum(1 for s in rows if s.get(f'{prefix}_pnl_source') == 'binance')
+    lines = [f"🩺 <b>صحة التنفيذ</b> - آخر {k} صفقة لايف" if prefix == 'live' else f"🩺 <b>صحة التنفيذ (تستنت)</b> - آخر {k} صفقة",
              f"متوقع (تتبع الإشارة): {exp:+.3f}R",
              f"فعلي (لايف): {act:+.3f}R",
              f"الفرق: {act - exp:+.3f}R لكل صفقة | أرقام حقيقية من Binance: {real}/{k}"]
-    slip = [s['live_entry_slippage_bps'] for s in rows if isinstance(s.get('live_entry_slippage_bps'), (int, float))]
+    slip = [s[f'{prefix}_entry_slippage_bps'] for s in rows if isinstance(s.get(f'{prefix}_entry_slippage_bps'), (int, float))]
     if slip:
         lines.append(f"فرق سعر الدخول عن الإشارة: متوسط {sum(slip) / len(slip):+.1f} نقطة أساس ({len(slip)} صفقة، + = أسوأ)")
-    comm = [s['live_commission_usdt'] for s in rows if isinstance(s.get('live_commission_usdt'), (int, float))]
-    fund = [s['live_funding_usdt'] for s in rows if isinstance(s.get('live_funding_usdt'), (int, float))]
+    comm = [s[f'{prefix}_commission_usdt'] for s in rows if isinstance(s.get(f'{prefix}_commission_usdt'), (int, float))]
+    fund = [s[f'{prefix}_funding_usdt'] for s in rows if isinstance(s.get(f'{prefix}_funding_usdt'), (int, float))]
     if comm or fund:
         lines.append(f"عمولات: {sum(comm):+.2f}$ | تمويل: {sum(fund):+.2f}$ ({max(len(comm), len(fund))} صفقة)")
+    ex = exit_slippage_text(st, prefix, n)
+    if ex:
+        lines.append(ex)
     return '\n'.join(lines)
