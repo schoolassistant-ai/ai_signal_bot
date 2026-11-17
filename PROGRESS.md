@@ -838,7 +838,8 @@ CANDIDATE RULES (each tested SEPARATELY, exactly these 10, no others, no tuning)
 Total tested: 10 rules x 2 baselines = 20 paired comparisons.
 CRITERIA PER RULE FAMILY (Ahmed's change, 2026-11-17): the exit rules a1, a2, b1..b6 are judged by (i)-(vi) below, unchanged. The EXPOSURE rules c1/c2 aim at a lower drawdown, not a higher R per trade, and reduce trades by design, so their criteria are INSTEAD:
   (c-i) mean R/trade not worse than the baseline's by more than 0.01 R; (c-ii) mark-to-market maxDD (0.25 % risk) better than the baseline's by at least 2 percentage points; (c-iii) return/maxDD (Calmar = total compounded return / |maxDD|) better than the baseline's;
-  (c-iv) the paired difference of the portfolio's per-half-year return/maxDD... is replaced by the simple, checkable form: the half-year compounded return is positive in at least 4 of 5 half-years (all but one if fewer exist); (c-v) NO trade-count limit.
+  (c-iv) the rule's compounded return is positive in at least 4 of 5 half-years (all but one if fewer exist); (c-v) NO trade-count limit.
+  [wording clean-up of the line above, same day, before any code or number existed; no criterion changed]
   c1/c2 are tested with the same Holm family (10 rules per baseline) for the mean-R non-inferiority test only in the sense that (c-i) is reported with its t and Holm-adjusted p; (c-ii) and (c-iii) are descriptive differences of the single realised path plus a block bootstrap
   (7-day blocks, 2000 resamples, fixed seed 20261117) 95 % interval of the maxDD difference - the rule passes (c-ii) only if the 2-point improvement also holds at the bootstrap median.
 MULTIPLE TESTING: per baseline, Holm step-down over its 10 paired t-tests (family-wise alpha = 0.05, two-sided on the paired mean difference, SE from the paired differences). Reported as raw t AND Holm-adjusted p; a rule is called an improvement only if it passes ALL of:
