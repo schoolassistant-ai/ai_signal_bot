@@ -815,7 +815,7 @@ STATUS: tests green locally; gates running.
 RESUME FROM: push rm/T0.12b-exit-commission, CI, then Ahmed pushes :master; after deploy: `/repair_costs rows HBARUSDT`, `/repair_costs` (expect 2 commissions per trade; 3+ on partial fills), then apply.
 
 ### T2.0 / T2.1 - EXIT RULES RESEARCH: PRE-REGISTRATION (written 2026-11-17 BEFORE any code or number; branch rm/T2.0-exit-research-prereg from origin/master; research only)
-STATUS: DRAFT FOR AHMED'S APPROVAL. Once Ahmed says "approved" (or edits it) this text is FROZEN with that date; any later change = a new experiment, reported as such.
+STATUS: FROZEN 2026-11-17 - approved by Ahmed with ONE change (the criteria of the exposure rules c1/c2, see below). No further edit; any later change = a new experiment, reported as such.
 HYPOTHESIS (one sentence): closing an open futures trade EARLY by one of the pre-registered rules (below) raises mean R/trade over the plan that holds it to SL / TP / 48 h.
 BASELINES (each rule is compared with BOTH, on the SAME entries, paired): plan CURRENT (0.5 at 2R, 0.5 at 3R, SL 2 ATR = 1R, 48 h time exit; trades.EXIT_PLAN_LEGS) and plan TP1 (all at 1R).
 DATA / PROTOCOL: the T1.1 full build on the futures-trainer job (same workdir/shards, same universe), the T1.1d walk-forward UNCHANGED: threshold policy train_q95 (accepted; calib30 was rejected in T1.2), 365 d minimum train, quarterly folds, per-fold refit with the train.py
@@ -836,6 +836,11 @@ CANDIDATE RULES (each tested SEPARATELY, exactly these 10, no others, no tuning)
   c2  variant: the 4th and 5th same-direction position are opened at HALF size (half risk).
   d   reverse (flip on the opposite signal): REPORT ONLY, no test, no verdict.
 Total tested: 10 rules x 2 baselines = 20 paired comparisons.
+CRITERIA PER RULE FAMILY (Ahmed's change, 2026-11-17): the exit rules a1, a2, b1..b6 are judged by (i)-(vi) below, unchanged. The EXPOSURE rules c1/c2 aim at a lower drawdown, not a higher R per trade, and reduce trades by design, so their criteria are INSTEAD:
+  (c-i) mean R/trade not worse than the baseline's by more than 0.01 R; (c-ii) mark-to-market maxDD (0.25 % risk) better than the baseline's by at least 2 percentage points; (c-iii) return/maxDD (Calmar = total compounded return / |maxDD|) better than the baseline's;
+  (c-iv) the paired difference of the portfolio's per-half-year return/maxDD... is replaced by the simple, checkable form: the half-year compounded return is positive in at least 4 of 5 half-years (all but one if fewer exist); (c-v) NO trade-count limit.
+  c1/c2 are tested with the same Holm family (10 rules per baseline) for the mean-R non-inferiority test only in the sense that (c-i) is reported with its t and Holm-adjusted p; (c-ii) and (c-iii) are descriptive differences of the single realised path plus a block bootstrap
+  (7-day blocks, 2000 resamples, fixed seed 20261117) 95 % interval of the maxDD difference - the rule passes (c-ii) only if the 2-point improvement also holds at the bootstrap median.
 MULTIPLE TESTING: per baseline, Holm step-down over its 10 paired t-tests (family-wise alpha = 0.05, two-sided on the paired mean difference, SE from the paired differences). Reported as raw t AND Holm-adjusted p; a rule is called an improvement only if it passes ALL of:
   (i)  mean diff >= +0.02 R/trade (paired, vs that baseline), (ii) |diff| >= 2 SE and Holm-adjusted p < 0.05, (iii) mark-to-market maxDD (0.25 % risk) not worse than the baseline's by more than 1 percentage point, (iv) the diff is > 0 in at least 4 of 5 half-years
   (all half-years the data has, if fewer: all but one), (v) the diff is not negative in either the long or the short subset, (vi) trades/month not reduced by more than 20 % (a rule that mostly just stops trading is not an exit improvement).
@@ -845,3 +850,33 @@ REVIEW: the no-lookahead-reviewer MUST pass on stage G before its first full run
 RUN: Ahmed starts the futures-trainer job with JOB_MODE=exits (single run; the pre-registered grid above is the whole run). A second run with different parameters is a different experiment and needs a new pre-registration.
 NOT IN SCOPE: T2.2 (exit model) and anything touching the live bot; a rule that passes would only become a challenger/SMART plan through T2.3/T2.4 with Ahmed's approval.
 RESUME FROM: Ahmed approves/edits this pre-registration; then implement stage G + the simulator + synthetic-data tests (G1), no-lookahead review, push, Ahmed runs the job.
+### T2.dup - duplicate Telegram messages (2026-11-17, branch rm/T2.dup-message-marker from origin/master)
+CAUSE (code): both senders SEND first and persist later. `bot.run_cycle` sends `ev['text']` for every TP/SL/48h event inside the signal loop and saves once at the
+end of the pass; `execution._finalize_close` flips the status in memory and sends the close message, the next save comes later. A restart between the send and the
+save finds the OLD state and sends the same message again (the in-process race was fixed earlier by the status flip under trades.LOCK).
+DESIGN: `sig['announced'] = {key: iso time}` - persisted per signal id. `trades.mark_announced(sig, key)` is True exactly once. Keys: 'ev:<kind>' (sl/tp1/tp2/tp3/time)
+at the TP/SL sender and 'fin:<prefix>' (exec/live) at `_finalize_close`. ORDER: mark -> persist the WHOLE state -> send (at-most-once: a crash between persist and
+send loses one message, never duplicates it). `_finalize_close` persists AFTER closed_at/pnl are set (a crash earlier replays the whole finalize, nothing is lost) through
+`execution.set_persist(fn)` (bot wires `_safe_save`; a failing/absent hook never blocks the send). A marker present while the status is still open (restore, replay) completes
+the finalize but sends nothing. No order/SL logic touched; G2 fingerprints must not move.
+REVIEW BLOCKER (fixed): the first version saved INSIDE the signal loop right after trades.update, i.e. it could persist remaining=0 without `bot_event_pending` (set a few lines later) and a crash
+then lost the exchange close of a 48h/TP3 exit. Now the TP/SL sender only sets the in-memory marker and QUEUES the text (`_queue_event_once`); the cycle's own end-of-loop save persists marker +
+bookkeeping together and the queued messages are sent after it, outside trades.LOCK (message order inside a cycle: events now come after the plan-leg reports). `_finalize_close` is unchanged
+(persist after closed_at/pnl, then send).
+STATUS: tests green (12), gates re-running.
+RESUME FROM: G1 + G2 + CI on rm/T2.dup-message-marker, then STOP with the push command.
+### T2.slip - exit slippage in R, both engines + testnet outliers (2026-11-17, branch rm/T2.exit-slippage from origin/master f2ca5cd)
+DEFINITION (read-only, from fields the journal already holds - no new exchange call, no order path): for a closed trade whose pnl is REAL Binance income:
+gross_R = (pnl - commission - funding)/risk_usd; entry_R = adverse(fill - signal entry) x qty / risk_usd; exit_slip_R = tracker realized_R - gross_R - entry_R (+ = the exit was worse
+than the tracker assumed: SL/TP fill vs level, market-close timing, plan differences). Any unknown input (source not binance, commission/funding/risk/qty/fill/signal entry missing) -> the trade
+is skipped, never guessed. Outliers |R| > 3 (EXIT_SLIP_OUTLIER_R) are listed separately and never enter the mean/median. `/health [N]` (live, unchanged lines + the exit block) and
+`/health [N] testnet` (same report for the exec engine). The tracker's own realized_R is gross of fees, so costs are subtracted before comparing.
+STATUS: tests green (health + exit_slippage).
+RESUME FROM: gates (G1, G2 unchanged expected: no order path touched), push branch, CI, STOP with `git push origin rm/T2.exit-slippage:master`.
+### T2.daily - daily report: the real live result first (2026-11-17, branch rm/T2.daily-report from origin/master f2ca5cd)
+CHANGE (display only, trades.daily_report_text): right under the model line - (1) '🤖 لايف - النتيجة الحقيقية (N صفقة): ΣR | Σ$' with one line per live trade closed that LOCAL day; $ is summed only
+from trades whose pnl source is Binance income, an estimate shows its R and '$ قيد التأكيد' and is counted in '(منها N قيد التأكيد - مش داخلة في الـ$)'; if live was ever used but nothing closed today:
+'🤖 لايف: مفيش صفقات اتقفلت النهاردة.'; no live block at all when live never traded; (2) '📊 تتبع الإشارات (افتراضي - مش حقيقي): N إشارة خلصت | ΣR' = signals the tracker closed that local day (remaining<=0, bucketed by
+last_checked). The old sections follow unchanged (old tests untouched). No order/risk code.
+STATUS: tests green (7 new + the old report tests).
+RESUME FROM: gates, push, CI, STOP with `git push origin rm/T2.daily-report:master`.

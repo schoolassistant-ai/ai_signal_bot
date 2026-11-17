@@ -145,6 +145,18 @@ def _now():
 _save_failed_alerted = {'v': False}  # AUDIT v3: dedup flag - see the docstring below
 
 
+def _queue_event_once(sig, ev, queue):
+    """T2.dup: the TP/SL/48h event message of a signal goes out at most once. Only the in-memory marker is set here and the text is QUEUED: the cycle's own
+    end-of-loop save persists the marker TOGETHER with the exit bookkeeping (remaining, bot_event_pending, plan legs) - an early mid-loop save could persist
+    remaining=0 without bot_event_pending and lose the exchange close - and the queued messages are sent only AFTER that save, outside trades.LOCK
+    (a crash before the save re-derives the event and sends nothing yet; a crash after it finds the marker: at-most-once, never twice)."""
+    if not trades.mark_announced(sig, f"ev:{ev['kind']}"):
+        log.info('%s: %s already announced - not sending a second message', sig.get('symbol'), ev.get('kind'))
+        return False
+    queue.append(ev['text'])
+    return True
+
+
 def _safe_save():
     """Wraps trades.save(STATE): a disk/permission failure must never crash a cycle or a
     command (Finding G-2) - it's logged and alerted once, and the caller carries on with
@@ -519,7 +531,7 @@ def maybe_send_daily_report():
         STATE['last_daily_report_date'] = today.isoformat()
         _safe_save()
     health.prune()
-    telegram.send(text)
+    telegram.send_long(text)
 
 
 BACKUP_UNCONFIGURED_TEXT = ('⚠️ النسخ الاحتياطي اليومي مش شغال: BACKUP_CHAT_ID مش متحدد.\n'
@@ -1032,6 +1044,7 @@ def run_cycle():
     # verify flat -> cancel, ~4+ REST calls per exit, each exposed to 429/ban back-off) run AFTER the lock is released, so the
     # Telegram command thread (/panic_live, /status, buttons) is never stuck behind a slow exchange.
     bot_events = []
+    event_msgs = []                      # T2.dup: TP/SL/48h texts, sent after the end-of-loop save (see _queue_event_once)
     with trades.LOCK:
         still = []
         for sig in STATE['open']:
@@ -1043,7 +1056,7 @@ def run_cycle():
                 # being managed; trades.update must NOT run on it again (it would re-evaluate SL/TP on later bars and re-emit events).
                 for ev in (trades.update(sig, df) if sig['remaining'] > 0 else []):
                     if trades.status(sig) == 'taken':
-                        telegram.send(ev['text'])
+                        _queue_event_once(sig, ev, event_msgs)
                         if ev['kind'] in ('tp1', 'tp2', 'tp3'):
                             tp_n = {'tp1': 1, 'tp2': 2, 'tp3': 3}[ev['kind']]
                             if trades.apply_plan_leg(sig, tp_n):
@@ -1094,6 +1107,9 @@ def run_cycle():
         STATE['open'] = still
         STATE['closed'] = STATE['closed'][-1000:]
         _safe_save()
+
+    for _m in event_msgs:                # the marker is on disk (the save above): now the messages, outside trades.LOCK
+        telegram.send(_m)
 
     # T0.9: OUTSIDE trades.LOCK (live first, then testnet - see _dispatch_bot_event), then clear the pending marks under it again.
     _dispatch_collected_bot_events(bot_events)
@@ -2319,10 +2335,12 @@ def handle_message(m):
             path = journal.export_csv(STATE)
         telegram.send_document(path, caption='كل الصفقات الحقيقية (بوت + يدوي)')
     elif low.startswith('/health'):
-        _arg = low.split()[1:2]
-        _n = int(_arg[0]) if _arg and _arg[0].isdigit() and 0 < int(_arg[0]) <= 200 else health.HEALTH_DEFAULT_N
+        _args = low.split()[1:]
+        _num = next((a for a in _args if a.isdigit()), None)
+        _n = int(_num) if _num and 0 < int(_num) <= 200 else health.HEALTH_DEFAULT_N
+        _prefix = 'exec' if 'testnet' in _args else 'live'
         with trades.LOCK:
-            _txt = health.health_command_text(STATE, _n)
+            _txt = health.health_command_text(STATE, _n, _prefix)
         telegram.send_long(_txt)
     elif low.startswith('/backup'):
         if _sender_is_owner(m):
@@ -2453,6 +2471,7 @@ def main():
     except Exception as e:
         log.exception('starting account-sync user data stream failed: %s', e)
     try:
+        execution.set_persist(_safe_save)
         execution.startup_check()
         execution.recover_orphaned_entries(STATE)  # fast SL/TP recovery after a crash - don't wait for the next hourly cycle
         with trades.LOCK:  # AUDIT v3 / Layer 6: the Telegram command thread is already running by
