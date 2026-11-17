@@ -260,17 +260,18 @@ def _futures_anchor(sig):
     return e * scale, sig['sl'] * scale, [tp * scale for tp in sig['tp']]
 
 
-def sizing(sig, balance=None):
+def sizing(sig, balance=None, risk_scale=1.0):
     """qty is returned in FUTURES-CONTRACT units, sized against the futures-anchored entry/SL
     distance (see _futures_anchor - falls back to spot x price_scale with no live futures price),
     rounded to step_size in that same unit - matching how the exchange actually takes the order.
     notional/margin/liq are computed off that same anchored entry, so they match what the
     exchange will actually show; risk_usd stays the plain account-risk amount.
     balance: overrides config.ACCOUNT_BALANCE (e.g. the live Binance wallet balance) - omit for
-    the previous, always-identical behavior."""
+    the previous, always-identical behavior.
+    risk_scale: T2.2 - multiplies the risk amount (0.5 for the same-direction half-size rule); 1.0 = the unchanged behaviour."""
     e, sl = sig['entry'], sig['sl']
     dist = abs(e - sl)
-    risk_usd = (balance if balance is not None else config.ACCOUNT_BALANCE) * config.RISK_PCT / 100
+    risk_usd = (balance if balance is not None else config.ACCOUNT_BALANCE) * config.RISK_PCT / 100 * risk_scale
     e_disp, sl_disp, _ = _futures_anchor(sig)
     dist_disp = abs(e_disp - sl_disp)
     qty = risk_usd / dist_disp

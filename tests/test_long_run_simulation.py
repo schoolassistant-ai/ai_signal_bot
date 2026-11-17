@@ -730,6 +730,11 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # first lookup fails. The invariants below (after the SL watchdog bursts) must hold: the filled position is adopted and
     # protected within the 60 s SL window (+ one tick) and its signal is NEVER closed as an error while the position exists.
     SIM_ENTRY_TIMEOUT_FILLED = float(os.environ.get('SIM_ENTRY_TIMEOUT_FILLED', '0'))
+    # T2.2: SIM_SAME_DIR_HALF=1 turns SAME_DIR_HALF_SIZE on for both engines (default 0 = off = the baseline fingerprints). The invariants after the run:
+    # a half-size entry only ever happens with >= 3 same-direction positions open on that engine, its risk is exactly half of a full one, and the SL invariant above still holds.
+    SIM_SAME_DIR_HALF = os.environ.get('SIM_SAME_DIR_HALF', '0') == '1'
+    if SIM_SAME_DIR_HALF:
+        monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', True)
     fake.entry_timeout_rate = live_fake.entry_timeout_rate = SIM_ENTRY_TIMEOUT_FILLED
     fake.now_fn = live_fake.now_fn = lambda: clock['now']
     tf_reported = set()
@@ -1262,6 +1267,19 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         assert ban_cycles['n'] > 0, 'the 418-burst fault never fired'
     if SIM_ENTRY_TIMEOUT_FILLED > 0:
         assert len(fake.timeout_filled_at) + len(live_fake.timeout_filled_at) > 0, 'the entry-timeout-but-filled fault never fired'
+    _half = Counter()
+    for _s in bot.STATE['open'] + bot.STATE['closed']:
+        for _p in ('exec', 'live'):
+            if _s.get(f'{_p}_risk_scale') is not None:
+                _half[_p] += 1
+                if not SIM_SAME_DIR_HALF:
+                    violations.append(f'T2.2: {_s["id"]} was sized at half risk with SAME_DIR_HALF_SIZE off')
+                if _s.get(f'{_p}_risk_scale') != 0.5 or (_s.get(f'{_p}_same_dir_open') or 0) < 3:
+                    violations.append(f'T2.2: {_s["id"]} half size on {_p} with {_s.get(f"{_p}_same_dir_open")} same-direction positions open')
+                if _s.get(f'{_p}_risk_usd') and abs(_s[f'{_p}_risk_usd'] - 5.0) > 1e-9:
+                    violations.append(f'T2.2: {_s["id"]} half-size risk_usd {_s[f"{_p}_risk_usd"]} != 5.0')
+    if SIM_SAME_DIR_HALF:
+        assert sum(_half.values()) > 0, 'T2.2: SIM_SAME_DIR_HALF=1 but no entry was ever sized at half risk (the rule never fired)'
     if SIM_ENTRY_STREAM_RATE > 0:
         assert fake.entry_hooks_fired + live_fake.entry_hooks_fired > 0, 'the mid-entry stream event never fired'
     assert restart_kinds['planned_resumed'] >= 1 and restart_kinds['crash'] >= 1, (
@@ -1387,6 +1405,8 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                 _tf[(_p, (_o or {}).get(f'{_p}_status'))] += 1
         print(f'T0.13: entries that FILLED but timed out (rate {SIM_ENTRY_TIMEOUT_FILLED}): testnet={len(fake.timeout_filled_at)} '
               f'live={len(live_fake.timeout_filled_at)}; final statuses {dict(_tf)}; invariant violations reported={len(tf_reported)}')
+    if SIM_SAME_DIR_HALF:
+        print(f'T2.2: half-risk entries (SAME_DIR_HALF_SIZE on): testnet={_half["exec"]} live={_half["live"]}')
     print(f'final state.json size: {os.path.getsize(trades.PATH)} bytes')
     print(f'realized_R total (bot layer): {sum(c["realized_R"] for c in bot.STATE["closed"]):+.2f}')
     print(f'max seconds any tracked position spent without a confirmed SL: {max_seconds_without_sl["v"]:.0f}s')

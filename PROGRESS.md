@@ -920,3 +920,9 @@ RESUME FROM: push rm/T1.3f-fut-deferred, cheap CI, STOP with the push command.
 REVIEW (safety-reviewer, no blockers; 6 findings fixed): a frame landing after the :50 deadline is still a gap; a deferred job whose model fails is counted like an inline failure; the hourly worker never waits past its own budget on a book the poller holds ('fail:book_busy', not counted);
 model loading is serialized; a tz-aware hour no longer breaks registration; the status line survives a concurrently appended history. Restart note: deferred jobs live in memory only - a restart between defer and scoring loses that hour (the next hour records 'missed_hours').
 STATUS: DONE locally, CI next.
+
+### T2.2 - c2 in live/testnet sizing behind SAME_DIR_HALF_SIZE (default OFF) (2026-11-17, branch rm/T2.2-same-dir-half-size from origin/master 9845ef7) - IN PROGRESS, NOT FINISHED
+DONE: config.SAME_DIR_HALF_SIZE (False) + SAME_DIR_HALF_SIZE_MIN_OPEN=3 (constant); trades.sizing(risk_scale=1.0); execution._same_dir_risk_scale (counts OTHER same-side positions 'entering'/'open' on THIS engine; testnet and live separate) used in the entry sizing, records {p}_risk_scale / {p}_same_dir_open, one extra Arabic notice after the fill;
+tests/test_same_dir_half_size.py (11, pass); G2 harness knob SIM_SAME_DIR_HALF=1 + invariants (T2.2 lines) in tests/test_long_run_simulation.py.
+NOT DONE (resume here): G2 runs with the flag off (fingerprints must equal d036afa4.../456f98fd... n=360 and 3cc746d9.../adcc9fc8... n=361) and with SIM_SAME_DIR_HALF=1 (a background local run was started, result not read); register test_same_dir_half_size in chunks.py chunk 7; full G1; safety-reviewer; a CI leg for SIM_SAME_DIR_HALF=1;
+full-matrix dispatch; G6 /e2e steps for Ahmed; STOP report with the push command. Known design note for the reviewer: the daily-loss/rolling guards sum R, a half-size trade contributes its full R but half the $ (conservative).

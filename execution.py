@@ -389,6 +389,17 @@ def _tracked_open(st, ctx=_TESTNET_CTX):
     return [s for s in st['open'] + st['closed'] if s.get(field) == 'open']
 
 
+def _same_dir_risk_scale(st, sig, ctx=_TESTNET_CTX):
+    """T2.2 (T2.1 research rule c2). Returns (scale, n_same): 0.5 when config.SAME_DIR_HALF_SIZE is on and at least SAME_DIR_HALF_SIZE_MIN_OPEN OTHER positions
+    of the same direction are 'entering' or 'open' on THIS engine, else (1.0, n). Testnet and live are counted separately; the signal itself and closed/error
+    ones never count. Only the risk amount changes - the SL distance, the TP legs, the caps and every default stay as they were."""
+    field = f'{ctx.field_prefix}_status'
+    n = sum(1 for s in st['open'] + st['closed'] if s is not sig and s.get('side') == sig.get('side') and s.get(field) in ('entering', 'open'))
+    if config.SAME_DIR_HALF_SIZE and n >= config.SAME_DIR_HALF_SIZE_MIN_OPEN:
+        return 0.5, n
+    return 1.0, n
+
+
 def _live_exposure_count(st, ctx):
     """Hard-enforcement count for MAX_OPEN_LIVE - deliberately a UNION (by signal id), never a
     plain sum, of two independently-tracked sources of real exposure, each missing a piece the
@@ -789,7 +800,11 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         _mark_error(sig, f'balance fetch failed: {e}', ctx)
         return
     sig[f'{p}_balance_source'] = bal_source
-    z = trades.sizing(sig, balance=bal)
+    scale, n_same = _same_dir_risk_scale(st, sig, ctx)                  # T2.2: 1.0 unless SAME_DIR_HALF_SIZE is on and >= 3 same-direction positions are open
+    z = trades.sizing(sig, balance=bal, risk_scale=scale)
+    if scale != 1.0:
+        sig[f'{p}_risk_scale'] = scale
+        sig[f'{p}_same_dir_open'] = n_same
     qty = round_qty_for_order(fsym, z['qty'], sig.get('step_size'), ctx)
     notional = qty * e_disp
     # AUDIT v3: pre-check against the symbol's REAL exchange min_notional (MIN_NOTIONAL) before
@@ -901,6 +916,8 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
 
     _place_protective_orders(sig, fsym, opp_side, filled_qty, sl_disp, tp_disp, ctx)
     telegram.send(f"{ctx.telegram_prefix} ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
+    if sig.get(f'{p}_risk_scale'):
+        telegram.send(f"{ctx.telegram_prefix} ⚖️ {fsym}: نص المخاطرة (فيه {sig.get(f'{p}_same_dir_open')} صفقات مفتوحة في نفس الاتجاه)")
 
 
 def _record_entry_slippage(sig, p, signal_price, fill_price):

@@ -88,6 +88,8 @@ EXECUTION_RECONCILE_INTERVAL_SECONDS = _i('EXECUTION_RECONCILE_INTERVAL_SECONDS'
 SL_WATCHDOG_INTERVAL_SECONDS = _i('SL_WATCHDOG_INTERVAL_SECONDS', 10)   # dedicated SL-only reconcile tick, independent of the stream/hourly cycle
 SL_PROTECTION_DEADLINE_SECONDS = _i('SL_PROTECTION_DEADLINE_SECONDS', 60)  # force a market close if this long passes with no CONFIRMED SL (since fill, or since it was last seen present)
 RECONCILE_CLAIM_MAX_SECONDS = _i('RECONCILE_CLAIM_MAX_SECONDS', 30)  # T0.5: a reconcile pass older than this no longer excludes other passes for the same signal
+SAME_DIR_HALF_SIZE = _b('SAME_DIR_HALF_SIZE', False)            # T2.2 (research rule c2, default OFF): a new engine entry gets HALF the normal risk when >= SAME_DIR_HALF_SIZE_MIN_OPEN positions of the same direction are already open
+SAME_DIR_HALF_SIZE_MIN_OPEN = 3                                  # fixed by the research (T2.1), not an env variable
 ENTRY_UNCONFIRMED_GRACE_SECONDS = _i('ENTRY_UNCONFIRMED_GRACE_SECONDS', 120)  # T0.13: an entry whose order could not be confirmed stays 'entering'; only this long after, with the order still NOT FOUND, is it closed as an error
 ENTRY_INFLIGHT_MAX_SECONDS = _i('ENTRY_INFLIGHT_MAX_SECONDS', 30)  # T0.4c: recovery/reconcile/watchdog skip a signal whose entry is in flight, for at most this long (must stay well under SL_PROTECTION_DEADLINE_SECONDS)
 # T0.4e: market-data rate-limit handling + bounded kline fetch
