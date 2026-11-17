@@ -444,6 +444,7 @@ class FutFeed:
         self._warned_elig_t = None
         self._bf_empty = (None, set())
         self._bf_pause_until = 0.0
+        self.ready_hist = collections.deque(maxlen=24)   # T1.3f: frame-ready times (s after the hour closed) of the last 24 builds
         self.last_backfill = {}                      # T1.3d: the latest backfill pass (requests, denial reason, coins still behind)
         self.catchup_started = None
         self.stop = threading.Event()
@@ -794,6 +795,9 @@ class FutFeed:
         T1.3c: EVERY non-ok outcome is a WARNING (with the child's stderr tail), and the result is always kept as last_build."""
         res = self._build(t_ms, features)
         res['t'] = int(t_ms)
+        res['ready_s'] = round(self._clock() - (int(t_ms) + HOUR_MS) / 1000.0, 1)      # T1.3f: when the frame landed, in seconds after the hour closed
+        if res.get('status') == 'ok':
+            self.ready_hist.append(res['ready_s'])
         if res.get('status') == 'ok':
             try:
                 with open(os.path.join(self.root, f'meta_{int(t_ms)}.json'), encoding='utf-8') as f:
@@ -1029,6 +1033,7 @@ class FutFeed:
         parts.append(self.ws_text())
         if self._seeded_all:
             parts.append(self.missing_text(t))
+        parts.append(self.ready_text())
         lb = self.last_build or {}
         fr = lb.get('frame')
         if fr:
@@ -1071,6 +1076,15 @@ class FutFeed:
         if bf:
             out += f", last backfill: {bf.get('requests')} req, denied {bf.get('denied')}, {bf.get('left')} left"
         return out
+
+    def ready_text(self):
+        """T1.3f: the margin the shadow books have: when the last frames landed vs the hour close, against the deferred-hour deadline."""
+        h = list(self.ready_hist)
+        if not h:
+            return f'frame ready: none yet (shadow deadline +{config.SHADOW_FUT_DEADLINE_S:.0f}s)'
+        s = sorted(h)
+        return (f'frame ready +{h[-1]:.0f}s after the hour (last {len(h)} builds: median +{s[len(s) // 2]:.0f}s, max +{s[-1]:.0f}s; '
+                f'shadow deadline +{config.SHADOW_FUT_DEADLINE_S:.0f}s)')
 
     def ws_text(self):
         ws = self.ws

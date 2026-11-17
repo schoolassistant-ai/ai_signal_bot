@@ -152,6 +152,8 @@ HEALTHCHECK_TIMEOUT_SECONDS = _i('HEALTHCHECK_TIMEOUT_SECONDS', 10)
 # outside trades.LOCK, in one worker thread the live cycle waits for at most SHADOW_BUDGET_S seconds.
 SHADOW_ENABLED = _b('SHADOW_ENABLED', False)
 SHADOW_MAX_CHALLENGERS = 3                                      # not an env var: the registry refuses a 4th
+SHADOW_FUT_DEADLINE_S = _f('SHADOW_FUT_DEADLINE_S', 3000.0)       # T1.3f: a futures book whose frame is not there this long after the hour closed (:50) records a gap
+SHADOW_FUT_POLL_S = _f('SHADOW_FUT_POLL_S', 2.0)                 # T1.3f: how often the deferred-hour thread looks for the frame
 SHADOW_BUDGET_S = _f('SHADOW_BUDGET_S', 60.0)                   # hard wall-clock budget per hourly cycle for ALL shadow books together
 SHADOW_MAX_RSS_MB = _f('SHADOW_MAX_RSS_MB', 0.0)                # 0 = no RSS cap (G5 measures the real number before one is set)
 SHADOW_FAIL_LIMIT = 3                                           # consecutive failed hours before a challenger is suspended

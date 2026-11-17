@@ -907,3 +907,13 @@ check compares n exactly), writes the report atomically and tolerates a malforme
 RUN STEPS (Ahmed, Railway futures-trainer service): see the STOP report; output = log + <workdir>/exits_report.txt + exits_results.json.
 STATUS: DONE locally, waiting for CI + Ahmed's master push (the trainer builds from master).
 RESUME FROM: Ahmed pushes rm/T2.0-exit-research-prereg to master, then sets JOB_MODE=exits and redeploys the futures-trainer once; paste exits_report.txt back for research/RESULTS_T2_0.md / RESULTS_T2_1.md.
+
+### T1.3f - futures shadow book scored when its frame lands, not inside the hook's 30 s wait (2026-11-17, branch rm/T1.3f-fut-deferred from origin/master 8e65f4d)
+SYMPTOM (after T1.3e, eligibility fixed 162/513): fut1 gaps 22/28, last reason not_ready, rate '?', 0 trades. The frame lands after the 90 s grace + healing + an 18.6 s build, the hook's take() waits 30 s from ~:03-:05.
+CHANGE: the bot hook passes a NON-BLOCKING probe (`fut_poll` = FutFeed.take(wait_s=0)). A futures book whose frame is not written yet is DEFERRED: nothing persisted, the hook returns immediately ('deferred'), the cycle thread is never held. A daemon thread `shadow-deferred`
+(own thread; no trades state lock; per-book lock shared with the hourly worker) polls every SHADOW_FUT_POLL_S (2 s) and runs the SAME `_one` scoring (same costs, caps, 5M/10M tiers, max_open, signal log, rate monitor) the moment the frame exists; at SHADOW_FUT_DEADLINE_S (3000 s = :50 after the hour closed)
+the hour is recorded as a gap 'not_ready' (a gap, not a failure: no suspension). A late frame for an hour older than the book's last scored hour is 'superseded' (never opens trades at stale prices). Without a probe (tests, legacy ctx) the old blocking take is unchanged.
+VISIBILITY: the 'futfeed status' line shows 'frame ready +Ns after the hour (last k builds: median, max; shadow deadline +3000s)'.
+Old test changed: test_futfeed_visibility exact status text gains the 'frame ready: none yet (shadow deadline +3000s)' fragment.
+STATUS: tests green; reviews/CI next.
+RESUME FROM: push rm/T1.3f-fut-deferred, cheap CI, STOP with the push command.

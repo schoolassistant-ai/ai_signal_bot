@@ -40,6 +40,14 @@ MAX_GAPS = 200
 _TAIL_BYTES = 256 * 1024
 
 
+class _Defer(Exception):
+    """T1.3f: the futures frame of this hour is not written yet - the book is scored later by the deferred-hour thread (never waited for by the hook)."""
+
+    def __init__(self, key):
+        super().__init__('deferred')
+        self.key = key
+
+
 class _Abort(Exception):
     def __init__(self, reason):
         super().__init__(reason)
@@ -224,6 +232,13 @@ class Runner:
         self._rss_fn = rss_fn or _rss_mb
         self._models = {}
         self._worker = None
+        self._deferred = {}                      # T1.3f: book id -> {'c': context, 'deadline': epoch s}
+        self._def_lock = threading.Lock()
+        self._poller = None
+        self._book_locks = {}
+        self._book_locks_guard = threading.Lock()
+        self._clock = time.time
+        self._sleep = time.sleep
 
     # config read at call time so tests / a redeploy flag change take effect without re-creating the runner
     @property
@@ -276,6 +291,13 @@ class Runner:
         w = self._worker
         if w is not None:
             w.join(timeout)
+        p = self._poller
+        if p is not None:
+            p.join(timeout)
+
+    def _book_lock(self, bid):
+        with self._book_locks_guard:
+            return self._book_locks.setdefault(bid, threading.Lock())
 
     def run_hour(self, ctx):
         """Never raises. Returns {'status': 'ok'|'busy'|'timeout'|'error', 'books': {book_id: 'ok'|'idempotent'|'fail:<reason>'}}."""
@@ -317,7 +339,7 @@ class Runner:
                     data=dict(ctx['data']), info=dict(ctx['info']), stale=bool(ctx.get('stale')), blocked=bool(ctx.get('blocked')),
                     max_open=int(ctx.get('max_open', config.MAX_OPEN)), alert_fn=ctx.get('alert_fn'),
                     model_version=ctx.get('model_version'), champion_meta=ctx.get('champion_meta'),
-                    fut_take=ctx.get('fut_take'), fut_data=ctx.get('fut_data'), _fut_cache={})
+                    fut_take=ctx.get('fut_take'), fut_poll=ctx.get('fut_poll'), fut_data=ctx.get('fut_data'), _fut_cache={})
 
     def _check(self, abort, deadline):
         if abort.is_set() or time.monotonic() > deadline:
@@ -342,22 +364,88 @@ class Runner:
                     self._record_failure(bid, 'budget_skipped', c, count=False)
                     out['books'][bid] = 'fail:budget_skipped'
                     continue
-                try:
-                    out['books'][bid] = self._one(bid, c, abort, deadline)
-                except _Abort as a:
-                    self._record_failure(bid, a.reason, c)
-                    out['books'][bid] = f'fail:{a.reason}'
-                    stop = a.reason == 'budget'
-                except _Bad as b:
-                    self._record_failure(bid, b.reason, c)
-                    out['books'][bid] = f'fail:{b.reason}'
-                except Exception as e:  # noqa: BLE001
-                    self._record_failure(bid, f'error:{e.__class__.__name__}', c)
-                    out['books'][bid] = f'fail:error:{e.__class__.__name__}'
+                out['books'][bid], stop = self._guarded(bid, c, abort, deadline)
         except Exception as e:  # noqa: BLE001
             log.exception('shadow worker crashed')
             out['status'] = 'error'
             out['error'] = e.__class__.__name__
+
+    def _guarded(self, bid, c, abort, deadline):
+        """One book of one hour with the usual failure handling. Returns (status, stop). A futures book whose frame is not written yet is DEFERRED
+        (status 'deferred'): nothing is persisted now, the deferred-hour thread scores it as soon as the frame exists (or records the gap at the deadline)."""
+        with self._book_lock(bid):
+            try:
+                return self._one(bid, c, abort, deadline), False
+            except _Defer as d:
+                self._register_deferred(bid, c)
+                return 'deferred', False
+            except _Abort as a:
+                self._record_failure(bid, a.reason, c)
+                return f'fail:{a.reason}', a.reason == 'budget'
+            except _Bad as b:
+                self._record_failure(bid, b.reason, c)
+                return f'fail:{b.reason}', False
+            except Exception as e:  # noqa: BLE001
+                self._record_failure(bid, f'error:{e.__class__.__name__}', c)
+                return f'fail:error:{e.__class__.__name__}', False
+
+    # ------------------------------------------------------------------ T1.3f: deferred futures hours
+    def _hour_close_epoch(self, lc):
+        return float((pd.Timestamp(lc) + pd.Timedelta(hours=1)).tz_localize('UTC').timestamp())
+
+    def _register_deferred(self, bid, c):
+        slim = dict(c, X=None, data={}, _fut_cache={})                  # the spot frame is not needed for a futures book
+        job = dict(c=slim, deadline=self._hour_close_epoch(c['last_closed']) + float(config.SHADOW_FUT_DEADLINE_S))
+        with self._def_lock:
+            self._deferred[(bid, int(c['last_closed'].value // 10**6))] = job
+            if self._poller is None or not self._poller.is_alive():
+                self._poller = threading.Thread(target=self._poll_loop, daemon=True, name='shadow-deferred')
+                self._poller.start()
+
+    def _poll_loop(self):
+        """Looks for the frames of deferred futures hours every SHADOW_FUT_POLL_S seconds until each is scored or past its deadline. Its own thread: never the
+        cycle thread, never the trades state lock. Ends when nothing is deferred."""
+        while True:
+            with self._def_lock:
+                jobs = dict(self._deferred)
+                if not jobs:
+                    self._poller = None
+                    return
+            for jk in sorted(jobs, key=lambda k: k[1]):                # oldest hour first
+                try:
+                    self._poll_one(jk, jobs[jk])
+                except Exception as e:  # noqa: BLE001
+                    log.warning('shadow: deferred hour of %s failed (%s)', jk[0], e.__class__.__name__)
+                    with self._def_lock:
+                        self._deferred.pop(jk, None)
+            self._sleep(float(config.SHADOW_FUT_POLL_S))
+
+    def _poll_one(self, jk, job):
+        bid = jk[0]
+        c = job['c']
+        entry = self.registry.get(bid)
+        if entry is None or bid not in {e['id'] for e in self.registry.active_challengers()}:
+            with self._def_lock:
+                self._deferred.pop(jk, None)
+            return
+        model = self._model(entry)
+        key = tuple(model.features)
+        lc = c['last_closed']
+        poll = c.get('fut_poll')
+        res = poll(int(lc.value // 10**6), list(model.features)) if poll is not None else {'status': 'no_futures_feed'}
+        late = self._clock() >= job['deadline']
+        if res.get('status') == 'not_ready' and not late:
+            return
+        with self._def_lock:
+            self._deferred.pop(jk, None)
+        c2 = dict(c, _fut_cache={key: res}, _deferred_run=True)
+        if res.get('status') == 'not_ready':
+            log.warning('shadow: futures book %s hour %s: no frame by the deadline (+%.0fs) - recorded as a gap', bid, lc, float(config.SHADOW_FUT_DEADLINE_S))
+        else:
+            log.info('shadow: futures book %s hour %s scored %.0fs after the hour closed (deferred)', bid, lc, self._clock() - self._hour_close_epoch(lc))
+        abort = threading.Event()
+        status, _ = self._guarded(bid, c2, abort, time.monotonic() + self.budget_s)
+        log.info('shadow: deferred hour of %s: %s', bid, status)
 
     def _model(self, entry):
         m = self._models.get(entry['id'])
@@ -398,6 +486,8 @@ class Runner:
             self._gap(st, 'state_corrupt', c)
         if st.get('last_cycle') == c['cycle_id']:
             return 'idempotent'
+        if c.get('_deferred_run') and st.get('last_t') and lc <= pd.Timestamp(st['last_t']):
+            return 'superseded'                                   # T1.3f: a later hour of this book was already scored - a late frame must never open trades at stale prices
         self._check(abort, deadline)
         sigfile = os.path.join(self._dir(bid), 'signals.jsonl')
         self._flush_log(st, sigfile)
@@ -456,7 +546,16 @@ class Runner:
         key = tuple(model.features)
         if key not in c['_fut_cache']:
             take = c.get('fut_take')
-            if take is None:
+            poll = c.get('fut_poll')
+            if poll is not None:                                  # T1.3f: never wait for the frame here - a missing one defers the hour
+                try:
+                    res = poll(int(lc.value // 10**6), list(model.features))
+                except Exception as e:  # noqa: BLE001
+                    log.warning('shadow: futures feed probe failed (%s)', e.__class__.__name__)
+                    res = {'status': 'feed_error'}
+                if res.get('status') == 'not_ready':
+                    raise _Defer(key)
+            elif take is None:
                 res = {'status': 'no_futures_feed'}
             else:
                 try:
