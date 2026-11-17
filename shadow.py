@@ -237,6 +237,7 @@ class Runner:
         self._poller = None
         self._book_locks = {}
         self._book_locks_guard = threading.Lock()
+        self._models_lock = threading.Lock()
         self._clock = time.time
         self._sleep = time.sleep
 
@@ -373,11 +374,20 @@ class Runner:
     def _guarded(self, bid, c, abort, deadline):
         """One book of one hour with the usual failure handling. Returns (status, stop). A futures book whose frame is not written yet is DEFERRED
         (status 'deferred'): nothing is persisted now, the deferred-hour thread scores it as soon as the frame exists (or records the gap at the deadline)."""
-        with self._book_lock(bid):
+        lock = self._book_lock(bid)
+        while not lock.acquire(timeout=0.5):                      # the deferred-hour thread may be scoring this book: never wait past the hour's own budget
+            if abort.is_set() or time.monotonic() > deadline:
+                log.warning('shadow: book %s is busy with a deferred hour - this hour skipped (not counted as a failure)', bid)
+                return 'fail:book_busy', False
+        try:
             try:
                 return self._one(bid, c, abort, deadline), False
-            except _Defer as d:
-                self._register_deferred(bid, c)
+            except _Defer:
+                try:
+                    self._register_deferred(bid, c)
+                except Exception as e:  # noqa: BLE001
+                    self._record_failure(bid, f'defer_failed:{e.__class__.__name__}', c, count=False)
+                    return 'fail:defer_failed', False
                 return 'deferred', False
             except _Abort as a:
                 self._record_failure(bid, a.reason, c)
@@ -388,10 +398,13 @@ class Runner:
             except Exception as e:  # noqa: BLE001
                 self._record_failure(bid, f'error:{e.__class__.__name__}', c)
                 return f'fail:error:{e.__class__.__name__}', False
+        finally:
+            lock.release()
 
     # ------------------------------------------------------------------ T1.3f: deferred futures hours
     def _hour_close_epoch(self, lc):
-        return float((pd.Timestamp(lc) + pd.Timedelta(hours=1)).tz_localize('UTC').timestamp())
+        t = pd.Timestamp(lc) + pd.Timedelta(hours=1)
+        return float((t.tz_localize('UTC') if t.tzinfo is None else t.tz_convert('UTC')).timestamp())
 
     def _register_deferred(self, bid, c):
         slim = dict(c, X=None, data={}, _fut_cache={})                  # the spot frame is not needed for a futures book
@@ -418,6 +431,8 @@ class Runner:
                     log.warning('shadow: deferred hour of %s failed (%s)', jk[0], e.__class__.__name__)
                     with self._def_lock:
                         self._deferred.pop(jk, None)
+                    with self._book_lock(jk[0]):                       # the same failure bookkeeping as the inline path (a persistently broken model is suspended)
+                        self._record_failure(jk[0], f'error:{e.__class__.__name__}', jobs[jk]['c'])
             self._sleep(float(config.SHADOW_FUT_POLL_S))
 
     def _poll_one(self, jk, job):
@@ -438,6 +453,8 @@ class Runner:
             return
         with self._def_lock:
             self._deferred.pop(jk, None)
+        if late:                                                      # past the deadline the hour is a gap, even if the frame has just landed
+            res = {'status': 'not_ready'}
         c2 = dict(c, _fut_cache={key: res}, _deferred_run=True)
         if res.get('status') == 'not_ready':
             log.warning('shadow: futures book %s hour %s: no frame by the deadline (+%.0fs) - recorded as a gap', bid, lc, float(config.SHADOW_FUT_DEADLINE_S))
@@ -448,11 +465,12 @@ class Runner:
         log.info('shadow: deferred hour of %s: %s', bid, status)
 
     def _model(self, entry):
-        m = self._models.get(entry['id'])
-        if m is None:
-            m = self._loader(entry, self.registry.model_dir(entry['id']))
-            self._models[entry['id']] = m
-        return m
+        with self._models_lock:                                       # the hourly worker and the deferred-hour thread must not both load the same model
+            m = self._models.get(entry['id'])
+            if m is None:
+                m = self._loader(entry, self.registry.model_dir(entry['id']))
+                self._models[entry['id']] = m
+            return m
 
     def _predict(self, bid, X):
         """Returns frame columns pL, pS, eL, eS, edge, side, thr for this book (baseline: the live model's own columns)."""

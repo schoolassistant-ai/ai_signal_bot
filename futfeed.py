@@ -1079,7 +1079,10 @@ class FutFeed:
 
     def ready_text(self):
         """T1.3f: the margin the shadow books have: when the last frames landed vs the hour close, against the deferred-hour deadline."""
-        h = list(self.ready_hist)
+        try:
+            h = list(self.ready_hist)
+        except RuntimeError:                                         # appended by the build thread while the status command reads: show nothing this time
+            h = []
         if not h:
             return f'frame ready: none yet (shadow deadline +{config.SHADOW_FUT_DEADLINE_S:.0f}s)'
         s = sorted(h)

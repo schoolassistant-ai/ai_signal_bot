@@ -168,3 +168,85 @@ def test_futfeed_status_line_shows_when_the_frames_landed_against_the_deadline(t
     monkeypatch.setattr(feed, '_build', lambda t, features=None: {'status': 'child_exit_1'})
     feed.build(T_NOW)
     assert len(feed.ready_hist) == 2                                                          # a failed build is not a margin sample
+
+
+# ---------------------------------------------------------------- safety-review follow-ups
+def test_a_frame_that_lands_after_the_deadline_is_still_a_gap(tmp_path):
+    env = mk(tmp_path)
+    rid = env.ids[0]
+    feed = PollFeed(ready=False)
+    ctx, _ = ctx_poll(feed)
+    env.runner.run_hour(ctx)
+    env.runner._clock = lambda: CLOSE_EPOCH + config.SHADOW_FUT_DEADLINE_S + 5
+    feed.ready = True                                                                         # it lands, but after :50
+    env.runner.join(10)
+    st = env.state(rid)
+    assert [g['reason'] for g in st['gaps']] == ['not_ready'] and st['open'] == []
+
+
+def test_a_broken_model_in_the_deferred_thread_is_counted_like_an_inline_failure(tmp_path):
+    env = mk(tmp_path)
+    rid = env.ids[0]
+    feed = PollFeed(ready=False)
+    ctx, _ = ctx_poll(feed)
+    env.runner.run_hour(ctx)
+    orig = env.runner._model
+    calls = {'n': 0}
+
+    def boom(entry):
+        calls['n'] += 1
+        if calls['n'] >= 1:
+            raise RuntimeError('artifact missing')
+    env.runner._model = boom
+    env.runner.join(10)
+    st = env.state(rid)
+    assert st.get('fails') == 1 and [g['reason'] for g in st['gaps']] == ['error:RuntimeError'] and not env.runner._deferred
+    env.runner._model = orig
+
+
+def test_the_hourly_worker_does_not_hang_on_a_book_the_poller_is_scoring(tmp_path):
+    env = mk(tmp_path)
+    rid = env.ids[0]
+    lock = env.runner._book_lock(rid)
+    feed = PollFeed(ready=True)
+    ctx, _ = ctx_poll(feed)
+    env.runner.budget_s_override = None
+    abort = threading.Event()
+    abort.set()
+    lock.acquire()                                                                            # the deferred thread "holds" the book
+    try:
+        t0 = time.monotonic()
+        status, stop = env.runner._guarded(rid, env.runner._prepare(ctx), abort, time.monotonic() + 60)
+        assert status == 'fail:book_busy' and not stop and time.monotonic() - t0 < 5
+    finally:
+        lock.release()
+    assert not (tmp_path / 'shadow' / rid / 'state.json').exists()                             # nothing counted, nothing written
+
+
+def test_a_timezone_aware_hour_is_handled(tmp_path):
+    env = mk(tmp_path)
+    assert env.runner._hour_close_epoch(T0.tz_localize('UTC')) == env.runner._hour_close_epoch(T0) == CLOSE_EPOCH
+
+
+def test_two_threads_load_a_model_only_once(tmp_path):
+    env = mk(tmp_path)
+    entry = env.reg.get(env.ids[0])
+    loads = []
+    real = env.runner._loader
+    env.runner._models.clear()
+    env.runner._loader = lambda e, d: (loads.append(1), time.sleep(0.05), real(e, d))[2]
+    ts = [threading.Thread(target=env.runner._model, args=(entry,)) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join(5) for t in ts]
+    assert len(loads) == 1
+
+
+def test_the_ready_text_survives_a_deque_mutated_while_it_is_read(tmp_path):
+    from test_futfeed import make_feed
+
+    class Boom(list):
+        def __iter__(self):
+            raise RuntimeError('deque mutated during iteration')
+    feed, _ = make_feed(tmp_path)
+    feed.ready_hist = Boom([1.0])
+    assert feed.ready_text() == 'frame ready: none yet (shadow deadline +3000s)'

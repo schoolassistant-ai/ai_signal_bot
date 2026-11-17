@@ -917,3 +917,6 @@ VISIBILITY: the 'futfeed status' line shows 'frame ready +Ns after the hour (las
 Old test changed: test_futfeed_visibility exact status text gains the 'frame ready: none yet (shadow deadline +3000s)' fragment.
 STATUS: tests green; reviews/CI next.
 RESUME FROM: push rm/T1.3f-fut-deferred, cheap CI, STOP with the push command.
+REVIEW (safety-reviewer, no blockers; 6 findings fixed): a frame landing after the :50 deadline is still a gap; a deferred job whose model fails is counted like an inline failure; the hourly worker never waits past its own budget on a book the poller holds ('fail:book_busy', not counted);
+model loading is serialized; a tz-aware hour no longer breaks registration; the status line survives a concurrently appended history. Restart note: deferred jobs live in memory only - a restart between defer and scoring loses that hour (the next hour records 'missed_hours').
+STATUS: DONE locally, CI next.
