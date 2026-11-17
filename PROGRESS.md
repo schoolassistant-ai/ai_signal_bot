@@ -813,3 +813,35 @@ row (time, type, asset, amount) of the last 3 closed exec/live trades of the sym
 NOTE: step 1 of Ahmed's request (print HBAR's real rows) needs the live API; I cannot call it - run `/repair_costs rows HBARUSDT` after deploy.
 STATUS: tests green locally; gates running.
 RESUME FROM: push rm/T0.12b-exit-commission, CI, then Ahmed pushes :master; after deploy: `/repair_costs rows HBARUSDT`, `/repair_costs` (expect 2 commissions per trade; 3+ on partial fills), then apply.
+
+### T2.0 / T2.1 - EXIT RULES RESEARCH: PRE-REGISTRATION (written 2026-11-17 BEFORE any code or number; branch rm/T2.0-exit-research-prereg from origin/master; research only)
+STATUS: DRAFT FOR AHMED'S APPROVAL. Once Ahmed says "approved" (or edits it) this text is FROZEN with that date; any later change = a new experiment, reported as such.
+HYPOTHESIS (one sentence): closing an open futures trade EARLY by one of the pre-registered rules (below) raises mean R/trade over the plan that holds it to SL / TP / 48 h.
+BASELINES (each rule is compared with BOTH, on the SAME entries, paired): plan CURRENT (0.5 at 2R, 0.5 at 3R, SL 2 ATR = 1R, 48 h time exit; trades.EXIT_PLAN_LEGS) and plan TP1 (all at 1R).
+DATA / PROTOCOL: the T1.1 full build on the futures-trainer job (same workdir/shards, same universe), the T1.1d walk-forward UNCHANGED: threshold policy train_q95 (accepted; calib30 was rejected in T1.2), 365 d minimum train, quarterly folds, per-fold refit with the train.py
+recipe, thr = 95th percentile of TRAIN predictions only, train rows purged >= 48 h, signals = pick_signals, trade tier vol24 >= 10M$, portfolio cap 5 / one position per coin / risk 0.25 % compounding, priority = larger (pred-thr)/|thr|. New: a research stage G
+(`python train_futures.py --mode exits`, own process, resumable, MAX_RSS_MB guard) that, per fold, keeps pL/pS of every test row of the coins that carry a signal, reads the hourly bars from raw/<SYM>.npy (high/low/close/ATR14) and BTCUSDT, and simulates each
+plan/rule bar by bar. Decision timing: a rule evaluated on the CLOSE of bar t exits at the open of bar t+1; SL/TP touch rules use the bar's high/low with the SL first when both are inside one bar (conservative, same as the label code).
+INTEGRITY CHECKS (must pass first, else STOP): (1) the simulator with the label plan (SL 2 ATR / single TP 4 ATR / 48 h) reproduces the shard labels RL/RS on every signal (>= 99.5 % identical R, rest within 0.02 R) ; (2) the baseline portfolio under the label plan
+reproduces the T1.1d control (n=2320, mean +0.137, maxDD -9.3 %, MTM -8.8 %) within the T1.1d tolerances; (3) paired code path: a rule that never fires gives bit-identical R to its baseline.
+COSTS: the label cost (0.0008 of price round trip) is in every R, baseline and rule alike; an early (market) exit additionally pays one taker side 0.0004 of price, converted to R by the trade's own 2 ATR/price. Plans CURRENT/TP1 pay the label cost only (limit TP legs are not
+credited a maker rebate: conservative for the baselines' side is NOT claimed; this asymmetry is reported as a caveat).
+T2.0 POTENTIAL (first, alone): per baseline, the ORACLE best-exit-hour uplift (for each trade, the best R over exit hours 1..48 incl. the exit cost, vs the baseline R) = an upper bound; where R is lost (winners that revert to SL vs losers held to SL, by plan). STOP CONDITION:
+if the oracle uplift < +0.03 R/trade for BOTH baselines, STOP with NEEDS DECISION and run nothing else. (The ROADMAP's 'realistic ceiling' is read as: the oracle ceiling minus the exit cost; the oracle already includes it.)
+CANDIDATE RULES (each tested SEPARATELY, exactly these 10, no others, no tuning):
+  a1  re-score exit: hourly, exit if the OPPOSITE side's score is over its fold threshold (long held: pS_t >= thrS; short held: pL_t >= thrL).
+  a2  own-side exit: exit if the own-side prediction at hour t < 0.0 (the model no longer expects a positive R; X fixed at 0.0, not tuned).
+  b1..b6  BTC shock: exit if BTC moved against our direction by more than k x ATR14(BTC, 1h) over the last w hours (w in {1, 3}; k in {2, 3, 4}), measured on closed bars up to t.
+  c1  same-direction cap 3: a 4th/5th concurrent position in the SAME direction is not opened (portfolio level; all other signals unchanged).
+  c2  variant: the 4th and 5th same-direction position are opened at HALF size (half risk).
+  d   reverse (flip on the opposite signal): REPORT ONLY, no test, no verdict.
+Total tested: 10 rules x 2 baselines = 20 paired comparisons.
+MULTIPLE TESTING: per baseline, Holm step-down over its 10 paired t-tests (family-wise alpha = 0.05, two-sided on the paired mean difference, SE from the paired differences). Reported as raw t AND Holm-adjusted p; a rule is called an improvement only if it passes ALL of:
+  (i)  mean diff >= +0.02 R/trade (paired, vs that baseline), (ii) |diff| >= 2 SE and Holm-adjusted p < 0.05, (iii) mark-to-market maxDD (0.25 % risk) not worse than the baseline's by more than 1 percentage point, (iv) the diff is > 0 in at least 4 of 5 half-years
+  (all half-years the data has, if fewer: all but one), (v) the diff is not negative in either the long or the short subset, (vi) trades/month not reduced by more than 20 % (a rule that mostly just stops trading is not an exit improvement).
+  Anything else = 'no evidence' (stated exactly so). A rule passing (i)-(vi) against ONE baseline only is reported against that baseline only.
+REPORT per rule and baseline: trades, mean R, SE, win %, profit factor, maxDD (realised + MTM), trades/month, avg cost in R, by half-year, long/short, share of trades the rule fired on, mean R of fired vs not fired trades; plus the Holm table. File: research/RESULTS_T2_0.md (T2.0) and RESULTS_T2_1.md (T2.1).
+REVIEW: the no-lookahead-reviewer MUST pass on stage G before its first full run (decision at the close of t uses nothing after t; thr/fold state from train only); safety-reviewer for the job code (no keys, no network beyond the existing public build).
+RUN: Ahmed starts the futures-trainer job with JOB_MODE=exits (single run; the pre-registered grid above is the whole run). A second run with different parameters is a different experiment and needs a new pre-registration.
+NOT IN SCOPE: T2.2 (exit model) and anything touching the live bot; a rule that passes would only become a challenger/SMART plan through T2.3/T2.4 with Ahmed's approval.
+RESUME FROM: Ahmed approves/edits this pre-registration; then implement stage G + the simulator + synthetic-data tests (G1), no-lookahead review, push, Ahmed runs the job.
