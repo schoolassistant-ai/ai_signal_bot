@@ -146,6 +146,7 @@ def _fetch_pnl_window(client, fsym, start_dt, end_dt, buffer_minutes, realized_c
         return 0.0, False
     res = _PnlResult((sum(float(r['income']) for r in relevant), True))
     res.costs = _cost_breakdown(relevant)
+    res.ncomm = sum(1 for r in relevant if r.get('incomeType') == 'COMMISSION')
     return res
 
 
@@ -153,6 +154,7 @@ class _PnlResult(tuple):
     """T0.4: a plain (pnl, found) 2-tuple - every existing unpack, comparison and mock keeps working -
     that also carries `.costs` = (commission_usdt, funding_usdt) from the SAME income rows."""
     costs = None
+    ncomm = None
 
 
 def _cost_breakdown(rows):
@@ -533,6 +535,24 @@ def _resolve_pending_core(st):
 
 # ---- T0.12: one-off repair of closed exec/live figures that were frozen at the gross value ----
 
+def _repair_candidates_any(st):
+    """Closed exec/live trades with a usable window, whatever their source (the read-only row listing)."""
+    out = []
+    for sig in list(st['open']) + list(st['closed']):
+        fsym = sig.get('futures') or sig['symbol']
+        for prefix in _ENGINE_PREFIXES:
+            cfg = _RESOLVERS[prefix]
+            if sig.get(f'{prefix}_status') != 'closed':
+                continue
+            start, end = _start_of(sig, prefix), sig.get(cfg['end_field'])
+            if not start or not end:
+                continue
+            end_dt = datetime.fromisoformat(end)
+            out.append(dict(prefix=prefix, fsym=fsym, id=sig.get('id'), start=start, end=end_dt,
+                            span_end=end_dt + timedelta(minutes=REPAIR_TAIL_MINUTES)))
+    return out
+
+
 def _repair_candidates(st):
     """Under trades.LOCK: closed exec/live trades with a 'binance' figure that has not been repaired yet."""
     out = []
@@ -583,7 +603,8 @@ def repair_costs(st, apply=False):
                 plans.append((c, res, False))
             continue
         counts['changed'] += 1
-        rows.append(dict(id=c['id'], symbol=c['fsym'], prefix=c['prefix'], old=c['old'], new=real, delta=real - c['old']))
+        rows.append(dict(id=c['id'], symbol=c['fsym'], prefix=c['prefix'], old=c['old'], new=real, delta=real - c['old'],
+                         ncomm=getattr(res, 'ncomm', None)))
         plans.append((c, res, True))
     if apply and plans:
         now_iso = trades.utcnow().isoformat()
@@ -605,6 +626,34 @@ def repair_costs(st, apply=False):
     return dict(applied=bool(apply), rows=rows, delta_usd=sum(r['delta'] for r in rows), **counts)
 
 
+def repair_rows_text(st, symbol, n=3, limit_rows=40):
+    """T0.12b diagnostic (READ-ONLY): every raw income row (all types) inside the repair window of the last `n` closed exec/live trades
+    of `symbol`, with the window bounds. Call WITHOUT holding trades.LOCK."""
+    symbol = symbol.upper()
+    with trades.LOCK:
+        cands = [c for c in _repair_candidates_any(st) if c['fsym'] == symbol]
+    cands = sorted(cands, key=lambda c: c['end'])[-n:]
+    if not cands:
+        return f'🔎 صفوف الدخل - {symbol}: مفيش صفقات لايف/تستنت مقفولة على العملة دي'
+    out = [f'🔎 صفوف الدخل - {symbol} (آخر {n} صفقات)']
+    for c in cands:
+        client = _RESOLVERS[c['prefix']]['client']
+        start_ms = int(c['start'].replace(tzinfo=timezone.utc).timestamp() * 1000)
+        end_ms = int(c['span_end'].replace(tzinfo=timezone.utc).timestamp() * 1000)
+        try:
+            rows = sorted(client.income_paginated(symbol=symbol, start_ms=start_ms, end_ms=end_ms), key=lambda r: int(r['time']))
+        except Exception as e:  # noqa: BLE001
+            out.append(f"{c['prefix']} {c['id']}: فشل جلب الدخل ({e.__class__.__name__})")
+            continue
+        out.append(f"{c['prefix']} {c['id']}: من {c['start'].isoformat()} إلى {c['span_end'].isoformat()} (UTC) | {len(rows)} صف")
+        for r in rows[:limit_rows]:
+            ts = datetime.fromtimestamp(int(r['time']) / 1000, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+            out.append(f"  {ts} {r.get('incomeType')} {r.get('asset')} {r.get('income')}")
+        if len(rows) > limit_rows:
+            out.append(f'  ... و {len(rows) - limit_rows} كمان')
+    return '\n'.join(out)
+
+
 def repair_text(rep, limit=30):
     head = '🧾 إصلاح العمولات (اتنفذ)' if rep['applied'] else '🧾 إصلاح العمولات (تجربة بدون تنفيذ - ولا حاجة اتغيرت)'
     lines = [head,
@@ -612,7 +661,7 @@ def repair_text(rep, limit=30):
              f"غامضة (تداخل): {rep['ambiguous']} | فشل الجلب: {rep['failed']}",
              f"فرق إجمالي: {rep['delta_usd']:+.2f}$"]
     for r in rep['rows'][:limit]:
-        lines.append(f"{r['symbol']} {r['prefix']}: {r['old']:+.2f}$ → {r['new']:+.2f}$ ({r['delta']:+.2f}$)")
+        lines.append(f"{r['symbol']} {r['prefix']}: {r['old']:+.2f}$ → {r['new']:+.2f}$ ({r['delta']:+.2f}$) | عمولات: {r.get('ncomm')}")
     if len(rep['rows']) > limit:
         lines.append(f"... و {len(rep['rows']) - limit} كمان")
     if not rep['applied'] and rep['changed']:

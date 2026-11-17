@@ -283,8 +283,8 @@ def test_repair_text_exact(client):
     assert lines[0] == '🧾 إصلاح العمولات (تجربة بدون تنفيذ - ولا حاجة اتغيرت)'
     assert lines[1] == 'صفقات اتفحصت: 2 | هتتغير: 2 | من غير تغيير: 0 | غامضة (تداخل): 0 | فشل الجلب: 0'
     assert lines[2] == 'فرق إجمالي: -3.50$'
-    assert lines[3] == 'PEPEUSDT live: +10.00$ → +9.00$ (-1.00$)'
-    assert lines[4] == 'ETHUSDT live: +20.00$ → +17.50$ (-2.50$)'
+    assert lines[3] == 'PEPEUSDT live: +10.00$ → +9.00$ (-1.00$) | عمولات: 2'
+    assert lines[4] == 'ETHUSDT live: +20.00$ → +17.50$ (-2.50$) | عمولات: 2'
     assert lines[-1] == 'للتنفيذ الفعلي ابعت: /repair_costs apply'
     applied = journal.repair_text(journal.repair_costs(st, apply=True))
     assert applied.split('\n')[0] == '🧾 إصلاح العمولات (اتنفذ)'
@@ -333,3 +333,74 @@ def test_repair_command_is_dry_run_by_default_and_apply_saves(monkeypatch):
     bot.handle_message({'text': '/repair_costs apply'})
     assert seen == [False, True] and saves == [1]
     assert msgs[2] == '🧾 بفحص العمولات الحقيقية... (تنفيذ فعلي)'
+
+
+# ---- T0.12b: the exit commission was dropped by the income client's own de-duplication ----
+# A closing fill's REALIZED_PNL and COMMISSION rows share the same tranId (the trade id) and the same time; the paginator de-duplicated on
+# (tranId, time) only, so the second of the two rows (the exit COMMISSION) vanished. The entry fill has no REALIZED_PNL row, so only the
+# ENTRY commission ever survived.
+
+def _fill_rows(sym='HBARUSDT'):
+    t_in, t_out = _ms(T0 + timedelta(seconds=1)), _ms(CLOSE - timedelta(seconds=5))
+    return [
+        {'symbol': sym, 'incomeType': 'COMMISSION', 'income': '-0.0590', 'asset': 'USDT', 'time': t_in, 'tranId': 111, 'info': '111'},
+        {'symbol': sym, 'incomeType': 'REALIZED_PNL', 'income': '1.2000', 'asset': 'USDT', 'time': t_out, 'tranId': 222, 'info': '222'},
+        {'symbol': sym, 'incomeType': 'COMMISSION', 'income': '-0.0580', 'asset': 'USDT', 'time': t_out, 'tranId': 222, 'info': '222'},
+    ]
+
+
+@pytest.mark.parametrize('mod', ['binance_account', 'binance_execution', 'binance_live_execution'])
+def test_income_paginated_keeps_the_commission_row_that_shares_tranid_and_time_with_realized_pnl(mod, monkeypatch):
+    m = __import__(mod)
+    rows = _fill_rows()
+    monkeypatch.setattr(m, 'income', lambda symbol=None, start_ms=None, end_ms=None, limit=1000: list(rows))
+    got = m.income_paginated(symbol='HBARUSDT', start_ms=0, end_ms=2 ** 60)
+    assert sorted(r['incomeType'] for r in got) == ['COMMISSION', 'COMMISSION', 'REALIZED_PNL']
+
+
+@pytest.mark.parametrize('mod', ['binance_account', 'binance_execution', 'binance_live_execution'])
+def test_income_paginated_still_drops_a_row_repeated_across_two_pages(mod, monkeypatch):
+    m = __import__(mod)
+    rows = _fill_rows()
+    pages = [[rows[0], rows[1]], [rows[1], rows[2]]]                       # the boundary row (rows[1]) comes back on both pages
+    monkeypatch.setattr(m, 'income', lambda symbol=None, start_ms=None, end_ms=None, limit=1000: pages.pop(0) if pages else [])
+    got = m.income_paginated(symbol='HBARUSDT', start_ms=0, end_ms=2 ** 60, page_limit=2)
+    assert [r['tranId'] for r in got] == [111, 222, 222]
+
+
+def test_hbar_like_trade_gets_both_commissions_through_the_real_paginator(monkeypatch):
+    import binance_live_execution as lbe
+    rows = _fill_rows()
+    monkeypatch.setattr(lbe, 'income', lambda symbol=None, start_ms=None, end_ms=None, limit=1000:
+                        [r for r in rows if start_ms <= r['time'] <= end_ms])
+    monkeypatch.setitem(journal._RESOLVERS['live'], 'client', lbe)
+    sig = _sig('live', sym='HBARUSDT')
+    journal.resolve_close(sig, 'live', 'HBARUSDT')
+    assert sig['live_realized_pnl_usdt'] == pytest.approx(1.2 - 0.059 - 0.058)
+    assert sig['live_commission_usdt'] == pytest.approx(-0.117)
+
+
+def test_repair_reports_the_commission_row_count_per_trade(client):
+    client.rows = [ENTRY_COMM, PNL, EXIT_COMM]
+    sig = _sig('live')
+    sig['live_realized_pnl_usdt'], sig['live_realized_R'], sig['live_pnl_source'] = 10.0, 1.0, 'binance'
+    rep = journal.repair_costs({'open': [], 'closed': [sig]}, apply=False)
+    assert rep['rows'][0]['ncomm'] == 2
+    assert journal.repair_text(rep).split('\n')[3] == 'PEPEUSDT live: +10.00$ → +9.00$ (-1.00$) | عمولات: 2'
+
+
+def test_repair_rows_lists_every_income_row_and_the_window(client):
+    client.rows = [ENTRY_COMM, PNL, EXIT_COMM, FUNDING]
+    for r in client.rows:
+        r['asset'] = 'USDT'
+    sig = _sig('live')
+    sig['live_realized_pnl_usdt'], sig['live_pnl_source'] = 10.0, 'binance'
+    text = journal.repair_rows_text({'open': [], 'closed': [sig]}, 'pepeusdt')
+    lines = text.split('\n')
+    assert lines[0] == '🔎 صفوف الدخل - PEPEUSDT (آخر 3 صفقات)'
+    assert lines[1] == 'live S1: من 2026-01-01T10:00:00 إلى 2026-01-01T13:00:00 (UTC) | 4 صف'
+    assert lines[2] == '  2026-01-01 10:00:01 COMMISSION USDT -0.4'
+    assert lines[3] == '  2026-01-01 11:00:00 FUNDING_FEE USDT -0.25'
+    assert lines[4] == '  2026-01-01 11:59:55 REALIZED_PNL USDT 10.0'
+    assert lines[5] == '  2026-01-01 11:59:55 COMMISSION USDT -0.6'
+    assert journal.repair_rows_text({'open': [], 'closed': [sig]}, 'ETHUSDT') == '🔎 صفوف الدخل - ETHUSDT: مفيش صفقات لايف/تستنت مقفولة على العملة دي'

@@ -780,3 +780,17 @@ no_ws_bar a, gap_not_backfilled b, not_seeded c, too_young d, last backfill: R r
 logs the backfill result. Old tests changed: test_futfeed_visibility exact status text gains 'ws: not started'.
 STATUS: tests + G1 running, then safety-reviewer.
 RESUME FROM: finish T1.3d gates, STOP with the push command; then return to rm/T0.12-commissions (code done, 10% G2 + push pending).
+
+### T0.12b - exit commission still missing after T0.12 (2026-11-17, branch rm/T0.12b-exit-commission from origin/master 248b8d7)
+SYMPTOM (Ahmed, dry-run vs hand calculation): HBAR/BTC/LTC live show only ONE commission (the entry) - e.g. HBAR -0.06$ vs expected -0.117$.
+CAUSE (code): `income_paginated` (all three clients: binance_account / binance_execution / binance_live_execution) de-duplicated rows on
+(tranId, time). A CLOSING fill's REALIZED_PNL row and its COMMISSION row carry the SAME tranId (the trade id) and the same time, so the second one
+of the pair (the exit COMMISSION) was thrown away as a 'duplicate'; the entry fill has no REALIZED_PNL row, so the entry commission survived. This is
+also why the journal was exactly the gross price PnL before T0.12 (window start excluded the entry; de-dup removed the exit). The window end,
+the closed_at time, the 10-min rule and the REALIZED_PNL cutoff were all fine (closed_at is only ever set at detection, after the exit fill).
+FIX: de-dup key = (tranId, time, incomeType, asset, income, symbol) in all three clients; a row repeated verbatim across pages is still dropped.
+Dry-run lines now end with '| عمولات: N' (COMMISSION rows counted). New read-only `/repair_costs rows SYMBOL`: window bounds + every raw income
+row (time, type, asset, amount) of the last 3 closed exec/live trades of the symbol. Old test changed: test_repair_text_exact (the new suffix).
+NOTE: step 1 of Ahmed's request (print HBAR's real rows) needs the live API; I cannot call it - run `/repair_costs rows HBARUSDT` after deploy.
+STATUS: tests green locally; gates running.
+RESUME FROM: push rm/T0.12b-exit-commission, CI, then Ahmed pushes :master; after deploy: `/repair_costs rows HBARUSDT`, `/repair_costs` (expect 2 commissions per trade; 3+ on partial fills), then apply.
