@@ -404,3 +404,35 @@ def test_repair_rows_lists_every_income_row_and_the_window(client):
     assert lines[4] == '  2026-01-01 11:59:55 REALIZED_PNL USDT 10.0'
     assert lines[5] == '  2026-01-01 11:59:55 COMMISSION USDT -0.6'
     assert journal.repair_rows_text({'open': [], 'closed': [sig]}, 'ETHUSDT') == '🔎 صفوف الدخل - ETHUSDT: مفيش صفقات لايف/تستنت مقفولة على العملة دي'
+
+
+def test_repair_rows_command_only_lists_and_never_repairs(monkeypatch):
+    import bot
+    calls, msgs = [], []
+
+    class _T:
+        def __init__(self, target, name=None, daemon=None):
+            self.t = target
+
+        def start(self):
+            self.t()
+    monkeypatch.setattr(bot.threading, 'Thread', _T)
+    monkeypatch.setattr(bot.journal, 'repair_rows_text', lambda st, sym, *a, **k: calls.append(('rows', sym)) or 'LISTING')
+    monkeypatch.setattr(bot.journal, 'repair_costs', lambda st, apply=False: calls.append(('repair', apply)) or {})
+    monkeypatch.setattr(bot, '_safe_save', lambda *a, **k: calls.append(('save',)))
+    monkeypatch.setattr(bot.telegram, 'send', lambda t, *a, **k: msgs.append(t) or 1)
+    monkeypatch.setattr(bot.telegram, 'send_long', lambda t, *a, **k: msgs.append(t) or 1)
+    bot.handle_message({'text': '/repair_costs apply rows hbarusdt'})              # both words: the listing wins, nothing is written
+    assert calls == [('rows', 'HBARUSDT')] and msgs[-1] == 'LISTING'
+
+
+def test_repair_rows_reports_a_failed_fetch_without_the_error_text(client):
+    class Boom(FakeClient):
+        def income_paginated(self, *a, **k):
+            raise RuntimeError('https://secret.example/?key=abc')
+    b = Boom()
+    import journal as J
+    J._RESOLVERS['live']['client'] = b
+    sig = _sig('live')
+    text = journal.repair_rows_text({'open': [], 'closed': [sig]}, 'PEPEUSDT')
+    assert text.split('\n')[1] == 'live S1: فشل جلب الدخل (RuntimeError)' and 'secret' not in text
