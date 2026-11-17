@@ -660,6 +660,43 @@ def stats_by_plan_text(closed):
 
 # ---- daily report ----
 
+DAILY_LIVE_LINES_MAX = 30
+
+
+def _live_and_tracker_lines(all_sigs, day):
+    """The top of the daily report: the REAL live result of the local day first (count, R, $ - $ only from Binance income, an estimate stays out of
+    the dollar total), then the tracker line, labelled as hypothetical (no execution behind it)."""
+    out = []
+    if any(s.get('live_status') for s in all_sigs):
+        live = [s for s in all_sigs if s.get('live_status') == 'closed' and s.get('live_closed_at') and s.get('live_realized_R') is not None
+                and local_dt(s['live_closed_at']).date() == day]
+        live.sort(key=lambda s: s['live_closed_at'])
+        if live:
+            def is_real(s):
+                return s.get('live_pnl_source') == 'binance' and s.get('live_realized_pnl_usdt') is not None
+            real = [s for s in live if is_real(s)]
+            total_r = sum(s['live_realized_R'] for s in live)
+            total_usd = sum(s['live_realized_pnl_usdt'] for s in real)
+            head = f"🤖 <b>لايف - النتيجة الحقيقية</b> ({len(live)} صفقة): {total_r:+.2f}R | {total_usd:+,.2f}$"
+            if len(real) < len(live):
+                head += f" (منها {len(live) - len(real)} قيد التأكيد - مش داخلة في الـ$)"
+            out.append(head)
+            for s in live[:DAILY_LIVE_LINES_MAX]:
+                usd = f"{s['live_realized_pnl_usdt']:+,.2f}$" if is_real(s) else '$ قيد التأكيد'
+                out.append(f"• {s.get('futures') or s['symbol']} {s['side']} | {s['live_realized_R']:+.2f}R | {usd}")
+            if len(live) > DAILY_LIVE_LINES_MAX:
+                out.append(f"... و {len(live) - DAILY_LIVE_LINES_MAX} صفقة كمان (المجموع فوق شامل كلها)")
+        else:
+            out.append('🤖 لايف: مفيش صفقات اتقفلت النهاردة.')
+        out.append('')
+    tracked = [s for s in all_sigs if s.get('remaining', 1) <= 0 and s.get('exit') and local_dt(s.get('last_checked') or s['signal_time']).date() == day]
+    if tracked:
+        out.append(f"📊 <b>تتبع الإشارات</b> (افتراضي - مش حقيقي): {len(tracked)} إشارة خلصت | {sum(s.get('realized_R', 0.0) for s in tracked):+.2f}R")
+    else:
+        out.append('📊 تتبع الإشارات (افتراضي - مش حقيقي): مفيش إشارات خلصت النهاردة.')
+    return out
+
+
 def daily_report_text(st, day, model_version):
     """day: a local (TIMEZONE) date. Covers signals SENT that local day, their current
     user-decision breakdown, trades the user actually closed that local day (layer B, with R and
@@ -688,7 +725,13 @@ def daily_report_text(st, day, model_version):
 
     lines = [f"📅 <b>تقرير يومي</b> ({day.strftime('%a %d-%m-%Y')})",
              f"الموديل: {model_version}",
-             '',
+             '']
+    try:
+        lines += _live_and_tracker_lines(all_sigs, day)
+    except Exception as e:  # noqa: BLE001  (a malformed stored field must never cost the whole daily report)
+        log.warning('daily report: live/tracker block skipped (%s)', e.__class__.__name__)
+        lines.append('⚠️ تعذر عرض نتيجة اللايف في التقرير - التفاصيل في اللوج')
+    lines += ['',
              f"📨 إشارات النهاردة: {len(sent_today)} | دخل: {taken_total} | "
              f"تخطى: {by_status['skipped']} | خلصت بدون رد: {by_status['expired']} | "
              f"لسه منتظر: {by_status['pending']}"]

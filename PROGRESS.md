@@ -837,3 +837,10 @@ is skipped, never guessed. Outliers |R| > 3 (EXIT_SLIP_OUTLIER_R) are listed sep
 `/health [N] testnet` (same report for the exec engine). The tracker's own realized_R is gross of fees, so costs are subtracted before comparing.
 STATUS: tests green (health + exit_slippage).
 RESUME FROM: gates (G1, G2 unchanged expected: no order path touched), push branch, CI, STOP with `git push origin rm/T2.exit-slippage:master`.
+### T2.daily - daily report: the real live result first (2026-11-17, branch rm/T2.daily-report from origin/master f2ca5cd)
+CHANGE (display only, trades.daily_report_text): right under the model line - (1) '🤖 لايف - النتيجة الحقيقية (N صفقة): ΣR | Σ$' with one line per live trade closed that LOCAL day; $ is summed only
+from trades whose pnl source is Binance income, an estimate shows its R and '$ قيد التأكيد' and is counted in '(منها N قيد التأكيد - مش داخلة في الـ$)'; if live was ever used but nothing closed today:
+'🤖 لايف: مفيش صفقات اتقفلت النهاردة.'; no live block at all when live never traded; (2) '📊 تتبع الإشارات (افتراضي - مش حقيقي): N إشارة خلصت | ΣR' = signals the tracker closed that local day (remaining<=0, bucketed by
+last_checked). The old sections follow unchanged (old tests untouched). No order/risk code.
+STATUS: tests green (7 new + the old report tests).
+RESUME FROM: gates, push, CI, STOP with `git push origin rm/T2.daily-report:master`.
