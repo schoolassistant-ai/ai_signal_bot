@@ -145,14 +145,15 @@ def _now():
 _save_failed_alerted = {'v': False}  # AUDIT v3: dedup flag - see the docstring below
 
 
-def _send_event_once(sig, ev):
-    """T2.dup: the TP/SL/48h event message of a signal goes out at most once. The marker and the whole state are persisted BEFORE the send, so a
-    restart that re-derives the same event finds the marker and stays silent (a crash between persist and send loses one message, never duplicates it)."""
+def _queue_event_once(sig, ev, queue):
+    """T2.dup: the TP/SL/48h event message of a signal goes out at most once. Only the in-memory marker is set here and the text is QUEUED: the cycle's own
+    end-of-loop save persists the marker TOGETHER with the exit bookkeeping (remaining, bot_event_pending, plan legs) - an early mid-loop save could persist
+    remaining=0 without bot_event_pending and lose the exchange close - and the queued messages are sent only AFTER that save, outside trades.LOCK
+    (a crash before the save re-derives the event and sends nothing yet; a crash after it finds the marker: at-most-once, never twice)."""
     if not trades.mark_announced(sig, f"ev:{ev['kind']}"):
         log.info('%s: %s already announced - not sending a second message', sig.get('symbol'), ev.get('kind'))
         return False
-    _safe_save()
-    telegram.send(ev['text'])
+    queue.append(ev['text'])
     return True
 
 
@@ -1043,6 +1044,7 @@ def run_cycle():
     # verify flat -> cancel, ~4+ REST calls per exit, each exposed to 429/ban back-off) run AFTER the lock is released, so the
     # Telegram command thread (/panic_live, /status, buttons) is never stuck behind a slow exchange.
     bot_events = []
+    event_msgs = []                      # T2.dup: TP/SL/48h texts, sent after the end-of-loop save (see _queue_event_once)
     with trades.LOCK:
         still = []
         for sig in STATE['open']:
@@ -1054,7 +1056,7 @@ def run_cycle():
                 # being managed; trades.update must NOT run on it again (it would re-evaluate SL/TP on later bars and re-emit events).
                 for ev in (trades.update(sig, df) if sig['remaining'] > 0 else []):
                     if trades.status(sig) == 'taken':
-                        _send_event_once(sig, ev)
+                        _queue_event_once(sig, ev, event_msgs)
                         if ev['kind'] in ('tp1', 'tp2', 'tp3'):
                             tp_n = {'tp1': 1, 'tp2': 2, 'tp3': 3}[ev['kind']]
                             if trades.apply_plan_leg(sig, tp_n):
@@ -1105,6 +1107,9 @@ def run_cycle():
         STATE['open'] = still
         STATE['closed'] = STATE['closed'][-1000:]
         _safe_save()
+
+    for _m in event_msgs:                # the marker is on disk (the save above): now the messages, outside trades.LOCK
+        telegram.send(_m)
 
     # T0.9: OUTSIDE trades.LOCK (live first, then testnet - see _dispatch_bot_event), then clear the pending marks under it again.
     _dispatch_collected_bot_events(bot_events)

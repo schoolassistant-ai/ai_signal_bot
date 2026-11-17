@@ -93,30 +93,42 @@ def test_the_close_message_text_is_unchanged(env):
 
 
 # ---------------------------------------------------------------- the TP/SL event sender
-def test_event_is_persisted_before_it_is_sent_and_only_once(monkeypatch, env):
+def test_event_is_queued_once_and_never_saved_or_sent_inside_the_loop(monkeypatch, env):
     sig = _sig()
     monkeypatch.setattr(bot, '_safe_save', lambda *a, **k: env.append(('persist',)) or True)
+    q = []
     ev = {'kind': 'tp1', 'price': 101.0, 'text': 'TP1 HIT'}
-    assert bot._send_event_once(sig, ev) is True
-    assert env == [('persist',), ('send', 'TP1 HIT')]
-    assert bot._send_event_once(sig, ev) is False
-    assert env == [('persist',), ('send', 'TP1 HIT')]
-    assert bot._send_event_once(sig, {'kind': 'tp2', 'price': 102.0, 'text': 'TP2 HIT'}) is True        # another kind is a new announcement
-    assert [e for e in env if e[0] == 'send'] == [('send', 'TP1 HIT'), ('send', 'TP2 HIT')]
+    assert bot._queue_event_once(sig, ev, q) is True
+    assert q == ['TP1 HIT'] and env == []                                                   # no mid-loop save (it would persist remaining=0 without bot_event_pending), no send yet
+    assert bot._queue_event_once(sig, ev, q) is False and q == ['TP1 HIT']
+    assert bot._queue_event_once(sig, {'kind': 'tp2', 'price': 102.0, 'text': 'TP2 HIT'}, q) is True      # another kind is a new announcement
+    assert q == ['TP1 HIT', 'TP2 HIT']
 
 
-def test_event_replayed_after_a_restart_is_not_sent_again(monkeypatch, env):
+def test_event_replayed_after_a_restart_is_not_queued_again(env):
     sig = _sig()
-    snaps = []
-    monkeypatch.setattr(bot, '_safe_save', lambda *a, **k: snaps.append(json.loads(json.dumps(sig))) or True)
     ev = {'kind': 'sl', 'price': 99.0, 'text': 'SL HIT'}
-    bot._send_event_once(sig, ev)
-    assert sum(1 for e in env if e[0] == 'send') == 1
-    assert bot._send_event_once(snaps[0], ev) is False                                         # the process after the crash re-derives the same event
-    assert sum(1 for e in env if e[0] == 'send') == 1
+    q = []
+    bot._queue_event_once(sig, ev, q)
+    snap = json.loads(json.dumps(sig))                                                      # what the cycle's end-of-loop save wrote
+    q2 = []
+    assert bot._queue_event_once(snap, ev, q2) is False and q2 == []
 
 
-def test_bot_wires_the_persist_hook_and_uses_the_event_helper():
-    src = open(bot.__file__, encoding='utf-8').read().replace('\r\n', '\n')
+def _bot_src():
+    with open(bot.__file__, encoding='utf-8') as f:
+        return f.read().replace(chr(13) + chr(10), chr(10))
+
+
+def test_the_cycle_sends_the_queue_after_the_save_and_outside_the_lock():
+    src = _bot_src()
+    save = src.index("        _safe_save()" + chr(10) + chr(10) + "    for _m in event_msgs:")             # the end-of-loop save (inside the lock) ...
+    send = src.index("telegram.send(_m)", save)                                                          # ... then the sends at function level (outside it)
+    assert send < src.index("_dispatch_collected_bot_events(bot_events)", save)
+    assert "_queue_event_once(sig, ev, event_msgs)" in src
+
+
+def test_bot_wires_the_persist_hook_and_no_event_text_is_sent_inside_the_loop():
+    src = _bot_src()
     assert 'execution.set_persist(_safe_save)' in src
-    assert "_send_event_once(sig, ev)" in src and src.count("telegram.send(ev['text'])") == 1       # only inside the helper itself
+    assert "telegram.send(ev['text'])" not in src and 'telegram.send(_m)' in src

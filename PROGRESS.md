@@ -823,5 +823,9 @@ at the TP/SL sender and 'fin:<prefix>' (exec/live) at `_finalize_close`. ORDER: 
 send loses one message, never duplicates it). `_finalize_close` persists AFTER closed_at/pnl are set (a crash earlier replays the whole finalize, nothing is lost) through
 `execution.set_persist(fn)` (bot wires `_safe_save`; a failing/absent hook never blocks the send). A marker present while the status is still open (restore, replay) completes
 the finalize but sends nothing. No order/SL logic touched; G2 fingerprints must not move.
-STATUS: tests first.
-RESUME FROM: write tests/test_announce_once.py (failing first), then trades.mark_announced, execution._finalize_close + set_persist, bot._send_event_once + wiring.
+REVIEW BLOCKER (fixed): the first version saved INSIDE the signal loop right after trades.update, i.e. it could persist remaining=0 without `bot_event_pending` (set a few lines later) and a crash
+then lost the exchange close of a 48h/TP3 exit. Now the TP/SL sender only sets the in-memory marker and QUEUES the text (`_queue_event_once`); the cycle's own end-of-loop save persists marker +
+bookkeeping together and the queued messages are sent after it, outside trades.LOCK (message order inside a cycle: events now come after the plan-leg reports). `_finalize_close` is unchanged
+(persist after closed_at/pnl, then send).
+STATUS: tests green (12), gates re-running.
+RESUME FROM: G1 + G2 + CI on rm/T2.dup-message-marker, then STOP with the push command.
