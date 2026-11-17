@@ -436,3 +436,26 @@ def test_repair_rows_reports_a_failed_fetch_without_the_error_text(client):
     sig = _sig('live')
     text = journal.repair_rows_text({'open': [], 'closed': [sig]}, 'PEPEUSDT')
     assert text.split('\n')[1] == 'live S1: فشل جلب الدخل (RuntimeError)' and 'secret' not in text
+
+
+def test_two_entry_fills_and_two_exit_fills_sum_all_four_commissions(monkeypatch):
+    """HBAR-like: the entry filled in 2 pieces and the exit in 2 pieces -> 4 COMMISSION rows (+ 2 REALIZED_PNL rows sharing the exit tranIds)."""
+    import binance_live_execution as lbe
+    t = lambda s: _ms(T0 + timedelta(seconds=s))
+    rows = [
+        {'symbol': 'HBARUSDT', 'incomeType': 'COMMISSION', 'income': '-0.0300', 'asset': 'USDT', 'time': t(1), 'tranId': 11},
+        {'symbol': 'HBARUSDT', 'incomeType': 'COMMISSION', 'income': '-0.0290', 'asset': 'USDT', 'time': t(1), 'tranId': 12},
+        {'symbol': 'HBARUSDT', 'incomeType': 'REALIZED_PNL', 'income': '0.7000', 'asset': 'USDT', 'time': t(7000), 'tranId': 21},
+        {'symbol': 'HBARUSDT', 'incomeType': 'COMMISSION', 'income': '-0.0290', 'asset': 'USDT', 'time': t(7000), 'tranId': 21},
+        {'symbol': 'HBARUSDT', 'incomeType': 'REALIZED_PNL', 'income': '0.5000', 'asset': 'USDT', 'time': t(7000), 'tranId': 22},
+        {'symbol': 'HBARUSDT', 'incomeType': 'COMMISSION', 'income': '-0.0290', 'asset': 'USDT', 'time': t(7000), 'tranId': 22},
+    ]
+    monkeypatch.setattr(lbe, 'income', lambda symbol=None, start_ms=None, end_ms=None, limit=1000:
+                        [r for r in rows if start_ms <= r['time'] <= end_ms])
+    monkeypatch.setitem(journal._RESOLVERS['live'], 'client', lbe)
+    sig = _sig('live', sym='HBARUSDT')
+    sig['live_realized_pnl_usdt'], sig['live_realized_R'], sig['live_pnl_source'] = 1.2, 0.12, 'binance'
+    rep = journal.repair_costs({'open': [], 'closed': [sig]}, apply=True)
+    assert rep['rows'][0]['ncomm'] == 4
+    assert sig['live_commission_usdt'] == pytest.approx(-0.1170)
+    assert sig['live_realized_pnl_usdt'] == pytest.approx(1.2 - 0.117)
