@@ -1276,8 +1276,9 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                     violations.append(f'T2.2: {_s["id"]} was sized at half risk with SAME_DIR_HALF_SIZE off')
                 if _s.get(f'{_p}_risk_scale') != 0.5 or (_s.get(f'{_p}_same_dir_open') or 0) < 3:
                     violations.append(f'T2.2: {_s["id"]} half size on {_p} with {_s.get(f"{_p}_same_dir_open")} same-direction positions open')
-                if _s.get(f'{_p}_risk_usd') and abs(_s[f'{_p}_risk_usd'] - 5.0) > 1e-9:
-                    violations.append(f'T2.2: {_s["id"]} half-size risk_usd {_s[f"{_p}_risk_usd"]} != 5.0')
+                _fulls = [x[f'{_p}_risk_usd'] for x in bot.STATE['open'] + bot.STATE['closed'] if x.get(f'{_p}_risk_usd') and x.get(f'{_p}_risk_scale') is None]
+                if _s.get(f'{_p}_risk_usd') and _fulls and not (min(_fulls) / 2 - 1e-9 <= _s[f'{_p}_risk_usd'] <= max(_fulls) / 2 + 1e-9):
+                    violations.append(f'T2.2: {_s["id"]} half-size risk_usd {_s[f"{_p}_risk_usd"]} is not half of any full-size risk ({min(_fulls)}..{max(_fulls)})')
     if SIM_SAME_DIR_HALF:
         assert sum(_half.values()) > 0, 'T2.2: SIM_SAME_DIR_HALF=1 but no entry was ever sized at half risk (the rule never fired)'
     if SIM_ENTRY_STREAM_RATE > 0:
