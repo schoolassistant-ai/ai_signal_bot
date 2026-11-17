@@ -205,3 +205,37 @@ def test_status_line_shows_how_many_rows_are_train_eligible(tmp_path):
     feed.cache.merge('AAAUSDT', bars(2600, 1))
     feed.last_build = {'status': 'ok', 'coverage': 1.0, 'have': 1, 'expected': 1, 'seconds': 10.4, 'frame': {'train_elig': 0, 'rows': 480}}
     assert feed.status_line() == 'فيد الفيوتشرز: جاهز | تغطية 100.0% (1/1) | آخر بناء 10.4ث | مؤهل 0/480'
+
+
+# ---------------------------------------------------------------- safety-review follow-ups
+def test_a_capped_range_keeps_the_coin_marked_and_never_marks_beyond_the_cap_unhealable(tmp_path):
+    full = bars(3200, 4)
+    sess = FakeSession({'AAAUSDT': full})
+    feed, _ = make_feed(tmp_path, sess, symbols=('AAAUSDT',))
+    old = full[full[:, 0] <= T_NOW - 2100 * HOUR]
+    near = full[(full[:, 0] > T_NOW - 2100 * HOUR) & (full[:, 0] <= T_NOW - 41 * HOUR)]
+    keep = np.concatenate([old[-300:], np.delete(near, [-1], axis=0)[-300:], full[full[:, 0] > T_NOW - 41 * HOUR][2:]])
+    feed.cache.merge('AAAUSDT', keep[np.argsort(keep[:, 0])])
+    feed._seed_tried.add('AAAUSDT')
+    feed.gov.per_min = 10_000
+    feed.dirty['AAAUSDT'] = int(old[-1, 0]) + HOUR                                         # the OLDEST hole: more than 1500 bars back
+    feed.backfill(T_NOW)
+    assert feed.dirty.get('AAAUSDT') is not None and feed.dirty['AAAUSDT'] > int(old[-1, 0])      # still marked, resuming after what was answered
+    assert not any(h > int(full[full[:, 0] <= T_NOW - 2100 * HOUR + 1500 * HOUR][-1, 0]) for (_s, h) in feed._unhealable)
+
+
+def test_a_tiny_liquid_set_fails_closed_to_all_coins(tmp_path):
+    names = ['BTCUSDT'] + [f'C{i}USDT' for i in range(9)]
+    feed, _ = make_feed(tmp_path, symbols=names)
+    synth_cache(feed, names)
+    for s in names[:7]:                                                                      # 7 of 10 lose liquidity -> only 3 coins would define the gate
+        a = feed.cache.load(s)
+        a[-30:, 6] = 1.0
+        feed.cache.delete(s)
+        feed.cache.merge(s, a)
+    assert len(feed.liquid_set(T_NOW)) == 3
+    a = feed.cache.load('C8USDT')
+    feed.cache.delete('C8USDT')
+    feed.cache.merge('C8USDT', a[:-1])                                                       # one of the 3 liquid coins lacks the bar: 2/3 over the liquid set...
+    cov, have, n = feed.coverage(T_NOW)
+    assert n == 10 and have == 9 and cov == pytest.approx(0.9)                               # ...but all 10 count, so 0.9 < 0.98 is not hidden

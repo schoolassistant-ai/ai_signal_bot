@@ -704,13 +704,18 @@ class FutFeed:
                 self.cache.merge(s, bars)
             else:
                 empty.add(s)
+            capped = missing + 2 > 1500 and len(bars) >= 1500                   # the answer stopped at the 1500-bar limit: the rest was NOT asked
+            reach = int(bars[-1, 0]) if len(bars) else None
             if frm is not None:
-                for h_from, _k in self.cache.holes(s):                  # a hole that is still there after the REST answer does not exist on the exchange
-                    if h_from >= frm:
+                for h_from, _k in self.cache.holes(s):
+                    # a hole inside the range REST answered and still there does not exist on the exchange (no trades); never one beyond the cap
+                    if h_from >= frm and (not capped or h_from <= reach):
                         self._unhealable.add((s, h_from))
             with self._lock:
-                if len(bars) < missing + 2 or self.cache.holes(s) == []:
-                    self.dirty.pop(s, None)                    # a capped (> 1500 bars) gap stays marked for the next pass
+                if capped:
+                    self.dirty[s] = reach + HOUR_MS                    # a capped (> 1500 bars) range stays marked, resuming after the last bar it returned
+                elif len(bars) < missing + 2 or self.cache.holes(s) == []:
+                    self.dirty.pop(s, None)
         left = sum(1 for s in self.expected if s not in empty and self.is_seeded(s) and self.cache.index(s)[0] >= U.MIN_AGE_BARS
                    and (self.cache.last_t(s) or 0) < target_t)
         if denied == 'errors':
@@ -754,7 +759,7 @@ class FutFeed:
         self.flush_pending()
         exp = [s for s in self.expected if self.cache.index(s)[0] >= U.MIN_AGE_BARS]
         liq = self.liquid_set(t_ms)
-        exp = [s for s in exp if s in liq] or exp
+        exp = [s for s in exp if s in liq] if len(liq) >= 0.5 * len(exp) else exp        # a tiny liquid set (holes/volume trouble) fails CLOSED: all coins count
         if not exp:
             return 0.0, 0, 0
         have = sum(1 for s in exp if self.cache.last_t(s) == t_ms)
