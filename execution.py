@@ -805,6 +805,9 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     if scale != 1.0:
         sig[f'{p}_risk_scale'] = scale
         sig[f'{p}_same_dir_open'] = n_same
+    else:
+        sig.pop(f'{p}_risk_scale', None)                                # a re-sized signal never keeps a stale half-size mark
+        sig.pop(f'{p}_same_dir_open', None)
     qty = round_qty_for_order(fsym, z['qty'], sig.get('step_size'), ctx)
     notional = qty * e_disp
     # AUDIT v3: pre-check against the symbol's REAL exchange min_notional (MIN_NOTIONAL) before
