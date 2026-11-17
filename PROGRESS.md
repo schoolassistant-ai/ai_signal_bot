@@ -813,3 +813,11 @@ row (time, type, asset, amount) of the last 3 closed exec/live trades of the sym
 NOTE: step 1 of Ahmed's request (print HBAR's real rows) needs the live API; I cannot call it - run `/repair_costs rows HBARUSDT` after deploy.
 STATUS: tests green locally; gates running.
 RESUME FROM: push rm/T0.12b-exit-commission, CI, then Ahmed pushes :master; after deploy: `/repair_costs rows HBARUSDT`, `/repair_costs` (expect 2 commissions per trade; 3+ on partial fills), then apply.
+
+### T2.daily - daily report: the real live result first (2026-11-17, branch rm/T2.daily-report from origin/master f2ca5cd)
+CHANGE (display only, trades.daily_report_text): right under the model line - (1) '🤖 لايف - النتيجة الحقيقية (N صفقة): ΣR | Σ$' with one line per live trade closed that LOCAL day; $ is summed only
+from trades whose pnl source is Binance income, an estimate shows its R and '$ قيد التأكيد' and is counted in '(منها N قيد التأكيد - مش داخلة في الـ$)'; if live was ever used but nothing closed today:
+'🤖 لايف: مفيش صفقات اتقفلت النهاردة.'; no live block at all when live never traded; (2) '📊 تتبع الإشارات (افتراضي - مش حقيقي): N إشارة خلصت | ΣR' = signals the tracker closed that local day (remaining<=0, bucketed by
+last_checked). The old sections follow unchanged (old tests untouched). No order/risk code.
+STATUS: tests green (7 new + the old report tests).
+RESUME FROM: gates, push, CI, STOP with `git push origin rm/T2.daily-report:master`.
