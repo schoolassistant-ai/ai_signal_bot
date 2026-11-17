@@ -920,3 +920,7 @@ RESUME FROM: push rm/T1.3f-fut-deferred, cheap CI, STOP with the push command.
 REVIEW (safety-reviewer, no blockers; 6 findings fixed): a frame landing after the :50 deadline is still a gap; a deferred job whose model fails is counted like an inline failure; the hourly worker never waits past its own budget on a book the poller holds ('fail:book_busy', not counted);
 model loading is serialized; a tz-aware hour no longer breaks registration; the status line survives a concurrently appended history. Restart note: deferred jobs live in memory only - a restart between defer and scoring loses that hour (the next hour records 'missed_hours').
 STATUS: DONE locally, CI next.
+
+### T2.0 / T2.1 - RESULT (2026-11-17 10:44 UTC, run by Ahmed on the futures-trainer, integrity checks all OK; files research/RESULTS_T2_0.md, RESULTS_T2_1.md - figures as reported by Ahmed, per-rule tables to be added from exits_report.txt)
+T2.0: oracle uplift +0.846 R (CURRENT) / +0.467 R (TP1) -> no STOP. T2.1: a1, a2, b1-b6 'no evidence' (a2, b4, b6 significantly worse); c1 fails; c2 IMPROVEMENT on both baselines (MTM maxDD CURRENT -14.2 % -> -8.7 %, TP1 -11.6 % -> -6.9 %, bootstrap CI excludes 0, Calmar better). d report only.
+Backtest comparison: CURRENT +0.118 R (+82 %, Calmar 5.78, maxDD -14.2 %) vs TP1 +0.053 R (+54 %, Calmar 4.60, maxDD -11.6 %). NEXT: T2.2 c2 behind SAME_DIR_HALF_SIZE (default OFF).
