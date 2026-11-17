@@ -39,6 +39,31 @@ def _peak_rss_mb():
             return None
 
 
+def frame_stats(arrays, X, U):
+    """T1.3e diagnostics, no extra model of the world: why the hour's frame has the train_elig/trade_ok it has. vol24 is the SAME number live_hour
+    uses (U.vol24 on the dense quote volume); `tainted` = a synthetic (filled) bar within the last GAP_BACK_BARS bars (the cache has a hole there)."""
+    n_loaded = len(arrays)
+    v24, tainted, hole_age = [], 0, []
+    tainted_liquid = 0
+    for s, a in arrays.items():
+        v = float(U.vol24(a[:, 6])[-1])
+        v24.append(v)
+        filled = a[:, 7] > 0
+        if bool(U.gap_taint(filled, fwd=0)[-1]):
+            tainted += 1
+            tainted_liquid += int(v >= U.TRAIN_MIN_VOL_USD)
+            hole_age.append(int(len(filled) - 1 - np.nonzero(filled)[0][-1]))
+    v = np.array([x for x in v24 if np.isfinite(x)]) if v24 else np.empty(0)
+    n = len(X)
+    elig = int(X['train_elig'].sum()) if n else 0
+    liquid = int((v >= U.TRAIN_MIN_VOL_USD).sum())
+    return dict(loaded=n_loaded, rows=n, train_elig=elig, trade_ok=int(X['trade_ok'].sum()) if n else 0, liquid_5m=liquid,
+                tainted=tainted, tainted_liquid=tainted_liquid, atr_or_other=max(0, liquid - tainted_liquid - elig),
+                vol24_min=float(v.min()) if len(v) else None, vol24_med=float(np.median(v)) if len(v) else None,
+                vol24_max=float(v.max()) if len(v) else None,
+                last_hole_age_med=float(np.median(hole_age)) if hole_age else None)
+
+
 def build(cache_dir, pop_path):
     import config
     import universe as U
@@ -57,6 +82,7 @@ def build(cache_dir, pop_path):
         dense, _ = U.fill_gaps(a[-config.WINDOW_BARS:])
         arrays[s] = dense
     out = U.live_hour(arrays, t_ms, feats)
+    pop['stats'] = frame_stats(arrays, out, U)
     return t_ms, feats, arrays, out, pop
 
 
@@ -85,7 +111,7 @@ def main(argv=None):
     os.replace(tmpx, xp)
     meta = dict(t_ms=t_ms, features_hash=pop.get('features_hash'), rows=n, loaded=len(arrays), expected=pop.get('expected'), coverage=pop.get('coverage'), seconds=round(time.time() - t0, 2),
                 peak_rss_mb=_peak_rss_mb(), n_train_elig=int(X['train_elig'].sum()) if n else 0, n_trade_ok=int(X['trade_ok'].sum()) if n else 0,
-                info={s: pop['info'][s] for s in (X['symbol'].tolist() if n else []) if s in pop.get('info', {})})
+                stats=pop.get('stats'), info={s: pop['info'][s] for s in (X['symbol'].tolist() if n else []) if s in pop.get('info', {})})
     tmpm = mp + '.tmp'
     with open(tmpm, 'w', encoding='utf-8') as f:
         json.dump(meta, f)

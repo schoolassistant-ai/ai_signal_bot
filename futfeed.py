@@ -64,6 +64,10 @@ class Denied(RuntimeError):
 _SECRET_RE = re.compile(r'(?i)((?:key|secret|token|auth\w*|healthcheck[_-]?url)\S*\s*[=:]\s*)\S+|\b[A-Za-z0-9_\-]{40,}\b')
 
 
+def _m(x):
+    return '?' if x is None else f'{float(x) / 1e6:.1f}M'
+
+
 def redact_text(text):
     """Best-effort scrub of a child's stderr before it reaches a log: key=value secrets and any 40+ character token-looking word."""
     return _SECRET_RE.sub(lambda m: (m.group(1) + '***') if m.group(1) else '***', str(text))
@@ -194,6 +198,7 @@ class KlineCache:
         self.bars = bars or config.FUTFEED_CACHE_BARS
         self._locks = collections.defaultdict(threading.Lock)
         self._idx = {}                       # symbol -> (n bars, last t): the hot paths never reload a file just to learn these two numbers
+        self._tail = {}                      # symbol -> float64 [<=48, 2] (t, quote volume) of the newest bars: liquidity checks never reload a file
         os.makedirs(root, exist_ok=True)
 
     def path(self, sym):
@@ -207,7 +212,13 @@ class KlineCache:
         if v is None:
             a = self.load(sym)
             v = self._idx.setdefault(sym, (len(a), int(a[-1, 0]) if len(a) else None))     # never overwrite a newer merge()
+            self._tail.setdefault(sym, a[-48:, [0, 6]].copy())
         return v
+
+    def tail(self, sym):
+        """(t, quote volume) of the newest <= 48 bars, from memory (one validated load the first time)."""
+        self.index(sym)
+        return self._tail.get(sym, np.empty((0, 2)))
 
     def peek(self, sym):
         """(n, last_t) ONLY if already indexed (no file I/O): for threads that must not touch the disk (the Telegram command thread)."""
@@ -217,6 +228,7 @@ class KlineCache:
         p = self.path(sym)
         if not os.path.exists(p):
             self._idx.pop(sym, None)
+            self._tail.pop(sym, None)
             return np.empty((0, 7))
         try:
             a = np.load(p, allow_pickle=False)
@@ -230,6 +242,7 @@ class KlineCache:
             except OSError:
                 pass
             self._idx.pop(sym, None)
+            self._tail.pop(sym, None)
             return np.empty((0, 7))
 
     def last_t(self, sym):
@@ -258,6 +271,7 @@ class KlineCache:
                         raise
                     time.sleep(0.05)
             self._idx[sym] = (len(m), int(m[-1, 0]))
+            self._tail[sym] = m[-48:, [0, 6]].copy()
             return int(m[-1, 0])
 
     def holes(self, sym):
@@ -273,6 +287,7 @@ class KlineCache:
 
     def delete(self, sym):
         self._idx.pop(sym, None)
+        self._tail.pop(sym, None)
         try:
             os.remove(self.path(sym))
         except OSError:
@@ -423,6 +438,10 @@ class FutFeed:
         self.built_t = None
         self.last_build = {}
         self.ws_subscribed = 0                       # T1.3d: symbols handed to the WebSocket connections
+        self._liquid = (None, frozenset())           # T1.3e: (hour t, coins with >= BREADTH_MIN_VOL_USD quote volume over the 24 bars before t)
+        self._unhealable = set()                     # T1.3e: (symbol, first hole bar) the REST backfill could not fill (no trades that hour) - not asked again
+        self._hole_scan_t = None
+        self._warned_elig_t = None
         self._bf_empty = (None, set())
         self._bf_pause_until = 0.0
         self.last_backfill = {}                      # T1.3d: the latest backfill pass (requests, denial reason, coins still behind)
@@ -685,6 +704,10 @@ class FutFeed:
                 self.cache.merge(s, bars)
             else:
                 empty.add(s)
+            if frm is not None:
+                for h_from, _k in self.cache.holes(s):                  # a hole that is still there after the REST answer does not exist on the exchange
+                    if h_from >= frm:
+                        self._unhealable.add((s, h_from))
             with self._lock:
                 if len(bars) < missing + 2 or self.cache.holes(s) == []:
                     self.dirty.pop(s, None)                    # a capped (> 1500 bars) gap stays marked for the next pass
@@ -709,13 +732,52 @@ class FutFeed:
         return n
 
     # ---------------------------------------------------------------- coverage + build
+    def liquid_set(self, t_ms):
+        """T1.3e: the coins that can matter for hour t: quote volume of the 24 cached bars BEFORE t >= BREADTH_MIN_VOL_USD (1M$, the breadth
+        population; the 5M$ train rows are a subset). A closed-candle event for a coin without trades only arrives with its next trade, so waiting
+        for EVERY coin made most hours late. Computed once per hour from the cache files."""
+        if self._liquid[0] == t_ms:
+            return self._liquid[1]
+        out = set()
+        for s in self.expected:
+            if self.cache.index(s)[0] < U.MIN_AGE_BARS:
+                continue
+            a = self.cache.tail(s)
+            prev = a[a[:, 0] < t_ms][-U.VOL_WINDOW_BARS:]
+            if len(prev) >= U.VOL_WINDOW_BARS and float(prev[:, 1].sum()) >= U.BREADTH_MIN_VOL_USD:
+                out.add(s)
+        self._liquid = (t_ms, frozenset(out))
+        return self._liquid[1]
+
     def coverage(self, t_ms):
+        """(coverage, have, expected) over the LIQUID coins of the population (T1.3e; all coins if none is liquid)."""
         self.flush_pending()
         exp = [s for s in self.expected if self.cache.index(s)[0] >= U.MIN_AGE_BARS]
+        liq = self.liquid_set(t_ms)
+        exp = [s for s in exp if s in liq] or exp
         if not exp:
             return 0.0, 0, 0
         have = sum(1 for s in exp if self.cache.last_t(s) == t_ms)
         return have / len(exp), have, len(exp)
+
+    def mark_recent_holes(self, t_ms):
+        """T1.3e: a hole inside the last GAP_BACK_BARS bars of a coin is a synthetic bar in the frame and taints train_elig (no train row may touch
+        a filled gap). Once per hour: send every such hole to the paced REST backfill (`dirty`); a hole REST could not fill is remembered."""
+        if self._hole_scan_t == t_ms:
+            return 0
+        self._hole_scan_t = t_ms
+        lo = t_ms - U.GAP_BACK_BARS * HOUR_MS
+        n = 0
+        for s in self.expected:
+            if not self.is_seeded(s) or self.cache.index(s)[0] < U.MIN_AGE_BARS:
+                continue
+            for frm, _k in self.cache.holes(s):
+                if frm >= lo and (s, frm) not in self._unhealable:
+                    with self._lock:
+                        self.dirty[s] = min(frm, self.dirty.get(s, frm))
+                    n += 1
+                    break
+        return n
 
     def _scrubbed_env(self):
         env = {k: os.environ[k] for k in CHILD_ENV_KEYS if k in os.environ}
@@ -730,7 +792,10 @@ class FutFeed:
         if res.get('status') == 'ok':
             try:
                 with open(os.path.join(self.root, f'meta_{int(t_ms)}.json'), encoding='utf-8') as f:
-                    res['rss_mb'] = (json.load(f) or {}).get('peak_rss_mb')
+                    meta = json.load(f) or {}
+                res['rss_mb'] = meta.get('peak_rss_mb')
+                res['frame'] = meta.get('stats')
+                self._warn_empty_frame(int(t_ms), res['frame'])
             except Exception:  # noqa: BLE001
                 pass
         else:
@@ -738,6 +803,15 @@ class FutFeed:
                         (' | stderr tail: ' + redact_text(str(res.get('stderr', '')).strip().replace('\n', ' | '))) if res.get('stderr') else '')
         self.last_build = res
         return res
+
+    def _warn_empty_frame(self, t_ms, st):
+        """T1.3e: a frame without any train_elig row makes the futures books score nothing (signal rate '?', 0 trades) - say why, once per hour."""
+        if not st or st.get('train_elig') or self._warned_elig_t == t_ms:
+            return
+        self._warned_elig_t = t_ms
+        log.warning('futfeed frame %s has train_elig=0: loaded %s rows %s liquid(>=5M) %s tainted(hole in last %s bars) %s of them liquid %s, other %s, '
+                    'vol24 min/med/max %s/%s/%s', t_ms, st.get('loaded'), st.get('rows'), st.get('liquid_5m'), U.GAP_BACK_BARS, st.get('tainted'),
+                    st.get('tainted_liquid'), st.get('atr_or_other'), st.get('vol24_min'), st.get('vol24_med'), st.get('vol24_max'))
 
     def _build(self, t_ms, features=None):
         feats = features or self._features_fn()
@@ -951,6 +1025,11 @@ class FutFeed:
         if self._seeded_all:
             parts.append(self.missing_text(t))
         lb = self.last_build or {}
+        fr = lb.get('frame')
+        if fr:
+            parts.append(f"frame: rows {fr.get('rows')}, train_elig {fr.get('train_elig')}, trade_ok {fr.get('trade_ok')}, liquid {fr.get('liquid_5m')}, "
+                         f"tainted {fr.get('tainted')} (liquid {fr.get('tainted_liquid')}), vol24 min/med/max "
+                         f"{_m(fr.get('vol24_min'))}/{_m(fr.get('vol24_med'))}/{_m(fr.get('vol24_max'))}")
         if lb:
             parts.append(f"last build hour {lb.get('t')}: {lb.get('status')} {lb.get('seconds', '?')}s rss {lb.get('rss_mb', '?')} MB")
         else:
@@ -1026,8 +1105,10 @@ class FutFeed:
             return 'فيد الفيوتشرز: جاهز، مستني أول بناء'
         if lb.get('status') != 'ok':
             return f"فيد الفيوتشرز: آخر بناء فشل ({lb.get('status')})"
+        fr = lb.get('frame')
+        frame = f" | مؤهل {fr.get('train_elig')}/{fr.get('rows')}" if fr else ''
         return (f"فيد الفيوتشرز: جاهز | تغطية {float(lb.get('coverage') or 0) * 100:.1f}% ({lb.get('have')}/{lb.get('expected')}) | "
-                f"آخر بناء {lb.get('seconds')}ث")
+                f"آخر بناء {lb.get('seconds')}ث{frame}")
 
     # ---------------------------------------------------------------- scheduler
     def tick(self, now_ms=None):
@@ -1035,15 +1116,18 @@ class FutFeed:
         now_ms = int(self._clock() * 1000) if now_ms is None else now_ms
         t = hour_floor_ms(now_ms) - HOUR_MS
         if self.built_t == t:
+            if self.dirty and self._clock() >= self._bf_pause_until:
+                self.backfill(t, max_seconds=config.FUTFEED_BACKFILL_SLICE_S)       # T1.3e: between builds, heal the holes the scan found (paced, same governor)
             return 'idle'
         if now_ms < t + HOUR_MS + config.FUTFEED_BUILD_GRACE_S * 1000:
             cov, _, _ = self.coverage(t)
-            if cov < 0.99:
+            if cov < config.FUTFEED_MIN_COVERAGE:
                 return 'waiting_ws'
         if not self.expected:
             return 'no_universe'
         if self._clock() < self._bf_pause_until and now_ms < t + HOUR_MS + (config.FUTFEED_BUILD_GRACE_S + config.FUTFEED_CATCHUP_S) * 1000:
             return 'catching_up'
+        self.mark_recent_holes(t)
         bf = self.backfill(t, max_seconds=config.FUTFEED_BACKFILL_SLICE_S)
         cov, _, _ = self.coverage(t)
         if (cov < config.FUTFEED_MIN_COVERAGE and self.last_backfill.get('left')

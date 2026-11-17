@@ -780,3 +780,23 @@ no_ws_bar a, gap_not_backfilled b, not_seeded c, too_young d, last backfill: R r
 logs the backfill result. Old tests changed: test_futfeed_visibility exact status text gains 'ws: not started'.
 STATUS: tests + G1 running, then safety-reviewer.
 RESUME FROM: finish T1.3d gates, STOP with the push command; then return to rm/T0.12-commissions (code done, 10% G2 + push pending).
+
+### T1.3e - futures shadow books: gaps 18/24 (not_ready), signal rate '?', 0 trades (2026-11-17, PRIORITY, branch rm/T1.3e-shadow-frame from origin/master 248b8d7)
+SYMPTOM: coverage 100 % (513/513), last build 10.4 s, but fut1: gaps 18/24 (last reason not_ready), 0 trades, rate '?' even in the 6 non-gap hours.
+CODE FINDINGS (no live data available to me - the read-only checks below decide which one is the real one):
+ (a) `rate '?'` = the day tally has elig == 0: in ok hours the frame had NO train_elig row. train_elig = vol24 >= 5M$ AND trailing median ATR% AND
+     NO synthetic (filled) bar within the last GAP_BACK_BARS = 300 bars. One missing hour anywhere in a coin's last 300 cached bars (12.5 days)
+     taints the coin; a cache whose archive->WS seam / WS misses left holes taints (nearly) every coin. Before this task nothing healed holes except
+     a one-off scan_holes() after seeding, and nothing reported the frame's own numbers.
+ (b) vol24 'wrong units' is NOT supported by the code: WS 'q' (quote) -> column 6, REST k[7] (quote) -> column 6, archive column 6; a new test proves
+     U.vol24 on the cache is identical (to the float) whether the last 30 bars came from the archive, the WebSocket or REST (train == live).
+ (c) not_ready: tick() waited for 99 % of ALL coins (90 s grace), and a coin without trades only gets its closed-candle event with its NEXT trade, so
+     in most hours the build started at ~+90 s and was ready ~+100 s, but the shadow worker waits FUTFEED_WAIT_S = 30 s (SHADOW_BUDGET_S 60 s caps it).
+     The same t is used on both sides (bot last_closed = futfeed t = OPEN time of the last closed bar).
+FIX: frame stats (loaded/rows/train_elig/trade_ok/liquid/tainted/vol24 min-med-max/hole age) in the child's meta, the 'futfeed status' log line, the Arabic /shadow
+line ('مؤهل N/rows') and ONE WARNING per hour when train_elig == 0 (with the breakdown); hourly scan of holes in the last 300 bars -> paced REST backfill (a hole REST
+cannot fill = no trades that hour: remembered, not asked again) + healing between builds; coverage and the build gate are over the LIQUID coins (24 bars before t
+>= 1M$ = the breadth population) at FUTFEED_MIN_COVERAGE (0.98, the same threshold take() applies) instead of 99 % of everything.
+Old tests changed: none. New: tests/test_futfeed_frame.py (12 tests, chunk 7).
+STATUS: tests green locally; gates + review running.
+RESUME FROM: push rm/T1.3e-shadow-frame, CI, STOP with `git push origin rm/T1.3e-shadow-frame:master`; after deploy read the 'futfeed status' frame: part and the 'train_elig=0' WARNING.
