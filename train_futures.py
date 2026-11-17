@@ -749,7 +749,7 @@ def stage_G(cfg):
     span_h = folds[-1][1] - folds[0][0]
     params = dict(PARAMS, num_threads=cfg['threads'])
     total = len(D['hidx'])
-    keep = {k: np.full(total, np.nan, np.float32) for k in ('pL', 'pS', 'thrL', 'thrS')}
+    keep = {k: np.full(total, np.nan, np.float64) for k in ('pL', 'pS', 'thrL', 'thrS')}          # float64: a1 compares p >= thr exactly like pick_signals
     tr, info = run_walk_forward(D, folds, wf_lo, params, ROUNDS, guard_fn=lambda w: guard(cfg['max_rss_mb'], w), thr_policy='train_q95', keep=keep)
     res = W.evaluate(tr, uni['grid_start_ms'], span_h)
     r0 = res[W.TIERS[0]]
@@ -769,6 +769,11 @@ def stage_G(cfg):
         return np.load(pth, allow_pickle=False) if os.path.exists(pth) else None
     m = tr['vol'] >= W.TIERS[0]
     sig = {k: tr[k][m] for k in ('h', 'cid', 'side', 'score', 'vol')}
+    same = np.array_equal(XR.portfolio(sig['h'], sig['cid'], tr['hold'][m], sig['score'], sig['side']), W.simulate_portfolio(sig['h'], sig['cid'], tr['hold'][m], sig['score']))
+    line2b = f"INTEGRITY 2b (portfolio code): exit_research.portfolio == wf_futures.simulate_portfolio on the {int(m.sum())} tier signals with the label holds -> {'OK' if same else 'FAILED'}"
+    print(line2b, flush=True)
+    if not same:
+        raise RuntimeError('integrity check 2b failed: the study portfolio differs from the walk-forward portfolio - STOP (NEEDS DECISION)')
     ok1, n1, share, worst = XR.label_integrity(sig['h'], sig['cid'], sig['side'], tr['R'][m], coin_loader, uni['grid_start_ms'])
     line1 = f"INTEGRITY 1 (label plan): {n1} signals re-simulated, {share * 100:.2f} % identical (<= 1e-4 R), worst |diff| {worst:.4f} R -> {'OK' if ok1 else 'FAILED'}"
     print(line1, flush=True)
@@ -776,7 +781,7 @@ def stage_G(cfg):
         raise RuntimeError('integrity check 1 failed: the simulator does not reproduce the walk-forward labels - STOP (NEEDS DECISION)')
     btc = coin_loader(coins.index('BTCUSDT'))
     out, text = XR.run_study(sig, rows, coin_loader, btc, uni['grid_start_ms'], span_h, log=lambda *a: print(*a, flush=True))
-    text = '\n'.join([line2, line1, text])
+    text = '\n'.join([line2, line2b, line1, text])
     print(text, flush=True)
     with open(P(cfg, 'exits_report.txt'), 'w', encoding='utf-8') as f:
         f.write(text + '\n')

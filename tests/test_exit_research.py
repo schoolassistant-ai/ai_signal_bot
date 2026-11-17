@@ -253,3 +253,40 @@ def test_study_stops_when_the_oracle_has_nothing_to_gain():
     sig['side'] = np.ones(len(sig['h']), dtype=int)
     out, text = X.run_study(sig, rows, lambda c: coins[c], btc, T0, 1400, log=lambda *a: None)
     assert out.get('stop') is True and 'T2.0 STOP' in text and 'NEEDS DECISION' in text and 'baseline CURRENT' not in text
+
+
+# ---------------------------------------------------------------- no-lookahead review follow-ups
+def test_a_rule_exit_is_realised_one_bar_after_the_decision_in_the_equity_curves():
+    base_rows = [(100, 101, 99.5, 100.8), (101, 101.5, 100.5, 101.2), (101.4, 102, 101, 101.8)]
+    o, h, l, c = _bars(base_rows)
+    r = X.simulate(o, h, l, c, 0, 1.0, 1, X.PLANS['CURRENT'], rule=lambda m: m == 2)
+    assert r['fired'] and r['hold'] == 2 and r['ehold'] == 3
+    o2, h2, l2, c2 = _bars([base_rows[0], base_rows[1], (110.0, 110.5, 109.5, 110.2)])         # ONLY the next open (the execution price) differs
+    r2 = X.simulate(o2, h2, l2, c2, 0, 1.0, 1, X.PLANS['CURRENT'], rule=lambda m: m == 2)
+    assert r['path'][:-1] == r2['path'][:-1] and r['path'][-1] != r2['path'][-1]               # the marks up to the decision do not depend on the execution price
+    nat = X.simulate(o, h, l, c, 0, 1.0, 1, X.PLANS['CURRENT'])
+    assert nat['ehold'] == nat['hold']
+
+
+def test_c2_uses_the_portfolio_order_for_same_hour_ties():
+    h = np.zeros(5, dtype=int)
+    cid = np.array([4, 3, 2, 1, 0])
+    score = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    w = X.same_direction_weights(h, np.full(5, 20), np.ones(5, dtype=int), cid=cid, score=score)
+    assert w.tolist() == [0.5, 0.5, 1, 1, 1]                                                     # the two LOWEST scores are the 4th and 5th
+
+
+def test_study_refuses_rows_that_are_not_one_contiguous_block_per_coin():
+    sig, rows, coins, btc = _world(preds=False)
+    bad = dict(rows)
+    bad['cid'] = rows['cid'].copy()
+    bad['cid'][5:10] = 3                                                                          # coin 3 appears inside coin 0's block
+    with pytest.raises(X.StudyStop):
+        X.run_study(sig, bad, lambda c: coins[c], btc, T0, 1400, log=lambda *a: None)
+
+
+def test_study_report_carries_the_integrity_3_availability_and_c2_lines():
+    sig, rows, coins, btc = _world(preds=True)
+    out, text = X.run_study(sig, rows, lambda c: coins[c], btc, T0, 1400, log=lambda *a: None)
+    assert text.startswith('INTEGRITY 3 (never-firing rule == baseline)') and '0 differences -> OK' in text
+    assert 'a1/a2 availability:' in text and 'c2 note:' in text and out['integrity3']['bad'] == 0

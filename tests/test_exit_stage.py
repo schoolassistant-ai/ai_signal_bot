@@ -41,7 +41,7 @@ def test_stage_g_runs_end_to_end_when_the_control_matches(job, monkeypatch, caps
     monkeypatch.setattr(W, 'T11D_CONTROL', ctl)
     r = T.stage_G(cfg)
     txt = capsys.readouterr().out
-    assert 'INTEGRITY 2 (control)' in txt and '-> OK' in txt and 'INTEGRITY 1 (label plan)' in txt and 'EXIT RULES STUDY' in txt
+    assert 'INTEGRITY 2 (control)' in txt and '-> OK' in txt and 'INTEGRITY 2b (portfolio code)' in txt and 'INTEGRITY 1 (label plan)' in txt and 'EXIT RULES STUDY' in txt
     rep = open(T.P(cfg, 'exits_report.txt'), encoding='utf-8').read()
     assert rep.startswith('INTEGRITY 2') and 'T2.0' in rep
     assert json.load(open(T.P(cfg, 'exits_results.json')))['n_signals'] > 0
