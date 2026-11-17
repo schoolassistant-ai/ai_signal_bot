@@ -734,7 +734,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # a half-size entry only ever happens with >= 3 same-direction positions open on that engine, its risk is exactly half of a full one, and the SL invariant above still holds.
     SIM_SAME_DIR_HALF = os.environ.get('SIM_SAME_DIR_HALF', '0') == '1'
     if SIM_SAME_DIR_HALF:
-        monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', True)
+        monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'both')
     fake.entry_timeout_rate = live_fake.entry_timeout_rate = SIM_ENTRY_TIMEOUT_FILLED
     fake.now_fn = live_fake.now_fn = lambda: clock['now']
     tf_reported = set()

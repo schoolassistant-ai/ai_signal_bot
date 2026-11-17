@@ -391,11 +391,12 @@ def _tracked_open(st, ctx=_TESTNET_CTX):
 
 def _same_dir_risk_scale(st, sig, ctx=_TESTNET_CTX):
     """T2.2 (T2.1 research rule c2). Returns (scale, n_same): 0.5 when config.SAME_DIR_HALF_SIZE is on and at least SAME_DIR_HALF_SIZE_MIN_OPEN OTHER positions
-    of the same direction are 'entering' or 'open' on THIS engine, else (1.0, n). Testnet and live are counted separately; the signal itself and closed/error
+    of the same direction are 'entering' or 'open' on THIS engine, else (1.0, n). config.SAME_DIR_HALF_SIZE is off | testnet | live | both: the rule is active only for the engine(s) it names. Testnet and live are counted separately; the signal itself and closed/error
     ones never count. Only the risk amount changes - the SL distance, the TP legs, the caps and every default stay as they were."""
     field = f'{ctx.field_prefix}_status'
     n = sum(1 for s in st['open'] + st['closed'] if s is not sig and s.get('side') == sig.get('side') and s.get(field) in ('entering', 'open'))
-    if config.SAME_DIR_HALF_SIZE and n >= config.SAME_DIR_HALF_SIZE_MIN_OPEN:
+    engine = 'testnet' if ctx.field_prefix == 'exec' else 'live'
+    if config.SAME_DIR_HALF_SIZE in ('both', engine) and n >= config.SAME_DIR_HALF_SIZE_MIN_OPEN:
         return 0.5, n
     return 1.0, n
 

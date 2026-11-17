@@ -1,23 +1,32 @@
-# T2.0 - Exit potential (oracle upper bound)   (2026-11-17, run on the futures-trainer volume at 10:44 UTC, code: exit_research.py / train_futures.py stage G, `JOB_MODE=exits`)
+# T2.0 - Exit potential (oracle upper bound)   (2026-11-17, futures-trainer volume, `JOB_MODE=exits`, code exit_research.py / train_futures.py stage G)
 
-## Pre-registered criteria (copied from PROGRESS.md, "T2.0 / T2.1 - EXIT RULES RESEARCH: PRE-REGISTRATION", FROZEN 2026-11-17)
-- T2.0 potential: per baseline (plan CURRENT, plan TP1) the ORACLE best-exit-hour uplift (for each taken trade, the best R over closing at the open of any later bar, incl. the label cost and one extra taker side, vs the baseline R) = an UPPER BOUND.
-- STOP condition: oracle uplift < +0.03 R/trade for BOTH baselines -> NEEDS DECISION, run nothing else.
+## Pre-registered criteria (PROGRESS.md "T2.0 / T2.1 - EXIT RULES RESEARCH: PRE-REGISTRATION", FROZEN 2026-11-17)
+- T2.0 potential: per baseline (plan CURRENT, plan TP1) the ORACLE best-exit-hour uplift (per taken trade, the best R over closing at the open of any later bar incl. the label cost and one extra taker side, minus the baseline R) = an UPPER BOUND; where R is lost (SL exits that had been >= +1R first).
+- STOP: oracle uplift < +0.03 R/trade for BOTH baselines -> NEEDS DECISION, run nothing else.
 
 ## Data / protocol
-The T1.1 full build on the futures-trainer volume, the T1.1d walk-forward unchanged (train_q95, 365 d minimum train, quarterly folds, thr = 95th percentile of the TRAIN predictions, purge >= 48 h), tier vol24 >= 10M$, portfolio cap 5, one position per coin, risk 0.25 %.
-Integrity gates (all reported OK by the job, per Ahmed 2026-11-17): control reproduces T1.1d (n=2320, +0.137, maxDD -9.3 %), the study portfolio equals the walk-forward portfolio (2b), the simulator reproduces the walk-forward labels on every signal (1), a never-firing rule equals its baseline on every taken trade (3).
+T1.1 full build on the futures-trainer volume, T1.1d walk-forward unchanged (train_q95, 365 d min train, 91 d folds, thr = 95th percentile of the TRAIN predictions, purge >= 48 h), tier vol24 >= 10M$, portfolio cap 5, one position per coin, risk 0.25 %. 6,336,189 walk-forward rows, 8 folds, 237,495 tier signals.
 
-## Result
-| baseline | oracle uplift (R/trade) | vs the STOP threshold |
-|---|---|---|
-| CURRENT | +0.846 | far above +0.03 |
-| TP1 | +0.467 | far above +0.03 |
+## Integrity checks (verbatim from the job log)
+```
+INTEGRITY 2 (control): taken n 2320 (T1.1d 2320), mean +0.137 (+0.137), maxDD -9.3 % (-9.3 %) -> OK
+INTEGRITY 2b (portfolio code): exit_research.portfolio == wf_futures.simulate_portfolio on the 237495 tier signals with the label holds -> OK
+INTEGRITY 1 (label plan): 237495 signals re-simulated (0 skipped: data end / no ATR / no file), 100.00 % identical (<= 1e-4 R), worst |diff| 0.0000 R -> OK
+INTEGRITY 3 (never-firing rule == baseline, R/hold/ehold/fired/path, every taken trade of both plans): 5397 checks, 0 differences -> OK
+```
 
-Verdict: criterion met - the STOP did not trigger, T2.1 was run. The oracle is an upper bound that uses the future (it picks the best exit hour AFTER seeing the path); it says only that a perfect exit decision would be worth a lot, not that any realisable rule can capture it (see RESULTS_T2_1.md: none of the tested exit rules did).
+## Result (verbatim)
+```
+T2.0 CURRENT: baseline mean R +0.118 | ORACLE best-exit-hour uplift +0.846 R/trade (upper bound, exit cost included) | SL exits 1101/2081, of those 10 % had been >= +1R before the stop
+T2.0 TP1: baseline mean R +0.053 | ORACLE best-exit-hour uplift +0.467 R/trade (upper bound, exit cost included) | SL exits 1427/3316, of those 0 % had been >= +1R before the stop
+T2.0 passes (an uplift >= +0.03 R exists for at least one baseline); T2.1 follows.
+```
+| baseline | taken trades | baseline mean R | oracle uplift | SL exits | of those >= +1R before the stop |
+|---|---|---|---|---|---|
+| CURRENT | 2081 | +0.118 | +0.846 R | 1101 / 2081 | 10 % |
+| TP1 | 3316 | +0.053 | +0.467 R | 1427 / 3316 | 0 % |
 
-## Not transcribed yet
-The SL-exit decomposition lines ("SL exits n/N, x % had been >= +1R before the stop") and the per-baseline mean R of the oracle were printed in the job log but were not part of the summary I received; they will be added from `exits_report.txt` when Ahmed pastes it. No number in this file was estimated.
+Verdict: criterion met (uplift far above +0.03 R for both baselines) - T2.1 was run. The oracle uses the future (it picks the best exit hour after seeing the path): it is an upper bound on what a perfect exit decision could add, not something a rule can capture (see RESULTS_T2_1.md: none of the tested exit rules did). Where R is lost: under CURRENT 10 % of the SL exits had been >= +1R before the stop (winners reverting); under TP1 none (the 1R target is taken first).
 
 ## Caveats
-Oracle = upper bound by construction; same-entries comparison (a rule that exits earlier does not let another signal in); normal-approximation p-values; see RESULTS_T2_1.md for the row-filter caveat that affects a1/a2.
+Oracle = upper bound by construction; same-entries comparison; normal-approximation p-values; the row-availability caveat for a1/a2 is in RESULTS_T2_1.md.
