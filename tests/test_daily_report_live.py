@@ -76,3 +76,32 @@ def test_tracker_line_counts_only_signals_the_tracker_closed_that_day():
 def test_the_unchanged_old_sections_are_still_there():
     text = trades.daily_report_text({'open': [], 'closed': []}, DAY, 'v1')
     assert 'إشارات النهاردة: 0' in text and 'مفيش صفقات قفلتها النهاردة' in text and 'مفيش صفقات داخلها دلوقتي' in text
+
+
+def test_a_malformed_stored_field_never_costs_the_daily_report(caplog):
+    bad = _sig('AAAUSDT', live=(1.0, 10.0, 'binance'))
+    bad['live_closed_at'] = 'not-a-date'
+    worse = _sig('BBBUSDT')
+    worse['remaining'] = None
+    text = trades.daily_report_text({'open': [], 'closed': [bad, worse]}, DAY, 'v1')
+    lines = text.split('\n')
+    assert '⚠️ تعذر عرض نتيجة اللايف في التقرير - التفاصيل في اللوج' in lines
+    assert 'إشارات النهاردة: 2' in text and 'مفيش صفقات قفلتها النهاردة' in text                 # the rest of the report is intact
+
+
+def test_many_live_trades_are_capped_but_the_total_covers_all():
+    sigs = [_sig(f'S{i:03d}USDT', live=(1.0, 10.0, 'binance')) for i in range(100)]
+    lines = _lines({'open': [], 'closed': sigs})
+    assert lines[3] == '🤖 <b>لايف - النتيجة الحقيقية</b> (100 صفقة): +100.00R | +1,000.00$'
+    assert sum(1 for l in lines if l.startswith('• S')) == trades.DAILY_LIVE_LINES_MAX
+    assert 'و 70 صفقة كمان' in '\n'.join(lines)
+
+
+def test_the_daily_report_is_sent_in_pieces_when_long(monkeypatch):
+    import bot
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send_long', lambda text, *a, **k: sent.append(text) or 1)
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, *a, **k: sent.append(('short', text)) or 1)
+    src = open(bot.__file__, encoding='utf-8').read()
+    body = src[src.index('def maybe_send_daily_report'):src.index('BACKUP_UNCONFIGURED_TEXT')]
+    assert 'telegram.send_long(text)' in body and 'telegram.send(text)' not in body

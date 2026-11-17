@@ -519,7 +519,7 @@ def maybe_send_daily_report():
         STATE['last_daily_report_date'] = today.isoformat()
         _safe_save()
     health.prune()
-    telegram.send(text)
+    telegram.send_long(text)
 
 
 BACKUP_UNCONFIGURED_TEXT = ('⚠️ النسخ الاحتياطي اليومي مش شغال: BACKUP_CHAT_ID مش متحدد.\n'
