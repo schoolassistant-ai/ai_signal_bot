@@ -851,6 +851,11 @@ REVIEW: the no-lookahead-reviewer MUST pass on stage G before its first full run
 RUN: Ahmed starts the futures-trainer job with JOB_MODE=exits (single run; the pre-registered grid above is the whole run). A second run with different parameters is a different experiment and needs a new pre-registration.
 NOT IN SCOPE: T2.2 (exit model) and anything touching the live bot; a rule that passes would only become a challenger/SMART plan through T2.3/T2.4 with Ahmed's approval.
 RESUME FROM: (done below) code written; no-lookahead + safety review, push, Ahmed runs JOB_MODE=exits.
+### CI budget - cheap push gate, full matrix by dispatch (2026-11-17, branch rm/CI-cheaper-push from origin/master)
+RULE (Ahmed): every push to rm/** = G1 (all 9 chunks incl. fuzz) + G2 at 3 % with shadow OFF (the fingerprint d036afa4f5e601be/456f98fd3620e2e0 n=360). The FULL matrix (G2 3 %/10 % x shadow 0/1/3/2f, g2-master legs, g2-entry-timeout, G5) runs only on
+`workflow_dispatch`, once on the final commit before each master push; the master push command is given only after that run is 22/22 green with the baseline fingerprints (3 % d036afa4.../456f98fd... n=360, 10 % 3cc746d9.../adcc9fc8... n=361).
+A superseded PUSH run on a branch is cancelled; dispatch runs have their own concurrency group. Measured on run 43880547809: full run ~76 billable min (ceil per job), push gate ~22 billable min; wall clock 7.5 -> 5.5 min.
+HOW: `gh workflow run verify --ref <branch>` (or the Actions tab). Never weakens the master gate: the dispatch run is the full matrix of before.
 ### T2.dup - duplicate Telegram messages (2026-11-17, branch rm/T2.dup-message-marker from origin/master)
 CAUSE (code): both senders SEND first and persist later. `bot.run_cycle` sends `ev['text']` for every TP/SL/48h event inside the signal loop and saves once at the
 end of the pass; `execution._finalize_close` flips the status in memory and sends the close message, the next save comes later. A restart between the send and the

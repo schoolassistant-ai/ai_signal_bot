@@ -27,9 +27,12 @@ permissions:
 env:
   PYTHONHASHSEED: '0'      # T0.11c: set/dict iteration order of str keys must not vary between processes (it re-orders exchange calls and so the fault call indices)
 
+# CI budget: a PUSH to rm/** runs the cheap gate (G1 chunks + G2 at 3 %, shadow off). The FULL matrix (G2 at 3 %/10 % with every shadow variant, the master
+# baseline legs, the entry-timeout negative control, G5) runs only via workflow_dispatch - triggered ONCE on the final commit before each master push.
+# A superseded PUSH run on the same branch is cancelled; a dispatch run has its own group and is never cancelled by a push (nor cancels one).
 concurrency:
-  group: verify-${{ github.ref }}
-  cancel-in-progress: true
+  group: verify-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   setup:
@@ -46,6 +49,7 @@ jobs:
           IN_RATES: ${{ github.event.inputs.rates }}
           IN_PLAN: ${{ github.event.inputs.plan }}
           IN_REPS: ${{ github.event.inputs.reps }}
+          IN_EVENT: ${{ github.event_name }}
         run: |
           python3 - <<'EOF'
           import json, os
@@ -56,6 +60,8 @@ jobs:
               inc = [{'shadow': s, 'rate': r} for r in rates for s in shadow]
           else:
               inc = [{'shadow': s, 'rate': '0.03'} for s in ('0', '1', '3')] + [{'shadow': s, 'rate': '0.10'} for s in ('0', '3')] + [{'shadow': '2f', 'rate': '0.03'}, {'shadow': '2f', 'rate': '0.10'}]
+          if os.environ.get('IN_EVENT') != 'workflow_dispatch':
+              inc = [{'shadow': '0', 'rate': '0.03'}]          # push: the cheap gate only (shadow off, 3 %); the full matrix is dispatched before a master push
           reps = max(1, int(os.environ.get('IN_REPS') or '1'))
           minc = [{'rate': r, 'rep': str(k)} for r in sorted({i['rate'] for i in inc}) for k in range(1, reps + 1)]
           inc = [dict(i, rep=str(k)) for i in inc for k in range(1, reps + 1)]
@@ -140,6 +146,7 @@ jobs:
           path: g2.txt
 
   g2-master:
+    if: github.event_name == 'workflow_dispatch'
     # the origin/master baseline on the SAME canonical cache file and the same environment, for the fingerprint comparison
     needs: setup
     runs-on: ubuntu-latest
@@ -193,6 +200,7 @@ jobs:
           path: g2-master.txt
 
   g2-entry-timeout:
+    if: github.event_name == 'workflow_dispatch'
     # T0.13: SIM_ENTRY_TIMEOUT_FILLED=0.3 - 30% of entry orders FILL on the exchange but the call times out and the first lookup fails.
     # The branch code MUST pass every invariant; the pinned pre-T0.13 code (c538fce) run with the SAME harness MUST FAIL on the T0.13 invariant
     # (a filled position given up on as an error, unprotected and untracked). The master leg "passes" only when it fails.
@@ -255,6 +263,7 @@ jobs:
           path: g2-entry-timeout.txt
 
   g5:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
