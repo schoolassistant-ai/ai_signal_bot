@@ -145,6 +145,17 @@ def _now():
 _save_failed_alerted = {'v': False}  # AUDIT v3: dedup flag - see the docstring below
 
 
+def _send_event_once(sig, ev):
+    """T2.dup: the TP/SL/48h event message of a signal goes out at most once. The marker and the whole state are persisted BEFORE the send, so a
+    restart that re-derives the same event finds the marker and stays silent (a crash between persist and send loses one message, never duplicates it)."""
+    if not trades.mark_announced(sig, f"ev:{ev['kind']}"):
+        log.info('%s: %s already announced - not sending a second message', sig.get('symbol'), ev.get('kind'))
+        return False
+    _safe_save()
+    telegram.send(ev['text'])
+    return True
+
+
 def _safe_save():
     """Wraps trades.save(STATE): a disk/permission failure must never crash a cycle or a
     command (Finding G-2) - it's logged and alerted once, and the caller carries on with
@@ -1043,7 +1054,7 @@ def run_cycle():
                 # being managed; trades.update must NOT run on it again (it would re-evaluate SL/TP on later bars and re-emit events).
                 for ev in (trades.update(sig, df) if sig['remaining'] > 0 else []):
                     if trades.status(sig) == 'taken':
-                        telegram.send(ev['text'])
+                        _send_event_once(sig, ev)
                         if ev['kind'] in ('tp1', 'tp2', 'tp3'):
                             tp_n = {'tp1': 1, 'tp2': 2, 'tp3': 3}[ev['kind']]
                             if trades.apply_plan_leg(sig, tp_n):
@@ -2453,6 +2464,7 @@ def main():
     except Exception as e:
         log.exception('starting account-sync user data stream failed: %s', e)
     try:
+        execution.set_persist(_safe_save)
         execution.startup_check()
         execution.recover_orphaned_entries(STATE)  # fast SL/TP recovery after a crash - don't wait for the next hourly cycle
         with trades.LOCK:  # AUDIT v3 / Layer 6: the Telegram command thread is already running by

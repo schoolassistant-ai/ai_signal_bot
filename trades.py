@@ -143,6 +143,16 @@ def save(st):
         os.replace(tmp, PATH)
 
 
+def mark_announced(sig, key):
+    """Duplicate-message guard: True exactly once per (signal, key). `sig['announced']` is part of the persisted state, so a restart cannot
+    announce the same event twice. The caller persists BEFORE it sends (at-most-once) and holds whatever lock protects `sig`."""
+    ann = sig.setdefault('announced', {})
+    if key in ann:
+        return False
+    ann[key] = utcnow().isoformat()
+    return True
+
+
 def decimals(tick, price):
     if tick and tick > 0:
         return max(0, int(round(-math.log10(tick))))

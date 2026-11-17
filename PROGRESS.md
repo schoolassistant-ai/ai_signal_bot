@@ -813,3 +813,15 @@ row (time, type, asset, amount) of the last 3 closed exec/live trades of the sym
 NOTE: step 1 of Ahmed's request (print HBAR's real rows) needs the live API; I cannot call it - run `/repair_costs rows HBARUSDT` after deploy.
 STATUS: tests green locally; gates running.
 RESUME FROM: push rm/T0.12b-exit-commission, CI, then Ahmed pushes :master; after deploy: `/repair_costs rows HBARUSDT`, `/repair_costs` (expect 2 commissions per trade; 3+ on partial fills), then apply.
+
+### T2.dup - duplicate Telegram messages (2026-11-17, branch rm/T2.dup-message-marker from origin/master)
+CAUSE (code): both senders SEND first and persist later. `bot.run_cycle` sends `ev['text']` for every TP/SL/48h event inside the signal loop and saves once at the
+end of the pass; `execution._finalize_close` flips the status in memory and sends the close message, the next save comes later. A restart between the send and the
+save finds the OLD state and sends the same message again (the in-process race was fixed earlier by the status flip under trades.LOCK).
+DESIGN: `sig['announced'] = {key: iso time}` - persisted per signal id. `trades.mark_announced(sig, key)` is True exactly once. Keys: 'ev:<kind>' (sl/tp1/tp2/tp3/time)
+at the TP/SL sender and 'fin:<prefix>' (exec/live) at `_finalize_close`. ORDER: mark -> persist the WHOLE state -> send (at-most-once: a crash between persist and
+send loses one message, never duplicates it). `_finalize_close` persists AFTER closed_at/pnl are set (a crash earlier replays the whole finalize, nothing is lost) through
+`execution.set_persist(fn)` (bot wires `_safe_save`; a failing/absent hook never blocks the send). A marker present while the status is still open (restore, replay) completes
+the finalize but sends nothing. No order/SL logic touched; G2 fingerprints must not move.
+STATUS: tests first.
+RESUME FROM: write tests/test_announce_once.py (failing first), then trades.mark_announced, execution._finalize_close + set_persist, bot._send_event_once + wiring.

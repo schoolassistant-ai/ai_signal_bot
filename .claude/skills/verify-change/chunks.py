@@ -37,7 +37,7 @@ CHUNKS = {
     '6': ['exit_plans', 'exit_plans_execution', 'live_check', 'live_confirm_auto', 'live_risk_limits',
           'exec_debug_and_e2e_commands', 'testnet_e2e', 'live_account_smoke'],
     # new test files added by later roadmap tasks go into chunk 7 (or a new chunk) - --check enforces it
-    '7': ['state_load_after_lock', 'backup', 'status_pnl_unknown', 'health', 'entry_race', 'rate_limit_backoff', 'degraded_heartbeat', 'dead_id', 'e2e_isolation', 'sl_never_cancelled', 'fetch_window', 'bot_event_dispatch', 'panic_not_behind_lock', 'train_futures', 'warmup_parity', 'wf_futures', 'registry', 'shadow', 'purge_calib', 'wf_mtm', 'backup_registry', 'shadow_bot_hook', 'longrun_cache', 'save_race', 'futures_live_parity', 'futfeed', 'shadow_futures', 'challenger_pack', 'shadow_report', 'futfeed_audit', 'unconfirmed_entry', 'futfeed_visibility', 'futfeed_coverage', 'futfeed_frame', 'commissions'],
+    '7': ['state_load_after_lock', 'backup', 'status_pnl_unknown', 'health', 'entry_race', 'rate_limit_backoff', 'degraded_heartbeat', 'dead_id', 'e2e_isolation', 'sl_never_cancelled', 'fetch_window', 'bot_event_dispatch', 'panic_not_behind_lock', 'train_futures', 'warmup_parity', 'wf_futures', 'registry', 'shadow', 'purge_calib', 'wf_mtm', 'backup_registry', 'shadow_bot_hook', 'longrun_cache', 'save_race', 'futures_live_parity', 'futfeed', 'shadow_futures', 'challenger_pack', 'shadow_report', 'futfeed_audit', 'unconfirmed_entry', 'futfeed_visibility', 'futfeed_coverage', 'futfeed_frame', 'commissions', 'announce_once'],
 }
 # the fuzz file is run as two separate invocations (one test each), never as one file
 FUZZ = {'fuzz-fast': 'tests/test_state_machine_fuzz.py::test_fast_fuzz_layer',

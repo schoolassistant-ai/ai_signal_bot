@@ -2194,6 +2194,24 @@ def _settle_unconfirmed_flat(sig, fsym, ctx):
                       f"بعد {int(grace)} ثانية - لسه بنراقبه")
 
 
+_PERSIST = None          # set by bot.main: persists the whole state (never raises); the close message is announced only AFTER it ran
+
+
+def set_persist(fn):
+    global _PERSIST
+    _PERSIST = fn
+
+
+def _persist_state():
+    fn = _PERSIST
+    if fn is None:
+        return
+    try:
+        fn()
+    except Exception as e:  # noqa: BLE001  (a failed save must never swallow the message: the worst case is the old duplicate risk)
+        log.warning('state persist before the close message failed: %s', e.__class__.__name__)
+
+
 def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     """The position is gone (amt==0): cancel any stragglers, pull real income since the real
     entry, and finalize this signal's execution-layer result. Idempotent AND race-safe: the
@@ -2211,6 +2229,7 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         if sig.get(f'{p}_status') == 'closed':
             return
         sig[f'{p}_status'] = 'closed'
+        first = trades.mark_announced(sig, f'fin:{p}')            # T2.dup: this close is announced once, ever (persisted with the signal)
     _cancel_all_bot_orders(sig, fsym, ctx, known_flat=True)    # only reached for a position the caller read as flat
     sig[f'{p}_closed_at'] = trades.utcnow().isoformat()
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'closed'
@@ -2225,6 +2244,10 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     real_r = sig.get(f'{p}_realized_R')
     pnl_txt = f"{real_pnl:+.2f}$" if real_pnl is not None else 'قيد التأكيد (هيتحدث لاحقاً)'
     r_txt = f"{real_r:+.2f}R" if real_r is not None else 'غير معروف'
+    if not first:
+        log.info('%s/%s: close already announced - not sending a second message', fsym, p)
+        return
+    _persist_state()                                               # marker + closed_at + pnl are on disk BEFORE the send
     telegram.send(f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}")
 
 
