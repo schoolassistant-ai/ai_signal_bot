@@ -850,7 +850,7 @@ REPORT per rule and baseline: trades, mean R, SE, win %, profit factor, maxDD (r
 REVIEW: the no-lookahead-reviewer MUST pass on stage G before its first full run (decision at the close of t uses nothing after t; thr/fold state from train only); safety-reviewer for the job code (no keys, no network beyond the existing public build).
 RUN: Ahmed starts the futures-trainer job with JOB_MODE=exits (single run; the pre-registered grid above is the whole run). A second run with different parameters is a different experiment and needs a new pre-registration.
 NOT IN SCOPE: T2.2 (exit model) and anything touching the live bot; a rule that passes would only become a challenger/SMART plan through T2.3/T2.4 with Ahmed's approval.
-RESUME FROM: Ahmed approves/edits this pre-registration; then implement stage G + the simulator + synthetic-data tests (G1), no-lookahead review, push, Ahmed runs the job.
+RESUME FROM: (done below) code written; no-lookahead + safety review, push, Ahmed runs JOB_MODE=exits.
 ### T2.dup - duplicate Telegram messages (2026-11-17, branch rm/T2.dup-message-marker from origin/master)
 CAUSE (code): both senders SEND first and persist later. `bot.run_cycle` sends `ev['text']` for every TP/SL/48h event inside the signal loop and saves once at the
 end of the pass; `execution._finalize_close` flips the status in memory and sends the close message, the next save comes later. A restart between the send and the
@@ -881,3 +881,13 @@ from trades whose pnl source is Binance income, an estimate shows its R and '$ Ù
 last_checked). The old sections follow unchanged (old tests untouched). No order/risk code.
 STATUS: tests green (7 new + the old report tests).
 RESUME FROM: gates, push, CI, STOP with `git push origin rm/T2.daily-report:master`.
+
+### T2.0 / T2.1 - IMPLEMENTATION (2026-11-17, branch rm/T2.0-exit-research-prereg; the pre-registration above is FROZEN and unchanged)
+Files: `exit_research.py` (pure numpy: bar-by-bar simulator with the label's exact SL/TP/time/cost semantics, the 10 rules, portfolio with c1 cap, c2 half size, real-path MTM maxDD, paired/Welch/Holm, block bootstrap, `run_study`, `label_integrity`),
+`train_futures.py` (new stage G + `run_exits` + `JOB_MODE=exits`, one-way like pack; `run_walk_forward(..., keep=None)` stores per-row predictions/thresholds WITHOUT changing the signals - tested bit-identical), tests `test_exit_research.py` (19), `test_exit_stage.py` (6).
+Decisions inside the frozen text (flagged for the record): (1) 'same entries' = the trades the BASELINE portfolio takes; a rule that exits earlier does not let another signal in (c1 is the only rule that changes the set; compared unpaired, Welch);
+(2) the per-hour re-score uses the model of the fold that CONTAINS that hour (a position open across a refit boundary is scored by the new model, as live would) and a coin-hour without a shard row (vol24 < 5M$ etc.) gives no decision; (3) a rule decided at the close of bar t exits at the open of
+bar t+1; (4) the oracle = best of {baseline R, closing at the open of any later bar incl. the extra taker cost}; (5) the bootstrap for c1/c2 is on the REALISED equity curve, MTM comparisons on the real bar-close paths; (6) (d) reverse = the a1 exit followed by the opposite trade under the same plan, report only.
+INTEGRITY GATES in stage G (it stops with a RuntimeError, nothing else is run): control (taken n == 2320, mean within 0.0015 of +0.137, maxDD within 0.4 pt of -9.3 %) and the label plan reproduced by the simulator (>= 99.5 % identical within 1e-4 R, rest within 0.02 R).
+Run: Railway futures-trainer service, variable JOB_MODE=exits (+ JOB_ENABLED=true, MAX_RSS_MB as for the full build), redeploy once; output exits_report.txt / exits_results.json in the build's workdir and the Railway log.
+STATUS: code + tests done; reviews + CI next.

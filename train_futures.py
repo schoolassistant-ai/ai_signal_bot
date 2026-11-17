@@ -43,7 +43,7 @@ FORBIDDEN_ENV = ('BINANCE_API_KEY', 'BINANCE_API_SECRET', 'BINANCE_TESTNET_API_K
                  'BINANCE_LIVE_TRADE_API_KEY', 'BINANCE_LIVE_TRADE_API_SECRET', 'TELEGRAM_BOT_TOKEN', 'HEALTHCHECK_URL',
                  'BACKUP_CHAT_ID', 'RESTORE_VIA_TELEGRAM')
 STAGES = ('A', 'B', 'C', 'D', 'E', 'F')
-STAGE_NAMES = {'A': 'fetch', 'B': 'features', 'C': 'cross', 'D': 'assemble', 'E': 'train', 'F': 'walkfwd'}
+STAGE_NAMES = {'A': 'fetch', 'B': 'features', 'C': 'cross', 'D': 'assemble', 'E': 'train', 'F': 'walkfwd', 'G': 'exits'}
 SMALL_COINS = ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'DOT', 'LTC', 'TRX', 'ATOM', 'NEAR',
                'UNI', 'APT', 'ARB', 'OP', 'SUI', 'FIL']
 PARAMS = dict(objective='regression', learning_rate=0.03, num_leaves=15, min_data_in_leaf=5000, feature_fraction=0.7,
@@ -603,7 +603,7 @@ def _predict_rows(model, X, idx, chunk=PREDICT_CHUNK):
 
 
 def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUANTILE, guard_fn=None, log=print,
-                     thr_policy='train_q95', calib_days=30):
+                     thr_policy='train_q95', calib_days=30, keep=None):
     """Fits L and S per fold on the purged past and returns the signals of every test row.
     D rows are grouped by coin in time order.
     thr_policy 'train_q95' (T1.1d, unchanged): thr = quantile of the fitted model's predictions on its own TRAIN rows.
@@ -639,6 +639,8 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
                 thr[side] = float(np.quantile(m.predict(D['X'][tr]), quantile))     # TRAIN predictions only
             preds[side] = m.predict(D['X'][te])
             del m
+        if keep is not None:                                  # T2.0 research: the fold's per-row predictions/thresholds (read-only copy, the signals below are unchanged)
+            keep['pL'][te], keep['pS'][te], keep['thrL'][te], keep['thrS'][te] = preds['L'], preds['S'], thr['L'], thr['S']
         side_arr, score = W.pick_signals(preds['L'], preds['S'], thr['L'], thr['S'])
         sel = side_arr != 0
         idx = te[sel]
@@ -732,7 +734,57 @@ def stage_F(cfg):
     return out
 
 
-STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stage_E, 'F': stage_F}
+def stage_G(cfg):
+    """T2.0 / T2.1 exit-rules research (pre-registered in PROGRESS.md, frozen 2026-11-17). Runs on the FINISHED build of the workdir (raw/, shards/, universe.json):
+    the T1.1d walk-forward unchanged (train_q95) with the per-row predictions kept, integrity checks, then exit_research.run_study. Research only."""
+    import exit_research as XR
+    import wf_futures as W
+    uni = _read_json(P(cfg, 'universe.json'))
+    D = load_all_shards(cfg, uni)
+    wf_lo = WARMUP_DAYS * 24
+    end_h = int(D['hidx'].max()) + 1
+    folds = W.make_folds(wf_lo, end_h, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+    if not folds:
+        raise RuntimeError(f'not enough data for a walk-forward fold ({end_h - wf_lo} h after warm-up)')
+    span_h = folds[-1][1] - folds[0][0]
+    params = dict(PARAMS, num_threads=cfg['threads'])
+    total = len(D['hidx'])
+    keep = {k: np.full(total, np.nan, np.float32) for k in ('pL', 'pS', 'thrL', 'thrS')}
+    tr, info = run_walk_forward(D, folds, wf_lo, params, ROUNDS, guard_fn=lambda w: guard(cfg['max_rss_mb'], w), thr_policy='train_q95', keep=keep)
+    res = W.evaluate(tr, uni['grid_start_ms'], span_h)
+    r0 = res[W.TIERS[0]]
+    c = W.T11D_CONTROL
+    ok2 = (r0['taken']['n'] == c['n'] and abs(r0['taken']['mean'] - c['mean']) < 0.0015 and abs(r0['maxdd'] - c['maxdd']) < 0.004)
+    line2 = (f"INTEGRITY 2 (control): taken n {r0['taken']['n']} (T1.1d {c['n']}), mean {r0['taken']['mean']:+.3f} ({c['mean']:+.3f}), maxDD {r0['maxdd'] * 100:.1f} % ({c['maxdd'] * 100:.1f} %) -> "
+             f"{'OK' if ok2 else 'FAILED'}")
+    print(line2, flush=True)
+    if not ok2:
+        raise RuntimeError('integrity check 2 failed: this build does not reproduce the T1.1d control - STOP (NEEDS DECISION), the rules were not run')
+    del D['X']                                             # the feature matrix is no longer needed; the study reads only prices and the kept predictions
+    rows = dict(hidx=D['hidx'], cid=D['cid'], **keep)
+    coins = uni['coins']
+
+    def coin_loader(cid):
+        pth = P(cfg, 'raw', coins[int(cid)] + '.npy')
+        return np.load(pth, allow_pickle=False) if os.path.exists(pth) else None
+    m = tr['vol'] >= W.TIERS[0]
+    sig = {k: tr[k][m] for k in ('h', 'cid', 'side', 'score', 'vol')}
+    ok1, n1, share, worst = XR.label_integrity(sig['h'], sig['cid'], sig['side'], tr['R'][m], coin_loader, uni['grid_start_ms'])
+    line1 = f"INTEGRITY 1 (label plan): {n1} signals re-simulated, {share * 100:.2f} % identical (<= 1e-4 R), worst |diff| {worst:.4f} R -> {'OK' if ok1 else 'FAILED'}"
+    print(line1, flush=True)
+    if not ok1:
+        raise RuntimeError('integrity check 1 failed: the simulator does not reproduce the walk-forward labels - STOP (NEEDS DECISION)')
+    btc = coin_loader(coins.index('BTCUSDT'))
+    out, text = XR.run_study(sig, rows, coin_loader, btc, uni['grid_start_ms'], span_h, log=lambda *a: print(*a, flush=True))
+    text = '\n'.join([line2, line1, text])
+    print(text, flush=True)
+    with open(P(cfg, 'exits_report.txt'), 'w', encoding='utf-8') as f:
+        f.write(text + '\n')
+    _write_json(P(cfg, 'exits_results.json'), json.loads(json.dumps(out, default=lambda o: None if isinstance(o, float) and o != o else str(o))))
+    return dict(signals=int(len(sig['h'])), stop=bool(out.get('stop')), report=P(cfg, 'exits_report.txt'))
+
+
+STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stage_E, 'F': stage_F, 'G': stage_G}
 
 
 # ---------------------------------------------------------------- driver
@@ -902,11 +954,45 @@ def run_pack(workdir=None):
     return 0
 
 
+def run_exits(workdir=None):
+    """EXITS job mode (T2.0/T2.1 research): no fetch, no rebuild, no training of a deployable model. Needs the FINISHED build in the workdir (stage F ok); runs stage G in its own
+    process on that same build/window and writes exits_report.txt + exits_results.json. Research only: nothing here can reach the bot."""
+    if os.getenv('JOB_ENABLED', '').lower() != 'true':
+        print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
+        return 0
+    wd = workdir or make_cfg('full')['workdir']
+    cfg_path = os.path.join(wd, 'cfg.json')
+    fdone = os.path.join(wd, 'stage_F.json')
+    try:
+        cfg = _read_json(cfg_path)
+        if not _read_json(fdone).get('ok'):
+            raise ValueError('stage F not ok')
+    except (OSError, ValueError):
+        print(f'EXITS NOT RUN: {wd} has no finished build (cfg.json + stage_F.json ok). Run the normal full job first.', flush=True)
+        return 2
+    cfg['max_rss_mb'] = float(os.getenv('MAX_RSS_MB', cfg.get('max_rss_mb', 3500)))
+    cfg['threads'] = int(os.getenv('NUM_THREADS', cfg.get('threads', 2)))
+    cfg['workdir'] = wd
+    run_cfg = os.path.join(wd, 'cfg_exits.json')
+    _write_json(run_cfg, cfg)
+    for stale in ('stage_G.json', 'stage_G.last', 'stage_G.stderr', 'exits_report.txt', 'exits_results.json'):
+        if os.path.exists(os.path.join(wd, stale)):
+            os.remove(os.path.join(wd, stale))
+    print('== stage G (exits research, pre-registered T2.0/T2.1)', flush=True)
+    with open(os.path.join(wd, 'stage_G.stderr'), 'wb') as ef:
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), '--stage', 'G', '--cfg', run_cfg], stderr=ef)
+    if r.returncode != 0:
+        report_stage_failure(cfg, 'G', r.returncode)
+        return r.returncode
+    print('exits research finished: ' + os.path.join(wd, 'exits_report.txt'), flush=True)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--small', action='store_true')
-    ap.add_argument('--mode', choices=['small', 'full', 'pack'])
-    ap.add_argument('--stage', choices=STAGES)
+    ap.add_argument('--mode', choices=['small', 'full', 'pack', 'exits'])
+    ap.add_argument('--stage', choices=STAGES + ('G',))
     ap.add_argument('--cfg')
     ap.add_argument('--from', dest='first', default='A')
     ap.add_argument('--to', dest='last', default='F')
@@ -916,15 +1002,17 @@ def main(argv=None):
     if a.stage:
         return run_stage(a.stage, _read_json(a.cfg))
     env_mode = os.getenv('JOB_MODE', '').strip().lower()
-    if env_mode not in ('', 'small', 'full', 'pack'):
-        raise SystemExit(f'JOB_MODE={env_mode!r} is not one of full | pack: refusing to guess')
+    if env_mode not in ('', 'small', 'full', 'pack', 'exits'):
+        raise SystemExit(f'JOB_MODE={env_mode!r} is not one of full | pack | exits: refusing to guess')
     # JOB_MODE=pack wins over the start command's --mode full (Railway config-as-code pins the command; the variable is the switch). It is
     # one-way on purpose: no variable can turn a pack/small start command INTO a full rebuild.
-    mode = 'pack' if env_mode == 'pack' else ('small' if a.small else (a.mode or env_mode))
-    if mode not in ('small', 'full', 'pack'):
-        raise SystemExit('give --small, --mode full or --mode pack')
+    mode = env_mode if env_mode in ('pack', 'exits') else ('small' if a.small else (a.mode or env_mode))
+    if mode not in ('small', 'full', 'pack', 'exits'):
+        raise SystemExit('give --small, --mode full, --mode pack or --mode exits')
     if mode == 'pack':
         return run_pack(a.workdir)
+    if mode == 'exits':
+        return run_exits(a.workdir)
     if mode == 'full' and os.getenv('JOB_ENABLED', '').lower() != 'true':
         print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
         return 0
