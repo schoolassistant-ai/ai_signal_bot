@@ -819,3 +819,33 @@ RULE (Ahmed): every push to rm/** = G1 (all 9 chunks incl. fuzz) + G2 at 3 % wit
 `workflow_dispatch`, once on the final commit before each master push; the master push command is given only after that run is 22/22 green with the baseline fingerprints (3 % d036afa4.../456f98fd... n=360, 10 % 3cc746d9.../adcc9fc8... n=361).
 A superseded PUSH run on a branch is cancelled; dispatch runs have their own concurrency group. Measured on run 43880547809: full run ~76 billable min (ceil per job), push gate ~22 billable min; wall clock 7.5 -> 5.5 min.
 HOW: `gh workflow run verify --ref <branch>` (or the Actions tab). Never weakens the master gate: the dispatch run is the full matrix of before.
+### T2.dup - duplicate Telegram messages (2026-11-17, branch rm/T2.dup-message-marker from origin/master)
+CAUSE (code): both senders SEND first and persist later. `bot.run_cycle` sends `ev['text']` for every TP/SL/48h event inside the signal loop and saves once at the
+end of the pass; `execution._finalize_close` flips the status in memory and sends the close message, the next save comes later. A restart between the send and the
+save finds the OLD state and sends the same message again (the in-process race was fixed earlier by the status flip under trades.LOCK).
+DESIGN: `sig['announced'] = {key: iso time}` - persisted per signal id. `trades.mark_announced(sig, key)` is True exactly once. Keys: 'ev:<kind>' (sl/tp1/tp2/tp3/time)
+at the TP/SL sender and 'fin:<prefix>' (exec/live) at `_finalize_close`. ORDER: mark -> persist the WHOLE state -> send (at-most-once: a crash between persist and
+send loses one message, never duplicates it). `_finalize_close` persists AFTER closed_at/pnl are set (a crash earlier replays the whole finalize, nothing is lost) through
+`execution.set_persist(fn)` (bot wires `_safe_save`; a failing/absent hook never blocks the send). A marker present while the status is still open (restore, replay) completes
+the finalize but sends nothing. No order/SL logic touched; G2 fingerprints must not move.
+REVIEW BLOCKER (fixed): the first version saved INSIDE the signal loop right after trades.update, i.e. it could persist remaining=0 without `bot_event_pending` (set a few lines later) and a crash
+then lost the exchange close of a 48h/TP3 exit. Now the TP/SL sender only sets the in-memory marker and QUEUES the text (`_queue_event_once`); the cycle's own end-of-loop save persists marker +
+bookkeeping together and the queued messages are sent after it, outside trades.LOCK (message order inside a cycle: events now come after the plan-leg reports). `_finalize_close` is unchanged
+(persist after closed_at/pnl, then send).
+STATUS: tests green (12), gates re-running.
+RESUME FROM: G1 + G2 + CI on rm/T2.dup-message-marker, then STOP with the push command.
+### T2.slip - exit slippage in R, both engines + testnet outliers (2026-11-17, branch rm/T2.exit-slippage from origin/master f2ca5cd)
+DEFINITION (read-only, from fields the journal already holds - no new exchange call, no order path): for a closed trade whose pnl is REAL Binance income:
+gross_R = (pnl - commission - funding)/risk_usd; entry_R = adverse(fill - signal entry) x qty / risk_usd; exit_slip_R = tracker realized_R - gross_R - entry_R (+ = the exit was worse
+than the tracker assumed: SL/TP fill vs level, market-close timing, plan differences). Any unknown input (source not binance, commission/funding/risk/qty/fill/signal entry missing) -> the trade
+is skipped, never guessed. Outliers |R| > 3 (EXIT_SLIP_OUTLIER_R) are listed separately and never enter the mean/median. `/health [N]` (live, unchanged lines + the exit block) and
+`/health [N] testnet` (same report for the exec engine). The tracker's own realized_R is gross of fees, so costs are subtracted before comparing.
+STATUS: tests green (health + exit_slippage).
+RESUME FROM: gates (G1, G2 unchanged expected: no order path touched), push branch, CI, STOP with `git push origin rm/T2.exit-slippage:master`.
+### T2.daily - daily report: the real live result first (2026-11-17, branch rm/T2.daily-report from origin/master f2ca5cd)
+CHANGE (display only, trades.daily_report_text): right under the model line - (1) '🤖 لايف - النتيجة الحقيقية (N صفقة): ΣR | Σ$' with one line per live trade closed that LOCAL day; $ is summed only
+from trades whose pnl source is Binance income, an estimate shows its R and '$ قيد التأكيد' and is counted in '(منها N قيد التأكيد - مش داخلة في الـ$)'; if live was ever used but nothing closed today:
+'🤖 لايف: مفيش صفقات اتقفلت النهاردة.'; no live block at all when live never traded; (2) '📊 تتبع الإشارات (افتراضي - مش حقيقي): N إشارة خلصت | ΣR' = signals the tracker closed that local day (remaining<=0, bucketed by
+last_checked). The old sections follow unchanged (old tests untouched). No order/risk code.
+STATUS: tests green (7 new + the old report tests).
+RESUME FROM: gates, push, CI, STOP with `git push origin rm/T2.daily-report:master`.
