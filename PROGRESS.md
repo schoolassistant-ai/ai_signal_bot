@@ -813,3 +813,9 @@ row (time, type, asset, amount) of the last 3 closed exec/live trades of the sym
 NOTE: step 1 of Ahmed's request (print HBAR's real rows) needs the live API; I cannot call it - run `/repair_costs rows HBARUSDT` after deploy.
 STATUS: tests green locally; gates running.
 RESUME FROM: push rm/T0.12b-exit-commission, CI, then Ahmed pushes :master; after deploy: `/repair_costs rows HBARUSDT`, `/repair_costs` (expect 2 commissions per trade; 3+ on partial fills), then apply.
+
+### CI budget - cheap push gate, full matrix by dispatch (2026-11-17, branch rm/CI-cheaper-push from origin/master)
+RULE (Ahmed): every push to rm/** = G1 (all 9 chunks incl. fuzz) + G2 at 3 % with shadow OFF (the fingerprint d036afa4f5e601be/456f98fd3620e2e0 n=360). The FULL matrix (G2 3 %/10 % x shadow 0/1/3/2f, g2-master legs, g2-entry-timeout, G5) runs only on
+`workflow_dispatch`, once on the final commit before each master push; the master push command is given only after that run is 22/22 green with the baseline fingerprints (3 % d036afa4.../456f98fd... n=360, 10 % 3cc746d9.../adcc9fc8... n=361).
+A superseded PUSH run on a branch is cancelled; dispatch runs have their own concurrency group. Measured on run 43880547809: full run ~76 billable min (ceil per job), push gate ~22 billable min; wall clock 7.5 -> 5.5 min.
+HOW: `gh workflow run verify --ref <branch>` (or the Actions tab). Never weakens the master gate: the dispatch run is the full matrix of before.
