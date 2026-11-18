@@ -1013,7 +1013,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                 promo['applied'] += 1
             if json.dumps(bot.STATE['open'], sort_keys=True, default=str) != _before:
                 violations.append(f'{t}: a model switch changed an open trade')
-            if len([e for e in _reg.entries() if e['status'] == 'champion']) != 1:
+            if _champ is not None and len([e for e in _reg.entries() if e['status'] == 'champion']) != 1:      # (none exists before the first shadow hour registers it)
                 violations.append(f'{t}: the registry does not hold exactly one champion')
         cycle_no['i'] = i
         try:
