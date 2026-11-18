@@ -133,7 +133,11 @@ def _get(path, params=None, bases=None, tries=4):
 
 
 def spot_info():
-    info = _get('/api/v3/exchangeInfo', {'permissions': 'SPOT'})
+    return parse_spot_info(_get('/api/v3/exchangeInfo', {'permissions': 'SPOT'}))
+
+
+def parse_spot_info(info):
+    """Pure: the raw /api/v3/exchangeInfo answer -> {symbol: {'base','tick'}} for TRADING USDT pairs (also used by the spot feed's cached copy)."""
     out = {}
     for s in info['symbols']:
         if s['status'] != 'TRADING' or s['quoteAsset'] != 'USDT':
@@ -170,6 +174,12 @@ def universe():
     info = spot_info()
     tick = _get('/api/v3/ticker/24hr')
     fut = futures_bases() if config.FUTURES_ONLY else None
+    return universe_from(info, tick, fut)
+
+
+def universe_from(info, tick, fut):
+    """Pure selection of the liquid universe from {symbol: {'base','tick'}} (exchangeInfo), a ticker list [{'symbol','quoteVolume'}] (ticker/24hr OR the
+    spot feed's mini-ticker stream) and the futures map (or None). The ONE implementation both the REST path and the feed use."""
     rows = []
     for t in tick:
         s = t['symbol']

@@ -641,7 +641,7 @@ def test_promotion_module_has_no_order_network_or_telegram_imports():
 def test_sync_runs_at_the_start_of_run_cycle_before_any_fetch_and_in_main_before_the_first_cycle():
     src = open(bot.__file__, encoding='utf-8').read().replace('\r\n', '\n')
     body = src[src.index('def run_cycle():'):]
-    assert body.index('_sync_model()') < body.index('run_exchange_maintenance()') < body.index('fetch_all(symbols)')
+    assert body.index('_sync_model()') < body.index('run_exchange_maintenance()') < body.index('_fetch_market(symbols)')
     main = src[src.index('def main():'):]
     assert main.index('_sync_model()') < main.index('futfeed.start(')
 

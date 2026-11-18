@@ -832,6 +832,32 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                   'live_nonflat_at_check': 0, 'testnet_nonflat_at_check': 0}
     _patch_fake_model(monkeypatch, SYMBOLS)
     shadow_sim = _install_shadow_sim(monkeypatch, tmp_path)      # T1.2: SIM_SHADOW=0 (default, nothing installed) | 1 | 3
+    # SIM_SPOTFEED=1: SPOT_FEED=on with a FAKE feed that serves ~75 % of the coins from the cycle's own market window (a deterministic subset) and leaves the rest to the
+    # (fake) REST fetch; on ban cycles the feed serves nothing (as a feed that is down), so those cycles degrade exactly as before. The G2 fingerprints MUST equal the
+    # SIM_SPOTFEED=0 baseline: the feed-driven cycle is bit-identical to the REST-driven one (the real parity of the cache frames is unit-tested on REST payloads).
+    SIM_SPOTFEED = os.environ.get('SIM_SPOTFEED', '0') == '1'
+    spot_sim = {'window': None, 'ban': False, 'served': 0, 'asked_rest': 0}
+    if SIM_SPOTFEED:
+        monkeypatch.setattr(config, 'SPOT_FEED', 'on')
+
+        class _SimSpotFeed:
+            def set_population(self, s):
+                pass
+
+            def frames(self, symbols):
+                w = spot_sim['window']
+                if w is None or spot_sim['ban']:
+                    return {}, list(symbols)
+                serve = {s: w[s] for s in symbols if s in w and sum(s.encode()) % 4 != 0}
+                spot_sim['served'] += len(serve)
+                return serve, [s for s in symbols if s not in serve]
+
+            def prices(self):
+                return None
+
+            def universe(self):
+                return None
+        monkeypatch.setattr(bot, '_spot_feed', lambda: _SimSpotFeed())
     # T1.4a: SIM_PROMOTION=1 (needs SIM_SHADOW=1) turns MODEL_PROMOTION on and, every 37th cycle, REQUESTS a switch to the shadow clone (or back) exactly like /promote
     # and /rollback_model would; bot._sync_model applies it at the cycle boundary. Every simulated restart is a fresh process: the default model in memory, then
     # _sync_model as main() does. Invariants: an open trade is byte-identical across every switch, exactly one champion, every switch is announced once, >= 2 applied.
@@ -958,6 +984,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         if 'BTCUSDT' not in window or len(window['BTCUSDT']) < 2:
             continue
         ban_cycle = market_faults.fires('market_ban', SIM_BAN_RATE)
+        spot_sim['window'], spot_sim['ban'] = window, bool(ban_cycle)
         if ban_cycle:
             ban_cycles['n'] += 1
             monkeypatch.setattr(bot, 'fetch_all', lambda symbols: (
@@ -1495,6 +1522,9 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                 _tf[(_p, (_o or {}).get(f'{_p}_status'))] += 1
         print(f'T0.13: entries that FILLED but timed out (rate {SIM_ENTRY_TIMEOUT_FILLED}): testnet={len(fake.timeout_filled_at)} '
               f'live={len(live_fake.timeout_filled_at)}; final statuses {dict(_tf)}; invariant violations reported={len(tf_reported)}')
+    if SIM_SPOTFEED:
+        assert spot_sim['served'] > 0, 'the fake spot feed never served a coin'
+        print(f'spotfeed: the fake feed served {spot_sim["served"]} coin-frames over the run (the rest by the REST fake); fingerprints must equal the REST baseline')
     if SIM_PROMOTION:
         bot._sync_model()
         assert promo['applied'] >= 2 and promo['promote_requests'] >= 1 and promo['rollback_requests'] >= 1, f'promotion never switched back and forth: {dict(promo)}'
