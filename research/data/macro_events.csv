@@ -1,0 +1,123 @@
+date,time_utc,type,source_url,note,study
+2023-02-01,19:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20230201a.htm,rate decision (statement 14:00 ET),1
+2023-02-03,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_02032023.htm,,1
+2023-02-14,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_02142023.htm,,1
+2023-03-10,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_03102023.htm,,1
+2023-03-14,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_03142023.htm,,1
+2023-03-22,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20230322a.htm,rate decision (statement 14:00 ET),1
+2023-04-07,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_04072023.htm,,1
+2023-04-12,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_04122023.htm,,1
+2023-05-03,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20230503a.htm,rate decision (statement 14:00 ET),1
+2023-05-05,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_05052023.htm,,1
+2023-05-10,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_05102023.htm,,1
+2023-06-02,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_06022023.htm,,1
+2023-06-13,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_06132023.htm,,1
+2023-06-14,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20230614a.htm,rate decision (statement 14:00 ET),1
+2023-07-07,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_07072023.htm,,1
+2023-07-12,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_07122023.htm,,1
+2023-07-26,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20230726a.htm,rate decision (statement 14:00 ET),1
+2023-08-04,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_08042023.htm,,1
+2023-08-10,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_08102023.htm,,1
+2023-09-01,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_09012023.htm,,1
+2023-09-13,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_09132023.htm,,1
+2023-09-20,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20230920a.htm,rate decision (statement 14:00 ET),1
+2023-10-06,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_10062023.htm,,1
+2023-10-12,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_10122023.htm,,1
+2023-11-01,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20231101a.htm,rate decision (statement 14:00 ET),1
+2023-11-03,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_11032023.htm,,1
+2023-11-14,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_11142023.htm,,1
+2023-12-08,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_12082023.htm,,1
+2023-12-12,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_12122023.htm,,1
+2023-12-13,19:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20231213a.htm,rate decision (statement 14:00 ET),1
+2024-01-05,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_01052024.htm,,1
+2024-01-11,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_01112024.htm,,1
+2024-01-31,19:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20240131a.htm,rate decision (statement 14:00 ET),1
+2024-02-02,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_02022024.htm,,1
+2024-02-13,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_02132024.htm,,1
+2024-03-08,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_03082024.htm,,1
+2024-03-12,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_03122024.htm,,1
+2024-03-20,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20240320a.htm,rate decision (statement 14:00 ET),1
+2024-04-05,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_04052024.htm,,1
+2024-04-10,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_04102024.htm,,1
+2024-05-01,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20240501a.htm,rate decision (statement 14:00 ET),1
+2024-05-03,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_05032024.htm,,1
+2024-05-15,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_05152024.htm,,1
+2024-06-07,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_06072024.htm,,1
+2024-06-12,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_06122024.htm,,1
+2024-06-12,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20240612a.htm,rate decision (statement 14:00 ET),1
+2024-07-05,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_07052024.htm,,1
+2024-07-11,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_07112024.htm,,1
+2024-07-31,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20240731a.htm,rate decision (statement 14:00 ET),1
+2024-08-02,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_08022024.htm,,1
+2024-08-14,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_08142024.htm,,1
+2024-09-06,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_09062024.htm,,1
+2024-09-11,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_09112024.htm,,1
+2024-09-18,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm,rate decision (statement 14:00 ET),1
+2024-10-04,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_10042024.htm,,1
+2024-10-10,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_10102024.htm,,1
+2024-11-01,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_11012024.htm,,1
+2024-11-07,19:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20241107a.htm,rate decision (statement 14:00 ET),1
+2024-11-13,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_11132024.htm,,1
+2024-12-06,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_12062024.htm,,1
+2024-12-11,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_12112024.htm,,1
+2024-12-18,19:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20241218a.htm,rate decision (statement 14:00 ET),1
+2025-01-10,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_01102025.htm,,1
+2025-01-15,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_01152025.htm,,1
+2025-01-29,19:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20250129a.htm,rate decision (statement 14:00 ET),1
+2025-02-07,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_02072025.htm,,1
+2025-02-12,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_02122025.htm,,1
+2025-03-07,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_03072025.htm,,1
+2025-03-12,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_03122025.htm,,1
+2025-03-19,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20250319a.htm,rate decision (statement 14:00 ET),1
+2025-04-04,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_04042025.htm,,1
+2025-04-10,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_04102025.htm,,1
+2025-05-02,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_05022025.htm,,1
+2025-05-07,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20250507a.htm,rate decision (statement 14:00 ET),1
+2025-05-13,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_05132025.htm,,1
+2025-06-06,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_06062025.htm,,1
+2025-06-11,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_06112025.htm,,1
+2025-06-18,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20250618a.htm,rate decision (statement 14:00 ET),1
+2025-07-03,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_07032025.htm,,1
+2025-07-15,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_07152025.htm,,1
+2025-07-30,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20250730a.htm,rate decision (statement 14:00 ET),1
+2025-08-01,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_08012025.htm,,1
+2025-08-12,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_08122025.htm,,1
+2025-08-22,14:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20250822a.htm,"unscheduled NOTATION VOTE (Statement on Longer-Run Goals and Monetary Policy Strategy), not a rate decision; press release states 10:00 a.m. EDT (= 14:00 UTC); study=0",0
+2025-09-05,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_09052025.htm,,1
+2025-09-11,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_09112025.htm,,1
+2025-09-17,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20250917a.htm,rate decision (statement 14:00 ET),1
+2025-10-24,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_10242025.htm,"Sep-2025 CPI, delayed from the original date by the 2025 lapse in appropriations (revised-dates page: bls.gov/bls/2025-lapse-revised-release-dates.htm)",1
+2025-10-29,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20251029a.htm,rate decision (statement 14:00 ET),1
+2025-11-20,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_11202025.htm,"Sep-2025 Employment Situation, delayed from 2025-10-03 by the 2025 lapse",1
+2025-12-10,19:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20251210a.htm,rate decision (statement 14:00 ET),1
+2025-12-16,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_12162025.htm,"Nov-2025 Employment Situation, delayed from 2025-12-05 by the 2025 lapse; the Oct-2025 report was never published",1
+2025-12-18,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_12182025.htm,"Nov-2025 CPI, delayed from 2025-12-10 by the 2025 lapse; the Oct-2025 CPI was never published",1
+2026-01-09,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_01092026.htm,"Dec-2025 Employment Situation, kept its original date",1
+2026-01-13,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_01132026.htm,"Dec-2025 CPI, kept its original date",1
+2026-01-28,19:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20260128a.htm,rate decision (statement 14:00 ET),1
+2026-02-11,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_02112026.htm,,1
+2026-02-13,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_02132026.htm,,1
+2026-03-06,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_03062026.htm,,1
+2026-03-11,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_03112026.htm,,1
+2026-03-18,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20260318a.htm,rate decision (statement 14:00 ET),1
+2026-04-03,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_04032026.htm,,1
+2026-04-10,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_04102026.htm,,1
+2026-04-29,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20260429a.htm,rate decision (statement 14:00 ET),1
+2026-05-08,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_05082026.htm,,1
+2026-05-12,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_05122026.htm,,1
+2026-06-05,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_06052026.htm,,1
+2026-06-10,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_06102026.htm,,1
+2026-06-17,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20260617a.htm,rate decision (statement 14:00 ET),1
+2026-07-02,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_07022026.htm,,1
+2026-07-14,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_07142026.htm,,1
+2026-07-29,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20260729a.htm,rate decision (statement 14:00 ET),1
+2026-08-07,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_08072026.htm,,1
+2026-08-12,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_08122026.htm,,1
+2026-09-04,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_09042026.htm,,1
+2026-09-11,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_09112026.htm,,1
+2026-09-16,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20260916a.htm,rate decision (statement 14:00 ET),1
+2026-10-02,12:30,NFP,https://www.bls.gov/news.release/archives/empsit_10022026.htm,,1
+2026-10-14,12:30,CPI,https://www.bls.gov/news.release/archives/cpi_10142026.htm,,1
+2026-10-28,18:00,FOMC,https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm,rate decision (statement 14:00 ET),1
+2026-11-06,13:30,NFP,https://www.bls.gov/news.release/archives/empsit_11062026.htm,,1
+2026-11-10,13:30,CPI,https://www.bls.gov/news.release/archives/cpi_11102026.htm,,1
