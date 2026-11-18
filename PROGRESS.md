@@ -22,20 +22,31 @@ section. Never delete history. If interrupted, write "RESUME FROM:" with the exa
 | T1.1 | Futures dataset + training pipeline | SMALL MODE DONE + pushed; full mode waits for T1.1b | rm/T1.1-futures-dataset | 2026-11-13 |
 | T1.1b | Causal universe + warm-up parity + gap/censor/embargo fixes (small mode only) | DONE (awaiting Ahmed push) | rm/T1.1b-causal-parity (from origin/master 9f4d52d) | 2026-11-13 |
 | T1.2 | Model registry + champion/challenger (up to 3 challengers at once) | DONE (pushed to master; SHADOW_ENABLED stays off; calib30 verdict DO NOT ADOPT, keep train_q95) | rm/T1.2-design | 2026-11-15 |
-| T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | DESIGN WRITTEN (DESIGN_T1.3.md), waiting for Ahmed's answers (section 11); no code yet | rm/T1.3-design (from origin/master b3b6f91) | 2026-11-15 |
-| T0.13 | Unconfirmed entry must stay 'entering' (recover/adopt/protect) + orphan alert on ANY untracked non-manual position | DONE locally, awaiting CI + Ahmed's push | rm/T0.13-unconfirmed-entry (from origin/master c538fce) | 2026-11-16 |
-| T1.3c | futfeed visibility + restart-proof, parallel seeding | DONE locally, awaiting CI + Ahmed's push | rm/T1.3c-futfeed-visibility (from origin/master f52c84c) | 2026-11-16 |
+| T1.3 | Futures challenger + /shadow (shows up to 3 challengers) | DONE + running: SHADOW_ENABLED + FUTFEED_ENABLED on Railway; fut1 challenger scored from its own frame (T1.3c-f below) | rm/T1.3-design and the T1.3a-f branches | 2026-11-18 |
+| T0.13 | Unconfirmed entry must stay 'entering' (recover/adopt/protect) + orphan alert on ANY untracked non-manual position | DONE (pushed to master 2026-11-16; CI 22/22) | rm/T0.13-unconfirmed-entry | 2026-11-16 |
+| T1.3c | futfeed visibility + restart-proof, parallel seeding | DONE (pushed to master) | rm/T1.3c-futfeed-visibility | 2026-11-16 |
+| T1.3d | futfeed coverage: resumable REST backfill, status line with subscribed symbols + missing reasons | DONE (pushed to master) | rm/T1.3d-futfeed-coverage | 2026-11-16 |
+| T1.3e | Futures shadow frame: frame stats (train_elig/trade_ok), hourly hole healing, liquid-coin coverage gate | DONE (pushed to master; eligibility fixed 162/513) | rm/T1.3e-shadow-frame | 2026-11-17 |
+| T1.3f | fut1 book scored when its frame lands (deferred-hour thread, deadline :50), frame-ready margin in the status line | DONE (pushed to master) | rm/T1.3f-fut-deferred | 2026-11-17 |
+| T0.12 / T0.12b | Journal PnL missing commissions: window start at the entry order, settling re-fetch, income de-dup fix (exit COMMISSION), `/repair_costs [apply|rows SYM]` | DONE (pushed to master). Ahmed decides when to run `/repair_costs apply` after reading the dry run | rm/T0.12-commissions, rm/T0.12b-exit-commission | 2026-11-17 |
+| T2.dup / T2.slip / T2.daily | Announce-once marker (persist before send), exit slippage in R (+ `/health testnet`), daily report: live result first | DONE (pushed as ONE branch) | rm/T2.combined | 2026-11-17 |
+| CI | Cheap push gate + full matrix by workflow_dispatch + cancel superseded runs | DONE (pushed to master) | rm/CI-cheaper-push | 2026-11-17 |
+| T2.0 / T2.1 (Ahmed's exit research) | Exit-rules research, pre-registered and FROZEN 2026-11-17 (research/RESULTS_T2_0.md, RESULTS_T2_1.md): oracle uplift +0.846/+0.467 R; a1/a2/b1-b6 no evidence, c1 fails, c2 IMPROVEMENT | DONE (pushed to master) | rm/T2.0-exit-research-prereg | 2026-11-17 |
+| T2.2c | c2 in live/testnet sizing: SAME_DIR_HALF_SIZE=off|testnet|live|both (NAMING: this is NOT the ROADMAP's T2.2 exit model) | DONE (pushed to master; testnet ON since 2026-11-17, live/both next in stages) | rm/T2.2-same-dir-half-size | 2026-11-17 |
+| E1 | Binance announcements watcher: never open a flagged symbol, alerts for open positions, /flags | DONE (pushed to master; ANNOUNCE_WATCHER default ON approved) | rm/E1-announcements | 2026-11-18 |
 | T1.4 | Promotion flow | TODO | | |
 | T1.5 | Monthly retraining job | TODO | | |
 | T1.6 | Research: monthly refit, 4H model | TODO | | |
 | T1.7 | Challenger factory (<=3 pre-registered variants/month, multiple-testing-corrected promotion) | TODO (after T1.4) | | |
-| T2.0 | Exit potential (research) | TODO | | |
-| T2.1 | Simple exit rules (research) | TODO | | |
-| T2.2 | Exit model (research) | TODO | | |
+| T2.0 | Exit potential (research) | DONE (see 'T2.0 / T2.1 (Ahmed's exit research)' above) | rm/T2.0-exit-research-prereg | 2026-11-17 |
+| T2.1 | Simple exit rules (research) | DONE: no exit rule beat its baseline; c2 (exposure) passed and shipped as T2.2c | rm/T2.0-exit-research-prereg | 2026-11-17 |
+| T2.2 | Exit model (research) | NEEDS DECISION: T2.1 found no simple exit rule with evidence although the oracle uplift is large (+0.846 R CURRENT); building a model on that is Ahmed's call (ROADMAP: it must beat the best simple rule clearly) | | 2026-11-18 |
 | T2.3 | Exit shadow in bot | TODO | | |
 | T2.4 | SMART exit plan | TODO | | |
 | T3.1–T3.5 | Self-awareness | TODO | | |
 | T4.1–T4.4 | Strategy by regime | TODO (≈ March 2027) | | |
+
+Queue after E1 (Ahmed 2026-11-18): policies + this board (this change) -> T0.7 -> low-risk message batch -> orphan recovery at startup (follow-up (a) of 2026-11-11).
 
 Status values: TODO · IN PROGRESS · DONE · BLOCKED · NEEDS DECISION
 
