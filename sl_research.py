@@ -57,6 +57,8 @@ def simulate_sl(o, h, l, c, i, atr_i, side, legs, moves=(), tie='pess', cost=COS
     hold = 0
     moved = by_moved = False
     inv_ok = True
+    trig_bar1 = fill_open = False
+    worst_moved_exit = 0.0                              # min over moved-SL exits of s*(fill - entry)/risk: must be >= -1 (a moved stop is never worse than the original)
 
     def leg_net(f, ex):
         return f * (s * (ex - e) - cost * (e + ex)) / risk
@@ -75,7 +77,11 @@ def simulate_sl(o, h, l, c, i, atr_i, side, legs, moves=(), tie='pess', cost=COS
         j = i + m
         hold = m
         if sl_hit(j, sl):
-            banked += leg_net(rem, sl_fill(j, sl))
+            fx = sl_fill(j, sl)
+            if moved:
+                worst_moved_exit = min(worst_moved_exit, s * (fx - e) / risk)
+                fill_open = fill_open or fx != sl
+            banked += leg_net(rem, fx)
             by_moved = by_moved or moved
             rem = 0.0
             path.append(banked)
@@ -102,8 +108,12 @@ def simulate_sl(o, h, l, c, i, atr_i, side, legs, moves=(), tie='pess', cost=COS
                             pending = (new, off)
                     else:
                         sl, sl_off, moved = new, off, True
+                        trig_bar1 = trig_bar1 or m == 1
                         if rem > 1e-12 and sl_hit(j, sl):
-                            banked += leg_net(rem, sl_fill(j, sl))
+                            fx = sl_fill(j, sl)
+                            worst_moved_exit = min(worst_moved_exit, s * (fx - e) / risk)
+                            fill_open = fill_open or fx != sl
+                            banked += leg_net(rem, fx)
                             by_moved = True
                             rem = 0.0
                             stopped = True
@@ -113,6 +123,7 @@ def simulate_sl(o, h, l, c, i, atr_i, side, legs, moves=(), tie='pess', cost=COS
             break
         if pending is not None:
             sl, sl_off, moved = pending[0], pending[1], True
+            trig_bar1 = trig_bar1 or m == 1
         if rem <= 1e-12:
             rem = 0.0
             path.append(banked)
@@ -123,8 +134,9 @@ def simulate_sl(o, h, l, c, i, atr_i, side, legs, moves=(), tie='pess', cost=COS
             path.append(banked)
             break
         path.append(banked + leg_net(rem, c[j]))
-    inv_ok = bool(rem == 0.0 and sl_off >= -SL_ATR - 1e-12 and np.isfinite(banked) and sum(f for f, d in zip(fr, done) if d) <= 1.0 + 1e-9)
-    return dict(R=float(banked), hold=int(hold), ehold=int(hold), fired=False, path=path, moved=moved, by_moved_sl=by_moved, sl_off=sl_off, inv_ok=inv_ok)
+    inv_ok = bool(rem == 0.0 and sl_off >= -SL_ATR - 1e-12 and np.isfinite(banked) and sum(f for f, d in zip(fr, done) if d) <= 1.0 + 1e-9
+                and (not by_moved or worst_moved_exit >= -1.0 - 1e-9))
+    return dict(R=float(banked), hold=int(hold), ehold=int(hold), fired=False, path=path, moved=moved, by_moved_sl=by_moved, sl_off=sl_off, inv_ok=inv_ok, trig_bar1=trig_bar1, fill_open=fill_open)
 
 
 def _same(a, b):
@@ -196,7 +208,7 @@ def run_sl_study(sig, coin_loader, grid0_ms, span_h, log=print, guard_fn=None, r
 
     # ---- phase 2: per-trade results (paths) on every trade of either baseline's taken set; integrity 3/4/5 on the way
     VARS = ('base',) + SIDS + tuple('o_' + s for s in SIDS) + REFS
-    res = {p: {v: dict(R=np.full(n, np.nan), hold=np.zeros(n, np.int64), path=[None] * n, moved=np.zeros(n, bool)) for v in VARS} for p in BASELINES}
+    res = {p: {v: dict(R=np.full(n, np.nan), hold=np.zeros(n, np.int64), path=[None] * n, moved=np.zeros(n, bool), trig1=np.zeros(n, bool), fillopen=np.zeros(n, bool), bymoved=np.zeros(n, bool)) for v in VARS} for p in BASELINES}
     bad3 = bad4 = checked3 = checked4 = 0
     for c, idxs in by_coin.items():
         idxs = idxs[need[idxs]]
@@ -227,6 +239,7 @@ def run_sl_study(sig, coin_loader, grid0_ms, span_h, log=print, guard_fn=None, r
                     r = sims[v]
                     res[p][v]['R'][k], res[p][v]['hold'][k], res[p][v]['path'][k] = r['R'], r['hold'], r['path']
                     res[p][v]['moved'][k] = bool(r.get('moved', False))
+                    res[p][v]['trig1'][k], res[p][v]['fillopen'][k], res[p][v]['bymoved'][k] = (bool(r.get(x, False)) for x in ('trig_bar1', 'fill_open', 'by_moved_sl'))
             # integrity 4: a trigger that can never be reached == the plain plan (and the plain plan == the T2.1 simulator on the same legs)
             for sid, (plan, mv) in STRATS.items():
                 if not (taken['CURRENT'][k] or taken['TP1'][k]):
@@ -343,7 +356,9 @@ def run_sl_study(sig, coin_loader, grid0_ms, span_h, log=print, guard_fn=None, r
         for s in SIDS:
             plain_R = _plain_R(res[p], s, t_idx)
             e_ = paired(res[p][s]['R'][t_idx] - plain_R)
-            lines.append(f'  {s} vs {STRATS[s][0]}: {e_["mean"]:+.3f} R/trade (SE {e_["se"]:.3f}, t {e_["t"]:+.1f}); the move was triggered on {res[p][s]["moved"][t_idx].mean() * 100:.1f} % of trades')
+            lines.append(f'  {s} vs {STRATS[s][0]}: {e_["mean"]:+.3f} R/trade (SE {e_["se"]:.3f}, t {e_["t"]:+.1f}); the move was triggered on {res[p][s]["moved"][t_idx].mean() * 100:.1f} % of trades, '
+                         f'on the ENTRY BAR (bar 1) on {res[p][s]["trig1"][t_idx].mean() * 100:.1f} % (pessimistic rule: the rest is stopped at entry in that same bar); '
+                         f'{int(res[p][s]["bymoved"][t_idx].sum())} exits by the moved SL, {int(res[p][s]["fillopen"][t_idx].sum())} of them filled at the bar OPEN (gap / open beyond the moved SL) rather than at the SL level')
         # own-portfolio re-run (each strategy with its OWN occupancy), descriptive + criterion (vi)
         lines.append('OWN-PORTFOLIO re-run (each strategy with its own holds; descriptive + criterion vi):  id  n  trades/month  meanR  return  maxDD')
         for s in SIDS:

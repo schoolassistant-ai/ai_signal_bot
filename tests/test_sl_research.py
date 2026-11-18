@@ -240,3 +240,40 @@ def test_the_research_module_imports_nothing_from_the_bot_and_touches_no_order_p
     src = open(os.path.join(os.path.dirname(T.__file__), 'sl_research.py'), encoding='utf-8').read()
     for bad in ('import bot', 'import execution', 'import trades', 'import telegram', 'new_order', 'requests.', 'urllib', 'import binance'):
         assert bad not in src, bad
+
+
+def test_nothing_after_the_exit_bar_can_change_a_trade_causality():
+    rng = np.random.default_rng(21)
+    n_checked = 0
+    for _ in range(150):
+        o, h, l, c = _walk(rng)
+        side = int(rng.choice([-1, 1]))
+        for sid, (plan, mv) in SR.STRATS.items():
+            for tie in ('pess', 'opt'):
+                a = SR.simulate_sl(o, h, l, c, 3, 1.0, side, SR.PLANS[plan], mv, tie=tie)
+                if a['hold'] >= 48:
+                    continue
+                x = 3 + a['hold']
+                o2, h2, l2, c2 = (v.copy() for v in (o, h, l, c))
+                for v in (o2, h2, l2, c2):
+                    v[x + 1:] = rng.normal(100, 50, len(v) - x - 1)                               # garbage after the exit bar
+                b = SR.simulate_sl(o2, h2, l2, c2, 3, 1.0, side, SR.PLANS[plan], mv, tie=tie)
+                assert SR._same(a, b) and a['moved'] == b['moved']
+                n_checked += 1
+    assert n_checked > 300
+
+
+def test_a_moved_stop_exit_is_never_worse_than_the_original_stop_and_the_gate_would_see_it():
+    rng = np.random.default_rng(8)
+    n = 0
+    for _ in range(200):
+        o, h, l, c = _walk(rng)
+        for sid, (plan, mv) in SR.STRATS.items():
+            r = SR.simulate_sl(o, h, l, c, 3, 1.0, 1, SR.PLANS[plan], mv)
+            assert r['inv_ok']
+            n += r['by_moved_sl']
+    assert n > 20
+    r = run(TIE, TP3, S1)                                                                         # entry-bar flag + fill-at-SL-level (not at the open) are reported
+    assert r['by_moved_sl'] and not r['fill_open'] and not r['trig_bar1']
+    g = run([QUIET, (99.0, 102.5, 98.5, 102), (102, 102, 102, 102)], TP3, S1)                      # entry bar opens at 99 (o[1] is the entry, 99): trigger in bar 1
+    assert g['trig_bar1']
