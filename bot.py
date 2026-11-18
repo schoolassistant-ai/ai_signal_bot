@@ -2566,6 +2566,12 @@ def main():
     except Exception as e:
         log.exception('starting testnet execution engine failed: %s', e)
     try:
+        if execution.live_startup_recovery(STATE) is not None:      # follow-up (a): behind LIVE_STARTUP_ORPHAN_RECOVERY (default off); recovery BEFORE the live watchdog starts
+            with trades.LOCK:
+                _safe_save()
+    except Exception as e:
+        log.exception('live startup recovery failed: %s', e)
+    try:
         execution.live_start_sl_watchdog(STATE)
     except Exception as e:
         log.exception('starting live SL watchdog failed: %s', e)

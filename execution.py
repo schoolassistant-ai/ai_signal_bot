@@ -2697,6 +2697,26 @@ def live_enabled():
     return enabled(_LIVE_CTX)
 
 
+def live_startup_recovery(st):
+    """Follow-up (a) of 2026-11-11, behind config.LIVE_STARTUP_ORPHAN_RECOVERY (default OFF): at startup, BEFORE the live SL watchdog and the first hourly cycle, run the SAME recovery the testnet
+    engine already runs at startup (recover_orphaned_entries: adopt + protect a filled entry or settle an unfilled one, the T0.13 rules, no new logic) for every live signal a crash left
+    'entering'. Without it such a position waits for the hourly reconcile. Never raises; one signal's failure never stops the others. Returns {'entering': n} or None when off."""
+    try:
+        if not config.LIVE_STARTUP_ORPHAN_RECOVERY or not live_enabled():
+            return None
+        pending = [s for s in list(st['open']) + list(st['closed']) if s.get('live_status') == 'entering']
+        for sig in pending:
+            try:
+                _recover_entering_one(st, sig, _LIVE_CTX)
+            except Exception as e:  # noqa: BLE001
+                log.warning('live startup recovery failed for %s (%s)', sig.get('symbol'), e.__class__.__name__)
+        log.info('live startup recovery: %d entering signal(s) handled: %s', len(pending), [(s.get('id'), s.get('live_status')) for s in pending])
+        return {'entering': len(pending)}
+    except Exception as e:  # noqa: BLE001
+        log.warning('live startup recovery crashed (%s)', e.__class__.__name__)
+        return None
+
+
 def live_startup_check():
     return startup_check(_LIVE_CTX)
 

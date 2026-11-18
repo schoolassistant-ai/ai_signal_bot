@@ -87,7 +87,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
     assert config.effective_flags() == [('FLAT_CHECK', config.FLAT_CHECK, 'default'), ('SAME_DIR_HALF_SIZE', config.SAME_DIR_HALF_SIZE, 'default'),
                                         ('ANNOUNCE_WATCHER', 'true' if config.ANNOUNCE_WATCHER else 'false', 'default'),
                                         ('SHADOW_ENABLED', 'true' if config.SHADOW_ENABLED else 'false', 'default'),
-                                        ('FUTFEED_ENABLED', 'true' if config.FUTFEED_ENABLED else 'false', 'default')]
+                                        ('FUTFEED_ENABLED', 'true' if config.FUTFEED_ENABLED else 'false', 'default'),
+                                        ('LIVE_STARTUP_ORPHAN_RECOVERY', 'true' if config.LIVE_STARTUP_ORPHAN_RECOVERY else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -113,7 +114,8 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• SAME_DIR_HALF_SIZE = off (default)\n'
                                          '• ANNOUNCE_WATCHER = true (default)\n'
                                          '• SHADOW_ENABLED = true (env)\n'
-                                         '• FUTFEED_ENABLED = false (default)')
+                                         '• FUTFEED_ENABLED = false (default)\n'
+                                         '• LIVE_STARTUP_ORPHAN_RECOVERY = false (default)')
 
 
 def test_flags_command_shows_the_flags_before_the_delisting_list(monkeypatch, tmp_path):

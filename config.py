@@ -101,6 +101,7 @@ ANNOUNCE_BLIND_H = _i('ANNOUNCE_BLIND_H', 6)                     # no successful
 ANNOUNCE_REMIND_H = _i('ANNOUNCE_REMIND_H', 6)                   # a position still open on a flagged symbol is re-announced this often
 FLAT_CHECK = _mode('FLAT_CHECK', ('off', 'testnet', 'live', 'both'), 'off')         # T0.7: a light 'is the position flat?' check per engine (default off): a close on the exchange is finalized + announced within ~60 s
 FLAT_CHECK_INTERVAL_SECONDS = _i('FLAT_CHECK_INTERVAL_SECONDS', 60)
+LIVE_STARTUP_ORPHAN_RECOVERY = _b('LIVE_STARTUP_ORPHAN_RECOVERY', False)   # follow-up (a) of 2026-11-11: at startup recover a live signal a crash left 'entering' (adopt + protect, or settle) before the live SL watchdog starts; default OFF
 SAME_DIR_HALF_SIZE_MIN_OPEN = 3                                  # fixed by the research (T2.1), not an env variable
 ENTRY_UNCONFIRMED_GRACE_SECONDS = _i('ENTRY_UNCONFIRMED_GRACE_SECONDS', 120)  # T0.13: an entry whose order could not be confirmed stays 'entering'; only this long after, with the order still NOT FOUND, is it closed as an error
 ENTRY_INFLIGHT_MAX_SECONDS = _i('ENTRY_INFLIGHT_MAX_SECONDS', 30)  # T0.4c: recovery/reconcile/watchdog skip a signal whose entry is in flight, for at most this long (must stay well under SL_PROTECTION_DEADLINE_SECONDS)
@@ -199,7 +200,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
-FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED')
+FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY')
 
 
 def effective_flags():

@@ -734,6 +734,12 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # a half-size entry only ever happens with >= 3 same-direction positions open on that engine, its risk is exactly half of a full one, and the SL invariant above still holds.
     # T0.7: SIM_FLAT_CHECK=1 turns the 60 s 'position flat?' check on for both engines (default off = the baseline fingerprints) and calls it every cycle (forced: the sim clock is not
     # time.monotonic). Invariants: _finalize_close is only ever called while the REAL (fake-exchange) position is flat, and the check finalizes at least one close.
+    # SIM_STARTUP_RECOVERY=1: LIVE_STARTUP_ORPHAN_RECOVERY on, and every simulated restart (planned or crash) runs execution.live_startup_recovery exactly like bot.main does. Combine with
+    # SIM_ENTRY_TIMEOUT_FILLED so signals are really left 'entering' at a restart. Invariants: nothing raises, and the T0.13 invariants (a filled entry is never given up as an error) still hold.
+    SIM_STARTUP_RECOVERY = os.environ.get('SIM_STARTUP_RECOVERY', '0') == '1'
+    startup_rec = Counter()
+    if SIM_STARTUP_RECOVERY:
+        monkeypatch.setattr(config, 'LIVE_STARTUP_ORPHAN_RECOVERY', True)
     SIM_FLAT_CHECK = os.environ.get('SIM_FLAT_CHECK', '0') == '1'
     flat_done = Counter()
     if SIM_FLAT_CHECK:
@@ -1258,6 +1264,13 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                     restart_kinds['planned_refused'] += 1
                     if not why:
                         violations.append(f'{t}: planned restart from {prior_mode} stayed MANUAL with NO reason')
+            if SIM_STARTUP_RECOVERY:
+                try:
+                    _r = execution.live_startup_recovery(bot.STATE)
+                    startup_rec['calls'] += 1
+                    startup_rec['entering'] += (_r or {}).get('entering', 0)
+                except Exception as e:
+                    violations.append(f'{t}: live_startup_recovery raised: {e!r}')
             save_reload_count += 1
             just_restarted = True
 
@@ -1427,6 +1440,9 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                 _tf[(_p, (_o or {}).get(f'{_p}_status'))] += 1
         print(f'T0.13: entries that FILLED but timed out (rate {SIM_ENTRY_TIMEOUT_FILLED}): testnet={len(fake.timeout_filled_at)} '
               f'live={len(live_fake.timeout_filled_at)}; final statuses {dict(_tf)}; invariant violations reported={len(tf_reported)}')
+    if SIM_STARTUP_RECOVERY:
+        assert startup_rec['calls'] > 0, 'startup recovery was never invoked'
+        print(f'startup recovery: invoked {startup_rec["calls"]}x at restarts, live entering signals handled: {startup_rec["entering"]}')
     if SIM_FLAT_CHECK:
         assert sum(flat_done.values()) > 0, 'T0.7: SIM_FLAT_CHECK=1 but the flat check never finalized a close'
         print(f'T0.7: closes finalized by the flat check (FLAT_CHECK on): testnet={flat_done["exec"]} live={flat_done["live"]}')
