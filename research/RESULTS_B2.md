@@ -123,7 +123,7 @@ CAVEATS: ~120 events and few affected trades per half-year (wide intervals; a ha
   | e2 (flatten) | 11, -0.150, -0.4 (underpowered) | 6, +0.425, +0.8 (underpowered) |
   | e3 (half size) | 100, -0.061, -0.9 | 159, +0.028, +0.7 |
 - Gate (b) (the own-portfolio re-run not worse) holds for every rule, but it only matters if (a) passes. No rule reaches IMPROVEMENT or RISK REDUCTION.
-- e2: only 11 (CURRENT) and 6 (TP1) trades were flattened, all but one FOMC; 49 / 45 taken trades lived through an event for which the coin had fewer than 6 prior same-type events ("no history").
+- e2: only 11 (CURRENT) and 6 (TP1) trades were flattened (by the type of the event nearest to their entry: CURRENT FOMC 11; TP1 FOMC 5, CPI 1); 49 / 45 taken trades lived through an event for which the coin had fewer than 6 prior same-type events ("no history").
 - e1a/e1b/e3 on CURRENT have the unfavourable sign on the mean (skipped trades were not worse than the rest: affected mean R +0.125 / +0.121 vs +0.118 outside).
 
 ## Verdict
