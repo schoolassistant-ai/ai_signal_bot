@@ -6,6 +6,8 @@ import config
 
 
 class Model:
+    fixed_dir = None          # class default: objects built without __init__ (tests) keep the normal /data/models-vs-bundled choice
+
     def __init__(self, dir_=None):
         # T1.4a: dir_ pins the model to ONE directory (a promoted model in the registry); None = the usual /data/models-vs-bundled choice.
         self.fixed_dir = dir_
