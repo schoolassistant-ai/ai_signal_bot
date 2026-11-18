@@ -28,7 +28,7 @@ KINDS = {'futures_delist': 'حذف عقد فيوتشرز', 'spot_delist': 'حذ�
 SYMBOL_RE = re.compile(r'\b[A-Z0-9]{2,20}USD[TC]\b')
 TICKER_RE = re.compile(r'\b[A-Z][A-Z0-9]{1,14}\b')
 STOP = {'ON', 'TO', 'AND', 'THE', 'USDT', 'USDC', 'UTC', 'TAG', 'FOR', 'AT', 'ALL', 'OF', 'IN', 'INCLUDE', 'ADD', 'WILL', 'BINANCE', 'DELIST', 'EXTEND',
-        'MONITORING', 'SPOT', 'FUTURES', 'USD', 'MARGIN', 'ALPHA'}
+        'MONITORING', 'SPOT', 'FUTURES', 'USD', 'MARGIN', 'ALPHA', 'BTC', 'ETH', 'BNB', 'FDUSD', 'TRY', 'EUR'}      # BTC..EUR: quote assets of pair-style titles (XYZ/BTC)
 MULTIPLIERS = ('', '1000', '10000', '1000000', '1M')              # futures contracts of small-priced tokens carry a multiplier prefix
 MAX_DETAILS_PER_POLL = 3
 FLAG_TTL_DAYS = 60
@@ -64,6 +64,7 @@ def symbols_in(text):
 def tickers_in(title, kind):
     """The base tickers a spot-delist / monitoring-tag title lists (dates, keywords and stop words removed)."""
     t = re.sub(r'\d{4}-\d{2}-\d{2}', ' ', title or '')
+    t = re.sub(r'\b([A-Z0-9]{2,15})/[A-Z0-9]{2,10}\b', r'\1', t)                # pair-style 'XYZ/BTC' -> the base only
     m = re.search(r'(?:Include|Add|Delist|Remove)\s+(.*)$', t)
     seg = m.group(1) if m else t
     seg = re.split(r'\s+(?:on|at|effective)\s+|\(|:', seg)[0]
@@ -177,7 +178,7 @@ class Watcher:
 
     # ---- paced GET
     def _get(self, url, params):
-        wait = config.ANNOUNCE_GAP_S - (self._clock() - self._last_req)
+        wait = max(float(config.ANNOUNCE_GAP_S), 0.5) - (self._clock() - self._last_req)           # never faster than every 0.5 s whatever the env says
         if wait > 0:
             self._sleep(wait)
         self._last_req = self._clock()
@@ -189,7 +190,11 @@ class Watcher:
         j = self._get(LIST_URL, {'type': 1, 'catalogId': CATALOG_DELISTING, 'pageNo': 1, 'pageSize': page_size})
         cats = ((j or {}).get('data') or {}).get('catalogs') or []
         arts = (cats[0] if cats else {}).get('articles') or []
-        return [a for a in arts if isinstance(a, dict) and a.get('title') and a.get('releaseDate')]
+        out = []
+        for a in arts:
+            if isinstance(a, dict) and isinstance(a.get('title'), str) and a['title'] and isinstance(a.get('releaseDate'), (int, float)) and not isinstance(a.get('releaseDate'), bool):
+                out.append(a)
+        return out
 
     def _futures_symbols(self):
         ts, syms = self._fut_syms
@@ -228,39 +233,48 @@ class Watcher:
         try:
             first = not self.store.data['seen']
             arts = self._articles(50 if first else 20)
+            if not arts and self.store.data['seen']:
+                raise ValueError('empty article list (schema change?)')       # a 200 with nothing in it, after we have seen articles, is a failed poll
         except Exception as e:  # noqa: BLE001
             log.warning('announcements: fetch failed (%s)', e.__class__.__name__)
             self._check_blind()
             return new
         details_left = [MAX_DETAILS_PER_POLL]
         with self.store.lock:
-            seen = set(self.store.data['seen'])
+            seen = list(self.store.data['seen'])                          # insertion order: the trim below drops the OLDEST
+        seen_set = set(seen)
         for art in sorted(arts, key=lambda a: a['releaseDate']):
-            code = str(art.get('code') or art.get('id'))
-            if code in seen:
-                continue
-            kind, action = classify(art['title'])
-            if kind is None:
-                seen.add(code)
-                continue
-            syms = self._symbols_of(art, kind, details_left)
-            if syms is None:
-                continue
-            with self.store.lock:
-                for s in syms:
-                    if action == 'unflag':
-                        if (self.store.data['flags'].get(s) or {}).get('kind') == 'monitoring':
-                            self.store.data['flags'].pop(s, None)
-                        continue
-                    if self._clock() - art['releaseDate'] / 1000 > FLAG_TTL_DAYS * 86400:
-                        continue                                      # an old announcement is history, not a flag
-                    if s not in self.store.data['flags']:
-                        rec = _flag(s, kind, art)
-                        self.store.data['flags'][s] = rec
-                        new.append(rec)
-            seen.add(code)
+            try:
+                code = str(art.get('code') or art.get('id'))
+                if code in seen_set:
+                    continue
+                kind, action = classify(art['title'])
+                if kind is None:
+                    seen.append(code)
+                    seen_set.add(code)
+                    continue
+                syms = self._symbols_of(art, kind, details_left)
+                if syms is None:
+                    continue
+                with self.store.lock:
+                    for s in syms:
+                        cur = self.store.data['flags'].get(s)
+                        if action == 'unflag':
+                            if (cur or {}).get('kind') == 'monitoring':            # only a monitoring flag is ever cleared: a delisting stays
+                                self.store.data['flags'].pop(s, None)
+                            continue
+                        if self._clock() - art['releaseDate'] / 1000 > FLAG_TTL_DAYS * 86400:
+                            continue                                  # an old announcement is history, not a flag
+                        if cur is None or (cur.get('kind') == 'monitoring' and kind != 'monitoring'):      # a delisting replaces a weaker monitoring flag (and is announced)
+                            rec = _flag(s, kind, art)
+                            self.store.data['flags'][s] = rec
+                            new.append(rec)
+                seen.append(code)
+                seen_set.add(code)
+            except Exception as e:  # noqa: BLE001
+                log.warning('announcements: one article skipped (%s)', e.__class__.__name__)
         with self.store.lock:
-            self.store.data['seen'] = sorted(seen)[-400:]
+            self.store.data['seen'] = seen[-400:]
             self.store.data['last_ok'] = self._clock()
             self.store.data['blind_alerted'] = 0.0
         self.store.expire(self._clock())
@@ -281,7 +295,11 @@ class Watcher:
         """No successful poll for ANNOUNCE_BLIND_H hours -> one alert per day (the watcher is fail-open: it never blocks trading by itself)."""
         last = self.store.data.get('last_ok') or 0.0
         now = self._clock()
-        if last and now - last < config.ANNOUNCE_BLIND_H * 3600:
+        if not last:                                                  # never succeeded yet: the blindness clock starts now, no alert on the very first failure
+            self.store.data['last_ok'] = now
+            self.store.save()
+            return
+        if now - last < config.ANNOUNCE_BLIND_H * 3600:
             return
         if now - self.store.data.get('blind_alerted', 0.0) < 86400:
             return

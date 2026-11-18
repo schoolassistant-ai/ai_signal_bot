@@ -321,3 +321,66 @@ def test_bot_starts_the_watcher_from_main_and_lists_flags_in_help():
 
 def test_defaults():
     assert config.ANNOUNCE_WATCHER is True and config.ANNOUNCE_POLL_S == 900 and config.ANNOUNCE_GAP_S == 2.0 and config.ANNOUNCE_BLIND_H == 6 and config.ANNOUNCE_REMIND_H == 6
+
+
+# ---------------------------------------------------------------- safety-review follow-ups
+def test_a_delisting_replaces_a_weaker_monitoring_flag_and_a_later_removal_cannot_clear_it(store):
+    sess = Session([T_MON])
+    w = watcher(store, sess)
+    w.poll()
+    assert store.flagged('BLURUSDT')['kind'] == 'monitoring'
+    delist = dict(T_FUT_PTB, code='blur-delist', releaseDate=T_MON['releaseDate'] + 1000, title='Binance Futures Will Delist BLURUSDT USDⓈ-M Perpetual Contract (2026-11-02)')
+    got = []
+    w.on_new = lambda recs: got.append(recs)
+    sess.articles = [T_MON, delist]
+    w.poll()
+    assert store.flagged('BLURUSDT')['kind'] == 'futures_delist' and got and got[0][0]['symbol'] == 'BLURUSDT'        # upgraded AND announced
+    sess.articles = [T_MON, delist, T_MON_RM]
+    w.poll()
+    assert store.flagged('BLURUSDT')['kind'] == 'futures_delist'                                                       # the removal of the monitoring tag does not make a delisting tradable
+
+
+def test_pair_style_titles_flag_only_the_base_never_the_quote_asset(store):
+    art = {'id': 9, 'code': 'pairs', 'releaseDate': 1793100000000, 'title': 'Binance Will Delist GFT/BTC, XYZ/ETH, KEY/BNB on 2026-11-05'}
+    assert A.tickers_in(art['title'], 'spot_delist') == ['GFT', 'XYZ', 'KEY']
+    sess = Session([art], exchange={'symbols': [{'symbol': s, 'contractType': 'PERPETUAL', 'quoteAsset': 'USDT'} for s in ('BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'GFTUSDT')]})
+    watcher(store, sess).poll()
+    assert [r['symbol'] for r in store.all_flags()] == ['GFTUSDT']
+
+
+def test_one_malformed_article_does_not_lose_the_alerts_of_the_others(store):
+    good = T_FUT_PTB
+    sess = Session([{'title': 'x', 'releaseDate': 'not-a-number', 'code': 'bad'}, {'title': 'Binance Futures Will Delist AAAUSDT Perpetual (2026-11-01)', 'releaseDate': None, 'code': 'bad2'}, good])
+    got = []
+    watcher(store, sess, on_new=lambda r: got.append(r)).poll()
+    assert sorted(r['symbol'] for r in store.all_flags()) == ['MITOUSDT', 'PTBUSDT'] and len(got[0]) == 2
+
+
+def test_an_empty_answer_after_we_have_history_is_a_failed_poll_and_the_first_failure_does_not_alert(store):
+    blind = []
+    w = watcher(store, Session([T_FUT_PTB]), on_blind=lambda last: blind.append(last))
+    w.poll()
+    ok_at = store.data['last_ok']
+    w2 = watcher(store, Session([]), on_blind=lambda last: blind.append(last))                             # a 200 with a changed/empty schema
+    w2.poll()
+    assert store.data['last_ok'] == ok_at and not blind                                                    # not counted as a success; not yet 6 h
+    fresh = A.Store(store.path + '.new')
+    w3 = watcher(fresh, Session([], fail=True), on_blind=lambda last: blind.append(last))
+    w3.poll()
+    assert not blind and fresh.data['last_ok'] == w3._clock_state['t']                                      # the very first failure only starts the clock
+
+
+def test_seen_keeps_the_newest_codes_in_insertion_order(store):
+    arts = [dict(T_NOISE[0], code=f'c{i:04d}', releaseDate=1793000000000 + i) for i in range(450)]
+    watcher(store, Session(arts)).poll()
+    seen = store.data['seen']
+    assert len(seen) == 400 and seen[-1] == 'c0449' and seen[0] == 'c0050'
+
+
+def test_the_pacing_floor_holds_even_with_a_zero_gap_setting(store, monkeypatch):
+    monkeypatch.setattr(config, 'ANNOUNCE_GAP_S', 0.0)
+    sess = Session([T_FUT_MULTI, T_SPOT], bodies={T_FUT_MULTI['code']: MULTI_BODY})
+    w = watcher(store, sess)
+    t0 = w._clock_state['t']
+    w.poll()
+    assert w._clock_state['t'] - t0 >= 0.5 * (len(sess.calls) - 1)
