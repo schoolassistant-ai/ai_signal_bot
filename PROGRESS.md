@@ -934,3 +934,5 @@ Backtest comparison: CURRENT +0.118 R (+82 %, Calmar 5.78, maxDD -14.2 %) vs TP1
 
 T2.2 CHANGE 2026-11-17 (Ahmed): SAME_DIR_HALF_SIZE is now per engine: off | testnet | live | both (default off; an unknown value is the safe default off, never guessed; the old true/false values are not used). Tests for every value on both engines + the exact notice text. G6 = /e2e x3 + /exec_debug (the forced 4-same-direction step is dropped: it will happen naturally once testnet is on).
 research/RESULTS_T2_0.md and RESULTS_T2_1.md are now written verbatim from the Railway log (rm/T2.results merged into this branch: ONE master push). Corrections to the first summary: a2 is significantly worse only under CURRENT after Holm (p 0.044; TP1 p 0.058), b4 and b6 are worse under both (Holm p 0.000/0.018 CURRENT, 0.003/0.010 TP1); c1 fails c-i+c-iii (CURRENT) / c-iii (TP1).
+
+### B1 (Lane B) - SL-management research: pre-registration DRAFT written 2026-11-18 (research/PREREG_B1_SL_MANAGEMENT.md, branch rm/B-sl-management); WAITING for Ahmed approval, no code yet. Then B2 (E2 macro events).
