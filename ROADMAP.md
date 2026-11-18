@@ -236,6 +236,10 @@ Acceptance: G1–G5. STOP: give Ahmed the push + what to watch for 1 week.
 - On promotion of a new entry model: freeze the current model's 300-signal evaluation at its count and keep
   its result; the live rolling-100 guard, daily limit and equity stop continue across models.
 Acceptance: G1–G7 incl. rollback test and promotion during open positions (positions keep their plan/SL).
+STATUS 2026-11-18: SPLIT (Ahmed, D1). **T1.4a** = the bot side for SAME-FEED (spot) models: /promote (comparison + 13 minimums in ONE config block in promotion.py, two taps), /rollback_model, the active-model
+pointer file, flag MODEL_PROMOTION (default off), applied at the start of a cycle; built on branch rm/T1.4a-promotion (design + decisions D1-D4 in PROGRESS). It also serves T1.5 (monthly spot retrains are same-feed challengers).
+**T1.4b** = the live FUTURES candidate path (candidates from the futfeed frame instead of the spot cycle, own flag, own G2 variant) - BLOCKED by the investigation of the fut1 signal-rate gap (0.1% observed vs ~5% expected): while that
+persists fut1 cannot pass minimum 5 (signal rate inside 2.5-10%) anyway. Until T1.4b exists /promote refuses a futures-feed challenger (minimum 9).
 
 ### T1.7 Challenger factory                                 deps: T1.4  (added 2026-11-13)
 Each monthly job (T1.5) trains a small FIXED, pre-registered set of variants (max 3), e.g. 4H timeframe, extra features

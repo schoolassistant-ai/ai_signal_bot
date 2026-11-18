@@ -943,6 +943,217 @@ def _import_confirm(cq_id, mid, sid):
     telegram.edit_message(mid, text, reply_markup=None)
 
 
+# ---------------------------------------------------------------------------------------------------------------- T1.4a: /promote, /rollback_model
+# The owner's commands only WRITE a request (promotion.request). The switch itself runs in the CYCLE thread at the start of a cycle (_sync_model),
+# never mid-cycle, never from the command thread; open trades are never read or written by any of it.
+_PROMOTE_PENDING = {}             # token -> {'rid', 'short', 'at'}; in memory only (a restart cancels an unconfirmed /promote)
+_MODEL_SYNC_LOCK = threading.Lock()
+_PROMO_ALERTED = set()            # one alert per problem per process (the sync runs every cycle)
+_DEFAULT_FEATURES = list(MODEL.features)
+_ACTIVE_MODEL_ID = None           # registry id of the promoted model the bot trades now (None = the default /data/models-or-bundled model)
+_MODEL_LOADER = lambda d: Model(dir_=d)    # noqa: E731  (tests and the G2 sim swap it)
+
+PROMOTE_UNKNOWN_TEXT = 'مفيش مرشّح بالاسم ده. استخدم /promote من غير اسم لعرض المرشّحين.'
+PROMOTE_NO_CHAMPION_TEXT = 'مفيش موديل أساسي متسجّل في الريجستري (الظل لسه ما اشتغلش).'
+PROMOTE_CANCEL_TEXT = 'تم الإلغاء - مفيش حاجة اتغيرت.'
+PROMOTE_EXPIRED_TEXT = 'انتهت مهلة التأكيد - ابعت /promote <الاسم> تاني.'
+PROMOTE_OFF_TEXT = 'الترقية مقفولة (MODEL_PROMOTION=off) - مفيش حاجة اتغيرت.'
+PROMOTE_PENDING_TEXT = 'في طلب تبديل معلّق لسه ما اتطبقش - استنى دورة الساعة الجاية.'
+ROLLBACK_NONE_TEXT = 'مفيش موديل سابق للرجوع له (مفيش ترقية حصلت).'
+
+
+def _promo_registry():
+    import shadow
+    return shadow.get_runner().registry
+
+
+def _promotion_facts():
+    """What the promotion minimums need from the live bot (read-only; the network is touched only by live_risk_check's balance call, the same one /mode uses)."""
+    now = trades.utcnow()
+    with trades.LOCK:
+        in_flight = sum(1 for s in STATE['open'] if s.get('exec_status') == 'entering' or s.get('live_status') == 'entering')
+        paused = bool(STATE.get('paused'))
+    stop, reason = None, None
+    try:
+        risk = execution.live_risk_check(STATE)
+        stop = bool(risk.get('force_manual') or risk.get('daily_loss_blocked'))
+        reason = risk.get('force_manual_reason') or risk.get('daily_loss_reason')
+    except Exception as e:  # noqa: BLE001
+        log.warning('promotion: safety-stop check failed (%s)', e.__class__.__name__)
+    return dict(now=now, in_flight=in_flight, paused=paused, stop_active=stop, stop_reason=reason, live_version=MODEL.model_version)
+
+
+def _promotion_eval(rid):
+    """(cmp, ev, champion_entry, challenger_entry) or (None, None, None, text-of-the-problem)."""
+    import promotion
+    import shadow_report
+    reg = _promo_registry()
+    ce, he = reg.champion(), reg.get(rid)
+    if ce is None:
+        return None, None, None, PROMOTE_NO_CHAMPION_TEXT
+    if he is None or he['status'] not in ('challenger', 'suspended'):
+        return None, None, None, PROMOTE_UNKNOWN_TEXT
+    root = os.path.join(config.DATA_DIR, 'shadow')
+    cmp = promotion.compare(shadow_report._load(root, shadow_report.CHAMPION), shadow_report._load(root, rid), promotion.last_applied_at())
+    return cmp, promotion.evaluate(cmp, ce, he, _promotion_facts()), ce, he
+
+
+def _cmd_promote(m):
+    import promotion
+    parts = (m.get('text') or '').split()
+    if len(parts) < 2:
+        reg = _promo_registry()
+        ptr, _ = promotion.load_pointer()
+        lines = ['🔁 <b>الترقية</b>', f"الموديل النشط: {ptr['active'] or 'الافتراضي'} | السابق: {ptr['previous'] or '-'}", 'المرشّحين:']
+        for e in reg.challengers():
+            cmp, ev, _, _ = _promotion_eval(e['id'])
+            lines.append(f"• {html.escape(e['id'])} ({e.get('feed', 'spot')}) - " + (f"{len(ev['unmet'])} شرط مش متحقق" if ev else 'مفيش بيانات'))
+        if len(lines) == 3:
+            lines.append('مفيش مرشّحين.')
+        lines.append('/promote <الاسم> للمقارنة والترقية - /rollback_model للرجوع للموديل السابق')
+        telegram.send_long('\n'.join(lines))
+        return
+    cmp, ev, ce, he = _promotion_eval(parts[1])
+    if cmp is None:
+        telegram.send(he)
+        return
+    text = promotion.table_text(cmp, ev, ce, he, config.MODEL_PROMOTION)
+    if not (config.MODEL_PROMOTION and ev['ok']):
+        telegram.send_long(text)
+        return
+    token = _secrets.token_hex(4)
+    _PROMOTE_PENDING.clear()                   # only the latest /promote can be confirmed
+    _PROMOTE_PENDING[token] = {'rid': he['id'], 'at': trades.utcnow()}
+    telegram.send(text + f"\nتأكيد 1 من 2: عايز ترقّي {html.escape(he['id'])} لدخول الصفقات الحقيقية؟",
+                  reply_markup={'inline_keyboard': [[{'text': '✅ كمّل (1/2)', 'callback_data': f'promote1:yes|{token}'},
+                                                     {'text': '❌ إلغاء', 'callback_data': f'promote1:no|{token}'}]]})
+
+
+def _promote_short(entry):
+    import hashlib
+    return hashlib.sha1(f"{entry['id']}|{entry.get('trained_at')}".encode()).hexdigest()[:6]
+
+
+def _promote_token(sid, parts=2):
+    import promotion
+    bits = sid.split('|')
+    answer, token = bits[0], (bits[1] if len(bits) > 1 else '')
+    pend = _PROMOTE_PENDING.get(token)
+    if pend is not None and (trades.utcnow() - pend['at']).total_seconds() > promotion.MINIMUMS['token_ttl_s']:
+        _PROMOTE_PENDING.pop(token, None)
+        pend = None
+    return answer, token, pend, bits[2] if len(bits) > 2 else ''
+
+
+def _promote_step1(cq_id, mid, sid):
+    import promotion
+    answer, token, pend, _ = _promote_token(sid)
+    if answer != 'yes':
+        _PROMOTE_PENDING.pop(token, None)
+        telegram.answer_callback(cq_id, 'إلغاء')
+        telegram.edit_message(mid, PROMOTE_CANCEL_TEXT, reply_markup=None)
+        return
+    if pend is None:
+        telegram.answer_callback(cq_id, 'انتهت المهلة', show_alert=True)
+        telegram.edit_message(mid, PROMOTE_EXPIRED_TEXT, reply_markup=None)
+        return
+    cmp, ev, ce, he = _promotion_eval(pend['rid'])
+    if cmp is None or not ev['ok'] or not config.MODEL_PROMOTION:
+        _PROMOTE_PENDING.pop(token, None)
+        telegram.answer_callback(cq_id, 'مرفوض', show_alert=True)
+        telegram.edit_message(mid, PROMOTE_OFF_TEXT if not config.MODEL_PROMOTION else (he if cmp is None else
+                              '⛔ الترقية اتمنعت (الشروط اتغيرت): ' + ', '.join(str(n) for n in ev['unmet'])), reply_markup=None)
+        return
+    short = _promote_short(he)
+    pend['at'] = trades.utcnow()
+    telegram.answer_callback(cq_id, 'تمام')
+    telegram.edit_message(mid, f"⚠️ تأكيد أخير (2/2): ترقية {html.escape(he['id'])} (رمز {short}). هتتطبق من دورة الساعة الجاية. "
+                               f"الصفقات المفتوحة ما بتتلمسش، والرجوع بـ /rollback_model.",
+                          reply_markup={'inline_keyboard': [[{'text': f'✅ رقّي {short}', 'callback_data': f'promote2:yes|{token}|{short}'},
+                                                             {'text': '❌ إلغاء', 'callback_data': f'promote2:no|{token}|{short}'}]]})
+
+
+def _promote_step2(cq_id, mid, sid):
+    import promotion
+    answer, token, pend, short = _promote_token(sid)
+    _PROMOTE_PENDING.pop(token, None)
+    if answer != 'yes':
+        telegram.answer_callback(cq_id, 'إلغاء')
+        telegram.edit_message(mid, PROMOTE_CANCEL_TEXT, reply_markup=None)
+        return
+    if pend is None:
+        telegram.answer_callback(cq_id, 'انتهت المهلة', show_alert=True)
+        telegram.edit_message(mid, PROMOTE_EXPIRED_TEXT, reply_markup=None)
+        return
+    cmp, ev, ce, he = _promotion_eval(pend['rid'])
+    if cmp is None or not config.MODEL_PROMOTION or not ev['ok'] or short != _promote_short(he):
+        telegram.answer_callback(cq_id, 'مرفوض', show_alert=True)
+        telegram.edit_message(mid, PROMOTE_OFF_TEXT if not config.MODEL_PROMOTION else (he if cmp is None else
+                              '⛔ الترقية اتمنعت (الشروط اتغيرت): ' + ', '.join(str(n) for n in ev['unmet'])), reply_markup=None)
+        return
+    try:
+        promotion.request('promote', he['id'], by='owner', from_id=ce['id'])
+    except promotion.PromotionError:
+        telegram.answer_callback(cq_id, 'في طلب معلّق', show_alert=True)
+        telegram.edit_message(mid, PROMOTE_PENDING_TEXT, reply_markup=None)
+        return
+    log.warning('promotion: owner requested promote %s (champion %s)', he['id'], ce['id'])
+    telegram.answer_callback(cq_id, 'تم')
+    telegram.edit_message(mid, f"✅ اتسجّل طلب الترقية: {html.escape(he['id'])}. هيتطبق من بداية دورة الساعة الجاية (لو لسه صالح خلال ساعتين). الرجوع: /rollback_model",
+                          reply_markup=None)
+
+
+def _cmd_rollback_model(m):
+    import promotion
+    ptr, _ = promotion.load_pointer()
+    if not ptr.get('previous'):
+        telegram.send(ROLLBACK_NONE_TEXT)
+        return
+    try:
+        promotion.request('rollback', ptr['previous'], by='owner', from_id=ptr.get('active'))
+    except promotion.PromotionError as e:
+        telegram.send(PROMOTE_PENDING_TEXT if str(e) == 'pending' else ROLLBACK_NONE_TEXT)
+        return
+    log.warning('promotion: owner requested rollback to %s', ptr['previous'])
+    telegram.send(f"↩️ اتسجّل طلب الرجوع للموديل السابق: {html.escape(str(ptr['previous']))}. هيتطبق من بداية دورة الساعة الجاية.")
+
+
+def _sync_model():
+    """Cycle thread (and once in main() before the first cycle). 1) apply a pending switch request; 2) make sure the model in memory is the one the pointer
+    names (after a restart); 3) announce every switch record exactly once. Never raises."""
+    global MODEL, _ACTIVE_MODEL_ID
+    import promotion
+    with _MODEL_SYNC_LOCK:
+        try:
+            reg = _promo_registry()
+            known = set(_DEFAULT_FEATURES) | set(F.XS_FEATURES)
+            res = promotion.apply_pending(reg, _MODEL_LOADER, dict(dir=MODEL.dir, version=MODEL.model_version), known, trades.utcnow())
+            if res['status'] == 'applied':
+                MODEL, _ACTIVE_MODEL_ID = res['model'], res['record']['to']
+                log.warning('promotion: model switched %s -> %s (%s)', res['record']['frm'], res['record']['to'], res['record']['op'])
+            ptr, warn = promotion.load_pointer()
+            if warn == 'corrupt' and 'corrupt' not in _PROMO_ALERTED:
+                _PROMO_ALERTED.add('corrupt')
+                telegram.send('⚠️ ملف الموديل النشط (active_model.json) تالف ومش مقروء - البوت بيتداول بالموديل الافتراضي. راجع /promote.')
+            if ptr['active'] and ptr['active'] != _ACTIVE_MODEL_ID:
+                try:
+                    m = _MODEL_LOADER(reg.model_dir(ptr['active']))
+                    why = promotion._smoke(m, set(_DEFAULT_FEATURES) | set(F.XS_FEATURES))
+                    if why:
+                        raise ValueError(why)
+                    MODEL, _ACTIVE_MODEL_ID = m, ptr['active']
+                except Exception as e:  # noqa: BLE001
+                    log.warning('promotion: the active model %s failed to load (%s)', ptr['active'], e.__class__.__name__)
+                    if ('load', ptr['active']) not in _PROMO_ALERTED:
+                        _PROMO_ALERTED.add(('load', ptr['active']))
+                        telegram.send(f"⚠️ الموديل النشط {html.escape(str(ptr['active']))} فشل تحميله - البوت بيتداول بالموديل الافتراضي لحد ما تتصلّح (/rollback_model).")
+            for rec in promotion.unannounced():
+                if promotion.mark_announced(rec):                 # persisted BEFORE the send: a restart never repeats it
+                    telegram.send(promotion.switch_text(rec))
+        except Exception as e:  # noqa: BLE001
+            log.warning('promotion: sync failed (%s) - the current model keeps trading', e.__class__.__name__)
+
+
 def expire_pending():
     """Pending signals the user never answered within ENTRY_WINDOW_HOURS: mark expired, remove
     their buttons. They stay in STATE['open'], still tracked silently by the bot layer."""
@@ -1016,6 +1227,7 @@ def run_cycle():
         _redispatch_pending_bot_events()
     except Exception as e:
         log.warning('re-dispatch of pending bot events failed: %s', e)
+    _sync_model()          # T1.4a: a requested model switch (or rollback) is applied HERE, at the start of a cycle, never mid-cycle; never raises
     run_exchange_maintenance()
     expire_pending()
     _retry_pending_edits()
@@ -1433,13 +1645,27 @@ def _run_shadow_hour(X, data, info, last_closed, stale, blocked, cycle_id):
             log.warning('futures feed unavailable for shadow: %s', e.__class__.__name__)
         shadow.run_hour(dict(cycle_id=cycle_id, last_closed=last_closed, X=X.copy(), data=dict(data), info=dict(info), stale=bool(stale),
                              blocked=bool(blocked), max_open=config.MAX_OPEN, alert_fn=_shadow_alert,
-                             model_version=MODEL.model_version, champion_meta=dict(MODEL.meta), fut_take=fut_take, fut_poll=fut_poll, fut_data=fut_data))
+                             model_version=MODEL.model_version, champion_meta=_shadow_champion_meta(), fut_take=fut_take, fut_poll=fut_poll, fut_data=fut_data))
     except Exception as e:  # noqa: BLE001
         log.warning('shadow hook failed: %s', e.__class__.__name__)
 
 
+def _shadow_champion_meta():
+    """The shadow runner registers the live model as the champion from this meta. Once a switch happened the registry is authoritative (promotion flipped
+    the roles), so nothing is passed and the runner cannot flip them back."""
+    try:
+        import promotion
+        if promotion.load_pointer()[0].get('active'):
+            return None
+    except Exception:  # noqa: BLE001
+        pass
+    return dict(MODEL.meta)
+
+
 def maybe_retrain():
     if not config.AUTO_RETRAIN or RETRAIN['running'] or MODEL.age_days < config.RETRAIN_DAYS:
+        return
+    if _ACTIVE_MODEL_ID:      # T1.4a: a promoted model is pinned to its registry directory; the auto-retrain would not be loaded - /rollback_model first
         return
 
     def job():
@@ -1574,6 +1800,11 @@ def handle_callback(cq):
     if action == 'import_confirm':
         if _sender_is_owner(cq):
             _import_confirm(cq_id, mid, sid)
+        return
+
+    if action in ('promote1', 'promote2'):
+        if _sender_is_owner(cq):
+            (_promote_step1 if action == 'promote1' else _promote_step2)(cq_id, mid, sid)
         return
 
     if action == 'panic_live_confirm':
@@ -2390,6 +2621,7 @@ def handle_message(m):
                       '/restore (ردّ على ملف نسخة احتياطية) استرجاع الحالة - بتأكيد، ومش وقت صفقات مفتوحة\n'
                       '/shadow مقارنة الموديلات المرشّحة بالأساسي (ظل، من غير تداول)\n'
                       '/import_model (ردّ على ملف موديل مرشّح) تسجيله في الظل - بتأكيد، من غير تداول\n'
+                      '/promote [الاسم] مقارنة المرشّح بالأساسي وترقيته (بتأكيدين، بشروط دنيا) - /rollback_model الرجوع للموديل السابق\n'
                       '/chatid (في أي جروب) رقم الجروب - ليك إنت بس\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
     elif low.startswith('/trades'):
@@ -2434,6 +2666,12 @@ def handle_message(m):
     elif low.startswith('/import_model'):
         if _sender_is_owner(m):
             _cmd_import_model(m)
+    elif low.startswith('/promote'):
+        if _sender_is_owner(m):
+            _cmd_promote(m)
+    elif low.startswith('/rollback_model'):
+        if _sender_is_owner(m):
+            _cmd_rollback_model(m)
     elif low.startswith('/restore'):
         if _sender_is_owner(m):
             _cmd_restore(m)
@@ -2576,6 +2814,10 @@ def main():
     except Exception as e:
         log.exception('starting live SL watchdog failed: %s', e)
     binance.BAN_NOTIFIER = _notify_ban
+    try:
+        _sync_model()                       # T1.4a: load the promoted model named by active_model.json (if any) BEFORE the first cycle
+    except Exception as e:
+        log.warning('model sync at startup failed: %s', e)
     try:
         import futfeed                      # T1.3: futures kline feed for the futures challenger (shadow only); a no-op unless FUTFEED_ENABLED
         futfeed.start(alert_fn=_shadow_alert)
