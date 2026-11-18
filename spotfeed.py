@@ -37,6 +37,11 @@ SYMBOL_RE = FF.SYMBOL_RE
 KLINES_WEIGHT = 2                     # spot /api/v3/klines request weight (documented)
 INFO_FILE = 'exchange_info.json'
 AUDIT_FILE = 'audit.json'
+UNHEALABLE_FILE = 'unhealable.json'
+TICKER_FILE = 'ticker.json'
+TICK_SYMBOL_MAX_AGE_S = 3600          # a mini-ticker entry older than this is dropped from the universe (a coin that stopped trading must not keep its last 24h volume)
+PRICE_MAX_AGE_S = 300                 # per-symbol freshness for the price check
+TICK_MIN_COVERAGE = 0.5               # fresh entries needed, as a fraction of the cached exchangeInfo symbols, before the stream may choose the universe
 SEED_TRIED_FILE = 'seed_tried.json'
 TICK_MAX_AGE_S = 120                  # a mini-ticker snapshot older than this is not used
 INFO_TTL_S = 24 * 3600                # exchangeInfo is asked once a day (the stale copy is used on any failure)
@@ -92,7 +97,11 @@ class SpotRest:
             raise binance._register_ban(GROUP, r, base, path)
         r.raise_for_status()
         now_ms = self._clock() * 1000
-        rows = [(float(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7])) for k in r.json() if k[6] < now_ms]
+        srv = _server_ms(hdrs)
+        if srv is not None:
+            now_ms = min(now_ms, srv)                          # a local clock AHEAD of the exchange must not turn the still-running candle into a 'closed' one
+        rows = [(float(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7])) for k in r.json()
+                if k[6] < now_ms and k[0] + HOUR_MS <= FF.hour_floor_ms(now_ms)]
         return np.array(rows, dtype=np.float64).reshape(-1, 7)
 
     def exchange_info(self):
@@ -106,6 +115,15 @@ class SpotRest:
 
 
 # ---------------------------------------------------------------------------------------------------- archive seed (zero API weight)
+def _server_ms(headers):
+    """The exchange's own time (ms) from the response `Date` header, or None."""
+    try:
+        from email.utils import parsedate_to_datetime
+        return parsedate_to_datetime(headers.get('Date')).timestamp() * 1000
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def spot_archive_url(symbol, period, kind='monthly'):
     return f'{fd.ARCHIVE_BASE}/data/spot/{kind}/klines/{symbol}/1h/{symbol}-1h-{period}.zip'
 
@@ -123,12 +141,16 @@ def load_spot_archive(symbol, start_ms, end_ms, fetch=None):
             continue
         parts.append(a)
     if gap_from is not None:
-        t = gap_from
+        t, got = gap_from, False
         while t + 24 * HOUR_MS <= end_ms:
             day = time.strftime('%Y-%m-%d', time.gmtime(t / 1000))
             a = fetch(spot_archive_url(symbol, day, 'daily'))
             if a is None:
-                break
+                if got:
+                    break                                  # the archive ends here (today's file is not published yet)
+                t += 24 * HOUR_MS                          # days before the coin's listing have no file: keep looking for the first real day
+                continue
+            got = True
             parts.append(a)
             t += 24 * HOUR_MS
     if not parts:
@@ -181,10 +203,15 @@ class SpotFeed:
         self._pending_lock = threading.Lock()
         self.dirty = {}                                      # symbol -> first missing bar (ms) the WS did not deliver
         self._lock = threading.Lock()
-        self._unhealable = set()                             # (symbol, first hole bar) the REST backfill could not fill (no trades that hour)
+        self._unhealable = self._load_unhealable()           # (symbol, first hole bar) the REST backfill could not fill (no trades that hour); persisted
         self._bf_empty = (None, set())
         self._seed_tried = self._load_json_set(SEED_TRIED_FILE)
         self._seed_pause_until = 0.0
+        self._seed_retry = {}                                # symbol -> epoch before which an unverified/incomplete seed is not tried again
+        self._info_next_try, self._info_fails = 0.0, 0
+        self._audit_lock = threading.RLock()
+        self._hole_scan_t = None
+        self.tick_first_at = 0.0
         self.days = self._load_audit()
         self._alerted = set()
         self.last_audit = {}
@@ -193,6 +220,7 @@ class SpotFeed:
         self._thread = None
         self._status_t = 0.0
         self._load_info()
+        self._load_ticker()
 
     # ---------------------------------------------------------------- small persistence helpers
     def _load_json_set(self, name):
@@ -201,6 +229,19 @@ class SpotFeed:
                 return {s for s in json.load(f) if isinstance(s, str) and SYMBOL_RE.match(s)}
         except Exception:  # noqa: BLE001
             return set()
+
+    def _load_unhealable(self):
+        try:
+            with open(os.path.join(self.root, UNHEALABLE_FILE), encoding='utf-8') as f:
+                return {(str(s), int(t)) for s, t in json.load(f) if SYMBOL_RE.match(str(s))}
+        except Exception:  # noqa: BLE001
+            return set()
+
+    def _save_unhealable(self):
+        try:
+            _atomic_json(os.path.join(self.root, UNHEALABLE_FILE), sorted([s, t] for s, t in self._unhealable)[-5000:])
+        except Exception:  # noqa: BLE001
+            pass
 
     def _load_audit(self):
         try:
@@ -212,9 +253,10 @@ class SpotFeed:
 
     def _save_audit(self):
         try:
-            for k in sorted(self.days)[:-AUDIT_KEEP_DAYS]:
-                self.days.pop(k, None)
-            _atomic_json(os.path.join(self.root, AUDIT_FILE), self.days)
+            with self._audit_lock:                           # the loop thread (backfill) and the cycle thread (frames/audit) both write it
+                for k in sorted(self.days)[:-AUDIT_KEEP_DAYS]:
+                    self.days.pop(k, None)
+                _atomic_json(os.path.join(self.root, AUDIT_FILE), self.days)
         except Exception as e:  # noqa: BLE001
             log.warning('spotfeed: audit file not written (%s)', e.__class__.__name__)
 
@@ -229,6 +271,10 @@ class SpotFeed:
 
     def _day(self):
         key = time.strftime('%Y-%m-%d', time.gmtime(self._clock()))
+        with self._audit_lock:
+            return self._day_locked(key)
+
+    def _day_locked(self, key):
         return self.days.setdefault(key, dict(cycles=0, compared=0, diff=0, cov_sum=0.0, cov_min=1.0, uni_checks=0, uni_diff=0, uni_boundary=0, ban_gaps=0,
                                               rest_ban_cycles=0, served=0))
 
@@ -304,11 +350,12 @@ class SpotFeed:
             for x in d:
                 s = x.get('s')
                 if s and SYMBOL_RE.match(s):
-                    upd[s] = (float(x['c']), float(x['q']))
+                    upd[s] = (float(x['c']), float(x['q']), now)
             if upd:
                 with self._tick_lock:
                     self.tick.update(upd)
                     self.tick_at = now
+                    self.tick_first_at = self.tick_first_at or now
         except Exception:  # noqa: BLE001
             pass
 
@@ -332,27 +379,58 @@ class SpotFeed:
         now = self._clock() if now is None else now
         return bool(self.tick) and now - self.tick_at <= TICK_MAX_AGE_S
 
+    def _fresh_ticks(self, max_age, now=None):
+        now = self._clock() if now is None else now
+        with self._tick_lock:
+            return {s: v for s, v in self.tick.items() if now - v[2] <= max_age}
+
     def universe(self):
-        """The universe the REST path would choose, from the mini-ticker 24h quote volume + the cached exchangeInfo. None when a stream/cache is not ready."""
+        """The universe the REST path would choose, from the mini-ticker 24h quote volume + the cached exchangeInfo. The stream only carries symbols that changed in a
+        second, so it must have SEEN most pairs (TICK_MIN_COVERAGE of the cached exchangeInfo, each entry no older than TICK_SYMBOL_MAX_AGE_S) before it may choose.
+        None when a stream/cache is not ready (the caller then uses REST)."""
         if not self.info or not self.ticker_fresh():
             return None
-        with self._tick_lock:
-            snap = dict(self.tick)
-        tick = [{'symbol': s, 'quoteVolume': str(q)} for s, (_p, q) in snap.items() if s in self.info]
+        snap = self._fresh_ticks(TICK_SYMBOL_MAX_AGE_S)
+        if sum(1 for s in snap if s in self.info) < TICK_MIN_COVERAGE * len(self.info):
+            return None
+        tick = [{'symbol': s, 'quoteVolume': str(q)} for s, (_p, q, _t) in snap.items() if s in self.info]
         fut = self._fut_fn() if config.FUTURES_ONLY else None
         return binance.universe_from(self.info, tick, fut)
 
-    def prices(self):
-        """{symbol: last price} from the mini-ticker, or None when stale (the caller then uses REST)."""
+    def prices(self, required=None):
+        """{symbol: last price} from the mini-ticker (entries no older than PRICE_MAX_AGE_S), or None when the stream is stale or ANY `required` symbol has no fresh
+        price (the caller then uses REST: a coin silently missing from the price check would lose its contract-scale verification)."""
         if not self.ticker_fresh():
             return None
-        with self._tick_lock:
-            return {s: p for s, (p, _q) in self.tick.items()}
+        out = {s: v[0] for s, v in self._fresh_ticks(PRICE_MAX_AGE_S).items()}
+        if required and any(s not in out for s in required):
+            return None
+        return out
+
+    def save_ticker(self):
+        """Persists the mini-ticker snapshot (per-symbol timestamps kept) so a restart can choose the universe without a REST call."""
+        try:
+            with self._tick_lock:
+                snap = {s: list(v) for s, v in self.tick.items()}
+            _atomic_json(os.path.join(self.root, TICKER_FILE), snap)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _load_ticker(self):
+        try:
+            with open(os.path.join(self.root, TICKER_FILE), encoding='utf-8') as f:
+                d = json.load(f)
+            snap = {s: (float(v[0]), float(v[1]), float(v[2])) for s, v in d.items() if SYMBOL_RE.match(s)}
+            if snap:
+                self.tick = snap
+                self.tick_at = max(v[2] for v in snap.values())
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------------------------------------------------------- exchangeInfo (once a day, stale copy on failure)
     def info_due(self, now=None):
         now = self._clock() if now is None else now
-        return not self.info or now - self.info_at >= INFO_TTL_S
+        return (not self.info or now - self.info_at >= INFO_TTL_S) and now >= self._info_next_try
 
     def refresh_info(self):
         try:
@@ -361,10 +439,13 @@ class SpotFeed:
             if not parsed:
                 raise ValueError('empty exchangeInfo')
             self.info, self.info_at, self.info_error = parsed, self._clock(), None
+            self._info_fails, self._info_next_try = 0, 0.0
             _atomic_json(os.path.join(self.root, INFO_FILE), {'at': self.info_at, 'symbols': parsed})
             return True
         except Exception as e:  # noqa: BLE001  (Denied / RateLimited / network / parse: keep the stale copy, never empty the universe)
             self.info_error = getattr(e, 'reason', None) or e.__class__.__name__
+            self._info_fails += 1
+            self._info_next_try = self._clock() + min(3600, 300 * 2 ** (self._info_fails - 1))      # 5, 10, 20 ... minutes: never every loop tick
             return False
 
     # ---------------------------------------------------------------- seeding (archive only: zero API weight)
@@ -372,7 +453,7 @@ class SpotFeed:
         return self.cache.disk_bytes() < config.SPOTFEED_MAX_DISK_MB * 1024 * 1024
 
     def needs_seed(self, sym):
-        return self.cache.index(sym)[0] < config.WINDOW_BARS and sym not in self._seed_tried
+        return (self.cache.index(sym)[0] < config.WINDOW_BARS and sym not in self._seed_tried and self._clock() >= self._seed_retry.get(sym, 0.0))
 
     def is_seeded(self, sym):
         n = self.cache.index(sym)[0]
@@ -386,14 +467,24 @@ class SpotFeed:
         a = load_spot_archive(sym, start, now_ms, fetch=self._archive_fn)
         if len(a):
             self.cache.merge(sym, a[:, :7])                       # the bars are on disk FIRST: a crash before the next line re-seeds the coin
+        if len(a) < self.cache.bars:
+            # a young coin (or a short/failed archive): it may only be SERVED with fewer than WINDOW_BARS bars when its first bar IS the exchange's first bar,
+            # otherwise REST would return history the feed does not have. One governed REST call (startTime=0, limit=1) settles it.
+            try:
+                first = self.rest.klines(sym, 0, 1)
+            except Exception:  # noqa: BLE001  (Denied / ban / network: unverified -> not served, asked again later)
+                self._seed_retry[sym] = self._clock() + 3600
+                return 'unverified'
+            if not len(first) or not len(a) or a[0, 0] > first[0, 0]:
+                self._seed_retry[sym] = self._clock() + 3600
+                return 'incomplete'
         with self._lock:
             self._seed_tried.add(sym)
-        if len(a):
-            try:
-                _atomic_json(os.path.join(self.root, SEED_TRIED_FILE), sorted(self._seed_tried))
-            except Exception:  # noqa: BLE001
-                pass
-        return 'seeded' if len(a) else 'empty'
+        try:
+            _atomic_json(os.path.join(self.root, SEED_TRIED_FILE), sorted(self._seed_tried))
+        except Exception:  # noqa: BLE001
+            pass
+        return 'seeded'
 
     def seed_some(self, max_seconds=30.0):
         """Seeds coins in population order with a small pool until the slice is used. Returns the number still needing a seed."""
@@ -427,6 +518,14 @@ class SpotFeed:
         if self._bf_empty[0] != target_t:
             self._bf_empty = (target_t, set())
         empty = self._bf_empty[1]
+        if self._hole_scan_t != target_t:                          # once per hour: holes inside the cache the WS never noticed go back to the paced backfill
+            self._hole_scan_t = target_t
+            for s in self.population:
+                if self.is_seeded(s):
+                    h = [x for x in self.cache.holes(s) if (s, x[0]) not in self._unhealable]
+                    if h:
+                        with self._lock:
+                            self.dirty.setdefault(s, h[0][0])
         for s in self.population:
             if s in empty or not self.is_seeded(s):
                 continue
@@ -467,10 +566,11 @@ class SpotFeed:
                 empty.add(s)
             capped = missing + 2 > 1000 and len(bars) >= 1000
             reach = int(bars[-1, 0]) if len(bars) else None
-            if frm is not None:
+            if frm is not None and reach is not None:           # an EMPTY answer proves nothing (lag, a skewed clock): only bars that span the hole do
                 for h_from, _k in self.cache.holes(s):
-                    if h_from >= frm and (not capped or h_from <= reach):
+                    if h_from >= frm and h_from < reach and (not capped or h_from <= reach):
                         self._unhealable.add((s, h_from))
+                        self._save_unhealable()
             with self._lock:
                 if capped:
                     self.dirty[s] = reach + HOUR_MS
@@ -506,6 +606,7 @@ class SpotFeed:
 
     def frames(self, symbols, now=None):
         """({symbol: DataFrame}, [symbols the feed cannot serve]) in the order of `symbols`. Never raises into the cycle's data path (the caller wraps it)."""
+        self.flush_pending()                              # WS candles queued in the last seconds are visible to this cycle
         target = self.target_t(now)
         out, missing = {}, []
         for s in symbols:
@@ -628,6 +729,9 @@ class SpotFeed:
             into = now % 3600
             if into >= config.SPOTFEED_BUILD_GRACE_S:
                 self.backfill(self.target_t(now), max_seconds=20.0)
+            if now - getattr(self, '_tick_saved', 0.0) >= 300:
+                self._tick_saved = now
+                self.save_ticker()
             if now - self._status_t >= 3600:
                 self._status_t = now
                 log.info('spotfeed: %s', self.status_text().replace('\n', ' | '))

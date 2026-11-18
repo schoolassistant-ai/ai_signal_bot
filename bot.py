@@ -371,18 +371,29 @@ def _fetch_market(symbols):
             df = rest.get(s)
         if df is not None and len(df):
             merged[s] = df
-    if missing and FETCH_STATE['aborted'] and 'BTCUSDT' in merged and len(merged) >= config.SPOTFEED_MIN_COVERAGE * len(symbols):
+    if missing and FETCH_STATE['aborted'] and 'BTCUSDT' in merged and len(merged) >= config.SPOTFEED_MIN_COVERAGE * len(symbols) and _must_have_frames() <= set(merged):
         log.warning('spotfeed: REST for %d missing coin(s) was cut short (%s) - continuing with %d/%d coins', len(missing), FETCH_STATE['reason'], len(merged), len(symbols))
         FETCH_STATE.update(aborted=False, reason=None)
     return merged
 
 
-def _spot_prices():
+def _must_have_frames():
+    """Symbols the cycle cannot do without: every open position (its bot-layer SL/TP/time exit and no_data_count must never depend on a ban) and the train reference
+    coins (the xs_* ranks). A tolerated ban on the REST remainder requires all of them to be present."""
+    try:
+        with trades.LOCK:
+            open_syms = {o['symbol'] for o in STATE['open']}
+    except Exception:  # noqa: BLE001
+        open_syms = set()
+    return open_syms | {s.strip().upper() + 'USDT' for s in config.TRAIN_SYMBOLS if s.strip()} | {'BTCUSDT'}
+
+
+def _spot_prices(required=None):
     """The spot price snapshot of the price check: the feed's mini-ticker when SPOT_FEED=on and fresh, else REST."""
     feed = _spot_feed()
     if feed is not None and config.SPOT_FEED == 'on':
         try:
-            p = feed.prices()
+            p = feed.prices(required)
             if p:
                 return p
         except Exception:  # noqa: BLE001
@@ -410,7 +421,7 @@ def _price_scale_and_mismatches(info, data):
     can get a signal and how prices are displayed."""
     try:
         fut_prices = binance.futures_prices()
-        spot_prices = _spot_prices()
+        spot_prices = _spot_prices([s for s, i in info.items() if i.get('futures') and data.get(s) is not None])
     except Exception as e:
         log.warning('futures/spot prices unavailable this cycle (%s) - cannot verify contract '
                     'scales, no new signals this cycle', e)

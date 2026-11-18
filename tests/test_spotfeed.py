@@ -192,12 +192,14 @@ def test_a_ban_on_the_rest_remainder_is_tolerated_only_with_btc_and_enough_cover
     served['BTCUSDT'] = df(9)
     syms = ['BTCUSDT'] + [f'S{i}USDT' for i in range(99)] + ['MISSUSDT']
     monkeypatch.setattr(bot, '_spot_feed', lambda: FakeFeed(served))
+    monkeypatch.setattr(bot, '_must_have_frames', lambda: {'BTCUSDT'})
     monkeypatch.setattr(bot, 'fetch_all', _abort)
     bot.FETCH_STATE.update(aborted=False, reason=None)
     out = bot._fetch_market(syms)
     assert len(out) == 100 and bot.FETCH_STATE['aborted'] is False                    # 100/101 = 99% >= 98%: the cycle goes on
     served2 = {f'S{i}USDT': df(9) for i in range(10)}
     monkeypatch.setattr(bot, '_spot_feed', lambda: FakeFeed(served2))
+    monkeypatch.setattr(bot, '_must_have_frames', lambda: {'BTCUSDT'})
     bot.FETCH_STATE.update(aborted=False, reason=None)
     bot._fetch_market(['BTCUSDT'] + list(served2) + ['XUSDT'])
     assert bot.FETCH_STATE['aborted'] is True                                           # no BTC / low coverage: degraded exactly as before
@@ -372,6 +374,7 @@ def test_seeding_fills_the_cache_and_a_young_coin_is_marked_tried(env):
     f.set_population(['AAAUSDT', 'NEWUSDT'])
     arrays = {'AAAUSDT': to_cache(rest_rows(1, 3000)), 'NEWUSDT': to_cache(rest_rows(2, 120))}
     f._archive_fn = lambda url: None
+    f.rest.klines = lambda sym, start, limit: arrays[sym][:1]                    # the exchange's first bar (young-coin verification)
     import spotfeed
     orig = spotfeed.load_spot_archive
     spotfeed.load_spot_archive = lambda sym, start, end, fetch=None: arrays[sym]
@@ -507,3 +510,172 @@ def test_isolation_no_order_path_imports_and_only_closed_candles():
     for bad in ('import execution', 'import trades', 'import telegram', 'import bot', 'import account_sync', 'binance_execution', 'binance_live_execution', 'new_order'):
         assert bad not in src, bad
     assert "k[6] < now_ms" in src and "FF.parse_closed_kline" in src                      # REST rows are filtered on their close time; the WS only passes x == true
+
+
+# ---------------------------------------------------------------- review fixes
+def test_a_tolerated_ban_needs_every_open_position_and_every_train_coin(monkeypatch):
+    monkeypatch.setattr(config, 'SPOT_FEED', 'on')
+    served = {f'S{i}USDT': df(9) for i in range(99)}
+    served['BTCUSDT'] = df(9)
+    syms = ['BTCUSDT'] + [f'S{i}USDT' for i in range(99)] + ['MISSUSDT']
+    monkeypatch.setattr(bot, '_spot_feed', lambda: FakeFeed(served))
+    monkeypatch.setattr(bot, 'fetch_all', _abort)
+    monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, open=[{'symbol': 'MISSUSDT'}]))
+    monkeypatch.setattr(config, 'TRAIN_SYMBOLS', ['S1'])
+    bot.FETCH_STATE.update(aborted=False, reason=None)
+    bot._fetch_market(syms)
+    assert bot.FETCH_STATE['aborted'] is True                                       # an open position's coin is missing: the cycle degrades as before
+    monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, open=[{'symbol': 'S2USDT'}]))
+    monkeypatch.setattr(config, 'TRAIN_SYMBOLS', ['S1', 'MISS'])
+    bot.FETCH_STATE.update(aborted=False, reason=None)
+    bot._fetch_market(syms)
+    assert bot.FETCH_STATE['aborted'] is True                                       # a train reference coin is missing (xs ranks)
+    monkeypatch.setattr(config, 'TRAIN_SYMBOLS', ['S1'])
+    bot.FETCH_STATE.update(aborted=False, reason=None)
+    bot._fetch_market(syms)
+    assert bot.FETCH_STATE['aborted'] is False
+
+
+def test_the_daily_archive_loop_skips_days_before_a_mid_month_listing():
+    got = []
+
+    def fetch(url):
+        got.append(url)
+        if 'monthly' in url:
+            return None
+        return to_cache(rest_rows(0, 24, END))[:24] if url.endswith('2026-11-16.zip') or url.endswith('2026-11-17.zip') else None
+    start = END - 20 * 24 * H
+    a = SF.load_spot_archive('NEWUSDT', start, END + H, fetch=fetch)
+    assert len(a) > 0 and any(u.endswith('2026-11-01.zip') for u in got)                 # it walked past the days before the listing instead of stopping at day 1
+
+
+def test_a_young_coin_is_served_only_after_its_first_bar_is_verified(env, monkeypatch):
+    f = env.feed
+    arr = to_cache(rest_rows(2, 300))
+    monkeypatch.setattr(SF, 'load_spot_archive', lambda sym, start, end, fetch=None: arr)
+    f.rest.klines = lambda sym, start, limit: (_ for _ in ()).throw(FF.Denied('hour_aborted'))
+    assert f.seed_symbol('NEWUSDT', now_ms=END + H) == 'unverified' and 'NEWUSDT' not in f._seed_tried
+    assert f._feed_frame('NEWUSDT', END) is None and not f.needs_seed('NEWUSDT')              # cooling down, not hammered every tick
+    env.clock['now'] += 3601
+    assert f.needs_seed('NEWUSDT')
+    f.rest.klines = lambda sym, start, limit: arr[:1] - np.array([[H, 0, 0, 0, 0, 0, 0]])     # the exchange has an EARLIER first bar: the archive is truncated
+    assert f.seed_symbol('NEWUSDT', now_ms=END + H) == 'incomplete' and f._feed_frame('NEWUSDT', END) is None
+    env.clock['now'] += 3601
+    f.rest.klines = lambda sym, start, limit: arr[:1]
+    assert f.seed_symbol('NEWUSDT', now_ms=END + H) == 'seeded' and f._feed_frame('NEWUSDT', END) is not None
+
+
+def test_exchange_info_failures_back_off_instead_of_retrying_every_tick(env, monkeypatch):
+    f = env.feed
+    calls = []
+    monkeypatch.setattr(binance, '_get', lambda *a, **k: calls.append(1) or (_ for _ in ()).throw(RuntimeError('503')))
+    assert f.info_due() and f.refresh_info() is False
+    assert not f.info_due()                                                          # 5 minute cooldown
+    env.clock['now'] += 301
+    assert f.info_due() and f.refresh_info() is False
+    env.clock['now'] += 301
+    assert not f.info_due()                                                          # the second failure doubled it
+    assert len(calls) == 2
+
+
+def test_the_stream_may_choose_the_universe_only_with_enough_fresh_coverage(env, monkeypatch):
+    monkeypatch.setattr(config, 'FUTURES_ONLY', False)
+    f = env.feed
+    f.info = binance.parse_spot_info(RAW_INFO)                                       # 4 symbols
+    f.handle_ticker_message(mini({'AAAUSDT': 9e6}))                                  # one message with ONE coin (the first second of a stream)
+    assert f.universe() is None                                                      # 1 of 4 < 50 %: REST decides
+    f.handle_ticker_message(mini({'BBBUSDT': 6e6, 'CCCUSDT': 8e6}))
+    assert f.universe() is not None
+    env.clock['now'] += SF.TICK_SYMBOL_MAX_AGE_S + 1
+    f.handle_ticker_message(mini({'AAAUSDT': 9e6}))
+    assert f.universe() is None                                                      # the other entries aged out (a coin that stopped trading keeps no volume)
+
+
+def test_prices_need_every_required_symbol_fresh(env):
+    f = env.feed
+    f.handle_ticker_message(mini({'AAAUSDT': 1, 'BBBUSDT': 1}))
+    assert f.prices(['AAAUSDT'])['AAAUSDT'] == 1.5 and f.prices(['AAAUSDT', 'ZZZUSDT']) is None
+    env.clock['now'] += SF.PRICE_MAX_AGE_S + 1
+    f.handle_ticker_message(mini({'AAAUSDT': 1}))
+    assert f.prices(['AAAUSDT']) is not None and f.prices(['BBBUSDT']) is None
+
+
+def test_the_ticker_snapshot_survives_a_restart(env):
+    f = env.feed
+    f.handle_ticker_message(mini(QV))
+    f.save_ticker()
+    again = SF.SpotFeed(root=str(env.tmp / 'spotcache'), clock=lambda: env.clock['now'], sleep=lambda s: None)
+    assert set(again.tick) >= {'AAAUSDT', 'BBBUSDT'} and again.ticker_fresh()
+
+
+def test_an_unseen_hole_is_found_by_the_hourly_scan_and_healed_and_an_empty_answer_blesses_nothing(env, monkeypatch):
+    f = env.feed
+    f.set_population(['AAAUSDT'])
+    rows = rest_rows(1, 2600)
+    hole_t = rows[1000][0]
+    del rows[1000]
+    f.cache.merge('AAAUSDT', to_cache(rows))
+    f._seed_tried.add('AAAUSDT')
+    assert f._feed_frame('AAAUSDT', END) is None
+    f.rest.klines = lambda sym, start, limit: np.empty((0, 7))                         # REST answers with nothing (lag / skewed clock)
+    f.backfill(END, max_seconds=5)
+    assert ('AAAUSDT', hole_t) not in f._unhealable and f._feed_frame('AAAUSDT', END) is None
+    f._hole_scan_t, f._bf_empty = None, (None, set())
+    f.rest.klines = lambda sym, start, limit: to_cache(rest_rows(1, 2600))[1000:1002]        # now REST returns the missing bar
+    f.backfill(END, max_seconds=5)
+    assert f._feed_frame('AAAUSDT', END) is not None
+
+
+def test_a_hole_proven_empty_by_a_spanning_answer_is_persisted(env):
+    f = env.feed
+    f.set_population(['AAAUSDT'])
+    rows = rest_rows(1, 2600)
+    hole_t = rows[1000][0]
+    del rows[1000]
+    f.cache.merge('AAAUSDT', to_cache(rows))
+    f._seed_tried.add('AAAUSDT')
+    f.rest.klines = lambda sym, start, limit: to_cache(rows)[999:1003]                  # REST has the neighbours and no bar for that hour: an hour without trades
+    f.backfill(END, max_seconds=5)
+    assert ('AAAUSDT', hole_t) in f._unhealable and f._feed_frame('AAAUSDT', END) is not None
+    again = SF.SpotFeed(root=str(env.tmp / 'spotcache'), clock=lambda: env.clock['now'], sleep=lambda s: None)
+    assert ('AAAUSDT', hole_t) in again._unhealable
+
+
+def test_rest_never_returns_the_running_candle_even_when_the_local_clock_is_ahead(env, monkeypatch):
+    f = env.feed
+    env.clock['now'] = (END + 2 * H) / 1000 + 30                                         # LOCAL clock: 30 s into the NEXT hour (ahead of the exchange)
+    running = rest_rows(0, 3, END + H)                                                    # includes the candle that opened at END+H (running on the exchange)
+    server_date = 'Wed, 18 Nov 2026 09:59:50 GMT'                                         # the exchange still says 09:59:50 (the 09:00 candle is running)
+    monkeypatch.setattr(f.rest.S, 'get', lambda url, params=None, timeout=0: Resp(200, running, {'Date': server_date}))
+    from email.utils import parsedate_to_datetime
+    srv = parsedate_to_datetime(server_date).timestamp() * 1000
+    got = f.rest.klines('AAAUSDT', END - H, 10)
+    assert len(got) and got[:, 0].max() + H <= SF.FF.hour_floor_ms(min(env.clock['now'] * 1000, srv))
+    assert got[:, 0].max() < END + H
+
+
+def test_frames_sees_candles_queued_in_the_last_seconds(env):
+    import json
+    f = env.feed
+    f.set_population(['AAAUSDT'])
+    seed(f, 'AAAUSDT', 2600, end_t=END - H)
+    k = {'e': 'kline', 's': 'AAAUSDT', 'k': {'t': END, 'i': '1h', 'x': True, 'o': '1', 'h': '2', 'l': '0.5', 'c': '1.5', 'v': '3', 'q': '4'}}
+    f.handle_ws_message(json.dumps(k))
+    data, missing = f.frames(['AAAUSDT'])
+    assert list(data) == ['AAAUSDT'] and missing == []
+
+
+def test_concurrent_audit_writes_leave_a_valid_file(env):
+    import json
+    import threading
+    f = env.feed
+
+    def hammer():
+        for _ in range(40):
+            f._day()['cycles'] += 1
+            f._save_audit()
+    ts = [threading.Thread(target=hammer) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    d = json.load(open(os.path.join(f.root, SF.AUDIT_FILE), encoding='utf-8'))
+    assert sum(v['cycles'] for v in d.values()) >= 1
