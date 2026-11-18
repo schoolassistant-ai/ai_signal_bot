@@ -977,3 +977,4 @@ TEXT ONLY, no behaviour change: (1) AUTO-mode TP/SL tracking messages (and any s
 (3) /flags starts with the effective value of FLAT_CHECK, SAME_DIR_HALF_SIZE, ANNOUNCE_WATCHER, SHADOW_ENABLED, FUTFEED_ENABLED as the bot parsed them, each '(default)' when its env variable is unset, '(env)' when set, '(default (env value ignored))' when the strict mode parser refused the value; main() logs ONE line with the same values at startup.
 Old tests changed: the two exact-text /flags assertions in test_announcements (the header now comes first). New: tests/test_msg_batch.py (9).
 STATUS: tests green; review + CI next.
+MSG BATCH REVIEW (safety-reviewer, no blockers, 2 low): (1) accepted - switching CONFIRM -> AUTO while signals are still pending hides them from /status (text only; nothing executes or cancels; they expire by themselves); (2) /status in the new test uses the same handler and stubs as the existing /status tests (no network reached).
