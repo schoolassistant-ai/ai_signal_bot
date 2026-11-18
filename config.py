@@ -94,6 +94,11 @@ def _mode(name, allowed, default):
 
 
 SAME_DIR_HALF_SIZE = _mode('SAME_DIR_HALF_SIZE', ('off', 'testnet', 'live', 'both'), 'off')   # T2.2 (research rule c2), per engine: off | testnet | live | both - a new engine entry gets HALF the normal risk when >= SAME_DIR_HALF_SIZE_MIN_OPEN positions of the same direction are already open on that engine
+ANNOUNCE_WATCHER = _b('ANNOUNCE_WATCHER', True)                  # E1: Binance announcements watcher (public endpoints only); False = no thread, no gate, no /flags data
+ANNOUNCE_POLL_S = _i('ANNOUNCE_POLL_S', 900)                     # one catalog poll per 15 minutes
+ANNOUNCE_GAP_S = _f('ANNOUNCE_GAP_S', 2.0)                       # minimum spacing between two requests of the watcher
+ANNOUNCE_BLIND_H = _i('ANNOUNCE_BLIND_H', 6)                     # no successful poll for this long -> one alert per day
+ANNOUNCE_REMIND_H = _i('ANNOUNCE_REMIND_H', 6)                   # a position still open on a flagged symbol is re-announced this often
 SAME_DIR_HALF_SIZE_MIN_OPEN = 3                                  # fixed by the research (T2.1), not an env variable
 ENTRY_UNCONFIRMED_GRACE_SECONDS = _i('ENTRY_UNCONFIRMED_GRACE_SECONDS', 120)  # T0.13: an entry whose order could not be confirmed stays 'entering'; only this long after, with the order still NOT FOUND, is it closed as an error
 ENTRY_INFLIGHT_MAX_SECONDS = _i('ENTRY_INFLIGHT_MAX_SECONDS', 30)  # T0.4c: recovery/reconcile/watchdog skip a signal whose entry is in flight, for at most this long (must stay well under SL_PROTECTION_DEADLINE_SECONDS)
