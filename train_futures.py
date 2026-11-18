@@ -851,6 +851,11 @@ def stage_H(cfg):
     return dict(signals=int(len(sig['h'])), report=P(cfg, 'slmgmt_report.txt'))
 
 
+def datetime_utc(ms):
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(ms / 1000, tz=_dt.timezone.utc).strftime('%Y-%m-%d %H:%M')
+
+
 def stage_I(cfg):
     """B2 macro-events research (pre-registered in research/PREREG_B2_MACRO_EVENTS.md, frozen 2026-11-18). Runs on the FINISHED build of the workdir: the event file is
     read and sha256-checked FIRST (no network), then the T1.1d walk-forward unchanged (train_q95), the T2.1 integrity gates 1/2/2b, then macro_research.run_macro_study
@@ -899,6 +904,11 @@ def stage_I(cfg):
     if not ok1:
         raise RuntimeError('integrity check 1 failed: the simulator does not reproduce the walk-forward labels - STOP (NEEDS DECISION)')
     btc = coin_loader(coins.index('BTCUSDT'))
+    span_line = (f"EVENT COVERAGE: BTC data {datetime_utc(int(btc[0, 0]))} .. {datetime_utc(int(btc[-1, 0]))}, grid start {datetime_utc(int(uni['grid_start_ms']))}, event file {datetime_utc(int(events['t_ms'][0]))} .. "
+                 f"{datetime_utc(int(events['t_ms'][-1]))}; the first release NOT in the file is {datetime_utc(MR.COVERED_UNTIL_MS)}")
+    print(span_line, flush=True)
+    if int(btc[-1, 0]) >= MR.COVERED_UNTIL_MS:
+        raise RuntimeError('the build data runs past the event file (a release after ' + datetime_utc(int(events['t_ms'][-1])) + ' is missing from it): a NEW pre-registration version with an extended file is needed - STOP')
     out, text = MR.run_macro_study(sig, coin_loader, btc, events, uni['grid_start_ms'], span_h, log=lambda *a: print(*a, flush=True), guard_fn=lambda w: guard(cfg['max_rss_mb'], w))
     text = '\n'.join([events['lines'][0], line2, line2b, line1, text])
     print(text, flush=True)

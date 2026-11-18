@@ -30,6 +30,7 @@ ALLOWED_TIMES = {'FOMC': ('18:00', '19:00'), 'CPI': ('12:30', '13:30'), 'NFP': (
 TYPES = ('FOMC', 'CPI', 'NFP')
 NARROW, WIDE = (2, 3), (12, 3)                           # (hours before, hours after)
 RHO_MIN, MIN_HIST = 1.0, 6
+COVERED_UNTIL_MS = int(datetime(2026, 12, 4, 13, 30, tzinfo=timezone.utc).timestamp() * 1000)      # the first scheduled release NOT in the file (NFP 2026-12-04 13:30 UTC): the data must end before it
 RULES = ('e1a', 'e1b', 'e2', 'e3')
 MIN_AFFECTED = 40
 D_MIN = {'e1a': 0.10, 'e1b': 0.10, 'e2': 0.10, 'e3': 0.05}
@@ -258,7 +259,23 @@ def run_macro_study(sig, coin_loader, btc, events, grid0_ms, span_h, log=print, 
                     if (r2['R'], r2['hold'], r2['ehold']) != (e2[p]['R'][j], e2[p]['hold'][j], e2[p]['ehold'][j]):
                         raise StudyStop(f'e2 re-simulation differs from phase 0 on signal {j}')
                     path_2[p][j] = r2['path']
-    out = dict(n_signals=int(n), n_dropped=n_dropped, baselines={}, integrity=dict(i3b_bad=bad3b, events=int(len(T))))
+    bad3c = checked3c = 0
+    for c, js in by_coin2.items():
+        ctx = coin_ctx(c)
+        for j in js:
+            i = bar_index(ctx['a'], h[j])
+            args = (ctx['o'], ctx['h'], ctx['l'], ctx['c'], i, ctx['atr'][i], int(side[j]))
+            for p in BASELINES:
+                if need[p][j]:
+                    b0 = XR.simulate(*args, XR.PLANS[p])
+                    b1 = XR.simulate(*args, XR.PLANS[p], rule=lambda m: False)
+                    bad3c += int(not ((b0['R'], b0['hold'], b0['ehold'], b0['fired'], b0['path']) == (b1['R'], b1['hold'], b1['ehold'], b1['fired'], b1['path'])
+                                      and b0['R'] == base[p]['R'][j] and b0['hold'] == base[p]['hold'][j]))
+                    checked3c += 1
+    lines.append(f'INTEGRITY 3c (a never-firing rule == the baseline on every path-simulated trade, R/hold/ehold/fired/path, and == the phase-0 numbers): {checked3c} checks, {bad3c} differences -> {"OK" if not bad3c else "FAILED"}')
+    if bad3c:
+        raise StudyStop('integrity check 3c failed:\n' + '\n'.join(lines))
+    out = dict(n_signals=int(n), n_dropped=n_dropped, baselines={}, integrity=dict(i3b_bad=bad3b, i3c_bad=bad3c, i3c_checked=checked3c, events=int(len(T))))
     grid_half = _half_years(h, grid0_ms)
     span_months = max(span_h / 730.5, 1e-9)
     lines.append(f'B2 MACRO-EVENTS STUDY (pre-registered, research/PREREG_B2_MACRO_EVENTS.md, frozen 2026-11-18): {n} signals (tier >= 10M$; {n_dropped} dropped before it), {len(T)} study events, '
@@ -290,7 +307,8 @@ def run_macro_study(sig, coin_loader, btc, events, grid0_ms, span_h, log=print, 
                        f'MTM maxDD {base_mtm * 100:.1f} %, Calmar {base_cal:.2f}, {sb["n"] / span_months:.1f} trades/month']
         te_t = t_e[t_idx]
         wa = in_window(te_t, T, *NARROW)[0]
-        wb = in_window(te_t, T, *WIDE)[0]
+        wb, wi_w = in_window(te_t, T, *WIDE)
+        etype = (typ[np.maximum(wi_w, 0)] if len(typ) else np.full(len(t_idx), -1))
         fired = e2[p]['fired'][t_idx]
         aff = {'e1a': wa, 'e1b': wb, 'e2': fired, 'e3': wb}
         dvec = {'e1a': -Rb, 'e1b': -Rb, 'e2': e2[p]['R'][t_idx] - Rb, 'e3': -0.5 * Rb}
@@ -334,6 +352,13 @@ def run_macro_study(sig, coin_loader, btc, events, grid0_ms, span_h, log=print, 
             verdict = 'underpowered: no verdict' if na < MIN_AFFECTED else 'IMPROVEMENT' if improvement else 'RISK REDUCTION' if risk_red else 'no evidence'
             nh = int(nohist[p][t_idx].sum()) if r == 'e2' else 0                  # taken trades the e2 rule could not be applied to (an event in their life / window without 6 prior same-type events)
             am = float(Rb[aff[r]].mean()) if na else float('nan')
+            ua = Rb[~aff[r]]
+            ot = {TYPES[ty]: int((aff[r] & (etype == ty)).sum()) for ty in range(len(TYPES))} if len(T) else {}
+            short_e2 = int((e2[p]['hold'][t_idx][aff[r]] < 3).sum()) if r == 'e2' else 0
+            gpo, glo = Ro[Ro > 0].sum(), -Ro[Ro < 0].sum()
+            lines.append(f'      {r} extra: own win {(Ro > 0).mean() * 100:.0f} % PF {(gpo / glo if glo > 0 else float("inf")):.2f} | unaffected baseline trades n {len(ua)} mean {(ua.mean() if len(ua) else float("nan")):+.3f} '
+                         f'SE {(ua.std(ddof=1) / np.sqrt(len(ua)) if len(ua) > 1 else float("nan")):.3f} | affected by type of the entry-window event (e2: of the nearest event to the entry, 0 where none) {ot}'
+                         + (f' | e2 flattened with < 3 h of exposure (also removed from the own-portfolio by the entry skip): {short_e2} of {na}' if r == 'e2' else ''))
             lines.append(f'{r:<4} {na:>5} {nh:>7}   {am:+.3f}   {d["mean"]:+.3f}  {d["se"]:.3f} {d["t"]:+.1f}  {holm_p[r]:.3f}  | {len(oi):>5}  {Ro.mean():+.3f}  {diff_mean:+.3f}  {mtm * 100:7.1f} % {cal:6.2f}  | {verdict}')
             hs = ' '.join(f'{hk}:n{nn}/{dv:+.3f}' for hk, nn, dv in half_stats)
             ls = ' '.join(f'{nm}:{(dvec[r][aff[r] & (sd == x)].mean() if (aff[r] & (sd == x)).any() else float("nan")):+.3f}(n{int((aff[r] & (sd == x)).sum())})' for nm, x in (('long', 1), ('short', -1)))

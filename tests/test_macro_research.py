@@ -296,3 +296,19 @@ def test_the_research_module_imports_nothing_from_the_bot_and_makes_no_network_c
     src = open(os.path.join(os.path.dirname(T.__file__), 'macro_research.py'), encoding='utf-8').read()
     for bad in ('import bot', 'import execution', 'import trades', 'import telegram', 'new_order', 'requests', 'urllib', 'import binance', 'socket', 'http'):
         assert bad not in src.replace('https://', ''), bad
+
+
+def test_stage_i_refuses_a_build_whose_data_runs_past_the_event_file(job, monkeypatch):
+    cfg = _cfg(job)
+    _run(cfg, 'ABCD')
+    monkeypatch.setattr(W, 'T11D_CONTROL', _control_of(cfg))
+    monkeypatch.setattr(MR, 'COVERED_UNTIL_MS', 1)                                          # every build is "past the file"
+    with pytest.raises(RuntimeError, match='runs past the event file'):
+        T.stage_I(cfg)
+    assert not os.path.exists(T.P(cfg, 'macro_report.txt'))
+
+
+def test_the_report_carries_the_review_additions_and_gate_3c():
+    out, text = _run_study(EVENTS)
+    assert 'INTEGRITY 3c' in text and '0 differences -> OK' in text and out['integrity']['i3c_bad'] == 0 and out['integrity']['i3c_checked'] > 0
+    assert 'e2 flattened with < 3 h of exposure' in text and 'unaffected baseline trades n' in text and 'affected by type of the entry-window event' in text
