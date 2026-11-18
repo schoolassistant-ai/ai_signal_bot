@@ -6,13 +6,19 @@ import config
 
 
 class Model:
-    def __init__(self):
+    fixed_dir = None          # class default: objects built without __init__ (tests) keep the normal /data/models-vs-bundled choice
+
+    def __init__(self, dir_=None):
+        # T1.4a: dir_ pins the model to ONE directory (a promoted model in the registry); None = the usual /data/models-vs-bundled choice.
+        self.fixed_dir = dir_
         self.load()
 
     def _dir(self):
         """Prefers a retrained /data/models over the bundled one - UNLESS /data/models is older
         than what's bundled in this deploy (e.g. a code update ships a newer base model while
         /data still holds a stale retrain from before it), in which case the bundled model wins."""
+        if self.fixed_dir:
+            return self.fixed_dir
         d = os.path.join(config.DATA_DIR, 'models')
         data_meta = os.path.join(d, 'meta.json')
         if not os.path.exists(data_meta):

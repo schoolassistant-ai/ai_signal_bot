@@ -832,6 +832,34 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                   'live_nonflat_at_check': 0, 'testnet_nonflat_at_check': 0}
     _patch_fake_model(monkeypatch, SYMBOLS)
     shadow_sim = _install_shadow_sim(monkeypatch, tmp_path)      # T1.2: SIM_SHADOW=0 (default, nothing installed) | 1 | 3
+    # T1.4a: SIM_PROMOTION=1 (needs SIM_SHADOW=1) turns MODEL_PROMOTION on and, every 37th cycle, REQUESTS a switch to the shadow clone (or back) exactly like /promote
+    # and /rollback_model would; bot._sync_model applies it at the cycle boundary. Every simulated restart is a fresh process: the default model in memory, then
+    # _sync_model as main() does. Invariants: an open trade is byte-identical across every switch, exactly one champion, every switch is announced once, >= 2 applied.
+    SIM_PROMOTION = os.environ.get('SIM_PROMOTION', '0') == '1'
+    promo = Counter()
+    if SIM_PROMOTION:
+        import promotion as _PR
+        assert shadow_sim and shadow_sim['n'] == '1', 'SIM_PROMOTION=1 needs SIM_SHADOW=1'
+        monkeypatch.setattr(config, 'MODEL_PROMOTION', True)
+        base_model = bot.MODEL
+        monkeypatch.setattr(bot, 'MODEL', base_model)             # so the teardown restores the module's own model
+        monkeypatch.setattr(bot, '_ACTIVE_MODEL_ID', None)
+        monkeypatch.setattr(bot, '_promo_registry', lambda: shadow_sim['reg'])
+
+        class _SimM:
+            def __init__(self, d):
+                self.dir, self.features, self.thrL, self.thrS = d, list(base_model.features), base_model.thrL, base_model.thrS
+                promoted = os.path.basename(d) == 'sim-clone'
+                self.meta = dict(base_model.meta, **({'trained_at': '2026-11-09', 'feature_set': 'sim'} if promoted else {}))
+                self.model_version = f"{self.meta['trained_at'][:10]}-{self.meta.get('feature_set', 'base')}"
+                self.age_days = 1
+                self._p = base_model.predict
+
+            def predict(self, X):
+                if 'time' not in X.columns:
+                    return np.zeros(len(X)), np.zeros(len(X))
+                return self._p(X)
+        monkeypatch.setattr(bot, '_MODEL_LOADER', _SimM)
     monkeypatch.setattr(account_sync, 'warn_if_live_key_is_not_read_only', lambda: None)
     monkeypatch.setattr(research, 'log_cycle', lambda *a, **k: None)
     monkeypatch.setattr(bot, '_price_scale_and_mismatches', lambda info, data: ({}, {}, set(), False))
@@ -967,6 +995,26 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         # current - also reasserted every cycle for the same reason (survives the restart reset).
         bot.STATE['default_exit_plan'] = PLAN_SCHEDULE[(i // PLAN_FLIP_EVERY) % len(PLAN_SCHEDULE)]
 
+        if SIM_PROMOTION:
+            _reg = shadow_sim['reg']
+            _champ = _reg.champion()
+            _ptr = _PR.load_pointer()[0]
+            if _champ is not None and i % 37 == 20 and not _ptr['pending']:
+                if _ptr['active'] == 'sim-clone':
+                    _PR.request('rollback', _ptr['previous'], from_id=_champ['id'])
+                    promo['rollback_requests'] += 1
+                else:
+                    _PR.request('promote', 'sim-clone', from_id=_champ['id'])
+                    promo['promote_requests'] += 1
+            _before = json.dumps(bot.STATE['open'], sort_keys=True, default=str)
+            _was = bot._ACTIVE_MODEL_ID
+            bot._sync_model()
+            if bot._ACTIVE_MODEL_ID != _was:
+                promo['applied'] += 1
+            if json.dumps(bot.STATE['open'], sort_keys=True, default=str) != _before:
+                violations.append(f'{t}: a model switch changed an open trade')
+            if _champ is not None and len([e for e in _reg.entries() if e['status'] == 'champion']) != 1:      # (none exists before the first shadow hour registers it)
+                violations.append(f'{t}: the registry does not hold exactly one champion')
         cycle_no['i'] = i
         try:
             bot.run_cycle()
@@ -1264,6 +1312,13 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                     restart_kinds['planned_refused'] += 1
                     if not why:
                         violations.append(f'{t}: planned restart from {prior_mode} stayed MANUAL with NO reason')
+            if SIM_PROMOTION:
+                bot.MODEL, bot._ACTIVE_MODEL_ID = base_model, None                  # a fresh process: the default model in memory ...
+                bot._sync_model()                                                   # ... then what main() does before the first cycle
+                _pa = _PR.load_pointer()[0]['active']
+                if _pa and bot._ACTIVE_MODEL_ID != _pa:
+                    violations.append(f'{t}: after a restart the pointer names {_pa} but the bot trades {bot._ACTIVE_MODEL_ID}')
+                promo['restarts_synced'] += 1
             if SIM_STARTUP_RECOVERY:
                 try:
                     _r = execution.live_startup_recovery(bot.STATE)
@@ -1440,6 +1495,11 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                 _tf[(_p, (_o or {}).get(f'{_p}_status'))] += 1
         print(f'T0.13: entries that FILLED but timed out (rate {SIM_ENTRY_TIMEOUT_FILLED}): testnet={len(fake.timeout_filled_at)} '
               f'live={len(live_fake.timeout_filled_at)}; final statuses {dict(_tf)}; invariant violations reported={len(tf_reported)}')
+    if SIM_PROMOTION:
+        bot._sync_model()
+        assert promo['applied'] >= 2 and promo['promote_requests'] >= 1 and promo['rollback_requests'] >= 1, f'promotion never switched back and forth: {dict(promo)}'
+        assert not _PR.unannounced(), 'a switch was never announced'
+        print(f'promotion: {dict(promo)} switches logged {len(_PR.load_pointer()[0]["switches"])} (all announced once)')
     if SIM_STARTUP_RECOVERY:
         assert startup_rec['calls'] > 0, 'startup recovery was never invoked'
         print(f'startup recovery: invoked {startup_rec["calls"]}x at restarts, live entering signals handled: {startup_rec["entering"]}')

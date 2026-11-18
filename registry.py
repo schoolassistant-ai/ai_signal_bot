@@ -286,6 +286,57 @@ class Registry:
                 e['status'] = old
                 raise
 
+    def archive_artifacts(self, rid, src_dir):
+        """T1.4a: copies the .txt/.json artifacts of a model that lives OUTSIDE the registry (the live champion in /data/models or the bundled dir) into
+        registry/<rid>/ so it can be scored in shadow and rolled back to. Never overwrites an existing complete copy. Returns the target directory."""
+        with self._lock:
+            if self._find(rid) is None:
+                raise RegistryError(f'unknown id {rid}')
+            dest = self.model_dir(rid)
+            need = ('model_L.txt', 'model_S.txt', 'meta.json')
+            if all(os.path.exists(os.path.join(dest, f)) for f in need):
+                return dest
+            tmp = dest + '.tmp'                                   # copied whole into a temp dir, then renamed: a crash never leaves a half-complete copy that looks complete
+            shutil.rmtree(tmp, ignore_errors=True)
+            os.makedirs(tmp)
+            for fn in sorted(os.listdir(src_dir)):
+                src = os.path.join(src_dir, fn)
+                if os.path.isfile(src) and not os.path.islink(src) and fn.lower().endswith(_ARTIFACT_EXT):
+                    shutil.copyfile(src, os.path.join(tmp, fn))
+            if not all(os.path.exists(os.path.join(tmp, f)) for f in need):
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise RegistryError('the source model directory is incomplete')
+            shutil.rmtree(dest, ignore_errors=True)
+            os.replace(tmp, dest)
+            return dest
+
+    def swap_champion(self, rid, allow_inactive=False):
+        """T1.4a (human approved, called only by promotion.apply_pending): `rid` (a challenger) becomes the champion and the previous champion becomes a
+        CHALLENGER (it stays in shadow). One atomic save; the challenger count never changes. Idempotent when `rid` already is the champion."""
+        with self._lock:
+            e = self._find(rid)
+            if e is None:
+                raise RegistryError(f'unknown id {rid}')
+            if e['status'] == 'champion':
+                return rid
+            if e['status'] != 'challenger' and not (allow_inactive and e['status'] in ('suspended', 'retired')):
+                raise RegistryError(f'{rid} is {e["status"]}: only an active challenger can become the champion')
+            cur = next((x for x in self._entries if x['status'] == 'champion'), None)
+            if cur is None:
+                raise RegistryError('there is no champion to swap with')
+            old = (e['status'], cur['status'], cur.get('feed'))
+            e['status'] = 'champion'
+            cur['status'] = 'challenger'
+            cur.setdefault('feed', 'spot')
+            try:
+                self._save()
+            except BaseException:
+                e['status'], cur['status'] = old[0], old[1]
+                if old[2] is None:
+                    cur.pop('feed', None)
+                raise
+            return rid
+
     def set_flag(self, rid, flag, value):
         with self._lock:
             e = self._find(rid)
