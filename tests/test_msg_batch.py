@@ -1,0 +1,137 @@
+"""Low-risk message batch: (1) AUTO-mode TP/SL tracking messages are labelled as SIGNAL tracking (not the real trade); (2) AUTO has no 'waiting for your decision' prompts (/status section,
+daily-report counters); (3) /flags shows the effective feature flags first; one startup log line with the same values. Text only - no behaviour change."""
+import os
+from datetime import datetime
+
+import pytest
+
+import bot
+import config
+import telegram
+import trades
+
+
+def _sig(sym='AAAUSDT', **kw):
+    s = trades.new_signal(sym, sym[:-4], 0.01, 'LONG', datetime(2026, 11, 18, 5, 0), 100.0, 1.0, 0.5, sym)
+    s.update(kw)
+    return s
+
+
+EV = {'kind': 'tp1', 'price': 101.0, 'text': '✅✅ TP1 HIT'}
+LABEL = '📊 <b>تتبع الإشارة</b> (مش صفقتك الحقيقية - صفقة البوت الحقيقية ليها خطة خروج تانية)\n'
+
+
+# ---------------------------------------------------------------- (1) tracking label
+def test_the_tracking_message_is_labelled_in_auto_and_for_a_signal_with_a_live_trade(monkeypatch):
+    monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode='AUTO'))
+    q = []
+    assert bot._queue_event_once(_sig(), EV, q) is True
+    assert q == [LABEL + EV['text']]
+    monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode='CONFIRM'))
+    q2 = []
+    bot._queue_event_once(_sig('BBBUSDT', live_status='open'), EV, q2)
+    assert q2 == [LABEL + EV['text']]
+
+
+def test_the_tracking_message_is_unchanged_in_manual_and_confirm_without_a_live_trade(monkeypatch):
+    for mode in ('MANUAL', 'CONFIRM'):
+        monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode=mode))
+        q = []
+        bot._queue_event_once(_sig(f'X{mode[:3]}USDT'), EV, q)
+        assert q == [EV['text']]
+
+
+def test_the_label_does_not_break_announce_once(monkeypatch):
+    monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode='AUTO'))
+    s = _sig()
+    q = []
+    assert bot._queue_event_once(s, EV, q) and not bot._queue_event_once(s, EV, q) and len(q) == 1
+
+
+# ---------------------------------------------------------------- (2) no 'waiting for your decision' in AUTO
+def _status(monkeypatch, mode):
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
+    monkeypatch.setattr(bot.telegram, 'send_long', lambda text, *a, **k: sent.append(text) or 1)
+    pending = _sig('PNDUSDT')
+    pending['user_status'] = 'pending'
+    pending['entry_deadline'] = datetime(2099, 1, 1).isoformat()
+    monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode=mode, open=[pending], closed=[]))
+    bot.handle_message({'text': '/status'})
+    return '\n'.join(sent)
+
+
+def test_status_has_no_waiting_section_in_auto_but_keeps_it_in_confirm(monkeypatch):
+    assert '⏳ <b>إشارات لسه منتظرة قرارك</b>' not in _status(monkeypatch, 'AUTO')
+    assert 'PNDUSDT' not in _status(monkeypatch, 'AUTO')
+    out = _status(monkeypatch, 'CONFIRM')
+    assert '⏳ <b>إشارات لسه منتظرة قرارك</b>' in out and 'PNDUSDT' in out
+
+
+def test_the_daily_report_drops_the_waiting_counters_in_auto_only():
+    day = datetime(2026, 11, 18).date()
+    s = _sig('RPTUSDT')
+    s['entry_time'] = datetime(2026, 11, 18, 6, 0).isoformat()
+    s['signal_time'] = datetime(2026, 11, 18, 5, 0).isoformat()
+    s['user_status'] = 'pending'
+    auto = trades.daily_report_text({'open': [s], 'closed': [], 'mode': 'AUTO'}, day, 'v1')
+    manual = trades.daily_report_text({'open': [s], 'closed': [], 'mode': 'CONFIRM'}, day, 'v1')
+    assert '📨 إشارات النهاردة: 1 | دخل: 0 | تخطى: 0\n' in auto + '\n' and 'لسه منتظر' not in auto and 'خلصت بدون رد' not in auto
+    assert '📨 إشارات النهاردة: 1 | دخل: 0 | تخطى: 0 | خلصت بدون رد: 0 | لسه منتظر: 1' in manual
+
+
+# ---------------------------------------------------------------- (3) /flags: effective feature flags first + one startup log line
+def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
+    for k in config.FEATURE_FLAGS:
+        monkeypatch.delenv(k, raising=False)
+    assert config.effective_flags() == [('FLAT_CHECK', config.FLAT_CHECK, 'default'), ('SAME_DIR_HALF_SIZE', config.SAME_DIR_HALF_SIZE, 'default'),
+                                        ('ANNOUNCE_WATCHER', 'true' if config.ANNOUNCE_WATCHER else 'false', 'default'),
+                                        ('SHADOW_ENABLED', 'true' if config.SHADOW_ENABLED else 'false', 'default'),
+                                        ('FUTFEED_ENABLED', 'true' if config.FUTFEED_ENABLED else 'false', 'default'),
+                                        ('LIVE_STARTUP_ORPHAN_RECOVERY', 'true' if config.LIVE_STARTUP_ORPHAN_RECOVERY else 'false', 'default')]
+    monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
+    monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
+    monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
+    monkeypatch.setattr(config, 'FLAT_CHECK', 'off')
+    monkeypatch.setenv('SHADOW_ENABLED', 'true')
+    monkeypatch.setattr(config, 'SHADOW_ENABLED', True)
+    got = {n: (v, s) for n, v, s in config.effective_flags()}
+    assert got['SAME_DIR_HALF_SIZE'] == ('testnet', 'env') and got['FLAT_CHECK'] == ('off', 'default (env value ignored)') and got['SHADOW_ENABLED'] == ('true', 'env')
+
+
+def test_the_flags_header_text_is_exact(monkeypatch):
+    for k in config.FEATURE_FLAGS:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(config, 'FLAT_CHECK', 'live')
+    monkeypatch.setenv('FLAT_CHECK', 'live')
+    monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'off')
+    monkeypatch.setattr(config, 'ANNOUNCE_WATCHER', True)
+    monkeypatch.setattr(config, 'SHADOW_ENABLED', True)
+    monkeypatch.setenv('SHADOW_ENABLED', 'true')
+    monkeypatch.setattr(config, 'FUTFEED_ENABLED', False)
+    assert bot._feature_flags_text() == ('⚙️ <b>إعدادات الميزات (القيم الفعلية)</b>\n'
+                                         '• FLAT_CHECK = live (env)\n'
+                                         '• SAME_DIR_HALF_SIZE = off (default)\n'
+                                         '• ANNOUNCE_WATCHER = true (default)\n'
+                                         '• SHADOW_ENABLED = true (env)\n'
+                                         '• FUTFEED_ENABLED = false (default)\n'
+                                         '• LIVE_STARTUP_ORPHAN_RECOVERY = false (default)')
+
+
+def test_flags_command_shows_the_flags_before_the_delisting_list(monkeypatch, tmp_path):
+    import announcements
+    monkeypatch.setattr(announcements, '_STORE', announcements.Store(str(tmp_path / 'f.json')))
+    sent = []
+    monkeypatch.setattr(telegram, 'send_long', lambda text, *a, **k: sent.append(text) or 1)
+    bot.handle_message({'text': '/flags'})
+    assert sent[-1].startswith('⚙️ <b>إعدادات الميزات (القيم الفعلية)</b>\n• FLAT_CHECK = ')
+    assert sent[-1].index('FUTFEED_ENABLED') < sent[-1].index('لا توجد عملات عليها تحذير')
+
+
+def test_the_startup_log_line_has_the_same_values_and_main_logs_it(monkeypatch):
+    for k in config.FEATURE_FLAGS:
+        monkeypatch.delenv(k, raising=False)
+    line = config.effective_flags_line()
+    assert line == ('feature flags: ' + ', '.join(f'{n}={v} (default)' for n, v, s in config.effective_flags()))
+    src = open(bot.__file__, encoding='utf-8').read().replace(chr(13) + chr(10), chr(10))
+    assert 'log.info(config.effective_flags_line())' in src and src.index('def main():') < src.index('log.info(config.effective_flags_line())')

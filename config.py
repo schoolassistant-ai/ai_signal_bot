@@ -101,6 +101,8 @@ ANNOUNCE_BLIND_H = _i('ANNOUNCE_BLIND_H', 6)                     # no successful
 ANNOUNCE_REMIND_H = _i('ANNOUNCE_REMIND_H', 6)                   # a position still open on a flagged symbol is re-announced this often
 FLAT_CHECK = _mode('FLAT_CHECK', ('off', 'testnet', 'live', 'both'), 'off')         # T0.7: a light 'is the position flat?' check per engine (default off): a close on the exchange is finalized + announced within ~60 s
 FLAT_CHECK_INTERVAL_SECONDS = _i('FLAT_CHECK_INTERVAL_SECONDS', 60)
+LIVE_STARTUP_RECOVERY_BUDGET_S = _f('LIVE_STARTUP_RECOVERY_BUDGET_S', 60.0)       # total time the startup recovery may spend before the rest is handed to the 10 s SL watchdog
+LIVE_STARTUP_ORPHAN_RECOVERY = _b('LIVE_STARTUP_ORPHAN_RECOVERY', False)   # follow-up (a) of 2026-11-11: at startup recover a live signal a crash left 'entering' (adopt + protect, or settle) before the live SL watchdog starts; default OFF
 SAME_DIR_HALF_SIZE_MIN_OPEN = 3                                  # fixed by the research (T2.1), not an env variable
 ENTRY_UNCONFIRMED_GRACE_SECONDS = _i('ENTRY_UNCONFIRMED_GRACE_SECONDS', 120)  # T0.13: an entry whose order could not be confirmed stays 'entering'; only this long after, with the order still NOT FOUND, is it closed as an error
 ENTRY_INFLIGHT_MAX_SECONDS = _i('ENTRY_INFLIGHT_MAX_SECONDS', 30)  # T0.4c: recovery/reconcile/watchdog skip a signal whose entry is in flight, for at most this long (must stay well under SL_PROTECTION_DEADLINE_SECONDS)
@@ -196,3 +198,28 @@ FUTFEED_BACKFILL_SLICE_S = _i('FUTFEED_BACKFILL_SLICE_S', 25)     # T1.3d: one c
 FUTFEED_CATCHUP_S = _i('FUTFEED_CATCHUP_S', 1500)               # T1.3d: keep catching up this long after the grace period before building a low-coverage hour
 FUTFEED_BUILD_GRACE_S = _i('FUTFEED_BUILD_GRACE_S', 90)         # after the hour closes: wait this long for the WS closed candles, then backfill + build
 SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading universe of the futures challenger (vol24 on closed futures bars)
+
+
+# ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
+FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY')
+
+
+def effective_flags():
+    """[(name, value as the bot parsed it, source)] with source 'default' (env variable unset/empty), 'env', or 'default (env value ignored)' for a mode value the strict parser refused."""
+    out = []
+    for name in FEATURE_FLAGS:
+        v = globals()[name]
+        shown = ('true' if v else 'false') if isinstance(v, bool) else str(v)
+        raw = os.getenv(name)
+        if raw is None or raw.strip() == '':
+            src = 'default'
+        elif not isinstance(v, bool) and raw.strip().lower() != shown:
+            src = 'default (env value ignored)'
+        else:
+            src = 'env'
+        out.append((name, shown, src))
+    return out
+
+
+def effective_flags_line():
+    return 'feature flags: ' + ', '.join(f'{n}={v} ({s})' for n, v, s in effective_flags())

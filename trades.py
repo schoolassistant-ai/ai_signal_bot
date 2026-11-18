@@ -732,10 +732,13 @@ def daily_report_text(st, day, model_version):
     except Exception as e:  # noqa: BLE001  (a malformed stored field must never cost the whole daily report)
         log.warning('daily report: live/tracker block skipped (%s)', e.__class__.__name__)
         lines.append('⚠️ تعذر عرض نتيجة اللايف في التقرير - التفاصيل في اللوج')
-    lines += ['',
-             f"📨 إشارات النهاردة: {len(sent_today)} | دخل: {taken_total} | "
-             f"تخطى: {by_status['skipped']} | خلصت بدون رد: {by_status['expired']} | "
-             f"لسه منتظر: {by_status['pending']}"]
+    if st.get('mode') == 'AUTO':             # AUTO: nothing waits for a decision - the 'waiting' / 'ended unanswered' counters would only confuse
+        lines += ['', f"📨 إشارات النهاردة: {len(sent_today)} | دخل: {taken_total} | تخطى: {by_status['skipped']}"]
+    else:
+        lines += ['',
+                 f"📨 إشارات النهاردة: {len(sent_today)} | دخل: {taken_total} | "
+                 f"تخطى: {by_status['skipped']} | خلصت بدون رد: {by_status['expired']} | "
+                 f"لسه منتظر: {by_status['pending']}"]
 
     lines.append('')
     if closed_today:
