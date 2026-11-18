@@ -972,3 +972,7 @@ NO-LOOKAHEAD REVIEW (2026-11-18): no leaks. Fixed: gate 5 now also checks a move
 RESUME FROM: cheap CI, then Ahmed pushes and runs JOB_MODE=slmgmt; paste slmgmt_report.txt back for research/RESULTS_B1.md. Then B2 (E2 macro events) - not started.
 
 ### B1 (Lane B) - DONE 2026-11-18: research/RESULTS_B1.md (verbatim from the trainer log, research/logs/b1_slmgmt_railway.json). All integrity gates OK; s1-s5 = no evidence under both baselines, no RISK REDUCTION; SL-move effect -0.043..-0.130 R/trade. Decision: keep the fixed SL, no bot change. B1 closed. Next: B2 pre-registration DRAFT (research/PREREG_B2_MACRO_EVENTS.md, branch rm/B-prereg-b2).
+
+### B2 (Lane B) - macro events (FOMC/CPI/NFP): pre-registration FROZEN 2026-11-18 (research/PREREG_B2_MACRO_EVENTS.md, branch rm/B-prereg-b2); CSV research/data/macro_events.csv sha256 3fe48645a06aa99fa00e26241284c6029932181bed5a85e9daea6feb4c33f71b (122 rows, 121 study=1). Any later change = new version.
+IMPLEMENTED: macro_research.py, train_futures.py stage I + run_macro + JOB_MODE=macro (one-way, trainer only), tests/test_macro_research.py (14), chunk 7 registration. Gates inside the run: CSV sha256/counts/times at the very start, 1, 2, 2b (T2.1), 3 (baselines == RESULTS_T2_1), 3b (empty event list == baseline).
+RESUME FROM: no-lookahead review findings, cheap CI + full matrix (workflow_dispatch), then Ahmed pushes (batched with rm/B-results-b1) and runs JOB_MODE=macro; paste macro_report.txt back for research/RESULTS_B2.md.

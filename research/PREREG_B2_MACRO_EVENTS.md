@@ -1,7 +1,7 @@
 # B2 - E2 macro events (FOMC / CPI / NFP): PRE-REGISTRATION
 
 Written 2026-11-18 BEFORE any code or number. Branch rm/B-prereg-b2. Lane B: research only (new module + stage + tests + research/ files). Nothing here can reach the bot.
-STATUS: **DRAFT v2 (Ahmed's decisions 1-6 of 2026-11-18 applied) - NOT frozen. Nothing is implemented or run.** After Ahmed approves the CSV check output below it is FROZEN; a later change = a new experiment, reported as such.
+STATUS: **FROZEN 2026-11-18** (Ahmed approved the CSV check output and the three open items the same day). Event file: `research/data/macro_events.csv`, sha256 `3fe48645a06aa99fa00e26241284c6029932181bed5a85e9daea6feb4c33f71b` (line endings normalised to LF before hashing). **Any later change to the CSV or to this document = a NEW VERSION (new file name, new sha256, reported as a new experiment), never an edit.** Implementation: macro_research.py, train_futures.py stage I / JOB_MODE=macro, tests/test_macro_research.py.
 
 ## Hypothesis (one sentence)
 Entering new trades, holding open trades, or sizing trades normally around scheduled US macro releases (FOMC decision, CPI, NFP) is worse than avoiding or reducing exposure there, measured on the same T1.1d signal set under the CURRENT and TP1 plans.
@@ -65,7 +65,14 @@ Small event sample (~120), few affected trades per half-year: wide intervals, a 
 Ahmed starts JOB_MODE=macro on the futures-trainer after the push (one run = the whole grid), output macro_report.txt / macro_results.json -> research/RESULTS_B2.md verbatim. Cheap CI, no safety-reviewer (research files only); no-lookahead-reviewer yes.
 
 ## Decisions (Ahmed, 2026-11-18): 1 windows e1a -2h/+3h, e1b -12h/+3h APPROVED; 2 e2 threshold 1.0R, min 6 prior events of the same type, "no history" counted APPROVED; 3 e3 as 4th rule APPROVED; 4 adapted criteria APPROVED with the extra condition (a) AND (b), e1 paired comparison = trade's R vs 0 - applied above; 5 CSV with one-off network use APPROVED with the rules in the request - applied; 6 JOB_MODE=macro, trainer only APPROVED.
-## Open for Ahmed before freezing
- i. The excluded 2025-08-22 notation-vote row (study=0): keep excluded, or include as an FOMC event?
- ii. The file starts 2023-02-01 (Jan-2023 CPI/NFP missing): fine because signals only exist from 2024-07 and e2 needs 6 prior events; say if you want the two January rows added anyway.
- iii. The e3 threshold in (a) (+0.05 R, scaled from the +0.10 of the other rules) and the "(b) own-portfolio" definition applied to e2 and e3 as written above.
+## Open items - ANSWERED by Ahmed 2026-11-18
+ i. The 2025-08-22 notation vote stays EXCLUDED (study=0).
+ ii. The January-2023 CPI/NFP rows are NOT needed; the file stays as is (starts 2023-02-01).
+ iii. e3's affected-trade threshold +0.05 R is approved, and the own-portfolio gate (b) applies to ALL FOUR rules (e1a, e1b, e2, e3).
+
+## Implementation notes (2026-11-18, inside the frozen text; flagged for the record)
+ - Entry time t_e = grid0 + (hh + 1) h (the open of bar i+1, as exit_research); an event bar is floor(T) to the hour. e2 decides at the close of the bar BEFORE the event bar and exits at the event bar's OPEN; a trade is "open at the event" if it has not ended by the close of that earlier bar (m = (B - t_e)/h with 1 <= m <= hold - 1).
+ - rho uses the coin's genuine (not gap-filled) bars; an event whose bar is missing/filled or has no ATR gives no ratio and does not count towards the 6 prior events. "no history" = a baseline-taken trade that lives through an event (or enters an e2 window) for which the coin has fewer than 6 prior same-type ratios.
+ - e1a/e1b skips and e3 weights use ALL study events (no history needed). e2's entry skips use only the events that qualify (rho >= 1.0 with history).
+ - Half-year criterion: half-years with fewer than 5 affected trades are neutral (not counted); the need is the T2.1 rule (>= 4 of 5, all but one if fewer) applied to the half-years that have >= 5 affected; with none, IMPROVEMENT is not awarded.
+ - The job mode is JOB_MODE=macro (trainer only); output macro_report.txt / macro_results.json in the build's workdir.
