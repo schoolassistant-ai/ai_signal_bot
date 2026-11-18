@@ -946,3 +946,11 @@ E1 REVIEW (safety-reviewer, no blockers, 5 findings, all fixed): a delisting now
 each article is processed in its own try (one malformed article cannot lose the others' alerts; releaseDate must be a number); an empty 200 after we have history counts as a failed poll and the first-ever failure only starts the blindness clock; `seen` keeps insertion order (the oldest 400+ are dropped, not random ones); request gap floor 0.5 s whatever ANNOUNCE_GAP_S says.
 Notes: /flags is read-only (like /health, not owner-gated); FUTURES_BASE=testnet would resolve against the testnet symbol list (flagging only, no orders); a stray DATA_DIR/announcements.json is read by any test/sim that does not patch the store (CI: none exists).
 STATUS: tests green (27); G1 + cheap CI + full matrix next.
+
+### T0.7 - 'position flat?' check (~60 s) (2026-11-18, branch rm/T0.7-live-flat-check from origin/master a9d3d7d)
+DESIGN: `execution.flat_check_tick(st, ctx, force=False)`, called at the end of every `sl_watchdog_tick` (10 s) and acting at most every FLAT_CHECK_INTERVAL_SECONDS (60 s) when `config.FLAT_CHECK` (off | testnet | live | both, DEFAULT OFF, strict parser) names the engine. ONE all-positions read per interval (zero calls when nothing is tracked);
+a tracked-open signal whose symbol is absent gets an exact per-symbol re-read UNDER the T0.5 reconcile claim (`_claim_reconcile`, a leaf dict lock: a pass that holds it - a bot-event exit's close -> verify flat -> cancel, a reconcile - makes the check skip that signal; no network inside any lock) and only if that is flat too `_finalize_close` runs
+(the same function a reconcile pass uses: status flip under the lock, announce-once marker from T2.dup, cancel stragglers with known_flat). Entries still in flight are skipped; a failed read finalizes nothing. No new Arabic text, no new order type, SL untouched.
+SIM: SIM_FLAT_CHECK=1 turns it on in G2 for both engines (called every cycle, forced) with the invariant 'every _finalize_close happens while the fake exchange position is really flat' and 'the check finalized at least one close'; dispatch-only CI leg `g2-flat-check`. Default-off fingerprints must stay equal to the baselines.
+Tests: tests/test_flat_check.py (16).
+STATUS: tests green; reviews + CI next. Rollout: FLAT_CHECK=testnet, then live, then both (Ahmed).

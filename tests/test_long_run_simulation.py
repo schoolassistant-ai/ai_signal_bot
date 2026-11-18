@@ -732,6 +732,21 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     SIM_ENTRY_TIMEOUT_FILLED = float(os.environ.get('SIM_ENTRY_TIMEOUT_FILLED', '0'))
     # T2.2: SIM_SAME_DIR_HALF=1 turns SAME_DIR_HALF_SIZE on for both engines (default 0 = off = the baseline fingerprints). The invariants after the run:
     # a half-size entry only ever happens with >= 3 same-direction positions open on that engine, its risk is exactly half of a full one, and the SL invariant above still holds.
+    # T0.7: SIM_FLAT_CHECK=1 turns the 60 s 'position flat?' check on for both engines (default off = the baseline fingerprints) and calls it every cycle (forced: the sim clock is not
+    # time.monotonic). Invariants: _finalize_close is only ever called while the REAL (fake-exchange) position is flat, and the check finalizes at least one close.
+    SIM_FLAT_CHECK = os.environ.get('SIM_FLAT_CHECK', '0') == '1'
+    flat_done = Counter()
+    if SIM_FLAT_CHECK:
+        monkeypatch.setattr(config, 'FLAT_CHECK', 'both')
+        _orig_fin = execution._finalize_close
+
+        def _fin_checked(sig, fsym, ctx=execution._TESTNET_CTX):
+            fk = live_fake if ctx is execution._LIVE_CTX else fake
+            pos = fk.positions.get(fsym)
+            if pos and pos['amt'] != 0:
+                violations.append(f'T0.7: _finalize_close({fsym}, {ctx.field_prefix}) called while the real position is NOT flat (amt {pos["amt"]})')
+            return _orig_fin(sig, fsym, ctx)
+        monkeypatch.setattr(execution, '_finalize_close', _fin_checked)
     SIM_SAME_DIR_HALF = os.environ.get('SIM_SAME_DIR_HALF', '0') == '1'
     if SIM_SAME_DIR_HALF:
         monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'both')
@@ -1034,6 +1049,12 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                     break
         _simulate_sl_watchdog(execution._TESTNET_CTX)
         _simulate_sl_watchdog(execution._LIVE_CTX)
+        if SIM_FLAT_CHECK:
+            for _c in (execution._TESTNET_CTX, execution._LIVE_CTX):
+                try:
+                    flat_done[_c.field_prefix] += execution.flat_check_tick(bot.STATE, _c, force=True)
+                except Exception as e:
+                    violations.append(f'flat_check_tick raised for {_c.field_prefix} at {t}: {e!r}')
 
         # T0.13 invariant (only when SIM_ENTRY_TIMEOUT_FILLED > 0): an entry whose order FILLED but could not be confirmed
         # must never be given up on while the real position exists, and must be 'open' (adopted, SL placed by the same pass)
@@ -1406,6 +1427,9 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                 _tf[(_p, (_o or {}).get(f'{_p}_status'))] += 1
         print(f'T0.13: entries that FILLED but timed out (rate {SIM_ENTRY_TIMEOUT_FILLED}): testnet={len(fake.timeout_filled_at)} '
               f'live={len(live_fake.timeout_filled_at)}; final statuses {dict(_tf)}; invariant violations reported={len(tf_reported)}')
+    if SIM_FLAT_CHECK:
+        assert sum(flat_done.values()) > 0, 'T0.7: SIM_FLAT_CHECK=1 but the flat check never finalized a close'
+        print(f'T0.7: closes finalized by the flat check (FLAT_CHECK on): testnet={flat_done["exec"]} live={flat_done["live"]}')
     if SIM_SAME_DIR_HALF:
         print(f'T2.2: half-risk entries (SAME_DIR_HALF_SIZE on): testnet={_half["exec"]} live={_half["live"]}')
     print(f'final state.json size: {os.path.getsize(trades.PATH)} bytes')

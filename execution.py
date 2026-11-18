@@ -2600,6 +2600,60 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
         except Exception as e:
             log.warning('SL watchdog reconcile failed for %s: %s', fsym, e)
         health.record('watchdog', ctx=p, action='sl_retry', symbol=fsym)  # after the retry: I/O never delays it
+    flat_check_tick(st, ctx)                                          # T0.7: no-op unless config.FLAT_CHECK names this engine, then at most once per interval
+
+
+_last_flat_check = {}
+
+
+def flat_check_tick(st, ctx=_LIVE_CTX, force=False):
+    """T0.7: about every FLAT_CHECK_INTERVAL_SECONDS (config.FLAT_CHECK = off | testnet | live | both, default off) ONE all-positions read; a tracked-open signal whose symbol is
+    not in it gets an exact per-symbol re-read UNDER the T0.5 reconcile claim, and only if that is flat too is `_finalize_close` called (the same function a reconcile pass uses:
+    status flip under the lock, announce-once marker, cancel stragglers with known_flat). The claim is a leaf lock - a pass that holds it (a bot-event exit, a reconcile) makes this
+    check skip that signal, and no network call happens inside a lock. Zero calls when nothing is tracked. Returns the number of signals it finalized. Never raises."""
+    try:
+        engine = 'testnet' if ctx.field_prefix == 'exec' else 'live'
+        if config.FLAT_CHECK not in ('both', engine) or not ctx.be.enabled():
+            return 0
+        now = time.monotonic()
+        if not force and now - _last_flat_check.get(ctx.field_prefix, -1e9) < config.FLAT_CHECK_INTERVAL_SECONDS:
+            return 0
+        _last_flat_check[ctx.field_prefix] = now
+        p = ctx.field_prefix
+        sigs = [s for s in _tracked_open(st, ctx) if not is_entry_in_flight(s, ctx)]
+        if not sigs:
+            return 0
+        try:
+            rows = ctx.be.position_risk()
+        except Exception as e:
+            log.warning('flat check: position_risk failed (%s) - nothing finalized', e.__class__.__name__)
+            return 0
+        live_syms = {r['symbol'] for r in rows if abs(r.get('position_amt') or 0.0) > 0}
+        done = 0
+        for sig in sigs:
+            fsym = sig.get('futures') or sig['symbol']
+            if fsym in live_syms:
+                continue
+            token = _claim_reconcile(sig, ctx)
+            if token is None:
+                continue                                         # another pass owns this signal right now
+            try:
+                if sig.get(f'{p}_status') != 'open':
+                    continue
+                again = ctx.be.position_risk(fsym)
+                if again and abs(again[0]['position_amt']) > 0:
+                    continue                                     # the all-positions read was stale: the position exists
+                sig[f'{p}_seen_amt'] = 0.0
+                _finalize_close(sig, fsym, ctx)
+                done += 1
+            except Exception as e:
+                log.warning('flat check failed for %s (%s)', fsym, e.__class__.__name__)
+            finally:
+                _release_reconcile(sig, ctx, token)
+        return done
+    except Exception as e:  # noqa: BLE001
+        log.warning('flat check crashed (%s)', e.__class__.__name__)
+        return 0
 
 
 def _sl_watchdog_loop(st, ctx=_TESTNET_CTX):

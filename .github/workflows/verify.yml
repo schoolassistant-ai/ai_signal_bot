@@ -291,6 +291,35 @@ jobs:
           name: g2-same-dir
           path: g2-same-dir.txt
 
+  g2-flat-check:
+    # T0.7: the long-run simulation with FLAT_CHECK ON for both engines (3 % faults): _finalize_close only ever runs while the real position is flat, and the check really finalizes closes.
+    # Full-matrix only (workflow_dispatch); the default-OFF behaviour is covered by the normal g2 legs (unchanged fingerprints).
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: install
+        run: pip install -r requirements.txt pytest psutil hypothesis
+      - name: G2 SIM_FLAT_CHECK=1 SIM_FAULT_RATE=0.03
+        shell: bash
+        env:
+          SIM_FLAT_CHECK: '1'
+          SIM_FAULT_RATE: '0.03'
+        run: |
+          set -o pipefail
+          python -m pytest -m replay -s tests/test_long_run_simulation.py -q 2>&1 | tee g2-flat-check.txt
+          grep -E 'G2LINE|T0\.7|[0-9]+ passed|[0-9]+ failed' g2-flat-check.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g2-flat-check
+          path: g2-flat-check.txt
+
   g5:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
