@@ -587,16 +587,44 @@ def telegram_notifier():
     return send
 
 
-def main(workdir=None):
+SCHEDULE_DAY, SCHEDULE_HOURS = 2, (3, 6)                    # day 2 of the month, 03:00 <= hour < 06:00 UTC (the cron is 03:20)
+MARKER = 'last_run.json'
+
+
+def schedule_check(workdir, env=None, now=None):
+    """Redeploy guard: every push to master redeploys the trainer, and JOB_ENABLED=true + JOB_MODE=monthly would then start a run. The job runs only in its window
+    (day 2 UTC, 03:00-06:00) and at most once per calendar month (a marker written only after a FINISHED run), unless MONTHLY_FORCE_RUN=true. Returns (run, reason)."""
+    e = os.environ if env is None else env
+    t = time.gmtime(time.time() if now is None else now)
+    month = f'{t.tm_year:04d}-{t.tm_mon:02d}'
+    if (e.get('MONTHLY_FORCE_RUN') or '').lower() == 'true':
+        return True, 'MONTHLY_FORCE_RUN=true'
+    if not (t.tm_mday == SCHEDULE_DAY and SCHEDULE_HOURS[0] <= t.tm_hour < SCHEDULE_HOURS[1]):
+        return False, f'outside the window (day {SCHEDULE_DAY} UTC, {SCHEDULE_HOURS[0]:02d}:00-{SCHEDULE_HOURS[1]:02d}:00); now {time.strftime("%Y-%m-%d %H:%M", t)} UTC'
+    done = _json(os.path.join(workdir, MARKER), {}) or {}
+    if done.get('month') == month:
+        return False, f'already ran for {month} (marker {MARKER})'
+    return True, 'in the window'
+
+
+def main(workdir=None, now=None):
     import train_futures as T
     T.check_env()                                              # the same refusal as train_futures.main: never start where the bot's secrets exist
     if os.getenv('JOB_ENABLED', '').lower() != 'true':
         print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
         return 0
     cfg = make_cfg(workdir=workdir)
+    go, why = schedule_check(cfg['workdir'], now=now)
+    if not go:
+        print(f'monthly: not scheduled, exit ({why})', flush=True)
+        return 0
     r = run_monthly(cfg, notify=telegram_notifier(), log=lambda *a: print(*a, flush=True))
     print(f"monthly job finished: {r.get('status')} {r.get('digest', r.get('error', ''))}", flush=True)
-    return 0 if r.get('status') in ('published', 'dry_run_ok', 'unpublished_worse', 'no_champion') else 1
+    finished = r.get('status') in ('published', 'dry_run_ok', 'unpublished_worse', 'no_champion')
+    if finished:                                               # the marker only after a finished run: a failed run may be retried inside the window
+        t = time.gmtime(time.time() if now is None else now)
+        _atomic(os.path.join(cfg['workdir'], MARKER), json.dumps({'month': f'{t.tm_year:04d}-{t.tm_mon:02d}', 'status': r.get('status'), 'version': r.get('version'), 'at': time.time()}))
+    return 0 if finished else 1
 
 
 if __name__ == '__main__':

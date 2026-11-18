@@ -18,3 +18,6 @@ prod_predictions.csv
 
 # T0.11a: tests/fixtures/longrun_cache.pkl IS tracked (685 KB) and pinned by tests/fixtures/longrun_cache.sha256: the G2 fingerprints
 # depend on it, so it must be one canonical file (a refetch would give different history and different fingerprints).
+
+# T1.5: the Telegram backup used once to extract the champion artifact (it holds state.json = the bot trades): NEVER committed
+research/champion_backup/
