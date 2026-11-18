@@ -150,7 +150,7 @@ def test_gates_b_c_d(world):
     assert M.gate_c(D, idx, end)['ok'] and not M.gate_c(D, np.array([len(D['tms']) - 1]), end)['ok']      # a training row inside the last 48 h = lookahead
     champ = M.load_champion(str(world['cdir']))
     gd = M.gate_d(D, world['fit'], champ, end)
-    assert 'signal_rate_30d' in gd and gd['rank_corr_champion']['L'] > 0.8
+    assert 'signal_rate' in gd and gd['rank_corr_champion']['L'] > 0.8
     broken = dict(world['fit'])
     broken['L'] = (world['fit']['L'][0], float('nan'))
     assert not M.gate_d(D, broken, champ, end)['ok']                                          # non-finite threshold

@@ -106,6 +106,9 @@ class S3Client:
         r = self._request('PUT', key, data)
         if r.status_code not in (200, 201, 204):
             raise S3Error(f'PUT {key}: HTTP {r.status_code}')
+        etag = str((getattr(r, 'headers', None) or {}).get('ETag', (getattr(r, 'headers', None) or {}).get('etag', ''))).strip('"')
+        if len(etag) == 32 and all(c in '0123456789abcdefABCDEF' for c in etag) and etag.lower() != hashlib.md5(data).hexdigest():       # a single-part PUT's ETag is the md5 of the body
+            raise S3Error(f'PUT {key}: the store acknowledged different bytes (ETag mismatch)')
         return hashlib.sha256(data).hexdigest()
 
     def get(self, key):

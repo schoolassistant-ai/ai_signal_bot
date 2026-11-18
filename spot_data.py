@@ -16,7 +16,14 @@ import time
 import numpy as np
 
 import futures_data as FD
-from futures_data import RateLimited  # noqa: F401  (re-exported: the same exception type the futures loader raises)
+
+
+class RateLimited(FD.RateLimited):
+    """A 429 / 418 from the spot REST API (or the archive host): `status` and the server's Retry-After seconds (None when absent) travel with the exception."""
+
+    def __init__(self, msg, status=None, retry_after=None):
+        super().__init__(msg)
+        self.status, self.retry_after = status, retry_after
 
 HOUR_MS = FD.HOUR_MS
 SPOT_BASE = os.getenv('BINANCE_SPOT_BASE', 'https://api.binance.com')
@@ -75,7 +82,8 @@ def rest_tail(symbol, since_ms, end_ms, budget, session=None):
         r = sess.get(f'{SPOT_BASE}/api/v3/klines', params={'symbol': symbol, 'interval': '1h', 'startTime': st, 'endTime': int(end_ms) - 1, 'limit': 1000}, timeout=20)
         if r.status_code in (418, 429):
             ra = (getattr(r, 'headers', {}) or {}).get('Retry-After', '?')
-            raise RateLimited(f'HTTP {r.status_code} from the spot REST API, Retry-After {ra}s: stopping the run (no retry)')
+            raise RateLimited(f'HTTP {r.status_code} from the spot REST API, Retry-After {ra}s: stopping the run (no retry)', status=r.status_code,
+                              retry_after=int(ra) if str(ra).isdigit() else None)
         r.raise_for_status()
         budget.after(getattr(r, 'headers', {}))
         k = r.json()
@@ -141,3 +149,11 @@ def load_symbol(symbol, cache_dir, start_ms, end_ms, budget, session=None):
     a = a[np.argsort(a[:, 0], kind='stable')]
     keep = np.r_[True, np.diff(a[:, 0]) > 0] if len(a) else np.empty(0, bool)
     return a[keep]
+
+
+def missing_share(a):
+    """Share of missing hourly bars inside a loaded series (0.0 = contiguous). The features / labels / vol24 are POSITIONAL (train.py and the live bot alike), so a hole misaligns them."""
+    if len(a) < 2:
+        return 0.0
+    span = (a[-1, 0] - a[0, 0]) / HOUR_MS + 1
+    return float(max(0.0, 1.0 - len(a) / span))
