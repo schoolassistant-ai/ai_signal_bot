@@ -2704,8 +2704,21 @@ def live_startup_recovery(st):
     try:
         if not config.LIVE_STARTUP_ORPHAN_RECOVERY or not live_enabled():
             return None
+        startup_check(_LIVE_CTX)                                   # the one-way (not Hedge) check the testnet path runs first; it never raises and refuses to trade when it cannot verify
         pending = [s for s in list(st['open']) + list(st['closed']) if s.get('live_status') == 'entering']
+        t0 = time.monotonic()
         for sig in pending:
+            fsym = sig.get('futures') or sig['symbol']
+            # GIVE UP ONLY ON POSITIVE EVIDENCE: a crash can leave an entry whose order is still being processed (no marker yet). Mark it unconfirmed first - the T0.13 rules then adopt +
+            # protect a position that exists, and never error-close a flat one before the grace period; the 10 s SL watchdog keeps handling every marked signal.
+            if not sig.get('live_entry_unconfirmed_at'):
+                try:
+                    _mark_entry_unconfirmed(sig, fsym, _LIVE_CTX)
+                except Exception as e:  # noqa: BLE001
+                    log.warning('live startup recovery: could not mark %s unconfirmed (%s)', fsym, e.__class__.__name__)
+            if time.monotonic() - t0 > config.LIVE_STARTUP_RECOVERY_BUDGET_S:
+                log.warning('live startup recovery: time budget used - %s is left to the SL watchdog', fsym)
+                continue
             try:
                 _recover_entering_one(st, sig, _LIVE_CTX)
             except Exception as e:  # noqa: BLE001
