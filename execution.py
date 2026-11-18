@@ -43,6 +43,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 import account_sync
+import announcements
 import binance_execution as be
 import binance_live_execution as live_be
 import config
@@ -762,6 +763,12 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     # erroring, surfacing as a bare "price check failed: 'price'" KeyError. Checked here, right
     # before the ticker/price call that actually needs it, so an untradable symbol is skipped
     # with a clear reason instead of risking whatever shape the exchange happens to return.
+    flag = announcements.flagged(fsym)                                  # E1: a delisting / monitoring-tag announcement on this symbol: never open (testnet and live)
+    if flag:
+        sig[f'{p}_status'] = 'skipped_flagged'
+        sig[f'{p}_skip_reason'] = f"{fsym} flagged by Binance: {flag['title']} ({flag['date']})"
+        telegram.send(f"{ctx.telegram_prefix} 🚩 {fsym}: عليها تحذير من Binance ({announcements.KINDS.get(flag['kind'], flag['kind'])} - {flag['date']}) - اتخطينا الصفقة")
+        return
     try:
         tradable = be.symbol_tradable(fsym)
     except Exception as e:

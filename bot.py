@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 import account_sync
+import announcements
 import backup
 import binance
 import binance_execution as be
@@ -1337,6 +1338,65 @@ def _shadow_alert(text):
     telegram.send(text)
 
 
+def _flagged_open_positions(store):
+    """E1: [(engine label, symbol, flag record)] for every engine position ('entering'/'open', testnet and live) and every manual position on a flagged symbol."""
+    with trades.LOCK:
+        pos = []
+        for s in STATE['open'] + STATE['closed']:
+            sym = s.get('futures') or s.get('symbol')
+            if s.get('exec_status') in ('entering', 'open'):
+                pos.append((sym, 'تستنت'))
+            if s.get('live_status') in ('entering', 'open'):
+                pos.append((sym, 'لايف'))
+        pos += [(p.get('symbol'), 'يدوي') for p in (STATE.get('manual_positions') or [])]
+    out = []
+    for sym, label in pos:
+        rec = store.flagged(sym) if sym else None
+        if rec:
+            out.append((label, sym, rec))
+    return out
+
+
+def _flag_position_text(label, sym, rec):
+    return (f"🚨 مركز مفتوح على عملة عليها تحذير من Binance: {sym} ({label}) - {announcements.KINDS.get(rec['kind'], rec['kind'])}: "
+            f"{rec['title']} ({rec['date']}). القرار ليك - البوت مش هيقفلها لوحده")
+
+
+def _announce_new(records):
+    """E1: one message for the new flags, then an IMMEDIATE alert for every open position on one of them (the decision stays with the user)."""
+    store = announcements.get_store()
+    lines = [f"🚩 <b>تحذير جديد من Binance</b> ({len(records)})"]
+    for r in records:
+        lines.append(f"• {r['symbol']} - {announcements.KINDS.get(r['kind'], r['kind'])} - {r['title']} ({r['date']})")
+    lines.append('البوت مش هيفتح صفقات جديدة على العملات دي (تستنت ولايف).')
+    telegram.send_long('\n'.join(lines))
+    new_syms = {r['symbol'] for r in records}
+    for label, sym, rec in _flagged_open_positions(store):
+        if sym in new_syms:
+            telegram.send(_flag_position_text(label, sym, rec))
+            store.data['last_alert'][f'{label}:{sym}'] = time.time()
+    store.save()
+
+
+def _announce_tick(store):
+    """E1: re-announce a position that is STILL open on a flagged symbol every ANNOUNCE_REMIND_H hours."""
+    now = time.time()
+    changed = False
+    for label, sym, rec in _flagged_open_positions(store):
+        key = f'{label}:{sym}'
+        if now - store.data['last_alert'].get(key, 0.0) >= config.ANNOUNCE_REMIND_H * 3600:
+            telegram.send(_flag_position_text(label, sym, rec))
+            store.data['last_alert'][key] = now
+            changed = True
+    if changed:
+        store.save()
+
+
+def _announce_blind(last_ok):
+    hours = int((time.time() - last_ok) / 3600) if last_ok else config.ANNOUNCE_BLIND_H
+    telegram.send(f"⚠️ مراقب إعلانات Binance مش شغال بقاله {hours} ساعة - مفيش تحذيرات جديدة بتوصل (التداول مكمل عادي)")
+
+
 def _run_shadow_hour(X, data, info, last_closed, stale, blocked, cycle_id):
     """T1.2: hands the cycle's read-only inputs to the shadow runner. OFF by default. Everything is copied, nothing is shared with the
     live cycle, and no exception (including a failing import) can leave this function."""
@@ -2305,6 +2365,7 @@ def handle_message(m):
                       '/trades [testnet] [week|month|all|N] سجل الصفقات المقفولة (حقيقي)\n'
                       '/export_trades تحميل كل الصفقات الحقيقية كـ CSV\n'
                       '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'
+                      '/flags العملات اللي عليها تحذير من Binance (حذف / وسم مراقبة) - البوت مش بيفتح عليها\n'
                       '/health [N] متوقع مقابل فعلي لآخر N صفقة لايف (تأخير الدخول/عمولات)\n'
                       '/backup نسخة احتياطية دلوقتي لجروب BACKUP_CHAT_ID\n'
                       '/restore (ردّ على ملف نسخة احتياطية) استرجاع الحالة - بتأكيد، ومش وقت صفقات مفتوحة\n'
@@ -2346,6 +2407,8 @@ def handle_message(m):
     elif low.startswith('/backup'):
         if _sender_is_owner(m):
             _cmd_backup()
+    elif low.startswith('/flags'):
+        telegram.send_long(announcements.flags_text())
     elif low.startswith('/shadow'):
         if _sender_is_owner(m):
             _cmd_shadow()
@@ -2473,6 +2536,7 @@ def main():
         log.exception('starting account-sync user data stream failed: %s', e)
     try:
         execution.set_persist(_safe_save)
+        announcements.start(on_new=_announce_new, on_blind=_announce_blind, on_tick=_announce_tick)    # E1: public announcements only, fail-open
         execution.startup_check()
         execution.recover_orphaned_entries(STATE)  # fast SL/TP recovery after a crash - don't wait for the next hourly cycle
         with trades.LOCK:  # AUDIT v3 / Layer 6: the Telegram command thread is already running by
