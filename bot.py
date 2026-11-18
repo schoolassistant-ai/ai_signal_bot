@@ -998,6 +998,17 @@ def _promotion_eval(rid):
     return cmp, promotion.evaluate(cmp, ce, he, _promotion_facts()), ce, he
 
 
+def _live_journal_info():
+    """INFO for the /promote table: mean live_realized_R (real commissions) of closed live trades whose PnL came from the Binance journal. Read-only."""
+    try:
+        with trades.LOCK:
+            rs = [s['live_realized_R'] for s in STATE['closed'] if s.get('live_status') == 'closed' and s.get('live_realized_R') is not None
+                  and s.get('live_pnl_source') == 'binance']
+        return dict(n=len(rs), mean=(sum(rs) / len(rs)) if rs else None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _cmd_promote(m):
     import promotion
     parts = (m.get('text') or '').split()
@@ -1017,7 +1028,7 @@ def _cmd_promote(m):
     if cmp is None:
         telegram.send(he)
         return
-    text = promotion.table_text(cmp, ev, ce, he, config.MODEL_PROMOTION)
+    text = promotion.table_text(cmp, ev, ce, he, config.MODEL_PROMOTION, journal=_live_journal_info())
     if not (config.MODEL_PROMOTION and ev['ok']):
         telegram.send_long(text)
         return
@@ -2621,6 +2632,7 @@ def handle_message(m):
                       '/restore (ردّ على ملف نسخة احتياطية) استرجاع الحالة - بتأكيد، ومش وقت صفقات مفتوحة\n'
                       '/shadow مقارنة الموديلات المرشّحة بالأساسي (ظل، من غير تداول)\n'
                       '/import_model (ردّ على ملف موديل مرشّح) تسجيله في الظل - بتأكيد، من غير تداول\n'
+                      '/weight وزن طلبات السبوت لكل دقيقة (آخر 48 ساعة) - إحنا ولا غيرنا على نفس الـ IP\n'
                       '/promote [الاسم] مقارنة المرشّح بالأساسي وترقيته (بتأكيدين، بشروط دنيا) - /rollback_model الرجوع للموديل السابق\n'
                       '/chatid (في أي جروب) رقم الجروب - ليك إنت بس\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
@@ -2666,6 +2678,11 @@ def handle_message(m):
     elif low.startswith('/import_model'):
         if _sender_is_owner(m):
             _cmd_import_model(m)
+    elif low.startswith('/weight'):
+        if _sender_is_owner(m):
+            import weightlog
+            weightlog.flush_current()
+            telegram.send_long(weightlog.summary_text(weightlog.load()))
     elif low.startswith('/promote'):
         if _sender_is_owner(m):
             _cmd_promote(m)

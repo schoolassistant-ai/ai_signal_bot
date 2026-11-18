@@ -6,6 +6,7 @@ import logging
 import requests
 import pandas as pd
 import config
+import weightlog
 
 SCALE_CANDIDATES = (1, 1000, 1000000)
 
@@ -108,6 +109,7 @@ def _get(path, params=None, bases=None, tries=4):
             except Exception as e:  # network hiccup: try next base / retry
                 last = e
                 continue
+            weightlog.observe(group, path, params, r.status_code, getattr(r, 'headers', None))        # read-only observability, never raises
             if r.status_code in (418, 429):
                 raise _register_ban(group, r, base, path)     # never retry (or try the other base) inside a ban
             if r.status_code == 451:

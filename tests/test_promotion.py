@@ -119,7 +119,7 @@ def test_all_minimums_met_and_the_exact_check_lines(env):
         '✅ 1. بيانات كافية: 16.0 يوم و80 صفقة (الحد الأدنى 14 يوم و60 صفقة)',
         '✅ 2. تغطية الساعات: ساعات متقيّمة 385 من 385 للأساسي (الحد 90%)',
         f'✅ 3. متوسط R: {ch.mean():+.3f}R مقابل {cm.mean():+.3f}R للأساسي (الحد: مش أقل بأكتر من 0.05R ولازم فوق صفر)',
-        f'✅ 4. أقصى سحب: {dd(ch):.1f}R مقابل {dd(cm):.1f}R للأساسي (الحد: مش أسوأ بأكتر من 5.0R)',
+        f'✅ 4. أقصى سحب: {dd(ch):.1f}R مقابل {dd(cm):.1f}R للأساسي (الحد: مش أسوأ بأكتر من 5.0 R (= {5.0 * config.RISK_PCT:g}% equity at RISK_PCT {config.RISK_PCT:g}%))',
         '✅ 5. معدل الإشارات: معدل الإشارات 5.0% (النطاق 2.5-10%)',
         '✅ 6. سلامة المرشّح: الحالة challenger | إخفاقات 0 | فجوات not_ready آخر 7 أيام: 0',
         '✅ 7. دليل walk-forward: فرق +0.030R (t=2.5) | نصف سنوي 4/5 | سحب مش أسوأ: نعم | الحكم: pass',
@@ -654,3 +654,19 @@ def test_model_can_be_pinned_to_a_directory():
     from model import Model
     m = Model(dir_=config.BUNDLED_MODEL_DIR)
     assert m.dir == config.BUNDLED_MODEL_DIR and m.fixed_dir == config.BUNDLED_MODEL_DIR
+
+
+def test_the_table_shows_the_live_journal_mean_r_as_info_only(env):
+    cmp, ev, ce, he = evaluate(env)
+    t = P.table_text(cmp, ev, ce, he, True, journal=dict(n=12, mean=0.0834))
+    assert 'للمعلومة بس (مش شرط): متوسط R الفعلي لصفقات اللايف بعد العمولات الحقيقية: +0.083 (n=12)\n' in t
+    assert P.table_text(cmp, ev, ce, he, True, journal=dict(n=0, mean=None)).count('؟ (n=0)') == 1
+    assert 'للمعلومة' not in P.table_text(cmp, ev, ce, he, True)
+    assert len(P.checks_text(ev).split('\n')) == 13 and ev['ok']                      # the info line is never one of the checks
+
+
+def test_the_live_journal_info_reads_only_binance_sourced_closed_live_trades(env, monkeypatch):
+    def s(r, src, st='closed'):
+        return dict(live_status=st, live_realized_R=r, live_pnl_source=src)
+    monkeypatch.setattr(bot, 'STATE', {'open': [], 'closed': [s(1.0, 'binance'), s(-0.5, 'binance'), s(9.0, 'estimate'), s(5.0, 'binance', 'open')]})
+    assert bot._live_journal_info() == dict(n=2, mean=0.25)
