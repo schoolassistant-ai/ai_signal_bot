@@ -196,3 +196,28 @@ FUTFEED_BACKFILL_SLICE_S = _i('FUTFEED_BACKFILL_SLICE_S', 25)     # T1.3d: one c
 FUTFEED_CATCHUP_S = _i('FUTFEED_CATCHUP_S', 1500)               # T1.3d: keep catching up this long after the grace period before building a low-coverage hour
 FUTFEED_BUILD_GRACE_S = _i('FUTFEED_BUILD_GRACE_S', 90)         # after the hour closes: wait this long for the WS closed candles, then backfill + build
 SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading universe of the futures challenger (vol24 on closed futures bars)
+
+
+# ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
+FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED')
+
+
+def effective_flags():
+    """[(name, value as the bot parsed it, source)] with source 'default' (env variable unset/empty), 'env', or 'default (env value ignored)' for a mode value the strict parser refused."""
+    out = []
+    for name in FEATURE_FLAGS:
+        v = globals()[name]
+        shown = ('true' if v else 'false') if isinstance(v, bool) else str(v)
+        raw = os.getenv(name)
+        if raw is None or raw.strip() == '':
+            src = 'default'
+        elif not isinstance(v, bool) and raw.strip().lower() != shown:
+            src = 'default (env value ignored)'
+        else:
+            src = 'env'
+        out.append((name, shown, src))
+    return out
+
+
+def effective_flags_line():
+    return 'feature flags: ' + ', '.join(f'{n}={v} ({s})' for n, v, s in effective_flags())

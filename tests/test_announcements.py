@@ -306,12 +306,13 @@ def test_flags_command_lists_symbols_with_title_and_date(monkeypatch, tmp_path):
     sent = []
     monkeypatch.setattr(telegram, 'send_long', lambda text, *a, **k: sent.append(text) or 1)
     bot.handle_message({'text': '/flags'})
-    assert sent[-1] == ('🚩 <b>عملات عليها تحذير من Binance</b> (2)\n'
+    hdr = bot._feature_flags_text() + '\n\n'                                                                    # the effective feature flags come first (message batch)
+    assert sent[-1] == hdr + ('🚩 <b>عملات عليها تحذير من Binance</b> (2)\n'
                         f"• MITOUSDT - حذف عقد فيوتشرز - {T_FUT_PTB['title']} (2026-10-21)\n"
                         f"• PTBUSDT - حذف عقد فيوتشرز - {T_FUT_PTB['title']} (2026-10-21)")
     monkeypatch.setattr(A, '_STORE', A.Store(str(tmp_path / 'empty.json')))
     bot.handle_message({'text': '/flags'})
-    assert sent[-1] == 'لا توجد عملات عليها تحذير دلوقتي ✅ (إعلانات حذف/Monitoring Tag من Binance)'
+    assert sent[-1] == hdr + 'لا توجد عملات عليها تحذير دلوقتي ✅ (إعلانات حذف/Monitoring Tag من Binance)'
 
 
 def test_bot_starts_the_watcher_from_main_and_lists_flags_in_help():

@@ -154,8 +154,18 @@ def _queue_event_once(sig, ev, queue):
     if not trades.mark_announced(sig, f"ev:{ev['kind']}"):
         log.info('%s: %s already announced - not sending a second message', sig.get('symbol'), ev.get('kind'))
         return False
-    queue.append(ev['text'])
+    queue.append(_tracking_text(sig, ev['text']))
     return True
+
+
+TRACKING_LABEL = '📊 <b>تتبع الإشارة</b> (مش صفقتك الحقيقية - صفقة البوت الحقيقية ليها خطة خروج تانية)\n'
+
+
+def _tracking_text(sig, text):
+    """AUTO mode (or a signal that has a live engine trade): the TP/SL tracking message describes the SIGNAL under the CURRENT exit plan, not the real trade - say so."""
+    if STATE.get('mode') == 'AUTO' or sig.get('live_status'):
+        return TRACKING_LABEL + text
+    return text
 
 
 def _safe_save():
@@ -1392,6 +1402,13 @@ def _announce_tick(store):
         store.save()
 
 
+def _feature_flags_text():
+    """/flags header: the effective value of every feature flag (as the bot parsed it; 'default' = the env variable is unset). Read-only."""
+    lines = ['⚙️ <b>إعدادات الميزات (القيم الفعلية)</b>']
+    lines += [f'• {n} = {v} ({s})' for n, v, s in config.effective_flags()]
+    return '\n'.join(lines)
+
+
 def _announce_blind(last_ok):
     hours = int((time.time() - last_ok) / 3600) if last_ok else config.ANNOUNCE_BLIND_H
     telegram.send(f"⚠️ مراقب إعلانات Binance مش شغال بقاله {hours} ساعة - مفيش تحذيرات جديدة بتوصل (التداول مكمل عادي)")
@@ -2097,6 +2114,8 @@ def handle_message(m):
             testnet_open = execution._tracked_open(STATE, execution._TESTNET_CTX)
             paused_note = _pause_status_text()
             mode = STATE.get('mode', 'MANUAL')
+            if mode == 'AUTO':
+                pending = []                 # AUTO executes every signal itself: no 'waiting for your decision' section
         lines = [f'⚙️ وضع التنفيذ الحقيقي: {MODE_LABELS.get(mode, mode)}']
         if paused_note:
             lines.append(paused_note)
@@ -2408,7 +2427,7 @@ def handle_message(m):
         if _sender_is_owner(m):
             _cmd_backup()
     elif low.startswith('/flags'):
-        telegram.send_long(announcements.flags_text())
+        telegram.send_long(_feature_flags_text() + '\n\n' + announcements.flags_text())
     elif low.startswith('/shadow'):
         if _sender_is_owner(m):
             _cmd_shadow()
@@ -2509,6 +2528,7 @@ def _run_hourly_cycle():
 
 def main():
     log.info('model dir %s, trained %s, features %d', MODEL.dir, MODEL.meta['trained_at'], len(MODEL.features))
+    log.info(config.effective_flags_line())          # one line: the effective value of every feature flag (also shown by /flags)
     log.info('DATA_DIR=%s  /data mounted=%s  state.json exists=%s  open=%d closed=%d',
              config.DATA_DIR, os.path.isdir('/data'), os.path.exists(trades.PATH),
              len(STATE['open']), len(STATE['closed']))
