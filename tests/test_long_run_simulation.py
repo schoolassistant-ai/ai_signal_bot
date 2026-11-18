@@ -850,7 +850,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
             def __init__(self, d):
                 self.dir, self.features, self.thrL, self.thrS = d, list(base_model.features), base_model.thrL, base_model.thrS
                 promoted = os.path.basename(d) == 'sim-clone'
-                self.meta = dict(base_model.meta, **({'trained_at': '2026-11-09', 'feature_set': 'simpromo'} if promoted else {}))
+                self.meta = dict(base_model.meta, **({'trained_at': '2026-11-09', 'feature_set': 'sim'} if promoted else {}))
                 self.model_version = f"{self.meta['trained_at'][:10]}-{self.meta.get('feature_set', 'base')}"
                 self.age_days = 1
                 self._p = base_model.predict

@@ -389,10 +389,61 @@ def test_switch_texts_are_exact(env):
     assert P.switch_text(rec) == ('🔁 <b>تبديل الموديل (دخول الصفقات)</b>: تمت الترقية\n'
                                   f'من: {env.champ} (2026-10-30-xs1)\nإلى: {env.rid} (2026-11-20-xs1)\n'
                                   'بيشتغل من دورة الساعة دي. الصفقات المفتوحة ما اتلمستش (خطتها وSL/TP بتاعتها زي ما هي). حدود الأمان مكملة. '
-                                  'حارس الأداء بيعدّ من الصفر للإصدار الجديد. الرجوع: /rollback_model')
+                                  'حارس الأداء بيعدّ من الصفر للإصدار الجديد. الرجوع: /rollback_model إعادة التدريب التلقائي واقفة طول ما موديل متبدّل شغال.')
     assert P.switch_text(dict(op='rollback', result='expired')) == '⌛ طلب الرجوع للموديل السابق انتهت مهلته قبل ما يتطبّق وتم تجاهله - مفيش حاجة اتغيرت.'
     assert P.switch_text(dict(op='promote', result='refused', reason='load_failed:ValueError')) == \
         '⛔ طلب الترقية اتمنع وقت التطبيق (load_failed:ValueError) - الموديل الحالي مكمل ومفيش حاجة اتغيرت.'
+
+
+def test_apply_refuses_a_promote_when_the_flag_was_turned_off_after_the_request(env, monkeypatch):
+    P.request('promote', env.rid, from_id=env.champ)
+    monkeypatch.setattr(config, 'MODEL_PROMOTION', False)
+    res = apply(env)
+    assert res['status'] == 'refused' and res['record']['reason'] == 'flag_off' and env.reg.champion()['id'] == env.champ and P.load_pointer()[0]['active'] is None
+
+
+def test_a_rollback_target_that_was_suspended_or_retired_is_still_accepted(env):
+    P.request('promote', env.rid, from_id=env.champ)
+    env.cur = apply(env)['model']
+    env.reg.set_status(env.champ, 'suspended', by='runner')
+    P.request('rollback', env.champ)
+    res = apply(env)
+    assert res['status'] == 'applied' and env.reg.champion()['id'] == env.champ
+    env.cur = res['model']
+    P.request('promote', env.rid, from_id=env.champ)                      # a promote of a suspended challenger stays refused
+    env.reg.set_status(env.rid, 'suspended', by='runner')
+    assert apply(env)['record']['reason'] == 'status_suspended'
+
+
+def test_a_half_copied_archive_is_never_treated_as_complete_and_a_foreign_live_model_is_refused(env):
+    d = env.reg.model_dir(env.champ)
+    os.makedirs(d)
+    open(os.path.join(d, 'model_L.txt'), 'w').write('L')
+    open(os.path.join(d, 'meta.json'), 'w').write('{}')                 # model_S.txt missing: looks half done
+    env.reg.archive_artifacts(env.champ, env.cur.dir)
+    assert os.path.isfile(os.path.join(d, 'model_S.txt')) and not os.path.exists(d + '.tmp')
+    import shutil
+    shutil.rmtree(d)
+    other = write_art(env.tmp / 'other', '2026-09-01')                  # the model in memory is NOT the registered champion (e.g. a retrain was loaded)
+    P.request('promote', env.rid, from_id=env.champ)
+    res = P.apply_pending(env.reg, FM, dict(dir=other, version='2026-09-01-xs1'), {'f1', 'f2'}, datetime.utcnow(), None)
+    assert res['status'] == 'refused' and res['record']['reason'] == 'champion_mismatch' and env.reg.champion()['id'] == env.champ and not os.path.exists(d)
+
+
+def test_an_interrupted_switch_is_completed_even_after_the_request_went_stale(env):
+    P.request('promote', env.rid, now=datetime(2026, 12, 10, 1, 0), from_id=env.champ)
+    env.reg.archive_artifacts(env.champ, env.cur.dir)
+    env.reg.swap_champion(env.rid)                                       # crash after the registry swap, restart 5 hours later
+    res = apply(env, now=datetime(2026, 12, 10, 6, 0))
+    assert res['status'] == 'applied' and P.load_pointer()[0]['active'] == env.rid and P.load_pointer()[0]['previous'] == env.champ
+
+
+def test_the_rollback_announcement_does_not_claim_a_zero_start(env):
+    P.request('promote', env.rid, from_id=env.champ)
+    env.cur = apply(env)['model']
+    P.request('rollback', env.champ)
+    t = P.switch_text(apply(env)['record'])
+    assert 'من الصفر' not in t and 'من تاريخها' in t
 
 
 # ---------------------------------------------------------------- bot level: sync, open trades, restart, commands

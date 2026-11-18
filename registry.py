@@ -293,16 +293,24 @@ class Registry:
             if self._find(rid) is None:
                 raise RegistryError(f'unknown id {rid}')
             dest = self.model_dir(rid)
-            if os.path.exists(os.path.join(dest, 'model_L.txt')) and os.path.exists(os.path.join(dest, 'meta.json')):
+            need = ('model_L.txt', 'model_S.txt', 'meta.json')
+            if all(os.path.exists(os.path.join(dest, f)) for f in need):
                 return dest
-            os.makedirs(dest, exist_ok=True)
+            tmp = dest + '.tmp'                                   # copied whole into a temp dir, then renamed: a crash never leaves a half-complete copy that looks complete
+            shutil.rmtree(tmp, ignore_errors=True)
+            os.makedirs(tmp)
             for fn in sorted(os.listdir(src_dir)):
                 src = os.path.join(src_dir, fn)
                 if os.path.isfile(src) and not os.path.islink(src) and fn.lower().endswith(_ARTIFACT_EXT):
-                    shutil.copyfile(src, os.path.join(dest, fn))
+                    shutil.copyfile(src, os.path.join(tmp, fn))
+            if not all(os.path.exists(os.path.join(tmp, f)) for f in need):
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise RegistryError('the source model directory is incomplete')
+            shutil.rmtree(dest, ignore_errors=True)
+            os.replace(tmp, dest)
             return dest
 
-    def swap_champion(self, rid):
+    def swap_champion(self, rid, allow_inactive=False):
         """T1.4a (human approved, called only by promotion.apply_pending): `rid` (a challenger) becomes the champion and the previous champion becomes a
         CHALLENGER (it stays in shadow). One atomic save; the challenger count never changes. Idempotent when `rid` already is the champion."""
         with self._lock:
@@ -311,7 +319,7 @@ class Registry:
                 raise RegistryError(f'unknown id {rid}')
             if e['status'] == 'champion':
                 return rid
-            if e['status'] != 'challenger':
+            if e['status'] != 'challenger' and not (allow_inactive and e['status'] in ('suspended', 'retired')):
                 raise RegistryError(f'{rid} is {e["status"]}: only an active challenger can become the champion')
             cur = next((x for x in self._entries if x['status'] == 'champion'), None)
             if cur is None:

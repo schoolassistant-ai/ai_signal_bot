@@ -180,14 +180,21 @@ def apply_pending(registry, load_model, current, known_features=None, now=None, 
         if not p:
             return dict(status='none')
         op, to = p.get('op'), p.get('to')
-        if _age_s(p.get('requested_at'), now) > MINIMUMS['pending_ttl_s']:
+        try:
+            _c = registry.champion()
+            half_done = bool(_c and _c['id'] == to)               # the registry swap already happened (crash before the commit): always complete it, whatever the age
+        except Exception:  # noqa: BLE001
+            half_done = False
+        if op == 'promote' and not config.MODEL_PROMOTION and not half_done:
+            return _finish(ptr, _record(op, ptr.get('active'), to, now, p.get('by'), 'refused', 'flag_off'), path, 'refused')
+        if not half_done and _age_s(p.get('requested_at'), now) > MINIMUMS['pending_ttl_s']:
             rec = _record(op, ptr.get('active'), to, now, p.get('by'), 'expired', 'stale_request')
             return _finish(ptr, rec, path, 'expired')
         try:
             entry = registry.get(to)
             if entry is None:
                 return _finish(ptr, _record(op, ptr.get('active'), to, now, p.get('by'), 'refused', 'unknown_id'), path, 'refused')
-            if entry['status'] not in ('challenger', 'champion'):
+            if entry['status'] not in ('challenger', 'champion') and not (op == 'rollback' and entry['status'] in ('suspended', 'retired')):
                 return _finish(ptr, _record(op, ptr.get('active'), to, now, p.get('by'), 'refused', f"status_{entry['status']}"), path, 'refused')
             try:
                 model = load_model(registry.model_dir(to))
@@ -201,8 +208,10 @@ def apply_pending(registry, load_model, current, known_features=None, now=None, 
                 return _finish(ptr, _record(op, ptr.get('active'), to, now, p.get('by'), 'refused', 'no_champion'), path, 'refused')
             old_id = champ['id']
             if old_id != to:
+                if os.path.abspath(current['dir']) != os.path.abspath(registry.model_dir(old_id)) and current.get('version') != _entry_version(champ):
+                    return _finish(ptr, _record(op, ptr.get('active'), to, now, p.get('by'), 'refused', 'champion_mismatch'), path, 'refused')   # the live model is not the registered champion
                 registry.archive_artifacts(old_id, current['dir'])         # 2: the old model stays loadable (rollback) and scoreable (shadow)
-                registry.swap_champion(to)                                  # 3
+                registry.swap_champion(to, allow_inactive=(op == 'rollback'))   # 3
                 previous = old_id
             else:
                 previous = p.get('from_id') or ptr.get('previous')          # completing an interrupted switch (restart after step 3)
@@ -406,7 +415,9 @@ def switch_text(rec):
     if rec.get('result') == 'applied':
         return (f"🔁 <b>تبديل الموديل (دخول الصفقات)</b>: تمت {op}\nمن: {rec.get('frm')} ({rec.get('version_from')})\nإلى: {rec.get('to')} ({rec.get('version_to')})\n"
                 f"بيشتغل من دورة الساعة دي. الصفقات المفتوحة ما اتلمستش (خطتها وSL/TP بتاعتها زي ما هي). حدود الأمان مكملة. "
-                f"حارس الأداء بيعدّ من الصفر للإصدار الجديد. الرجوع: /rollback_model")
+                + ("حارس الأداء بيعدّ من الصفر للإصدار الجديد. الرجوع: /rollback_model" if rec.get('op') == 'promote'
+                   else "حارس الأداء بيعدّ صفقات الإصدار ده من تاريخها (ممكن يوقف فوراً لو أداءه القديم ضعيف).")
+                + " إعادة التدريب التلقائي واقفة طول ما موديل متبدّل شغال.")
     if rec.get('result') == 'expired':
         return f"⌛ طلب {op} انتهت مهلته قبل ما يتطبّق وتم تجاهله - مفيش حاجة اتغيرت."
     return f"⛔ طلب {op} اتمنع وقت التطبيق ({rec.get('reason')}) - الموديل الحالي مكمل ومفيش حاجة اتغيرت."
