@@ -1,7 +1,7 @@
 # B1 - SL management research: PRE-REGISTRATION
 
 Written 2026-11-18 BEFORE any code or number. Branch rm/B-sl-management (from origin/master 7a33b5e). Lane B: research only (exit_research.py, train_futures.py stage/mode, research/, tests). Nothing here can reach the bot.
-STATUS: DRAFT - waiting for Ahmed's approval. After approval it is FROZEN; a later change = a new experiment, reported as such.
+STATUS: FROZEN 2026-11-18 - approved by Ahmed with all 6 decisions as written plus ONE descriptive addition (the OPTIMISTIC tie bracket, below). No further edit; a later change = a new experiment, reported as such.
 
 ## Hypothesis (one sentence)
 Moving the stop-loss toward profit after the trade has moved in our favour (to entry at +1R, optionally to +1R at +2R) raises mean R/trade, or at least lowers the drawdown without costing mean R, versus the same trade held to the original SL / TP / 48 h.
@@ -28,6 +28,9 @@ Total tested: 5 strategies x 2 baselines = 10 paired comparisons.
 - Moves happen only on touching the trigger level, never on a close, never on information after the bar (no look-ahead: the bar high/low that touched the level is the same bar the move is decided in; the new SL is effective inside that bar per the worst case above and for all later bars).
 - Strategies share the entry set: the trades the BASELINE's portfolio takes (portfolio cap 5, one position per coin, risk 0.25 % compounding, priority as T1.1d). A strategy's hold times differ from the baseline's; the primary comparison keeps the baseline's taken set (same entries, as T2.1). The strategy's own R and realised hold (ehold) feed the equity/MTM curve. Descriptive extra: each strategy re-run with ITS OWN portfolio (its own occupancy), reported separately.
 
+## Descriptive addition (Ahmed, 2026-11-18): OPTIMISTIC tie bracket
+For s1-s5 the study ALSO runs an OPTIMISTIC variant: the moved SL takes effect only from the NEXT bar (inside the trigger bar the SL in force is still the old one and every further target of that bar is credited). Reported next to the pessimistic numbers as a bracket (mean R, diff vs baseline, MTM maxDD, Calmar). REPORT ONLY: every verdict, Holm p-value and criterion uses the pessimistic rule as written above.
+
 ## Data / protocol
 Exactly T2.1: T1.1 full build on the futures-trainer, walk-forward UNCHANGED (train_q95, 365 d min train, quarterly folds, purge >= 48 h), tier vol24 >= 10M$, same signals, same study span (expected 237 495 signals, 2081 taken under CURRENT, 3316 under TP1). Per-hour model predictions are NOT needed (no model-based rule): the stage runs the walk-forward without `keep=` and does not touch the model.
 Run as a NEW job mode, JOB_MODE=slmgmt (stage H, own process, resumable, MAX_RSS_MB guard), separate from JOB_MODE=exits, so the T2.1 mode stays untouched. One run = the whole grid above.
@@ -52,7 +55,8 @@ Anything else = "no evidence". A pass against one baseline only is reported agai
 no-lookahead-reviewer on the new simulator before the first full run (a trigger and a move use only bars <= the current bar); safety-reviewer not required (low-risk tier: research files only, no network beyond the existing public build, no keys); cheap CI. Ahmed starts the run: JOB_MODE=slmgmt, JOB_ENABLED=true, MAX_RSS_MB as the full build, redeploy once; output slmgmt_report.txt + slmgmt_results.json + log -> research/RESULTS_B1.md (verbatim).
 NOT IN SCOPE: live/testnet behaviour (a passing strategy only becomes a T2.3/T2.4-style shadow plan with Ahmed's approval; the roadmap's "SL is sacred" rule allows tightening toward profit only), the exit model, any tuning of the trigger levels (+1R / +2R are fixed by Ahmed's list).
 
-## Points for Ahmed to confirm (defaults chosen if you just say "approved")
+## Points for Ahmed to confirm - ANSWER 2026-11-18: all 6 approved as written
+(kept for the record)
 1. Worst-case same-bar rule exactly as above (the moved SL is live inside the trigger bar). It is deliberately pessimistic against s1-s5.
 2. Primary comparison on the baseline's taken set (as T2.1); own-portfolio re-run is descriptive plus criterion (vi).
 3. Holm family = 5 strategies per baseline (T2.1 used the 10 rules of that study per baseline).

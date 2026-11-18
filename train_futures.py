@@ -43,7 +43,7 @@ FORBIDDEN_ENV = ('BINANCE_API_KEY', 'BINANCE_API_SECRET', 'BINANCE_TESTNET_API_K
                  'BINANCE_LIVE_TRADE_API_KEY', 'BINANCE_LIVE_TRADE_API_SECRET', 'TELEGRAM_BOT_TOKEN', 'HEALTHCHECK_URL',
                  'BACKUP_CHAT_ID', 'RESTORE_VIA_TELEGRAM')
 STAGES = ('A', 'B', 'C', 'D', 'E', 'F')
-STAGE_NAMES = {'A': 'fetch', 'B': 'features', 'C': 'cross', 'D': 'assemble', 'E': 'train', 'F': 'walkfwd', 'G': 'exits'}
+STAGE_NAMES = {'A': 'fetch', 'B': 'features', 'C': 'cross', 'D': 'assemble', 'E': 'train', 'F': 'walkfwd', 'G': 'exits', 'H': 'slmgmt'}
 SMALL_COINS = ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'DOT', 'LTC', 'TRX', 'ATOM', 'NEAR',
                'UNI', 'APT', 'ARB', 'OP', 'SUI', 'FIL']
 PARAMS = dict(objective='regression', learning_rate=0.03, num_leaves=15, min_data_in_leaf=5000, feature_fraction=0.7,
@@ -797,7 +797,61 @@ def stage_G(cfg):
     return dict(signals=int(len(sig['h'])), stop=bool(out.get('stop')), report=P(cfg, 'exits_report.txt'))
 
 
-STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stage_E, 'F': stage_F, 'G': stage_G}
+def stage_H(cfg):
+    """B1 SL-management research (pre-registered in research/PREREG_B1_SL_MANAGEMENT.md, frozen 2026-11-18). Runs on the FINISHED build of the workdir: the T1.1d walk-forward
+    unchanged (train_q95; no per-row predictions are needed), the T2.1 integrity gates 1/2/2b, then sl_research.run_sl_study (gates 3/4/5 inside). Research only."""
+    import sl_research as SR
+    import wf_futures as W
+    import exit_research as XR
+    uni = _read_json(P(cfg, 'universe.json'))
+    D = load_all_shards(cfg, uni)
+    wf_lo = WARMUP_DAYS * 24
+    end_h = int(D['hidx'].max()) + 1
+    folds = W.make_folds(wf_lo, end_h, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+    if not folds:
+        raise RuntimeError(f'not enough data for a walk-forward fold ({end_h - wf_lo} h after warm-up)')
+    span_h = folds[-1][1] - folds[0][0]
+    params = dict(PARAMS, num_threads=cfg['threads'])
+    tr, info = run_walk_forward(D, folds, wf_lo, params, ROUNDS, guard_fn=lambda w: guard(cfg['max_rss_mb'], w), thr_policy='train_q95')
+    res = W.evaluate(tr, uni['grid_start_ms'], span_h)
+    r0 = res[W.TIERS[0]]
+    c = W.T11D_CONTROL
+    ok2 = (r0['taken']['n'] == c['n'] and abs(r0['taken']['mean'] - c['mean']) < 0.0015 and abs(r0['maxdd'] - c['maxdd']) < 0.004)
+    line2 = (f"INTEGRITY 2 (control): taken n {r0['taken']['n']} (T1.1d {c['n']}), mean {r0['taken']['mean']:+.3f} ({c['mean']:+.3f}), maxDD {r0['maxdd'] * 100:.1f} % ({c['maxdd'] * 100:.1f} %) -> "
+             f"{'OK' if ok2 else 'FAILED'}")
+    print(line2, flush=True)
+    if not ok2:
+        raise RuntimeError('integrity check 2 failed: this build does not reproduce the T1.1d control - STOP (NEEDS DECISION), the strategies were not run')
+    del D
+    coins = uni['coins']
+
+    def coin_loader(cid):
+        pth = P(cfg, 'raw', coins[int(cid)] + '.npy')
+        return np.load(pth, allow_pickle=False) if os.path.exists(pth) else None
+    m = tr['vol'] >= W.TIERS[0]
+    sig = {k: tr[k][m] for k in ('h', 'cid', 'side', 'score', 'vol')}
+    same = np.array_equal(XR.portfolio(sig['h'], sig['cid'], tr['hold'][m], sig['score'], sig['side']), W.simulate_portfolio(sig['h'], sig['cid'], tr['hold'][m], sig['score']))
+    line2b = f"INTEGRITY 2b (portfolio code): exit_research.portfolio == wf_futures.simulate_portfolio on the {int(m.sum())} tier signals with the label holds -> {'OK' if same else 'FAILED'}"
+    print(line2b, flush=True)
+    if not same:
+        raise RuntimeError('integrity check 2b failed: the study portfolio differs from the walk-forward portfolio - STOP (NEEDS DECISION)')
+    ok1, n1, share, worst, skipped = XR.label_integrity(sig['h'], sig['cid'], sig['side'], tr['R'][m], coin_loader, uni['grid_start_ms'])
+    line1 = (f"INTEGRITY 1 (label plan): {n1} signals re-simulated ({skipped} skipped: data end / no ATR / no file), {share * 100:.2f} % identical (<= 1e-4 R), "
+             f"worst |diff| {worst:.4f} R -> {'OK' if ok1 else 'FAILED'}")
+    print(line1, flush=True)
+    if not ok1:
+        raise RuntimeError('integrity check 1 failed: the simulator does not reproduce the walk-forward labels - STOP (NEEDS DECISION)')
+    out, text = SR.run_sl_study(sig, coin_loader, uni['grid_start_ms'], span_h, log=lambda *a: print(*a, flush=True), guard_fn=lambda w: guard(cfg['max_rss_mb'], w))
+    text = '\n'.join([line2, line2b, line1, text])
+    print(text, flush=True)
+    with open(P(cfg, 'slmgmt_report.txt.tmp'), 'w', encoding='utf-8') as f:
+        f.write(text + '\n')
+    os.replace(P(cfg, 'slmgmt_report.txt.tmp'), P(cfg, 'slmgmt_report.txt'))
+    _write_json(P(cfg, 'slmgmt_results.json'), json.loads(json.dumps(out, default=lambda o: None if isinstance(o, float) and o != o else str(o))))
+    return dict(signals=int(len(sig['h'])), report=P(cfg, 'slmgmt_report.txt'))
+
+
+STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stage_E, 'F': stage_F, 'G': stage_G, 'H': stage_H}
 
 
 # ---------------------------------------------------------------- driver
@@ -1002,11 +1056,43 @@ def run_exits(workdir=None):
     return 0
 
 
+def run_slmgmt(workdir=None):
+    """SLMGMT job mode (B1 research): no fetch, no rebuild, no training of a deployable model. Needs the FINISHED build in the workdir (stage F ok); runs stage H in its own
+    process on that same build/window and writes slmgmt_report.txt + slmgmt_results.json. Research only: nothing here can reach the bot."""
+    if os.getenv('JOB_ENABLED', '').lower() != 'true':
+        print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
+        return 0
+    wd = workdir or make_cfg('full')['workdir']
+    try:
+        cfg = _read_json(os.path.join(wd, 'cfg.json'))
+        if not _read_json(os.path.join(wd, 'stage_F.json')).get('ok'):
+            raise ValueError('stage F not ok')
+    except (OSError, ValueError, AttributeError, TypeError):
+        print(f'SLMGMT NOT RUN: {wd} has no finished build (cfg.json + stage_F.json ok). Run the normal full job first.', flush=True)
+        return 2
+    cfg['max_rss_mb'] = float(os.getenv('MAX_RSS_MB', cfg.get('max_rss_mb', 3500)))
+    cfg['threads'] = int(cfg.get('threads', 2))                # NOT NUM_THREADS: the control check compares n exactly (as JOB_MODE=exits)
+    cfg['workdir'] = wd
+    run_cfg = os.path.join(wd, 'cfg_slmgmt.json')
+    _write_json(run_cfg, cfg)
+    for stale in ('stage_H.json', 'stage_H.last', 'stage_H.stderr', 'slmgmt_report.txt', 'slmgmt_results.json'):
+        if os.path.exists(os.path.join(wd, stale)):
+            os.remove(os.path.join(wd, stale))
+    print('== stage H (SL-management research, pre-registered B1)', flush=True)
+    with open(os.path.join(wd, 'stage_H.stderr'), 'wb') as ef:
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), '--stage', 'H', '--cfg', run_cfg], stderr=ef)
+    if r.returncode != 0:
+        report_stage_failure(cfg, 'H', r.returncode)
+        return r.returncode
+    print('SL-management research finished: ' + os.path.join(wd, 'slmgmt_report.txt'), flush=True)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--small', action='store_true')
-    ap.add_argument('--mode', choices=['small', 'full', 'pack', 'exits'])
-    ap.add_argument('--stage', choices=STAGES + ('G',))
+    ap.add_argument('--mode', choices=['small', 'full', 'pack', 'exits', 'slmgmt'])
+    ap.add_argument('--stage', choices=STAGES + ('G', 'H'))
     ap.add_argument('--cfg')
     ap.add_argument('--from', dest='first', default='A')
     ap.add_argument('--to', dest='last', default='F')
@@ -1016,17 +1102,19 @@ def main(argv=None):
     if a.stage:
         return run_stage(a.stage, _read_json(a.cfg))
     env_mode = os.getenv('JOB_MODE', '').strip().lower()
-    if env_mode not in ('', 'small', 'full', 'pack', 'exits'):
-        raise SystemExit(f'JOB_MODE={env_mode!r} is not one of full | pack | exits: refusing to guess')
+    if env_mode not in ('', 'small', 'full', 'pack', 'exits', 'slmgmt'):
+        raise SystemExit(f'JOB_MODE={env_mode!r} is not one of full | pack | exits | slmgmt: refusing to guess')
     # JOB_MODE=pack wins over the start command's --mode full (Railway config-as-code pins the command; the variable is the switch). It is
     # one-way on purpose: no variable can turn a pack/small start command INTO a full rebuild.
-    mode = env_mode if env_mode in ('pack', 'exits') else ('small' if a.small else (a.mode or env_mode))
-    if mode not in ('small', 'full', 'pack', 'exits'):
-        raise SystemExit('give --small, --mode full, --mode pack or --mode exits')
+    mode = env_mode if env_mode in ('pack', 'exits', 'slmgmt') else ('small' if a.small else (a.mode or env_mode))
+    if mode not in ('small', 'full', 'pack', 'exits', 'slmgmt'):
+        raise SystemExit('give --small, --mode full, --mode pack, --mode exits or --mode slmgmt')
     if mode == 'pack':
         return run_pack(a.workdir)
     if mode == 'exits':
         return run_exits(a.workdir)
+    if mode == 'slmgmt':
+        return run_slmgmt(a.workdir)
     if mode == 'full' and os.getenv('JOB_ENABLED', '').lower() != 'true':
         print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
         return 0
