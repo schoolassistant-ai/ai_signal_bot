@@ -2600,7 +2600,6 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
         except Exception as e:
             log.warning('SL watchdog reconcile failed for %s: %s', fsym, e)
         health.record('watchdog', ctx=p, action='sl_retry', symbol=fsym)  # after the retry: I/O never delays it
-    flat_check_tick(st, ctx)                                          # T0.7: no-op unless config.FLAT_CHECK names this engine, then at most once per interval
 
 
 _last_flat_check = {}
@@ -2609,8 +2608,10 @@ _last_flat_check = {}
 def flat_check_tick(st, ctx=_LIVE_CTX, force=False):
     """T0.7: about every FLAT_CHECK_INTERVAL_SECONDS (config.FLAT_CHECK = off | testnet | live | both, default off) ONE all-positions read; a tracked-open signal whose symbol is
     not in it gets an exact per-symbol re-read UNDER the T0.5 reconcile claim, and only if that is flat too is `_finalize_close` called (the same function a reconcile pass uses:
-    status flip under the lock, announce-once marker, cancel stragglers with known_flat). The claim is a leaf lock - a pass that holds it (a bot-event exit, a reconcile) makes this
-    check skip that signal, and no network call happens inside a lock. Zero calls when nothing is tracked. Returns the number of signals it finalized. Never raises."""
+    status flip under the lock, announce-once marker, cancel stragglers with known_flat). The claim is a leaf lock held by RECONCILE passes (a pass that holds it makes this check skip that
+    signal); a bot-event exit (close -> verify flat -> cancel) does NOT take the claim - what keeps that race safe is that this check cancels only after TWO independent flat reads (the exit's own
+    close has then really filled) and that every cancel and the announcement are idempotent. No network call happens inside a lock. Skipped while any tracked signal of the engine is missing its SL
+    (the SL watchdog has priority). Runs on its OWN daemon thread (`_flat_check_loop`), never on the SL watchdog's. Zero calls when nothing is tracked. Returns the number it finalized. Never raises."""
     try:
         engine = 'testnet' if ctx.field_prefix == 'exec' else 'live'
         if config.FLAT_CHECK not in ('both', engine) or not ctx.be.enabled():
@@ -2620,7 +2621,10 @@ def flat_check_tick(st, ctx=_LIVE_CTX, force=False):
             return 0
         _last_flat_check[ctx.field_prefix] = now
         p = ctx.field_prefix
-        sigs = [s for s in _tracked_open(st, ctx) if not is_entry_in_flight(s, ctx)]
+        tracked = _tracked_open(st, ctx)
+        if any(s.get(f'{p}_sl_missing') for s in tracked):
+            return 0                                             # an SL is being restored: nothing else competes with it for the exchange / rate budget
+        sigs = [s for s in tracked if not is_entry_in_flight(s, ctx)]
         if not sigs:
             return 0
         try:
@@ -2656,6 +2660,15 @@ def flat_check_tick(st, ctx=_LIVE_CTX, force=False):
         return 0
 
 
+def _flat_check_loop(st, ctx):
+    while True:
+        try:
+            flat_check_tick(st, ctx)
+        except Exception as e:  # noqa: BLE001
+            log.warning('%s flat check tick failed: %s', ctx.field_prefix, e)
+        time.sleep(config.SL_WATCHDOG_INTERVAL_SECONDS)
+
+
 def _sl_watchdog_loop(st, ctx=_TESTNET_CTX):
     while True:
         try:
@@ -2672,6 +2685,10 @@ def start_sl_watchdog(st, ctx=_TESTNET_CTX):
         threading.Thread(target=_sl_watchdog_loop, args=(st, ctx), daemon=True).start()
     except Exception as e:
         log.warning('could not start %s SL watchdog thread: %s', ctx.field_prefix, e)
+    try:                                                              # T0.7: its own thread, so a slow finalize can never delay an SL retry; a no-op unless config.FLAT_CHECK names the engine
+        threading.Thread(target=_flat_check_loop, args=(st, ctx), daemon=True, name=f'flat-check-{ctx.field_prefix}').start()
+    except Exception as e:
+        log.warning('could not start %s flat check thread: %s', ctx.field_prefix, e)
 
 
 # ---- live_* wrappers - same functions, ctx=_LIVE_CTX, nothing else differs ----

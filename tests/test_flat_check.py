@@ -99,17 +99,21 @@ def test_a_stale_all_positions_read_never_finalizes_a_position_that_exists(env, 
     sent, state = env
     monkeypatch.setattr(config, 'FLAT_CHECK', 'testnet')
     s = _open('AAAUSDT')
+    cancels = []
+    monkeypatch.setattr(execution, '_cancel_all_bot_orders', lambda *a, **k: cancels.append(a))
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: [] if symbol is None else [_pos('AAAUSDT')])     # the list says flat, the exact read says open
-    assert _run({'open': [s], 'closed': []}) == 0 and s['exec_status'] == 'open' and sent == []
+    assert _run({'open': [s], 'closed': []}) == 0 and s['exec_status'] == 'open' and sent == [] and cancels == []      # NOTHING cancelled: the SL of a live position is never touched
 
 
 def test_a_held_reconcile_claim_makes_the_check_skip_that_signal(env, monkeypatch):
     sent, state = env
     monkeypatch.setattr(config, 'FLAT_CHECK', 'testnet')
     s = _open('AAAUSDT')
-    token = execution._claim_reconcile(s, TESTNET)                                # e.g. a bot-event exit (close -> verify flat -> cancel) is in progress
+    cancels = []
+    monkeypatch.setattr(execution, '_cancel_all_bot_orders', lambda *a, **k: cancels.append(a))
+    token = execution._claim_reconcile(s, TESTNET)                                # a reconcile pass for this signal is in progress
     try:
-        assert _run({'open': [s], 'closed': []}) == 0 and s['exec_status'] == 'open'
+        assert _run({'open': [s], 'closed': []}) == 0 and s['exec_status'] == 'open' and cancels == []
     finally:
         execution._release_reconcile(s, TESTNET, token)
     assert _run({'open': [s], 'closed': []}) == 1
@@ -156,14 +160,34 @@ def test_the_interval_gate_blocks_a_second_call_until_it_has_passed(env, monkeyp
     assert len(calls) == 2
 
 
-def test_the_watchdog_tick_runs_it_for_the_named_engine_only(env, monkeypatch):
+def test_it_runs_on_its_own_thread_not_the_sl_watchdogs(env, monkeypatch):
     sent, state = env
-    monkeypatch.setattr(config, 'FLAT_CHECK', 'live')
+    started = []
+
+    class T:
+        def __init__(self, target=None, args=(), daemon=None, name=None):
+            started.append((target.__name__, name))
+
+        def start(self):
+            pass
+    monkeypatch.setattr(execution.threading, 'Thread', T)
+    monkeypatch.setattr(execution.be, 'enabled', lambda: True)
+    execution.start_sl_watchdog({'open': [], 'closed': []}, TESTNET)
+    assert started == [('_sl_watchdog_loop', None), ('_flat_check_loop', 'flat-check-exec')]
     seen = []
-    monkeypatch.setattr(execution, 'flat_check_tick', lambda st, ctx=None, force=False: seen.append(ctx.field_prefix) or 0)
-    execution.sl_watchdog_tick({'open': [], 'closed': []}, TESTNET)
+    monkeypatch.setattr(execution, 'sl_watchdog_tick', lambda st, ctx: seen.append('wd'))
     execution.sl_watchdog_tick({'open': [], 'closed': []}, LIVE)
-    assert seen == ['exec', 'live']                                                # the hook is called for both; the flag decides inside (next test)
+    assert seen == ['wd']                                                          # the SL watchdog tick no longer calls the flat check
+
+
+def test_a_missing_sl_has_priority_the_check_does_nothing_then(env, monkeypatch):
+    sent, state = env
+    monkeypatch.setattr(config, 'FLAT_CHECK', 'testnet')
+    a, b = _open('AAAUSDT'), _open('BBBUSDT')
+    a['exec_sl_missing'] = True
+    calls = []
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: calls.append(symbol) or [])
+    assert _run({'open': [a, b], 'closed': []}) == 0 and calls == [] and b['exec_status'] == 'open'
 
 
 def test_live_mode_checks_live_signals_not_testnet_ones(env, monkeypatch):
@@ -179,3 +203,28 @@ def test_live_mode_checks_live_signals_not_testnet_ones(env, monkeypatch):
 
 def test_defaults():
     assert config.FLAT_CHECK == 'off' and config.FLAT_CHECK_INTERVAL_SECONDS == 60
+
+
+def test_a_failing_exact_read_finalizes_and_cancels_nothing(env, monkeypatch):
+    sent, state = env
+    monkeypatch.setattr(config, 'FLAT_CHECK', 'testnet')
+    s = _open('AAAUSDT')
+    cancels = []
+    monkeypatch.setattr(execution, '_cancel_all_bot_orders', lambda *a, **k: cancels.append(a))
+
+    def rd(symbol=None):
+        if symbol is None:
+            return []
+        raise RuntimeError('timeout')
+    monkeypatch.setattr(be, 'position_risk', rd)
+    assert _run({'open': [s], 'closed': []}) == 0 and s['exec_status'] == 'open' and cancels == [] and sent == []
+    assert execution._reconcile_claims == {} or not any(k[1] == s['id'] for k in execution._reconcile_claims)        # the claim was released
+
+
+def test_a_hedge_leg_or_a_manual_position_on_the_symbol_counts_as_not_flat(env, monkeypatch):
+    sent, state = env
+    monkeypatch.setattr(config, 'FLAT_CHECK', 'testnet')
+    s = _open('AAAUSDT')
+    rows = [dict(_pos('AAAUSDT', 0.0)), dict(_pos('AAAUSDT', -2.0))]
+    monkeypatch.setattr(be, 'position_risk', lambda symbol=None: rows if symbol is None else rows[1:])
+    assert _run({'open': [s], 'closed': []}) == 0 and s['exec_status'] == 'open'
