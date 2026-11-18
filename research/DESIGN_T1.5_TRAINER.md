@@ -29,3 +29,53 @@ All-or-nothing, resumable per stage (same stage files as the full job). Any fail
 
 ## Decisions for Ahmed
 D1 the evidence verdict for same-recipe refits (section 3: `superiority` n/a + `recipe_ok`, or refits need your override). D2 publish a "worse" retrain anyway (flagged) or keep it unpublished (proposal: unpublished). D3 the champion for gate G-a: the job needs the champion's artifact - proposal: you upload the champion package to `spot/champion/` once after each promotion (read by the job, never written by the bot). D4 the stdlib SigV4 client instead of boto3 (proposal) - OK? D5 cron day/time.
+
+---
+# DECISIONS APPLIED + IMPLEMENTATION (2026-11-18, after Ahmed's review; branch rm/B-t1.5-monthly-job)
+
+D1 approved (two fields) - D2 a worse retrain is NOT published (summary to the research chat, files kept in `<DATA_DIR>/spot/out/<version>/`) - D3 see "Champion artifact" - D4 stdlib SigV4 (`s3sigv4.py`, tested against 5 published AWS examples) - D5 cron `20 3 2 * *` (day 2, 03:20 UTC).
+
+## Files
+`monthly_job.py` (the job), `spot_data.py` (archive loader + REST budget), `spot_pack.py` (package / manifest / latest.json formats, `verify_package`, `read_latest`, `entry_fields`: what Lane A's T1.5b imports), `s3sigv4.py` (S3 client), `tools/champion_from_backup.py`, `tools/measure_monthly.py`, tests `test_monthly_job / test_spot_data / test_spot_pack / test_s3sigv4 / test_champion_export` (chunk 7). `train_futures.py` only gained the `monthly` mode switch.
+
+## Exact schemas for the bot side (Lane A, T1.5b)
+Bucket keys: `spot/<version>/package.tar.gz`, `spot/<version>/manifest.json`, then `spot/latest.json` LAST (the single commit point). Version id: `spot-<YYYYMMDD of trained_at>-xs1-ref-<sha8 of the package files>`.
+`spot/latest.json`: `{"schema":1, "kind":"spot-challenger", "version", "package_key", "package_sha256", "package_size", "manifest_key", "manifest_sha256", "created_at", "previous": {"version","package_sha256"}|null, "evidence": {"kind":"refit","recipe_ok":"pass","superiority":"n/a"}}`.
+The bot: GET latest.json -> `spot_pack.read_latest` -> GET package -> `spot_pack.verify_package(data, expect_sha256=latest['package_sha256'])` (exact member allow-list, sha256 + size of every file, LightGBM text check, `purged`/`embargo_hours >= 48`) -> `challenger_pack.validate_models_in_child` -> `spot_pack.entry_fields(pkg)` -> `Registry.register` as a CHALLENGER (kind `spot`, feed `spot`, feature_set `xs1-ref`). It never touches the champion pointer.
+Evidence block = `wf.json` inside the package = `entry['wf']`. Fields promotion.py reads (minimum 7):
+ - `wf.evidence_kind`: `"refit"` | `"variant"`
+ - `wf.recipe_ok.verdict`: `"pass"` | `"fail"` (+ `wf.recipe_ok.criteria`, `wf.recipe_ok.reference`, `wf.recipe_ok.first_run`: true on the very first run, when there is no reference and the MTM-drawdown criterion is null)
+ - `wf.superiority.verdict`: `"n/a"` (refit) | `"pass"` | `"fail"` (variant, T1.7)
+ - `wf.purged` (must be true) and `wf.embargo_hours` (must be >= 48)
+ - numbers for the `/models` table: `wf.summary.{n, mean_R, se_R, win_pct, pf, max_dd_realised_pct, max_dd_mtm_pct, calmar, trades_per_month, by_half, long_short, folds}`; gates: `wf.gates.{a_recipe_control, b_feature_parity, c_no_lookahead, d_sanity}.ok`; provenance: `wf.provenance.{code_commit, threads, gate_a_threads, window, coins, rows, train_rows, input_hash}`.
+Minimum 7 = `evidence_kind == "variant"` -> `superiority.verdict == "pass"`; `evidence_kind == "refit"` -> `recipe_ok.verdict == "pass"` AND the shadow minimums 1-6 and 10-12. ROADMAP T1.4 now says so.
+
+## Data (spot, archive first)
+Monthly archive files cached forever; daily files for the current/previous month; REST only for <= 3 missing days per coin, never for history; the REST client reads `X-MBX-USED-WEIGHT-1M`, throttles at 60 % of 1200, caps the run at 400 calls, and on ANY 429/418 stops the whole run (no retry, no sleep through a ban; `state.json` blocks a new run for an hour). The trainer refuses to start where the bot's secrets exist (`FORBIDDEN_ENV`), so it cannot run on the bot service; the bucket variables are NOT in that list (the job needs them).
+
+## Champion artifact (D3)
+The live champion (xs1-ref, 65 features, thr_L 0.1768 / thr_S 0.2402) is on the BOT's volume, NOT in the repo (the repo's `models/` is the older 57-feature bundled model). One command on your PC, with a daily Telegram backup downloaded from the backup group:
+`python tools/champion_from_backup.py smartbot_backup_<stamp>.tar.gz` then `git add research/champion/xs1-ref && git commit` (it extracts only model_L.txt, model_S.txt, meta.json; validates the archive and loads the models in a child process; writes `CHAMPION.json` with the sha256s). Without that folder the job runs everything, reports, and stops with `no_champion` (gate a cannot run): it never publishes. Repeat after every promotion. Gate a re-fits the champion's own window (threads pinned to 2 and recorded) and requires: train rows within 0.5 %, thresholds within 2 %, prediction rank correlation >= 0.99 on its last 30 days.
+
+## recipe_ok (D1, exactly as agreed)
+gates a-d all pass AND mean R (vol24 >= 5M$ tier, taken trades) > 0 AND MTM maxDD >= reference - 1 pt (reference = the previously PUBLISHED run's MTM maxDD from `state.json`; null on the first run) AND >= 4 of 5 half-years positive (all but one when fewer exist). Gate d also needs the last-30-day signal rate inside [2.5 %, 10 %] and a rank correlation with the champion >= 0.80 (constants fixed before the first run; first-run numbers are reported, not tuned).
+
+## G5: memory / runtime (tools/measure_monthly.py: the real pipeline on synthetic random-walk coins of the REAL size, 28 440 bars each = 3 y + 90 d)
+| coins | total s | peak RSS MB |
+|---|---|---|
+| 4 | 12.7 | 374 (before the float32 fix) |
+| 8 | 25.3 | 431 |
+| 12 | 38.5 | 527 |
+Slope ~24 MB and ~3.2 s per coin; extrapolated to 64 coins: **~1.8 GB peak RSS and ~3.5-5 minutes of compute** (+ gate a, one more fit pair, + the fetch). The first run's fetch (64 coins x ~40 archive files) is the unknown: estimate 10-30 minutes, later runs only the new month. The numbers are for the CODE path on synthetic data; the first real run is a DRY RUN (no `MONTHLY_PUBLISH`), prints the same `[G5]` lines per stage on the real feed, and is the measurement that counts. Suggested `MAX_RSS_MB=3000`.
+
+## Railway (futures-trainer service; Ahmed sets everything himself, never in chat/code)
+Existing: `JOB_ENABLED=true`, `DATA_DIR` (the volume), `NUM_THREADS=2` (leave it: gate a is pinned to 2 threads), the research-bot token and `RESEARCH_CHAT_ID` (alerts and summaries). New: `JOB_MODE=monthly`, `MAX_RSS_MB=3000`, and later the bucket variables with WRITE-ONLY credentials: `AWS_ENDPOINT_URL`, `AWS_S3_BUCKET_NAME`, `AWS_DEFAULT_REGION` and the access-key pair `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_` + `KEY` (+ `S3_ADDRESSING=path|virtual` if the default `path` style is refused by the bucket) and `MONTHLY_PUBLISH=true` (only the literal `true` publishes). Cron schedule `20 3 2 * *` (UTC), restart policy Never (railway.job.json untouched; the T0.8 dashboard migration applies). The bot service gets the SAME names with READ-ONLY credentials (Lane A).
+Note: `JOB_MODE` is one switch for the whole service; to run the exits/slmgmt/macro research again, change it, run, set it back to `monthly`.
+
+## Failure handling (as implemented)
+Any exception, memory-guard stop, data gap, rate limit, failed gate, no champion, or a worse retrain: NO `latest.json`; alert "monthly retrain FAILED at <stage> ... Champion unchanged" or "NOT published" to the research chat; `state.json` is only written after a fully successful upload; a failed PUT of the package or manifest never reaches `latest.json`. The job has write-only credentials and cannot read back: each PUT must return success; the bot re-verifies the sha256 of what it downloads. Retention: the job cannot delete; set a bucket lifecycle rule (keep ~6 versions) or clean up by hand.
+
+## Open items
+1. The bucket's addressing style / region string (Railway Buckets) is untested against the real service: the first dry run does not touch the bucket; the first publish does. Start with `S3_ADDRESSING=path`; if the PUT is refused, try `virtual`.
+2. The first run has no reference recipe numbers: `recipe_ok.first_run = true` and its MTM-drawdown criterion is null (not failed). Read that first run's numbers yourself before the first promotion.
+3. Vol24 for the evidence tier is the rolling 24 h sum of CLOSED quote volumes (the live bot filters on the 24 h ticker): a small definitional difference, declared.

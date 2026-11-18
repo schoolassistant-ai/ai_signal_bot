@@ -991,3 +991,5 @@ STARTUP-RECOVERY REVIEW (safety-reviewer, no blockers, 4 findings, fixed): (1) t
 ### B2 (Lane B) - macro events (FOMC/CPI/NFP): pre-registration FROZEN 2026-11-18 (research/PREREG_B2_MACRO_EVENTS.md, branch rm/B-prereg-b2); CSV research/data/macro_events.csv sha256 3fe48645a06aa99fa00e26241284c6029932181bed5a85e9daea6feb4c33f71b (122 rows, 121 study=1). Any later change = new version.
 IMPLEMENTED: macro_research.py, train_futures.py stage I + run_macro + JOB_MODE=macro (one-way, trainer only), tests/test_macro_research.py (14), chunk 7 registration. Gates inside the run: CSV sha256/counts/times at the very start, 1, 2, 2b (T2.1), 3 (baselines == RESULTS_T2_1), 3b (empty event list == baseline).
 RESUME FROM: no-lookahead review findings, cheap CI + full matrix (workflow_dispatch), then Ahmed pushes (batched with rm/B-results-b1) and runs JOB_MODE=macro; paste macro_report.txt back for research/RESULTS_B2.md.
+
+### T1.5 trainer side (Lane B) - IMPLEMENTED 2026-11-18, branch rm/B-t1.5-monthly-job (JOB_MODE=monthly; design + schemas in research/DESIGN_T1.5_TRAINER.md). Review (no-lookahead) + CI next, then STOP. Bot side T1.5b = Lane A.
