@@ -740,9 +740,17 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 table = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
             text_table = format_decision_table(table)
             log(text_table)
-            digest = 'REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published): ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
+            batch2, text_b2 = {}, ''
+            try:
+                import spot_report as SRp
+                batch2, text_b2 = st.run('batch2', SRp.run_batch2, D, raw, grid0, span_h, folds, wd, TIER_USD, log)
+            except Exception as e:  # noqa: BLE001
+                text_b2 = f'BATCH 2 (rolling starts / SL variants / funding): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+            log(text_b2)
+            digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published): ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
+                      + chr(10) + text_b2)
             notify(digest)
-            return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, summary=summary)
+            return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
         end_ms = int(D['tms'].max())
         idx = fit_window_idx(D, end_ms, cfg['years'])

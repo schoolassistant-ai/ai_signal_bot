@@ -6,8 +6,14 @@ import os
 import numpy as np
 import pytest
 
+import futures_data as FD
 import monthly_job as M
 from test_monthly_job import (COINS, FakeS3, cfg_for, loader_for, small_leaves, world)  # noqa: F401  (fixtures + helpers of the main suite)
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    monkeypatch.setattr(FD, '_http_get', lambda url, **k: None)
 
 
 class Fake:
@@ -107,7 +113,7 @@ def test_report_only_stops_after_the_walk_forward_without_fit_gates_or_upload(wo
     cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), publish=True, report_only=True)
     r = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=s3, notify=said.append, log=lambda *a: None)
     assert r['status'] == 'report_only' and s3.puts == [] and 'REPORT ONLY' in said[-1] and 'LIVE SETUP' in said[-1] and r['live_setup']['n'] > 0
-    assert [g['stage'] for g in r['g5']] == ['fetch', 'build', 'wf', 'live_setup', 'decision_table']                # no fit, no gates
+    assert [g['stage'] for g in r['g5']] == ['fetch', 'build', 'wf', 'live_setup', 'decision_table', 'batch2']                # no fit, no gates
     assert not os.path.exists(os.path.join(cfg['workdir'], 'state.json')) and not os.path.isdir(os.path.join(cfg['workdir'], 'out'))
 
 

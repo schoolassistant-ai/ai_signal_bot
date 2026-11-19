@@ -6,8 +6,14 @@ import numpy as np
 import pytest
 
 import exit_research as XR
+import futures_data as FD
 import monthly_job as M
 from test_monthly_job import (cfg_for, FakeS3, loader_for, small_leaves, world)  # noqa: F401  (fixtures + helpers of the main suite)
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    monkeypatch.setattr(FD, '_http_get', lambda url, **k: None)
+
 
 H = 3_600_000
 
@@ -88,7 +94,7 @@ def test_report_only_carries_the_decision_table_and_nothing_is_published(world, 
     r = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=s3, notify=said.append, log=lambda *a: None)
     assert r['status'] == 'report_only' and s3.puts == [] and set(r['decision_table']['plans']) == {'TP1', 'TP2', 'TP3', 'CURRENT'}
     assert 'DECISION TABLE' in said[-1] and 'LIVE SETUP' in said[-1]
-    assert [g['stage'] for g in r['g5']] == ['fetch', 'build', 'wf', 'live_setup', 'decision_table']
+    assert [g['stage'] for g in r['g5']] == ['fetch', 'build', 'wf', 'live_setup', 'decision_table', 'batch2']
 
 
 def test_long_messages_are_split_on_line_boundaries():

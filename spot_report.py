@@ -1,0 +1,367 @@
+"""Descriptive, report-only extras of the T1.5 live-setup report (MONTHLY_REPORT_ONLY run): rolling-start risk, exploratory SL-to-entry variants on the SPOT setup, and funding.
+RESEARCH ONLY: nothing here is a verdict, a gate or a pre-registered test. No keys; public data only (data.binance.vision archive files, no REST for funding).
+
+Setup everywhere: the xs1 walk-forward signals of the T1.5 job (tier vol24 >= 5M$), cap 5, one position per coin, label cost, plan legs without maker rebate, c2 on / off.
+The bot's equity stop (EQUITY_STOP_PCT 15 %) is measured from the START baseline: equity (wallet + unrealised) below 85 % of it.
+"""
+import os
+import threading
+import time
+
+import numpy as np
+
+import exit_research as XR
+import features as F
+import futures_data as FD
+import sl_research as SR
+import spot_data as SD
+
+HOUR_MS = 3_600_000
+FUNDING_PREFIX = 'data/futures/um/monthly/fundingRate'
+PLANS = ('TP1', 'TP2', 'TP3', 'CURRENT')
+# EXPLORATORY (not pre-registered): s1 / s3 / s5 exactly as in PREREG_B1 (research/PREREG_B1_SL_MANAGEMENT.md), s6 NEW = CURRENT, SL moved to ENTRY for the remaining half once the 2R (TP2) leg fills
+SL_SPECS = {'s1': ('TP3', ((2.0, 0.0),)), 's3': ('CURRENT', ((2.0, 0.0),)), 's5': ('TP2', ((2.0, 0.0),)), 's6': ('CURRENT', ((4.0, 0.0),))}
+ROLL_RISKS = (0.0025, 0.0035, 0.005, 0.01)
+SL_RISKS = (0.0025, 0.0035)
+TABLE_RISKS = (0.0025, 0.0035, 0.005, 0.0075, 0.01)
+SIX_MONTHS_H = int(6 * 730.5)
+STOP_FLOOR = 0.85
+
+
+# ------------------------------------------------------------------------------------------------ funding (archive only)
+def funding_url(symbol, ym):
+    return f'{FD.ARCHIVE_BASE}/{FUNDING_PREFIX}/{symbol}/{symbol}-fundingRate-{ym}.zip'
+
+
+def parse_funding_csv(raw_bytes):
+    """calc_time_ms, funding_interval_hours, last_funding_rate (header optional) -> float64 [n, 2] (time ms, rate), time ordered."""
+    rows = []
+    for line in raw_bytes.decode('ascii', 'ignore').splitlines():
+        p = line.split(',')
+        if len(p) < 3 or not p[0].strip().isdigit():
+            continue
+        rows.append((float(p[0]), float(p[2])))
+    a = np.array(rows, dtype=np.float64).reshape(-1, 2)
+    if len(a) and a[0, 0] > 1e14:
+        a[:, 0] //= 1000
+    return a[np.argsort(a[:, 0], kind='stable')] if len(a) else a
+
+
+def fetch_funding_month(symbol, ym):
+    """One monthly funding file (checksum verified) or None when the archive has none."""
+    url = funding_url(symbol, ym)
+    z = FD._http_get(url)
+    if z is None:
+        return None
+    c = FD._http_get(url + '.CHECKSUM')
+    if c is None:
+        raise ValueError('funding archive file without checksum: refusing to use it')
+    return parse_funding_csv(FD.verify_and_read_zip(z, c.decode('ascii', 'ignore')))
+
+
+def _sane(a):
+    return isinstance(a, np.ndarray) and a.ndim == 2 and a.shape[1] == 2 and len(a) > 0 and bool(np.isfinite(a).all()) and bool(np.all(np.diff(a[:, 0]) > 0))
+
+
+def load_funding(symbol, cache_dir, start_ms, end_ms):
+    """All funding events of a USD-M perpetual in [start_ms, end_ms) from the monthly archive files (cached atomically, a corrupt cache file is refetched). The last month or two are not
+    published yet: no REST fallback by design, those events are simply absent (the report says how far the data reaches). Returns float64 [n, 2] (possibly empty)."""
+    d = os.path.join(cache_dir, symbol)
+    os.makedirs(d, exist_ok=True)
+    parts = []
+    for ym in FD.month_range(start_ms, end_ms - 1):
+        f, miss = os.path.join(d, f'{ym}.npy'), os.path.join(d, f'{ym}.none')
+        a = None
+        if os.path.exists(f):
+            try:
+                a = np.load(f, allow_pickle=False)
+            except Exception:  # noqa: BLE001
+                a = None
+            if a is not None and not _sane(a):
+                a = None
+            if a is None:
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+        if a is not None:
+            parts.append(a)
+            continue
+        if os.path.exists(miss):
+            continue
+        a = fetch_funding_month(symbol, ym)
+        if a is None or not len(a):
+            if not FD._is_recent(ym, end_ms):
+                open(miss, 'w').close()
+            continue
+        SD.save_atomic(f, a)
+        parts.append(a)
+    if not parts:
+        return np.zeros((0, 2))
+    a = np.concatenate(parts)
+    a = a[(a[:, 0] >= start_ms) & (a[:, 0] < end_ms)]
+    return a[np.argsort(a[:, 0], kind='stable')]
+
+
+def load_all_funding(symbols, cache_dir, start_ms, end_ms, workers=6, log=print):
+    from concurrent.futures import ThreadPoolExecutor
+    out, t0 = {}, time.time()
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        futs = {s: ex.submit(load_funding, s, cache_dir, start_ms, end_ms) for s in symbols}
+        for k, (s, f) in enumerate(futs.items(), 1):
+            out[s] = f.result()
+            if k % 16 == 0 or k == len(futs):
+                log(f'  funding {k}/{len(futs)} ({s}): {sum(len(v) for v in out.values())} events, {time.time() - t0:.0f} s')
+    return out
+
+
+def funding_adjust(R, path, side, e, risk, te_ms, ev):
+    """Subtract the funding a position pays / receives from its R and from every point of its path: a long pays a positive rate, a short receives it; the full notional is charged for every
+    settlement inside the holding time (conservative for plans that close half early). ev = float64 [n,2] of the coin. Returns (R_adj, path_adj, cost_R)."""
+    path = np.asarray(path, dtype=np.float64)
+    if ev is None or not len(ev) or not len(path):
+        return float(R), path, 0.0
+    cs = np.r_[0.0, np.cumsum(ev[:, 1])]
+    lo = np.searchsorted(ev[:, 0], te_ms, side='right')
+    idx = np.searchsorted(ev[:, 0], te_ms + np.arange(1, len(path) + 1) * HOUR_MS, side='right')
+    cum = cs[idx] - cs[lo]
+    scale = side * e / risk
+    return float(R - scale * cum[-1]), path - scale * cum, float(scale * cum[-1])
+
+
+# ------------------------------------------------------------------------------------------------ the simulation of every spec on every tier signal
+def spec_list():
+    out = {p: dict(plan=p, moves=(), tie='pess') for p in PLANS}
+    for name, (plan, moves) in SL_SPECS.items():
+        out[name + ' pess'] = dict(plan=plan, moves=moves, tie='pess')
+        out[name + ' opt'] = dict(plan=plan, moves=moves, tie='opt')
+    return out
+
+
+def simulate_all(D, raw, grid0_ms, specs, tier_usd):
+    """Every spec on every tier signal (the T1.5 walk-forward signals). Returns (sig, sims) with sig = h, cid, side, score, te (entry time ms), e (entry price), risk (1R in price) and
+    sims[name] = dict(R, hold, path, ok)."""
+    tr = D['wf_signals']
+    m = np.asarray(tr['vol']) >= tier_usd
+    h, cid, side, score = (np.asarray(tr[k])[m] for k in ('h', 'cid', 'side', 'score'))
+    n = len(h)
+    sig = dict(h=h, cid=cid, side=side, score=score, te=np.zeros(n, np.int64), e=np.full(n, np.nan), risk=np.full(n, np.nan))
+    sims = {k: dict(R=np.full(n, np.nan), hold=np.zeros(n, np.int64), path=[None] * n) for k in specs}
+    coins = D['coins']
+    for j in np.unique(cid):
+        a = raw[coins[int(j)]]
+        t = a[:, 0]
+        o, hi, lo, cl = (a[:, k].astype(np.float64) for k in (1, 2, 3, 4))
+        atr = F.rma(F.tr(hi, lo, cl), 14)
+        for k in np.nonzero(cid == j)[0]:
+            ts = int(grid0_ms) + int(h[k]) * HOUR_MS
+            i = int(np.searchsorted(t, ts))
+            if i >= len(t) or int(t[i]) != ts or i + XR.MAXB + 1 >= len(t) or not np.isfinite(atr[i]) or atr[i] <= 0:
+                continue
+            sig['te'][k], sig['e'][k], sig['risk'][k] = int(t[i + 1]), float(o[i + 1]), 2.0 * float(atr[i])
+            for name, sp in specs.items():
+                r = SR.simulate_sl(o, hi, lo, cl, i, atr[i], int(side[k]), SR.PLANS[sp['plan']], sp['moves'], tie=sp['tie'])
+                s = sims[name]
+                s['R'][k], s['hold'][k], s['path'][k] = r['R'], r['hold'], r['path']
+    return sig, sims
+
+
+# ------------------------------------------------------------------------------------------------ curves and cells
+def mtm_curves(h, hold, R, paths, risks, weight=None):
+    """exit_research.mtm_maxdd's curve for several risk levels at once (the unrealised sum does not depend on the risk): (t0, {risk: equity array}, start = 1.0)."""
+    h, hold, R = np.asarray(h, dtype=np.int64), np.asarray(hold, dtype=np.int64), np.asarray(R, dtype=np.float64)
+    w = np.ones(len(R)) if weight is None else np.asarray(weight, dtype=np.float64)
+    t0, t1 = int(h.min()) + 1, int((h + hold).max())
+    n = t1 - t0 + 1
+    unreal = np.zeros(n)
+    for i in range(len(R)):
+        p = paths[i]
+        e = int(h[i]) + 1
+        for k in range(len(p) - 1):
+            idx = e + k - t0
+            if 0 <= idx < n:
+                unreal[idx] += w[i] * p[k]
+    out = {}
+    for risk in risks:
+        logf = np.zeros(n)
+        for i in range(len(R)):
+            logf[int(h[i] + hold[i]) - t0] += np.log(max(1.0 + risk * w[i] * R[i], 1e-9))
+        out[risk] = np.exp(np.cumsum(logf)) * (1.0 + risk * unreal)
+    return t0, out
+
+
+def _date(grid0_ms, hour):
+    return time.strftime('%Y-%m-%d', time.gmtime((int(grid0_ms) + int(hour) * HOUR_MS) / 1000))
+
+
+def cell_stats(t0, eq, grid0_ms, ret_pct):
+    peak = np.maximum.accumulate(np.r_[1.0, eq])[1:]
+    below = np.nonzero(eq < STOP_FLOOR)[0]
+    deep = np.nonzero(eq / peak - 1.0 < -0.15)[0]
+    return dict(return_pct=round(ret_pct, 1), maxdd_mtm_pct=round(float(np.min(eq / peak - 1.0)) * 100, 2), min_equity_vs_start_pct=round(float(eq.min() - 1.0) * 100, 1),
+                stop_first=_date(grid0_ms, t0 + below[0]) if len(below) else None, dd15_first=_date(grid0_ms, t0 + deep[0]) if len(deep) else None)
+
+
+def plan_cells(sig, sim, risks, grid0_ms, R_override=None, path_override=None):
+    """The decision-table cells (c2 on / off x risk) of ONE spec on the tier signals (optionally with funding-adjusted R / paths)."""
+    R = sim['R'] if R_override is None else R_override
+    paths = sim['path'] if path_override is None else path_override
+    ok = np.isfinite(R)
+    ix = np.nonzero(ok)[0]
+    taken = XR.portfolio(sig['h'][ix], sig['cid'][ix], sim['hold'][ix], sig['score'][ix], sig['side'][ix])
+    tk = ix[taken]
+    wc2 = XR.same_direction_weights(sig['h'][tk], sim['hold'][tk], sig['side'][tk], cid=sig['cid'][tk], score=sig['score'][tk])
+    st = XR._stats(R[tk])
+    out = dict(n=int(len(tk)), mean_R=round(st['mean'], 4), c2_half_size_trades=int((wc2 < 1).sum()), cells={})
+    pt = [paths[k] for k in tk]
+    for c2name, w in (('c2_on', wc2), ('c2_off', None)):
+        t0, curves = mtm_curves(sig['h'][tk], sim['hold'][tk], R[tk], pt, risks, w)
+        for risk in risks:
+            ret, _dd = XR.equity(sig['h'][tk], sim['hold'][tk], R[tk], risk, weight=w)
+            out['cells'][f'{c2name}|{risk * 100:g}%'] = cell_stats(t0, curves[risk], grid0_ms, ret * 100)
+    return out
+
+
+def fmt_cells(name, pl, risks):
+    L = [f"-- {name}: {pl['n']} trades, mean R {pl['mean_R']:+.3f}, c2 halves {pl['c2_half_size_trades']} --"]
+    for c2name in ('c2_on', 'c2_off'):
+        for risk in risks:
+            c = pl['cells'][f'{c2name}|{risk * 100:g}%']
+            L.append(f"  {name:<10} {c2name.replace('_', ' '):<6} risk {risk * 100:g}%".ljust(40) + f": return {c['return_pct']:+8.1f} % | MTM maxDD {c['maxdd_mtm_pct']:6.1f} % | worst vs start {c['min_equity_vs_start_pct']:+6.1f} % | "
+                     f"STOP first {c['stop_first'] or 'never'} | DD>15 % from peak first {c['dd15_first'] or 'never'}" + ('  <-- crosses the 15 % stop' if c['stop_first'] else ''))
+    return L
+
+
+# ------------------------------------------------------------------------------------------------ 1: rolling-start risk
+def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONTHS_H, step_h=168):
+    """For every weekly start in [lo_h, hi_h): a FRESH book (cap 5, one per coin) from that hour; the equity (MTM, c2 on / off) is followed for `horizon_h` hours and to the end of the span.
+    Per risk: the share of starts where the bot's stop (equity < 85 % of the START) fires, the median and worst minimum equity vs the start, the median and worst final return."""
+    R = sim['R']
+    ok = np.isfinite(R)
+    ix = np.nonzero(ok)[0]
+    h = sig['h'][ix]
+    order = np.argsort(h, kind='stable')
+    ix = ix[order]
+    h, cid, side, score, hold = sig['h'][ix], sig['cid'][ix], sig['side'][ix], sig['score'][ix], sim['hold'][ix]
+    Rv = R[ix]
+    paths = [sim['path'][k] for k in ix]
+    res = {hz: {(c2, r): dict(stop=[], minq=[], final=[]) for c2 in ('c2_on', 'c2_off') for r in risks} for hz in ('6m', 'to_end')}
+    starts = np.arange(lo_h, hi_h, step_h)
+    n_used = {'6m': 0, 'to_end': 0}
+    for s in starts:
+        sel = np.nonzero(h >= s)[0]
+        if len(sel) < 5:
+            continue
+        taken = XR.portfolio(h[sel], cid[sel], hold[sel], score[sel], side[sel])
+        tk = sel[taken]
+        if len(tk) < 3:
+            continue
+        wc2 = XR.same_direction_weights(h[tk], hold[tk], side[tk], cid=cid[tk], score=score[tk])
+        for hz, end in (('6m', s + horizon_h), ('to_end', hi_h)):
+            if hz == '6m' and end > hi_h:
+                continue                                                      # a 6-month window must fit inside the span
+            use = tk[h[tk] < end]
+            if len(use) < 3:
+                continue
+            w_use = wc2[h[tk] < end]
+            n_used[hz] += 1
+            for c2name, w in (('c2_on', w_use), ('c2_off', None)):
+                t0, curves = mtm_curves(h[use], hold[use], Rv[use], [paths[k] for k in use], risks, w)
+                last = int(end) - t0                                          # the window's last hour inside the curve
+                for risk in risks:
+                    eq = curves[risk][:max(last + 1, 1)]
+                    cell = res[hz][(c2name, risk)]
+                    cell['stop'].append(bool((eq < STOP_FLOOR).any()))
+                    cell['minq'].append(float(min(1.0, eq.min()) - 1.0))
+                    cell['final'].append(float(eq[-1] - 1.0))
+    out = {'starts': n_used, 'horizon_h': horizon_h, 'cells': {}}
+    for hz in res:
+        for (c2name, risk), v in res[hz].items():
+            if not v['stop']:
+                continue
+            out['cells'][f'{hz}|{c2name}|{risk * 100:g}%'] = dict(starts=len(v['stop']), stop_share=round(float(np.mean(v['stop'])) * 100, 1), median_min_equity_pct=round(float(np.median(v['minq'])) * 100, 1),
+                                                                 worst_min_equity_pct=round(float(np.min(v['minq'])) * 100, 1), median_return_pct=round(float(np.median(v['final'])) * 100, 1),
+                                                                 worst_return_pct=round(float(np.min(v['final'])) * 100, 1))
+    return out
+
+
+def fmt_rolling(plan, r, risks):
+    L = [f"-- plan {plan}: weekly starts {r['starts']} (6-month windows: {r['starts']['6m']}, to the end: {r['starts']['to_end']}) --"]
+    for hz, title in (('6m', '6 months forward'), ('to_end', 'to the end of the span')):
+        for c2name in ('c2_on', 'c2_off'):
+            for risk in risks:
+                c = r['cells'].get(f'{hz}|{c2name}|{risk * 100:g}%')
+                if c:
+                    L.append(f"  {plan:<7} {title:<24} {c2name.replace('_', ' '):<6} risk {risk * 100:g}%".ljust(62) + f": stop fires in {c['stop_share']:5.1f} % of {c['starts']} starts | min equity vs start median {c['median_min_equity_pct']:+6.1f} %, worst {c['worst_min_equity_pct']:+6.1f} % | "
+                             f"final return median {c['median_return_pct']:+7.1f} %, worst {c['worst_return_pct']:+7.1f} %")
+    return L
+
+
+# ------------------------------------------------------------------------------------------------ the batch (each part isolated: a failing part never stops the others)
+def run_batch2(D, raw, grid0_ms, span_h, folds, workdir, tier_usd, log=print, loader=load_all_funding):
+    """Returns (dict, text). Parts: sl_variants (exploratory), funding (decision table with funding), rolling (rolling-start risk)."""
+    specs = spec_list()
+    out, text = {}, []
+    sig, sims = simulate_all(D, raw, grid0_ms, specs, tier_usd)
+    n = len(sig['h'])
+    log(f'  batch2: {n} tier signals simulated under {len(specs)} specs')
+    # ---- 3: funding
+    try:
+        symbols = list(D['coins'])
+        start_ms = int(grid0_ms)
+        end_ms = int(grid0_ms) + (int(sig['h'].max()) + 60) * HOUR_MS
+        fund = loader(symbols, os.path.join(workdir, 'funding'), start_ms, end_ms, log=log)
+        cover = {s: (float(a[-1, 0]) if len(a) else None) for s, a in fund.items()}
+        have = sum(1 for v in cover.values() if v is not None)
+        last_cover = max((v for v in cover.values() if v is not None), default=None)
+        te_end = sig['te'] + sims['TP1']['hold'] * HOUR_MS
+        coin_cover = np.array([cover[symbols[int(c)]] if cover[symbols[int(c)]] is not None else -1.0 for c in sig['cid']])
+        covered = np.isfinite(sig['e']) & (te_end <= coin_cover)
+        fres = {'coins_with_funding': have, 'coins': len(symbols), 'data_until': time.strftime('%Y-%m-%d', time.gmtime(last_cover / 1000)) if last_cover else None,
+                'trades_fully_covered_pct': round(float(covered[np.isfinite(sig['e'])].mean()) * 100, 1) if np.isfinite(sig['e']).any() else None, 'plans': {}}
+        text += [f"FUNDING (descriptive, report only): historical USD-M funding rates from the data.binance.vision monthly archive (no REST), charged to every trade by holding time and side (a long pays a positive rate, a short receives it), "
+                 f"in R at the trade's own 1R; the full notional is charged for the whole hold (conservative for plans that close half early). {have} of {len(symbols)} coins have a perpetual funding file; data until {fres['data_until']}; "
+                 f"{fres['trades_fully_covered_pct']} % of the TP1 trades lie fully inside the covered period (the rest pay 0 for the missing weeks: understated for the newest trades)."]
+        for p in PLANS:
+            sim = sims[p]
+            R_adj = sim['R'].copy()
+            p_adj = list(sim['path'])
+            costs = np.zeros(n)
+            for k in np.nonzero(np.isfinite(sim['R']))[0]:
+                ev = fund.get(symbols[int(sig['cid'][k])])
+                if ev is not None and len(ev):
+                    R_adj[k], p_adj[k], costs[k] = funding_adjust(sim['R'][k], sim['path'][k], int(sig['side'][k]), sig['e'][k], sig['risk'][k], int(sig['te'][k]), ev)
+            pl = plan_cells(sig, sim, TABLE_RISKS, grid0_ms, R_adj, p_adj)
+            base = plan_cells(sig, sim, TABLE_RISKS, grid0_ms)
+            fres['plans'][p] = {'with_funding': pl, 'without_funding': base, 'mean_funding_cost_R_per_trade': round(float(np.nanmean(costs[np.isfinite(sim['R'])])), 4)}
+            text.append(f"-- plan {p}: mean funding cost {fres['plans'][p]['mean_funding_cost_R_per_trade']:+.4f} R per trade (positive = a cost); mean R without funding {base['mean_R']:+.3f}, WITH funding {pl['mean_R']:+.3f} --")
+            for line in fmt_cells(p + ' +fund', pl, TABLE_RISKS)[1:]:
+                text.append(line)
+        out['funding'] = fres
+    except Exception as e:  # noqa: BLE001
+        text.append(f'FUNDING (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})')
+    # ---- 1: rolling starts
+    try:
+        lo_h, hi_h = int(folds[0][0]), int(folds[-1][1])
+        roll = {}
+        text += [f"ROLLING-START RISK (descriptive, report only): a fresh book (cap 5) from every WEEKLY start date in the walk-forward span ({lo_h}..{hi_h} h); the equity (MTM) is followed 6 months forward and to the end of the span; "
+                 "the bot's stop = equity below 85 % of the START. Per cell: the share of starts where the stop fires, the minimum equity vs the start (median / worst over starts) and the final return (median / worst). No funding."]
+        for p in PLANS:
+            roll[p] = rolling_start_risk(sig, sims[p], ROLL_RISKS, grid0_ms, lo_h, hi_h)
+            text += fmt_rolling(p, roll[p], ROLL_RISKS)
+        out['rolling'] = roll
+    except Exception as e:  # noqa: BLE001
+        text.append(f'ROLLING-START RISK (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})')
+    # ---- 2: exploratory SL-to-entry variants
+    try:
+        sl = {}
+        text += ['SL-TO-ENTRY VARIANTS on the live SPOT setup - EXPLORATORY, NOT PRE-REGISTERED, descriptive only (B1 was on futures and found no evidence for s1-s5): s1 = TP3 + SL to entry after TP1, s3 = CURRENT + SL to entry at +1R, '
+                 's5 = TP2 + SL to entry after TP1 (as in PREREG_B1); s6 = NEW: CURRENT with the SL moved to ENTRY for the remaining half after the 2R (TP2) leg fills. "pess" = the moved SL is live inside the trigger bar (the worst-case '
+                 'same-bar rule), "opt" = from the next bar (bracket). Same cells as the decision table at 0.25 % and 0.35 % risk, no funding. References = the plain plans.']
+        for name in list(PLANS) + [k for k in specs if k not in PLANS]:
+            sl[name] = plan_cells(sig, sims[name], SL_RISKS, grid0_ms)
+            text += fmt_cells(name, sl[name], SL_RISKS)
+        out['sl_variants'] = sl
+    except Exception as e:  # noqa: BLE001
+        text.append(f'SL VARIANTS (exploratory): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})')
+    return out, chr(10).join(text)
