@@ -43,7 +43,7 @@ FORBIDDEN_ENV = ('BINANCE_API_KEY', 'BINANCE_API_SECRET', 'BINANCE_TESTNET_API_K
                  'BINANCE_LIVE_TRADE_API_KEY', 'BINANCE_LIVE_TRADE_API_SECRET', 'TELEGRAM_BOT_TOKEN', 'HEALTHCHECK_URL',
                  'BACKUP_CHAT_ID', 'RESTORE_VIA_TELEGRAM')
 STAGES = ('A', 'B', 'C', 'D', 'E', 'F')
-STAGE_NAMES = {'A': 'fetch', 'B': 'features', 'C': 'cross', 'D': 'assemble', 'E': 'train', 'F': 'walkfwd', 'G': 'exits', 'H': 'slmgmt', 'I': 'macro', 'J': 'sigdump', 'K': 'conc'}
+STAGE_NAMES = {'A': 'fetch', 'B': 'features', 'C': 'cross', 'D': 'assemble', 'E': 'train', 'F': 'walkfwd', 'G': 'exits', 'H': 'slmgmt', 'I': 'macro', 'J': 'sigdump', 'K': 'conc', 'L': 'rel'}
 SMALL_COINS = ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'DOT', 'LTC', 'TRX', 'ATOM', 'NEAR',
                'UNI', 'APT', 'ARB', 'OP', 'SUI', 'FIL']
 PARAMS = dict(objective='regression', learning_rate=0.03, num_leaves=15, min_data_in_leaf=5000, feature_fraction=0.7,
@@ -1072,7 +1072,60 @@ def stage_K(cfg):
     return dict(signals=int(len(sig['h'])), report=P(cfg, 'conc_report.txt'))
 
 
-STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stage_E, 'F': stage_F, 'G': stage_G, 'H': stage_H, 'I': stage_I, 'J': stage_J, 'K': stage_K}
+def stage_L(cfg):
+    """T1.7r step R0, FEASIBILITY of a market-relative model (frozen in research/DESIGN_T1.7r_MARKET_RELATIVE.md, 2026-11-19): the T1.1d control must reproduce (gate 2), then the relative
+    label, a per-fold regression on the live futures features, the hourly rank correlation and the net-of-cost decile spread with the frozen STOP rule. NO trading study. Research only."""
+    import rel_research as RR
+    import wf_futures as W
+    uni = _read_json(P(cfg, 'universe.json'))
+    D = load_all_shards(cfg, uni)
+    wf_lo = WARMUP_DAYS * 24
+    end_h = int(D['hidx'].max()) + 1
+    folds = W.make_folds(wf_lo, end_h, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+    if not folds:
+        raise RuntimeError(f'not enough data for a walk-forward fold ({end_h - wf_lo} h after warm-up)')
+    span_h = folds[-1][1] - folds[0][0]
+    params = dict(PARAMS, num_threads=cfg['threads'])
+    tr, info = run_walk_forward(D, folds, wf_lo, params, ROUNDS, guard_fn=lambda w: guard(cfg['max_rss_mb'], w), thr_policy='train_q95')
+    res = W.evaluate(tr, uni['grid_start_ms'], span_h)
+    r0 = res[W.TIERS[0]]
+    c = W.T11D_CONTROL
+    ok2 = (r0['taken']['n'] == c['n'] and abs(r0['taken']['mean'] - c['mean']) < 0.0015 and abs(r0['maxdd'] - c['maxdd']) < 0.004)
+    line2 = (f"INTEGRITY 2 (control): taken n {r0['taken']['n']} (T1.1d {c['n']}), mean {r0['taken']['mean']:+.3f} ({c['mean']:+.3f}), maxDD {r0['maxdd'] * 100:.1f} % ({c['maxdd'] * 100:.1f} %) -> "
+             f"{'OK' if ok2 else 'FAILED'}")
+    print(line2, flush=True)
+    if not ok2:
+        raise RuntimeError('integrity check 2 failed: this build does not reproduce the T1.1d control - STOP (NEEDS DECISION), nothing was computed')
+    del tr
+    coins = uni['coins']
+
+    def coin_loader(cid):
+        pth = P(cfg, 'raw', coins[int(cid)] + '.npy')
+        return np.load(pth, allow_pickle=False) if os.path.exists(pth) else None
+    lab = RR.forward_labels(D['hidx'], D['cid'], D['V'], coin_loader, uni['grid_start_ms'], W.TIERS[0])
+    n_lab, n_el = int(np.isfinite(lab['y']).sum()), int(lab['eligible'].sum())
+    line_l = (f"INTEGRITY L (relative label): {n_lab} of {len(lab['y'])} rows carry a label, {n_el} eligible rows (vol24 >= {W.TIERS[0] / 1e6:.0f}M$), horizon {RR.H_LABEL} h, "
+              f"purge {U.EMBARGO_HOURS} h >= horizon -> {'OK' if (n_lab > 0 and U.EMBARGO_HOURS >= RR.H_LABEL) else 'FAILED'}")
+    print(line_l, flush=True)
+    if not (n_lab > 0 and U.EMBARGO_HOURS >= RR.H_LABEL):
+        raise RuntimeError('label check failed: no labelled rows, or the purge is shorter than the label horizon - STOP (NEEDS DECISION)')
+    pred = RR.fit_predict_folds(D['X'], D['hidx'], D['cid'], lab['y'], folds, wf_lo, params, ROUNDS, STRIDE, guard_fn=lambda w: guard(cfg['max_rss_mb'], w),
+                                log=lambda *a: print(*a, flush=True))
+    table = RR.hourly_table(D['hidx'], pred, lab['y'], lab['r'], lab['m'], lab['atrp'], lab['eligible'])
+    summ = RR.summarize(table, uni['grid_start_ms'])
+    text = '\n'.join([line2, line_l, RR.format_report(summ, f"folds {len(folds)}, test span {span_h} h; the label of every row uses bars t+1..t+{RR.H_LABEL} and the same hour's eligible rows only")])
+    print(text, flush=True)
+    with open(P(cfg, 'rel_hourly.csv.tmp'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(RR.csv_lines(table, uni['grid_start_ms'])) + '\n')
+    os.replace(P(cfg, 'rel_hourly.csv.tmp'), P(cfg, 'rel_hourly.csv'))
+    with open(P(cfg, 'rel_report.txt.tmp'), 'w', encoding='utf-8') as f:
+        f.write(text + '\n')
+    os.replace(P(cfg, 'rel_report.txt.tmp'), P(cfg, 'rel_report.txt'))
+    _write_json(P(cfg, 'rel_results.json'), json.loads(json.dumps(summ, default=lambda o: None if isinstance(o, float) and o != o else str(o))))
+    return dict(hours=int(summ['hours']), verdict=summ['verdict'], report=P(cfg, 'rel_report.txt'))
+
+
+STAGE_FUNCS = {'A': stage_A, 'B': stage_B, 'C': stage_C, 'D': stage_D, 'E': stage_E, 'F': stage_F, 'G': stage_G, 'H': stage_H, 'I': stage_I, 'J': stage_J, 'K': stage_K, 'L': stage_L}
 
 
 # ---------------------------------------------------------------- driver
@@ -1405,11 +1458,43 @@ def run_conc(workdir=None):
     return 0
 
 
+def run_rel(workdir=None):
+    """REL job mode (T1.7r step R0, feasibility of a market-relative model): no fetch, no rebuild, no training of a deployable model. Needs the FINISHED build in the workdir (stage F ok); runs stage L in its own
+    process on that same build/window and writes rel_report.txt + rel_results.json. Research only: nothing here can reach the bot."""
+    if os.getenv('JOB_ENABLED', '').lower() != 'true':
+        print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
+        return 0
+    wd = workdir or make_cfg('full')['workdir']
+    try:
+        cfg = _read_json(os.path.join(wd, 'cfg.json'))
+        if not _read_json(os.path.join(wd, 'stage_F.json')).get('ok'):
+            raise ValueError('stage F not ok')
+    except (OSError, ValueError, AttributeError, TypeError):
+        print(f'REL NOT RUN: {wd} has no finished build (cfg.json + stage_F.json ok). Run the normal full job first.', flush=True)
+        return 2
+    cfg['max_rss_mb'] = float(os.getenv('MAX_RSS_MB', cfg.get('max_rss_mb', 3500)))
+    cfg['threads'] = int(cfg.get('threads', 2))                # NOT NUM_THREADS: the control check compares n exactly (as JOB_MODE=exits)
+    cfg['workdir'] = wd
+    run_cfg = os.path.join(wd, 'cfg_rel.json')
+    _write_json(run_cfg, cfg)
+    for stale in ('stage_L.json', 'stage_L.last', 'stage_L.stderr', 'rel_report.txt', 'rel_results.json', 'rel_hourly.csv'):
+        if os.path.exists(os.path.join(wd, stale)):
+            os.remove(os.path.join(wd, stale))
+    print('== stage L (market-relative feasibility (R0), frozen R0)', flush=True)
+    with open(os.path.join(wd, 'stage_L.stderr'), 'wb') as ef:
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), '--stage', 'L', '--cfg', run_cfg], stderr=ef)
+    if r.returncode != 0:
+        report_stage_failure(cfg, 'L', r.returncode)
+        return r.returncode
+    print('market-relative feasibility (R0) finished: ' + os.path.join(wd, 'rel_report.txt'), flush=True)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--small', action='store_true')
-    ap.add_argument('--mode', choices=['small', 'full', 'pack', 'exits', 'slmgmt', 'macro', 'monthly', 'sigdump', 'conc'])
-    ap.add_argument('--stage', choices=STAGES + ('G', 'H', 'I', 'J', 'K'))
+    ap.add_argument('--mode', choices=['small', 'full', 'pack', 'exits', 'slmgmt', 'macro', 'monthly', 'sigdump', 'conc', 'rel'])
+    ap.add_argument('--stage', choices=STAGES + ('G', 'H', 'I', 'J', 'K', 'L'))
     ap.add_argument('--cfg')
     ap.add_argument('--from', dest='first', default='A')
     ap.add_argument('--to', dest='last', default='F')
@@ -1419,13 +1504,13 @@ def main(argv=None):
     if a.stage:
         return run_stage(a.stage, _read_json(a.cfg))
     env_mode = os.getenv('JOB_MODE', '').strip().lower()
-    if env_mode not in ('', 'small', 'full', 'pack', 'exits', 'slmgmt', 'macro', 'monthly', 'sigdump', 'conc'):
-        raise SystemExit(f'JOB_MODE={env_mode!r} is not one of full | pack | exits | slmgmt | macro | monthly | sigdump | conc: refusing to guess')
+    if env_mode not in ('', 'small', 'full', 'pack', 'exits', 'slmgmt', 'macro', 'monthly', 'sigdump', 'conc', 'rel'):
+        raise SystemExit(f'JOB_MODE={env_mode!r} is not one of full | pack | exits | slmgmt | macro | monthly | sigdump | conc | rel: refusing to guess')
     # JOB_MODE=pack wins over the start command's --mode full (Railway config-as-code pins the command; the variable is the switch). It is
     # one-way on purpose: no variable can turn a pack/small start command INTO a full rebuild.
-    mode = env_mode if env_mode in ('pack', 'exits', 'slmgmt', 'macro', 'monthly', 'sigdump', 'conc') else ('small' if a.small else (a.mode or env_mode))
-    if mode not in ('small', 'full', 'pack', 'exits', 'slmgmt', 'macro', 'monthly', 'sigdump', 'conc'):
-        raise SystemExit('give --small, --mode full, --mode pack, --mode exits, --mode slmgmt, --mode macro, --mode monthly, --mode sigdump or --mode conc')
+    mode = env_mode if env_mode in ('pack', 'exits', 'slmgmt', 'macro', 'monthly', 'sigdump', 'conc', 'rel') else ('small' if a.small else (a.mode or env_mode))
+    if mode not in ('small', 'full', 'pack', 'exits', 'slmgmt', 'macro', 'monthly', 'sigdump', 'conc', 'rel'):
+        raise SystemExit('give --small, --mode full, --mode pack, --mode exits, --mode slmgmt, --mode macro, --mode monthly, --mode sigdump, --mode conc or --mode rel')
     if mode == 'pack':
         return run_pack(a.workdir)
     if mode == 'exits':
@@ -1434,6 +1519,8 @@ def main(argv=None):
         return run_slmgmt(a.workdir)
     if mode == 'macro':
         return run_macro(a.workdir)
+    if mode == 'rel':
+        return run_rel(a.workdir)
     if mode == 'conc':
         return run_conc(a.workdir)
     if mode == 'sigdump':

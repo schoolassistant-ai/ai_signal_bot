@@ -1106,3 +1106,5 @@ DRIFT BAND (Ahmed 2026-11-19): the shadow monitor's alert band now follows minim
 ### B3 (Lane B) - prereg FROZEN 2026-11-19 (X = 25 % from the sigdump run, h3 stays; family h1-h3; SECONDARY report-only live-spot section); implemented as conc_research.py + stage K / JOB_MODE=conc on branch rm/B-conc. No-lookahead review + CI next.
 
 ### B3 (Lane B) - DONE 2026-11-19: research/RESULTS_B3.md (verbatim from research/logs/b3_conc_railway.json). All gates OK; h1/h2/h3 = no evidence under both baselines, none beats c2 (MTM maxDD 1.1-3.8 pt deeper), verdict "c2 stays"; B3 closed. Descriptive: h1 has a higher Calmar than c2 (parked: combined h1+c2 would need its own prereg). Secondary (live spot, c2 on): MTM maxDD -43.5 % at 1.0 % risk, -12.8 % at 0.25 % vs the 15 % stop. Branch rm/B-results-b3.
+
+### T1.7r R0 (Lane B, 2026-11-19): market-relative FEASIBILITY step frozen in research/DESIGN_T1.7r_MARKET_RELATIVE.md (stop rule: net decile spread > 0 with day-block t >= 2 AND > 0 in >= 4 of 5 half-years; IC reported). Implemented rel_research.py + stage L / JOB_MODE=rel on rm/B-rel-r0 (stacked on rm/B-results-b3 + rm/B-design-t1.7r). No trading study until it passes.
