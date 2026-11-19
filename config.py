@@ -101,6 +101,8 @@ ANNOUNCE_BLIND_H = _i('ANNOUNCE_BLIND_H', 6)                     # no successful
 ANNOUNCE_REMIND_H = _i('ANNOUNCE_REMIND_H', 6)                   # a position still open on a flagged symbol is re-announced this often
 FLAT_CHECK = _mode('FLAT_CHECK', ('off', 'testnet', 'live', 'both'), 'off')         # T0.7: a light 'is the position flat?' check per engine (default off): a close on the exchange is finalized + announced within ~60 s
 FLAT_CHECK_INTERVAL_SECONDS = _i('FLAT_CHECK_INTERVAL_SECONDS', 60)
+UNIVERSE_DISK_CACHE = _b('UNIVERSE_DISK_CACHE', False)               # use the last good universe saved on disk (<= UNIVERSE_CACHE_MAX_AGE_H old) when the FIRST fetch after a restart fails (ban); default OFF. The file itself is always written (read-only side effect)
+UNIVERSE_CACHE_MAX_AGE_H = _i('UNIVERSE_CACHE_MAX_AGE_H', 24)
 SPOT_FEED = _mode('SPOT_FEED', ('off', 'audit', 'on'), 'off')      # spot kline WebSocket feed (spotfeed.py): off = byte-identical to REST-only; audit = the feed runs and is compared with the REST frames (REST still drives); on = the feed drives the cycle, REST only for what it lacks
 SPOT_WS_BASE = os.getenv('BINANCE_SPOT_WS_BASE', 'wss://data-stream.binance.vision')   # market-data-only stream host (no trading); stream.binance.com:9443 also works
 SPOTFEED_CACHE_BARS = _i('SPOTFEED_CACHE_BARS', 2600)             # bars kept per coin (>= WINDOW_BARS)
@@ -189,7 +191,7 @@ SHADOW_MAX_RSS_MB = _f('SHADOW_MAX_RSS_MB', 0.0)                # 0 = no RSS cap
 SHADOW_FAIL_LIMIT = 3                                           # consecutive failed hours before a challenger is suspended
 SHADOW_COST_FRAC = _f('SHADOW_COST_FRAC', 0.0008)               # round-trip fees+slippage as a fraction of price; = the training label cost (features.coin_features COST)
 SHADOW_RATE_BAND_LO = _f('SHADOW_RATE_BAND_LO', 0.025)          # signal-rate monitor band (training rate is ~5 %)
-SHADOW_RATE_BAND_HI = _f('SHADOW_RATE_BAND_HI', 0.10)
+SHADOW_RATE_BAND_HI = _f('SHADOW_RATE_BAND_HI', 0.17)          # = T1.4 minimum 5's upper bound: the walk-forward fold maximum (16.8 %) rounded; the 7-day MEAN is judged
 SHADOW_RATE_DAYS = _i('SHADOW_RATE_DAYS', 3)                    # consecutive UTC days outside the band before one alert + a drift flag
 
 # T1.3 futures feed for the futures challenger (shadow only). OFF by default. Public market data only; it shares NOTHING with live order calls.
@@ -215,7 +217,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
-FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED')
+FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE')
 
 
 def effective_flags():

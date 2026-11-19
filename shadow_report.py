@@ -14,6 +14,9 @@ LABEL = '🧪 ظل | '
 CHAMPION = 'champion'
 CHAMPION_NAME = 'الموديل الحالي (الأساسي)'
 HOUR = pd.Timedelta(hours=1)
+# the exit plan EVERY shadow book (the champion's too) is scored with: shadow.py opens its hypothetical trades with exit_plan='CURRENT' (trades.EXIT_PLAN_LEGS: half at TP2,
+# half at TP3, SL 2 ATR, 48 h) - NOT the TP1 plan. Shown in the header so a comparison with live results is read with the right plan.
+PLAN_LINE = 'خطة الخروج في الظل لكل الموديلات: CURRENT (نص عند TP2 ونص عند TP3، SL 2 ATR، 48 ساعة) - مش خطة TP1'
 
 
 def _load(root, book):
@@ -48,6 +51,24 @@ def _rate(st):
     return cur['cand'] / cur['elig'] if cur and cur.get('elig') else None
 
 
+def gap_hours(gaps, start, end=None):
+    """The set of UNSCORED hours the gap records stand for, clipped to [start, end]: a 'missed_hours' record (t = the hour at which the missing cycles were noticed,
+    `hours` = how many hours before t never ran) stands for t-hours .. t-1h; every other record is the single hour t. (/shadow used to count RECORDS: 6 records
+    were 23 hours.)"""
+    out = set()
+    for g in gaps or []:
+        t = pd.Timestamp(g['t'])
+        if g.get('reason') == 'missed_hours':
+            try:
+                n = max(1, int(g.get('hours', 1) or 1))
+            except (TypeError, ValueError):
+                n = 1
+            out.update(t - k * HOUR for k in range(1, n + 1))
+        else:
+            out.add(t)
+    return {h for h in out if h >= start and (end is None or h <= end)}
+
+
 def collect(root, registry, both_futures=None):
     """{'period': (start, end) | None, 'hours': int, 'books': [row, ...]} - champion first, then every challenger slot (suspended too)."""
     ids = [CHAMPION] + [e['id'] for e in registry.challengers()]
@@ -67,8 +88,8 @@ def collect(root, registry, both_futures=None):
                    has_state=st is not None)
         if st and period:
             closed = [t for t in st.get('closed') or [] if pd.Timestamp(t['entry_time']) >= period[0]]
-            row.update(all=_stats(closed), open=len(st.get('open') or []), rate=_rate(st),
-                       gaps=len([g for g in st.get('gaps') or [] if pd.Timestamp(g['t']) >= period[0]]), fails=st.get('fails', 0))
+            row.update(all=_stats(closed), open=len(st.get('open') or []), rate=_rate(st), burst=(st.get('rate') or {}).get('burst_share'),
+                       gaps=len(gap_hours(st.get('gaps'), period[0], period[1])), fails=st.get('fails', 0))
             in_period = [g for g in st.get('gaps') or [] if pd.Timestamp(g['t']) >= period[0]]
             row['last_gap'] = in_period[-1].get('reason') if in_period else None
             if row['feed'] == 'futures' and both_futures is not None:
@@ -100,6 +121,7 @@ def shadow_text(data):
         return LABEL + 'لسه مفيش بيانات كفاية للمقارنة (الظل بيجمّع).' + (f"\n{data['feed_line']}" if data.get('feed_line') else '')
     s, e = data['period']
     lines = [f"{LABEL}مقارنة الموديلات من {s:%Y-%m-%d %H:%M} لحد {e:%Y-%m-%d %H:%M} UTC ({data['hours']} ساعة، نفس الفترة لكل الموديلات)"]
+    lines.append(PLAN_LINE)
     if data.get('feed_line'):
         lines.append(data['feed_line'])
     champ = next((r for r in data['books'] if r['id'] == CHAMPION), None)
@@ -109,7 +131,8 @@ def shadow_text(data):
             continue
         rate = '؟' if r['rate'] is None else f"{r['rate'] * 100:.1f}%"
         status = '' if r['status'] in ('champion', 'challenger') else f" [{r['status']}]"
-        lines.append(f"{r['name']}{status}: {_fmt(r['all'])} | مفتوحة {r['open']} | معدل الإشارات {rate}" + (' | ⚠️ drift' if r['drift'] else ''))
+        burst = '' if r.get('burst') is None else f" | ساعات اندفاع (>50% من العملات) {r['burst'] * 100:.0f}%"
+        lines.append(f"{r['name']}{status}: {_fmt(r['all'])} | مفتوحة {r['open']} | معدل الإشارات {rate}{burst}" + (' | ⚠️ drift' if r['drift'] else ''))
         if 'both' in r:
             lines.append(f"  ↳ عملات موجودة في الاتنين: {_fmt(r['both'])}")
             lines.append(f"  ↳ عملات زيادة (futures بس): {_fmt(r['extra'])}")

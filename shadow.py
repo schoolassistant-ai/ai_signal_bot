@@ -88,18 +88,26 @@ def suspend_text(book_id, n):
     return f'{LABEL}{book_id}: اتوقف تلقائي بعد {n} مرات فشل ورا بعض. مفيش أي تأثير على التداول الحقيقي.'
 
 
-def drift_text(book_id, rate, lo, hi, days):
+def drift_text(book_id, rate, lo, hi, days, burst=None):
     name = CHAMPION_NAME_AR if book_id == CHAMPION else book_id
-    return (f'{LABEL}{name}: معدل الإشارات {rate * 100:.1f}% برّه النطاق ({lo * 100:.1f}%–{hi * 100:.1f}%) '
-            f'من {days} أيام ورا بعض. للمراقبة بس.')
+    tail = '' if burst is None else f' ساعات الاندفاع (أكتر من 50% من العملات): {burst * 100:.0f}%.'
+    return (f'{LABEL}{name}: معدل الإشارات (متوسط 7 أيام) {rate * 100:.1f}% برّه النطاق ({lo * 100:.1f}%–{hi * 100:.1f}%) '
+            f'من {days} أيام ورا بعض.{tail} للمراقبة بس.')
 
 
 # ---------------------------------------------------------------------------- signal-rate monitor (pure)
+RATE_WINDOW_DAYS = 7           # the signal-rate monitor judges a ROLLING 7-day mean, not a day (a regime-timing model fires 0 % for days and ~100 % in bursts)
+RATE_WINDOW_MIN_CYCLES = 48    # fewer scored hours than this in the window = unknown (restarts / outages)
+BURST_FRAC = 0.5               # a 'burst hour' = more than this share of the eligible coins signal at once
+
+
 def rate_observe(rs, ts, cand, eligible, lo, hi, days, min_cycles):
     """Feeds one cycle (cand = coins with edge > 0, eligible = coins scored) into the per-UTC-day tally `rs` (a plain dict that the
-    caller persists). When a NEW day starts the previous day is judged: rate = candidates / eligible coin-hours; outside [lo, hi] for
-    `days` consecutive judged days -> 'drift' (once); back inside for one judged day -> 'recovered' (re-arms). A day with fewer than
-    `min_cycles` cycles (restart/outage) is unknown: it neither extends nor resets the count. Returns 'drift' | 'recovered' | None."""
+    caller persists). When a NEW day starts the previous day joins a rolling window of the last RATE_WINDOW_DAYS days and the WINDOW is judged:
+    rate = window candidates / window eligible coin-hours (also stored: `burst_share` = share of scored hours with > BURST_FRAC of the eligible
+    coins signalling - information, never a trigger); outside [lo, hi] for `days` consecutive judged days -> 'drift' (once); back inside for one
+    judged day -> 'recovered' (re-arms). A day with fewer than `min_cycles` cycles is not added to the window, and a window with fewer than
+    RATE_WINDOW_MIN_CYCLES hours is unknown: it neither extends nor resets the count. Returns 'drift' | 'recovered' | None."""
     day = pd.Timestamp(ts).strftime('%Y-%m-%d')
     cur = rs.get('cur')
     ev = None
@@ -111,6 +119,8 @@ def rate_observe(rs, ts, cand, eligible, lo, hi, days, min_cycles):
     cur['cand'] += int(cand)
     cur['elig'] += int(eligible)
     cur['cycles'] += 1
+    if int(eligible) > 0 and int(cand) / int(eligible) > BURST_FRAC:
+        cur['burst'] = cur.get('burst', 0) + 1
     rs['cur'] = cur
     return ev
 
@@ -118,9 +128,17 @@ def rate_observe(rs, ts, cand, eligible, lo, hi, days, min_cycles):
 def _judge_day(rs, cur, lo, hi, days, min_cycles):
     if cur['cycles'] < min_cycles or cur['elig'] <= 0:
         return None
-    rate = cur['cand'] / cur['elig']
+    win = rs.setdefault('win', [])                    # [day, cand, elig, cycles, burst_hours] of the last RATE_WINDOW_DAYS judged-quality days
+    win.append([cur['day'], cur['cand'], cur['elig'], cur['cycles'], cur.get('burst', 0)])
+    day0 = pd.Timestamp(cur['day'])
+    rs['win'] = win = [w for w in win if 0 <= (day0 - pd.Timestamp(w[0])).days < RATE_WINDOW_DAYS][-RATE_WINDOW_DAYS:]       # 7 CALENDAR days: outage days age out, a gap never stretches the window
+    cyc, elig = sum(w[3] for w in win), sum(w[2] for w in win)
+    if cyc < RATE_WINDOW_MIN_CYCLES or elig <= 0:
+        return None
+    rate = sum(w[1] for w in win) / elig
     rs['last_rate'] = rate
-    rs.setdefault('days', []).append([cur['day'], round(rate, 5), cur['cycles']])
+    rs['burst_share'] = sum(w[4] for w in win) / cyc
+    rs.setdefault('days', []).append([cur['day'], round(rate, 5), cyc])
     rs['days'] = rs['days'][-7:]
     if rate < lo or rate > hi:
         rs['out_days'] = rs.get('out_days', 0) + 1
@@ -698,7 +716,7 @@ class Runner:
             if ev == 'drift':
                 rate = st['rate'].get('last_rate', float('nan'))
                 self._alert(bid, 'drift', drift_text(bid, rate, config.SHADOW_RATE_BAND_LO, config.SHADOW_RATE_BAND_HI,
-                                                     config.SHADOW_RATE_DAYS), c.get('alert_fn'), c['last_closed'], st=st)
+                                                     config.SHADOW_RATE_DAYS, st['rate'].get('burst_share')), c.get('alert_fn'), c['last_closed'], st=st)
                 changed = True
         if changed:
             self._save(bid, st)

@@ -428,30 +428,68 @@ def test_rate_monitor_in_band_never_fires():
     assert _feed({}, 10, 0.05) == []
 
 
-def test_rate_monitor_fires_once_after_three_consecutive_days_outside_the_band():
+def test_rate_monitor_fires_once_after_three_consecutive_judged_days_outside_the_band():
+    st = {}
+    ev = _feed(st, 7, 0.15)
+    assert ev == [(4, 'drift')]                       # the window needs >= 48 scored hours (2 days) before it is judged; then 3 judged days in a row
+
+
+def test_rate_monitor_low_side_and_not_enough_judged_days():
+    assert _feed({}, 4, 0.01) == []
+    assert _feed({}, 5, 0.01) == [(4, 'drift')]
+
+
+def test_rate_monitor_rearms_after_the_window_is_back_in_band():
     st = {}
     ev = _feed(st, 6, 0.15)
-    assert ev == [(3, 'drift')]                                                  # day 3 (the 4th) when day index 2 is finalised
-
-
-def test_rate_monitor_low_side_and_two_days_is_not_enough():
-    assert _feed({}, 3, 0.01) == []                                              # 3 days = only 2 finalised by the end of day 3
-    assert _feed({}, 4, 0.01) == [(3, 'drift')]
-
-
-def test_rate_monitor_rearms_after_a_day_back_in_band():
-    st = {}
-    ev = _feed(st, 4, 0.15)
-    ev += [(d + 4, e) for d, e in _feed(st, 2, 0.05, start='2026-03-05')]
-    ev += [(d + 6, e) for d, e in _feed(st, 5, 0.15, start='2026-03-07')]
-    kinds = [e for _, e in ev]
-    assert kinds == ['drift', 'recovered', 'drift']
+    ev += [(d + 6, e) for d, e in _feed(st, 9, 0.05, start='2026-03-07')]
+    ev += [(d + 15, e) for d, e in _feed(st, 9, 0.15, start='2026-03-16')]
+    assert [e for _, e in ev] == ['drift', 'recovered', 'drift']
 
 
 def test_rate_monitor_ignores_days_with_too_few_cycles():
     st = {}
     ev = _feed(st, 6, 0.15, cycles=5)                                            # restarts / outages: partial days are unknown
-    assert ev == []
+    assert ev == [] and st.get('win') is None
+
+
+def _burst_feed(state, days, burst_every=3, burst_hours=4, elig=100):
+    """A regime-timing book: `burst_hours` hours at 100 % of the eligible coins on one day out of `burst_every`, 0 % otherwise."""
+    ev = []
+    t = pd.Timestamp('2026-03-01')
+    for d in range(days):
+        for hh in range(24):
+            hot = d % burst_every == 0 and hh < burst_hours
+            e = S.rate_observe(state, t + pd.Timedelta(days=d, hours=hh), elig if hot else 0, elig, 0.025, 0.10, 3, 12)
+            if e:
+                ev.append((d, e))
+    return ev
+
+
+def test_a_bursty_regime_timing_model_with_a_normal_mean_is_not_flagged_and_the_burst_share_is_recorded():
+    st = {}
+    assert _burst_feed(st, 14) == []                                             # the OLD daily band would have flagged every day (16.7 % on burst days, 0 % between)
+    assert abs(st['last_rate'] - 4 / 72) < 0.02
+    assert 0.04 < st['burst_share'] < 0.09                                       # ~ 4 burst hours in 72
+
+
+def test_the_window_is_seven_calendar_days_an_outage_does_not_stretch_it():
+    st = {}
+    t = pd.Timestamp('2026-03-01')
+    for d in (0, 1, 2):                                                          # three good days at 5 %
+        for hh in range(24):
+            S.rate_observe(st, t + pd.Timedelta(days=d, hours=hh), 5, 100, 0.025, 0.10, 3, 12)
+    for d in (20, 21):                                                           # ... then a 17-day outage and two days at 20 %
+        for hh in range(24):
+            S.rate_observe(st, t + pd.Timedelta(days=d, hours=hh), 20, 100, 0.025, 0.10, 3, 12)
+    S.rate_observe(st, t + pd.Timedelta(days=22), 20, 100, 0.025, 0.10, 3, 12)    # day 21 is finalised
+    assert [w[0] for w in st['win']] == ['2026-03-21', '2026-03-22']             # the March 1-3 days aged out of the 7-calendar-day window
+    assert abs(st['last_rate'] - 0.20) < 1e-9
+
+
+def test_the_mean_over_the_window_is_what_is_judged_a_constantly_hot_book_still_drifts():
+    st = {}
+    assert [e for _, e in _burst_feed(st, 12, burst_every=1, burst_hours=24)] == ['drift']
 
 
 def test_drift_event_sets_the_registry_flag_and_alerts_once(tmp_path):
@@ -472,8 +510,9 @@ def test_drift_event_sets_the_registry_flag_and_alerts_once(tmp_path):
 
 
 def test_drift_message_text_for_the_champion_and_for_a_challenger():
-    assert S.drift_text('champion', 0.153, 0.025, 0.10, 3) == '🧪 ظل | الموديل الحالي: معدل الإشارات 15.3% برّه النطاق (2.5%–10.0%) من 3 أيام ورا بعض. للمراقبة بس.'
-    assert S.drift_text('fut-x', 0.01, 0.025, 0.10, 3) == '🧪 ظل | fut-x: معدل الإشارات 1.0% برّه النطاق (2.5%–10.0%) من 3 أيام ورا بعض. للمراقبة بس.'
+    assert S.drift_text('champion', 0.153, 0.025, 0.10, 3) == '🧪 ظل | الموديل الحالي: معدل الإشارات (متوسط 7 أيام) 15.3% برّه النطاق (2.5%–10.0%) من 3 أيام ورا بعض. للمراقبة بس.'
+    assert S.drift_text('champion', 0.153, 0.025, 0.10, 3, 0.42) == '🧪 ظل | الموديل الحالي: معدل الإشارات (متوسط 7 أيام) 15.3% برّه النطاق (2.5%–10.0%) من 3 أيام ورا بعض. ساعات الاندفاع (أكتر من 50% من العملات): 42%. للمراقبة بس.'
+    assert S.drift_text('fut-x', 0.01, 0.025, 0.10, 3) == '🧪 ظل | fut-x: معدل الإشارات (متوسط 7 أيام) 1.0% برّه النطاق (2.5%–10.0%) من 3 أيام ورا بعض. للمراقبة بس.'
 
 
 # ------------------------------------------------------------------ flag, limits, registry interplay

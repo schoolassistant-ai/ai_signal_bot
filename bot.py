@@ -207,6 +207,51 @@ def _position_price(sig):
     return binance.price(sig['symbol']) * scale
 
 
+UNIVERSE_CACHE_FILE = 'universe_cache.json'
+
+
+UNIVERSE_CACHE_VERSION = 1
+UNIVERSE_CACHE_MIN_ROWS = 20
+
+
+def _universe_cfg():
+    """What the saved rows were built under: a different futures host, FUTURES_ONLY, volume floor or exclude list means the file does not describe today's universe."""
+    return {'futures_base': config.FUTURES_BASE, 'futures_only': bool(config.FUTURES_ONLY), 'min_volume': float(config.MIN_VOLUME_USD),
+            'exclude': sorted(str(x) for x in config.EXCLUDE)}
+
+
+def _save_universe_cache(rows):
+    """Atomic write of the last GOOD universe (read-only side effect, always on). A degraded answer never replaces a good file: with FUTURES_ONLY every row but the
+    BTC stub must carry its futures mapping, and the universe must have a sane size. Never raises."""
+    try:
+        if len(rows) < UNIVERSE_CACHE_MIN_ROWS or (config.FUTURES_ONLY and any(not r.get('futures') for r in rows if r.get('symbol') != 'BTCUSDT')):
+            return
+        path = os.path.join(config.DATA_DIR, UNIVERSE_CACHE_FILE)
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'version': UNIVERSE_CACHE_VERSION, 'at': time.time(), 'cfg': _universe_cfg(), 'rows': rows}, f)
+        os.replace(tmp, path)
+    except Exception as e:  # noqa: BLE001
+        log.warning('universe cache not written (%s)', e.__class__.__name__)
+
+
+def _load_universe_cache(now=None):
+    """The saved universe rows if the file is valid and at most UNIVERSE_CACHE_MAX_AGE_H old, else None. Never raises."""
+    try:
+        with open(os.path.join(config.DATA_DIR, UNIVERSE_CACHE_FILE), encoding='utf-8') as f:
+            d = json.load(f)
+        rows, at = d['rows'], float(d['at'])
+        age = (time.time() if now is None else now) - at
+        if d.get('version') != UNIVERSE_CACHE_VERSION or d.get('cfg') != _universe_cfg() or age < -300 or age > config.UNIVERSE_CACHE_MAX_AGE_H * 3600:
+            return None                        # another config / version, a future-dated file (clock skew) or too old: not today's universe
+        need = {'symbol', 'base', 'tick', 'qv', 'futures', 'step_size', 'min_notional'}
+        if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) and need <= set(r) for r in rows) or not any(r['symbol'] == 'BTCUSDT' for r in rows):
+            return None
+        return rows
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def refresh_universe(force=False):
     if force or time.time() - UNIVERSE['ts'] > 6 * 3600 or not UNIVERSE['rows']:
         feed, rows = _spot_feed(), None
@@ -216,7 +261,16 @@ def refresh_universe(force=False):
             except Exception as e:  # noqa: BLE001
                 log.warning('spotfeed universe failed (%s) - REST', e.__class__.__name__)
         if rows is None:
-            rows = binance.universe()
+            try:
+                rows = binance.universe()
+            except Exception as e:  # noqa: BLE001
+                stale = _load_universe_cache() if (config.UNIVERSE_DISK_CACHE and not UNIVERSE['rows']) else None
+                if stale is None:
+                    raise                      # exactly as before: no universe, the cycle degrades
+                log.error('universe fetch failed (%s) - using the universe saved on disk (%d coins, <= %dh old); retried every cycle',
+                          e.__class__.__name__, len(stale), config.UNIVERSE_CACHE_MAX_AGE_H)
+                UNIVERSE['rows'], UNIVERSE['ts'] = stale, 0           # ts = 0: the next cycle tries the real fetch again
+                return UNIVERSE['rows']
             if feed is not None and config.SPOT_FEED == 'audit':
                 try:
                     feed.audit_universe(rows)
@@ -224,6 +278,7 @@ def refresh_universe(force=False):
                     log.warning('spotfeed universe audit failed (%s)', e.__class__.__name__)
         UNIVERSE['rows'] = rows
         UNIVERSE['ts'] = time.time()
+        _save_universe_cache(rows)
         log.info('universe: %d coins', len(UNIVERSE['rows']))
     return UNIVERSE['rows']
 

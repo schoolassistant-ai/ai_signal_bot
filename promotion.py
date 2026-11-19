@@ -37,7 +37,7 @@ MINIMUMS = dict(
     min_mean_r=0.0,            # 3. ... and the challenger's own mean R must be above this
     max_dd_worse_r=5.0,        # 4. challenger max drawdown (cumulative net R, peak to trough) <= champion's + this (R)
     rate_lo=0.025,             # 5. signal-rate band (the training rate is ~5 %) ...
-    rate_hi=0.10,              # 5. ... and no drift flag
+    rate_hi=0.17,              # 5. ... = the walk-forward fold maximum (16.8 %) rounded; the 7-day MEAN is judged (a regime-timing model is bursty by design)
     not_ready_days=7,          # 6. no 'not_ready' gap in the last N days of the window
     wf_min_diff_r=0.02,        # 7. pre-registered walk-forward evidence: >= +0.02 R/trade vs the champion ...
     wf_min_t=2.0,              # 7. ... with >= 2 SE ...
@@ -268,6 +268,54 @@ def _tkey(t):
     return str(t.get('last_checked') or t.get('entry_time'))
 
 
+def cluster_stats(st, start, end):
+    """INFO ONLY (never a minimum): how correlated a book's positions are in [start, end]. maxdir = the largest number of positions of ONE direction open at the same
+    moment (closed trades span entry_time .. last_checked, open ones run to `end`); worst_cluster = the connected group of same-direction trades whose holding periods
+    overlap (a chain counts) with the lowest summed net R of its CLOSED members: (n trades, side, net R). {'maxdir': 0, 'worst_cluster': None} for an empty book."""
+    items = []
+    closed = st.get('closed') or []
+    for t in closed + (st.get('open') or []):
+        if not t.get('entry_time') or not t.get('side'):
+            continue
+        a = pd.Timestamp(t['entry_time'])
+        done = t.get('net_R') is not None and any(t is c for c in closed)
+        b = pd.Timestamp(t.get('last_checked') or end) if done else end
+        if b < a:
+            b = a
+        if b < start or a > end:
+            continue
+        items.append((a, b, str(t['side']), float(t['net_R']) if done else 0.0))
+    maxdir = 0
+    worst = None
+    for side in ('LONG', 'SHORT'):
+        sel = sorted([x for x in items if x[2] == side])
+        ev = sorted([(x[0], 1) for x in sel] + [(x[1], -1) for x in sel], key=lambda e: (e[0], e[1]))   # an exit at the same instant as an entry frees the slot first
+        cur = 0
+        for _, d in ev:
+            cur += d
+            maxdir = max(maxdir, cur)
+        group, reach = [], None
+        for x in sel + [None]:
+            if x is not None and (reach is None or x[0] <= reach):
+                group.append(x)
+                reach = x[1] if reach is None else max(reach, x[1])
+                continue
+            if group:
+                r = sum(g[3] for g in group)
+                if worst is None or r < worst[2]:
+                    worst = (len(group), side, r)
+            group, reach = ([x], x[1]) if x is not None else ([], None)
+    return dict(maxdir=maxdir, worst_cluster=worst)
+
+
+def _safe_clusters(st, start, end):
+    """cluster_stats is INFORMATION: any problem in it (a bad timestamp, a missing field) must never break the promotion evaluation."""
+    try:
+        return cluster_stats(st, start, end)
+    except Exception:  # noqa: BLE001
+        return dict(maxdir=0, worst_cluster=None)
+
+
 def _view(st, start, end, hours):
     from shadow import cost_r
     closed = [t for t in st.get('closed') or [] if t.get('entry_time') and start <= pd.Timestamp(t['entry_time']) <= end]
@@ -277,11 +325,13 @@ def _view(st, start, end, hours):
     cum = np.cumsum(r) if n else np.array([0.0])
     dd = float(np.max(np.maximum.accumulate(np.r_[0.0, cum]) - np.r_[0.0, cum])) if n else 0.0
     gaps = [g for g in st.get('gaps') or [] if start <= pd.Timestamp(g['t']) <= end]
+    ghours = SR.gap_hours(st.get('gaps'), start, end)                    # UNSCORED HOURS (a missed_hours record stands for several)
     recent_from = end - pd.Timedelta(days=MINIMUMS['not_ready_days'])
     acct = all(abs(float(t['net_R']) - (float(t['realized_R']) - cost_r(t))) < 1e-9 for t in closed)
     return dict(n=n, mean=float(r.mean()) if n else float('nan'),
                 se=float(r.std(ddof=1) / math.sqrt(n)) if n > 1 else float('nan'), win=float((r > 0).mean()) if n else float('nan'),
-                dd=dd, rate=SR._rate(st), gaps=len(gaps), scored=max(0, hours - len(gaps)), fails=int(st.get('fails', 0) or 0),
+                dd=dd, rate=SR._rate(st), burst=(st.get('rate') or {}).get('burst_share'), clusters=_safe_clusters(st, start, end),
+                gaps=len(ghours), scored=max(0, hours - len(ghours)), fails=int(st.get('fails', 0) or 0),
                 not_ready_recent=len([g for g in gaps if g.get('reason') == 'not_ready' and pd.Timestamp(g['t']) >= recent_from]),
                 drift=bool((st.get('rate') or {}).get('drift')), accounting_ok=acct)
 
@@ -348,8 +398,9 @@ def evaluate(cmp, champ_entry, chall_entry, facts):
         add(4, 'drawdown', h['dd'] <= c['dd'] + M['max_dd_worse_r'],
             f"{h['dd']:.1f}R مقابل {c['dd']:.1f}R للأساسي (الحد: مش أسوأ بأكتر من {M['max_dd_worse_r']:.1f} R (= {M['max_dd_worse_r'] * config.RISK_PCT:g}% equity at RISK_PCT {config.RISK_PCT:g}%))")
         rate = h['rate']
-        add(5, 'rate', rate is not None and M['rate_lo'] <= rate <= M['rate_hi'] and not h['drift'],
-            f"معدل الإشارات {_f(None if rate is None else rate * 100, '{:.1f}')}% (النطاق {M['rate_lo'] * 100:.1f}-{M['rate_hi'] * 100:.0f}%)" + (' | ⚠️ drift' if h['drift'] else ''))
+        add(5, 'rate', rate is not None and M['rate_lo'] <= rate <= M['rate_hi'],
+            f"متوسط 7 أيام {_f(None if rate is None else rate * 100, '{:.1f}')}% (النطاق {M['rate_lo'] * 100:.1f}-{M['rate_hi'] * 100:.0f}%) | ساعات اندفاع (>50% من العملات) "
+            f"{_f(None if h['burst'] is None else h['burst'] * 100, '{:.0f}')}%" + (' | ⚠️ drift' if h['drift'] else ''))
         add(6, 'health', chall_entry.get('status') == 'challenger' and h['fails'] == 0 and h['not_ready_recent'] == 0,
             f"الحالة {chall_entry.get('status')} | إخفاقات {h['fails']} | فجوات not_ready آخر {M['not_ready_days']} أيام: {h['not_ready_recent']}")
     ok7, t7 = _wf_check(chall_entry.get('wf'))
@@ -389,6 +440,10 @@ def checks_text(ev):
     return '\n'.join(f"{'✅' if x['ok'] else '❌'} {x['n']}. {LABELS[x['n']]}: {x['text']}" for x in ev['checks'])
 
 
+def _cl(w):
+    return 'مفيش' if not w else f"{w[0]} صفقة {w[1]} {w[2]:+.2f}R"
+
+
 def table_text(cmp, ev, champ_entry, chall_entry, flag_on, journal=None):
     head = (f"🔁 <b>مقارنة للترقية</b>\nR صافي = R المحقق − تكلفة الظل الثابتة ({config.SHADOW_COST_FRAC * 100:.2f}% من السعر ذهاب وعودة)، نفس الدالة للدفترين؛ "
             f"مش عمولات دفتر اليوميات الفعلية.")
@@ -403,7 +458,10 @@ def table_text(cmp, ev, champ_entry, chall_entry, flag_on, journal=None):
             f"نسبة الفوز: {_f(c['win'] * 100, '{:.0f}')}% | {_f(h['win'] * 100, '{:.0f}')}%",
             f"أقصى سحب (R): {c['dd']:.1f} | {h['dd']:.1f}",
             f"معدل الإشارات: {_f(None if c['rate'] is None else c['rate'] * 100, '{:.1f}')}% | {_f(None if h['rate'] is None else h['rate'] * 100, '{:.1f}')}%",
-            f"فجوات التغطية: {c['gaps']} | {h['gaps']} (من {cmp['hours']} ساعة)"]
+            f"ساعات اندفاع (>50% من العملات): {_f(None if c['burst'] is None else c['burst'] * 100, '{:.0f}')}% | {_f(None if h['burst'] is None else h['burst'] * 100, '{:.0f}')}%",
+            f"فجوات التغطية (ساعات): {c['gaps']} | {h['gaps']} (من {cmp['hours']} ساعة)",
+            f"للمعلومة بس: أقصى صفقات مفتوحة بنفس الاتجاه معًا: {c['clusters']['maxdir']} | {h['clusters']['maxdir']}",
+            f"للمعلومة بس: أكبر عنقود خسارة مترابط: {_cl(c['clusters']['worst_cluster'])} | {_cl(h['clusters']['worst_cluster'])}"]
     if journal is not None:      # INFO ONLY (never a check): the live journal's real-fee mean R of the trades the bot really took
         rows.append(f"للمعلومة بس (مش شرط): متوسط R الفعلي لصفقات اللايف بعد العمولات الحقيقية: {_f(journal.get('mean'), '{:+.3f}')} (n={journal.get('n', 0)})")
     verdict = ('✅ كل الحدود الدنيا متحققة' if ev['ok'] else f"⛔ مرفوض: {len(ev['unmet'])} شرط مش متحقق ({', '.join(str(n) for n in ev['unmet'])})")
