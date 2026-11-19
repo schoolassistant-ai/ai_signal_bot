@@ -240,3 +240,25 @@ def test_the_module_has_no_bot_network_or_order_code():
     src = open(RR.__file__, encoding='utf-8').read()
     for bad in ('import bot', 'import execution', 'import trades', 'import requests', 'urllib', 'new_order', 'import telegram'):
         assert bad not in src, bad
+
+
+# ------------------------------------------------------------------------------------------------ review additions
+def test_ties_share_their_average_rank_and_a_constant_prediction_has_no_ic_and_no_order_bias():
+    assert RR._rank([1, 2, 2, 3]).tolist() == [1.0, 2.5, 2.5, 4.0]
+    n = 12
+    h = np.zeros(n, np.int64)
+    flat = RR.hourly_table(h, np.zeros(n), np.arange(n, dtype=float), 0.001 * np.arange(n), np.zeros(n), np.full(n, 0.01), np.ones(n, bool))
+    assert np.isnan(flat['ic_y'][0]) and np.isnan(flat['ic_ex'][0])                     # a constant prediction ranks nothing
+
+
+def test_the_gate_reports_the_hour_mean_and_the_block_mean_and_the_sensitivity_and_hours_per_half():
+    hours = np.arange(72)                                                                 # blocks of 24 h: 24, 24, 24 hours
+    v = np.r_[np.full(24, 1.0), np.full(24, 1.0), np.full(24, -1.0)]
+    d = RR.day_block(hours, v)
+    assert d['mean'] == pytest.approx(1 / 3) and d['mean_day'] == pytest.approx(1 / 3) and d['days'] == 3
+    uneven = RR.day_block(np.r_[np.arange(2), np.arange(24, 72)], np.r_[[5.0, 5.0], np.full(48, -1.0)])    # a 2-hour stub block: the hour mean and the block mean differ
+    assert uneven['mean'] < 0 and uneven['mean_day'] > uneven['mean'] and uneven['days'] == 3
+    s = RR.summarize(table_for([0.002] * 5), A0)
+    assert sum(s['hours_per_half'].values()) == 1000 and 't_2day_sensitivity' in s['dec_net'] and s['dec_net']['mean_day'] == pytest.approx(s['dec_net']['mean'], rel=0.05)
+    txt = RR.format_report(s, 'x')
+    assert 'hours per half-year' in txt and 'sensitivity (report only)' in txt and 'mean of the 24 h blocks' in txt

@@ -83,7 +83,8 @@ def fit_predict_folds(X, hidx, cid, y, folds, lo_h, params, rounds, stride=3, gu
 
 # ------------------------------------------------------------------------------------------------ the evaluation
 def _rank(x):
-    return np.argsort(np.argsort(x, kind='stable'), kind='stable').astype(np.float64)
+    """Average ranks (ties share their mean rank): the y label is clipped at +-5, so ties are common."""
+    return pd.Series(np.asarray(x, dtype=np.float64)).rank(method='average').to_numpy()
 
 
 def _spearman(a, b):
@@ -130,19 +131,20 @@ def _need_pos(n_half):
     return 4 if n_half >= 5 else max(n_half - 1, 1)
 
 
-def day_block(hours, values):
-    """Mean, standard error and t of `values` with the UTC-day blocks (hours // 24) as the independent units."""
+def day_block(hours, values, block=24):
+    """`mean` = the mean over all hours (the frozen gate's 'mean > 0'), `mean_day` = the mean of the block means, `se` and `t` (= mean_day / se) with 24-hour blocks (hours // 24, NOT calendar days: the grid
+    is hour-aligned) as the independent units; block=48 gives the 2-day sensitivity."""
     v = np.asarray(values, dtype=np.float64)
     ok = np.isfinite(v)
     if not ok.any():
         return dict(mean=np.nan, se=np.nan, t=np.nan, days=0)
-    d = np.asarray(hours)[ok] // 24
+    d = np.asarray(hours)[ok] // block
     vv = v[ok]
     days = np.unique(d)
     dm = np.array([vv[d == x].mean() for x in days])
     se = float(dm.std(ddof=1) / np.sqrt(len(dm))) if len(dm) > 1 else np.nan
     mean = float(vv.mean())
-    return dict(mean=mean, se=se, t=(float(dm.mean() / se) if se and se > 0 else np.nan), days=int(len(days)), pos_days=float((dm > 0).mean()))
+    return dict(mean=mean, mean_day=float(dm.mean()), se=se, t=(float(dm.mean() / se) if se and se > 0 else np.nan), days=int(len(days)), pos_days=float((dm > 0).mean()))
 
 
 def summarize(t, grid0_ms):
@@ -158,6 +160,8 @@ def summarize(t, grid0_ms):
         out[key] = day_block(t['hour'], t[key])
         out[key]['by_half'] = {hk: float(np.nanmean(t[key][half == hk])) for hk in sorted(set(half))}
     halves = sorted(set(half))
+    out['hours_per_half'] = {hk: int((half == hk).sum()) for hk in halves}
+    out['dec_net']['t_2day_sensitivity'] = day_block(t['hour'], t['dec_net'], 48)['t']
     pos = sum(1 for hk in halves if out['dec_net']['by_half'][hk] > 0)
     c1 = bool(out['dec_net']['mean'] > 0 and np.isfinite(out['dec_net']['t']) and out['dec_net']['t'] >= 2)
     c2 = bool(pos >= _need_pos(len(halves)))
@@ -178,8 +182,9 @@ def format_report(s, label_info):
         return '\n'.join(L + [s['verdict']])
     for key, title in (('dec_gross', 'GROSS decile spread'), ('dec_net', 'NET decile spread (the gate)')):
         d = s[key]
-        L.append(f"{title}: mean {pct(d['mean'])} per hourly cohort (day-block SE {pct(d['se'])}, t {f3(d['t'])}, {d['days']} days, positive days {d.get('pos_days', float('nan')) * 100:.0f} %); by half-year: "
+        L.append(f"{title}: mean {pct(d['mean'])} per hourly cohort (mean of the 24 h blocks {pct(d['mean_day'])}, block SE {pct(d['se'])}, t {f3(d['t'])}, {d['days']} blocks, positive blocks {d.get('pos_days', float('nan')) * 100:.0f} %); by half-year: "
                  + ' | '.join(f'{hk} {pct(v)}' for hk, v in d['by_half'].items()))
+    L.append(f"hours per half-year: " + ' | '.join(f'{hk} {v}' for hk, v in s['hours_per_half'].items()) + f"; sensitivity (report only): t of the NET decile spread with 48 h blocks {f3(s['dec_net']['t_2day_sensitivity'])} (the cohorts overlap 24 h)")
     d = s['dec_net_atr']
     L.append(f"NET decile spread in ATR units of the legs: mean {f3(d['mean'])} (t {f3(d['t'])})")
     for key, title in (('ic_y', 'rank IC prediction vs the relative label y'), ('ic_ex', 'rank IC prediction vs the plain excess return r - m')):

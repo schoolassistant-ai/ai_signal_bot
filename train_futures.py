@@ -1102,6 +1102,17 @@ def stage_L(cfg):
     def coin_loader(cid):
         pth = P(cfg, 'raw', coins[int(cid)] + '.npy')
         return np.load(pth, allow_pickle=False) if os.path.exists(pth) else None
+    kept = dropped = 0
+    for s_ in uni['coins']:
+        try:
+            mk = _read_json(P(cfg, 'shards', s_ + '.done'))
+            kept += int(mk.get('rows', 0))
+            dropped += int(mk.get('drop_future', 0))
+        except (OSError, ValueError):
+            pass
+    surv = (f"SURVIVORSHIP (inherited from the T1.1d build, reported): the shards keep a row only if no synthetic bar lies in [t-300, t+48] and 48 further bars exist; {dropped} of {kept + dropped} "
+            f"candidate rows ({dropped / max(kept + dropped, 1) * 100:.1f} %) were dropped by those forward filters, so the ranked population and m(t) exclude future-gap / delisting coins")
+    print(surv, flush=True)
     lab = RR.forward_labels(D['hidx'], D['cid'], D['V'], coin_loader, uni['grid_start_ms'], W.TIERS[0])
     n_lab, n_el = int(np.isfinite(lab['y']).sum()), int(lab['eligible'].sum())
     line_l = (f"INTEGRITY L (relative label): {n_lab} of {len(lab['y'])} rows carry a label, {n_el} eligible rows (vol24 >= {W.TIERS[0] / 1e6:.0f}M$), horizon {RR.H_LABEL} h, "
@@ -1113,7 +1124,7 @@ def stage_L(cfg):
                                 log=lambda *a: print(*a, flush=True))
     table = RR.hourly_table(D['hidx'], pred, lab['y'], lab['r'], lab['m'], lab['atrp'], lab['eligible'])
     summ = RR.summarize(table, uni['grid_start_ms'])
-    text = '\n'.join([line2, line_l, RR.format_report(summ, f"folds {len(folds)}, test span {span_h} h; the label of every row uses bars t+1..t+{RR.H_LABEL} and the same hour's eligible rows only")])
+    text = '\n'.join([line2, line_l, surv, RR.format_report(summ, f"folds {len(folds)}, test span {span_h} h; the label of every row uses bars t+1..t+{RR.H_LABEL} and the same hour's eligible rows only")])
     print(text, flush=True)
     with open(P(cfg, 'rel_hourly.csv.tmp'), 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(RR.csv_lines(table, uni['grid_start_ms'])) + '\n')
