@@ -21,6 +21,7 @@ import time
 import numpy as np
 import pandas as pd
 
+import exit_research as XR
 import features as F
 import futures_data as FD
 import spot_data as SD
@@ -57,7 +58,7 @@ def make_cfg(env=None, workdir=None):
                 wf_min_train_days=int(e.get('MONTHLY_WF_MIN_TRAIN_DAYS', 365)), wf_test_days=int(e.get('MONTHLY_WF_TEST_DAYS', 91)),
                 threads=int(e.get('NUM_THREADS', GATE_THREADS)), max_rss_mb=float(e.get('MAX_RSS_MB', 3000)),
                 end_ms=int(e['MONTHLY_END_MS']) if e.get('MONTHLY_END_MS') else now // DAY_MS * DAY_MS,
-                publish=e.get('MONTHLY_PUBLISH', '').lower() == 'true', champion_dir=e.get('CHAMPION_DIR') or CHAMPION_DIR_DEFAULT,
+                publish=e.get('MONTHLY_PUBLISH', '').lower() == 'true', report_only=e.get('MONTHLY_REPORT_ONLY', '').lower() == 'true', champion_dir=e.get('CHAMPION_DIR') or CHAMPION_DIR_DEFAULT,
                 coins=[c for c in e.get('MONTHLY_COINS', '').split(',') if c] or None,
                 ref_mtm_dd_pct=float(e['RECIPE_REF_MTM_DD_PCT']) if e.get('RECIPE_REF_MTM_DD_PCT') else None)
 
@@ -264,6 +265,7 @@ def wf_run(D, grid0_ms, cfg, log, guard_fn=None):
     tr, info = T.run_walk_forward(D, folds, lo_h, params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=log)
     span_h = folds[-1][1] - folds[0][0]
     res = W.evaluate(tr, grid0_ms, span_h)
+    D['wf_signals'] = tr                                       # the walk-forward signals (for the descriptive live-setup block)
     return res, info, span_h, folds
 
 
@@ -319,6 +321,67 @@ def fit_models(D, idx, feats, threads, rounds=None):
         m = lgb.train(params, lgb.Dataset(D['X'][idx], y, feature_name=list(feats)), rounds or T.ROUNDS)      # named columns: a column-order mismatch on the bot side cannot go unnoticed
         out[side] = (m, float(np.quantile(m.predict(D['X'][idx]), 0.95)))
     return out
+
+
+# ------------------------------------------------------------------------------------------------ descriptive: the LIVE setup on the walk-forward signals
+LIVE_RISKS = (0.01, 0.0025)               # the live risk per trade (1.0 %) and the research convention (0.25 %)
+
+
+def live_setup_report(D, raw, grid0_ms, span_h, risks=LIVE_RISKS):
+    """DESCRIPTIVE, never part of a verdict: the walk-forward signals (tier vol24 >= 5M$) traded the way the live bot trades them - plan TP1 (all at 1R), cap 5, one position per coin,
+    c2 (the 4th / 5th same-direction position at HALF size) - simulated bar by bar on the raw spot bars with the label cost (limit legs get no maker rebate), compounding equity at the
+    live risk (1.0 % per trade) and at 0.25 %: mean R per trade, realised-close maxDD and mark-to-market maxDD in EQUITY %, with and without c2. The bot's equity stop is a
+    drawdown of the account, so these are the numbers to read against it."""
+    tr = D.get('wf_signals')
+    if tr is None:
+        return {'error': 'no walk-forward signals'}
+    m = np.asarray(tr['vol']) >= TIER_USD
+    h, cid, side, score = (np.asarray(tr[k])[m] for k in ('h', 'cid', 'side', 'score'))
+    n_sig = len(h)
+    R, hold = np.full(n_sig, np.nan), np.zeros(n_sig, np.int64)
+    paths = [None] * n_sig
+    coins = D['coins']
+    for j in np.unique(cid):
+        a = raw[coins[int(j)]]
+        t = a[:, 0]
+        o, hi, lo, cl = (a[:, k].astype(np.float64) for k in (1, 2, 3, 4))
+        atr = F.rma(F.tr(hi, lo, cl), 14)
+        for k in np.nonzero(cid == j)[0]:
+            ts = int(grid0_ms) + int(h[k]) * HOUR_MS
+            i = int(np.searchsorted(t, ts))
+            if i >= len(t) or int(t[i]) != ts or i + XR.MAXB + 1 >= len(t) or not np.isfinite(atr[i]) or atr[i] <= 0:
+                continue
+            r = XR.simulate(o, hi, lo, cl, i, atr[i], int(side[k]), XR.PLANS['TP1'])
+            R[k], hold[k], paths[k] = r['R'], r['hold'], r['path']
+    ok = np.isfinite(R)
+    ix = np.nonzero(ok)[0]
+    taken = XR.portfolio(h[ix], cid[ix], hold[ix], score[ix], side[ix])
+    tk = ix[taken]
+    w = XR.same_direction_weights(h[tk], hold[tk], side[tk], cid=cid[tk], score=score[tk])
+    months = max(span_h / 730.5, 1e-9)
+    st = XR._stats(R[tk])
+    out = {'plan': 'TP1', 'cap': W.CAP, 'signals_in_tier': int(n_sig), 'signals_simulated': int(ok.sum()), 'n': int(len(tk)), 'trades_per_month': round(len(tk) / months, 1),
+           'mean_R': round(st['mean'], 4), 'se_R': round(st['se'], 4), 'win_pct': round(st['win'] * 100, 1), 'c2_half_size_trades': int((w < 1).sum()), 'by_risk': {}}
+    for risk in risks:
+        row = {}
+        for label, wt in (('c2_on', w), ('c2_off', None)):
+            ret, dd = XR.equity(h[tk], hold[tk], R[tk], risk, weight=wt)
+            mtm = XR.mtm_maxdd(h[tk], hold[tk], R[tk], [paths[k] for k in tk], risk, weight=wt)
+            row[label] = {'return_pct': round(ret * 100, 1), 'maxdd_realised_pct': round(dd * 100, 2), 'maxdd_mtm_pct': round(mtm * 100, 2)}
+        out['by_risk'][f'{risk * 100:g}%'] = row
+    return out
+
+
+def format_live_setup(r):
+    if 'error' in r:
+        return 'LIVE SETUP (descriptive): ' + r['error']
+    L = [f"LIVE SETUP (descriptive, not a verdict): the walk-forward signals (vol24 >= {TIER_USD / 1e6:.0f}M$) traded like the live bot: plan {r['plan']}, cap {r['cap']}, one position per coin, label cost; "
+         f"{r['n']} trades ({r['trades_per_month']}/month), mean R {r['mean_R']:+.3f} (SE {r['se_R']:.3f}), win {r['win_pct']:.0f} %, c2 halved {r['c2_half_size_trades']} of them"]
+    for risk, row in r['by_risk'].items():
+        for label in ('c2_on', 'c2_off'):
+            x = row[label]
+            L.append(f"  risk {risk} per trade, {label.replace('_', ' ')}: return {x['return_pct']:+.1f} %, maxDD realised {x['maxdd_realised_pct']:.1f} %, MTM maxDD {x['maxdd_mtm_pct']:.1f} % (equity %; the bot's equity stop is 15 %)")
+    return '\n'.join(L)
 
 
 # ------------------------------------------------------------------------------------------------ 5 gates
@@ -446,9 +509,17 @@ def gate_c(D, idx, end_ms, folds=None, lo_h=0):
                 last_train_time=str(pd.Timestamp(last_train, unit='ms')) if len(idx) else None, embargo_hours=PURGE_H)
 
 
+RATE_RATIO = (0.5, 2.0)                   # gate d: the new model's signal rate must be within 0.5x - 2x of the CHAMPION's on the SAME rows
+RATE_MIN_CHAMPION = 0.01                  # a champion rate below 1 % on those rows: the ratio is meaningless, the rate check is skipped and only reported
+
+
 def gate_d(D, fit, champion, end_ms):
-    """SANITY of the new fit: finite thresholds; the signal rate on the NEWEST bars (the last ~4 days: features exist, labels do not, so they are out of sample for the fit;
-    falls back to the last 30 labelled days when there are too few) inside the band; rank correlation with the champion on the last 30 days."""
+    """SANITY of the new fit: finite thresholds; the signal rate compared with the CHAMPION's rate on the SAME newest rows (the last ~4 days: features exist, labels do not, so they
+    are out of sample for the fit; the last 30 labelled days when there are too few); rank correlation with the champion on the last 30 days.
+    CHANGED after the first dry run (2026-11-19): the first version required an ABSOLUTE band [2.5 %, 10 %] on the newest 96 h and failed a healthy refit in a quiet regime (new
+    model 2.1 % on the newest 96 h, 11.7 % over 30 days, rank correlation 0.91 / 0.85) - the band measures the market regime, not the model. The new rule compares with the
+    champion on identical rows: ratio within 0.5x - 2x; if the champion's own rate there is < 1 % the check is skipped and the numbers are reported. Without a champion
+    (which already stops publication) the old absolute band is only reported."""
     thr_ok = all(np.isfinite(fit[s][1]) for s in 'LS')
     tail = np.nonzero((D['tms'] > end_ms - 30 * DAY_MS) & (D['V'] >= TIER_USD))[0]
     out = dict(thr_L=fit['L'][1], thr_S=fit['S'][1], rows_30d=int(len(tail)))
@@ -456,19 +527,31 @@ def gate_d(D, fit, champion, end_ms):
         return dict(ok=False, reason='no rows in the last 30 days', **out)
     pL, pS = fit['L'][0].predict(D['X'][tail]), fit['S'][0].predict(D['X'][tail])
     rate30 = float(np.mean((pL >= fit['L'][1]) | (pS >= fit['S'][1])))
-    rate, source = rate30, 'last 30 labelled days (in sample)'
+    X_rate, thr_rows, source = D['X'][tail], None, 'last 30 labelled days (in sample)'
+    new_rate = rate30
     if 'Xt' in D:
         sel = np.nonzero(D['Vt'] >= TIER_USD)[0]
         if len(sel) >= MIN_TAIL_ROWS:
-            tL, tS = fit['L'][0].predict(D['Xt'][sel]), fit['S'][0].predict(D['Xt'][sel])
-            rate, source = float(np.mean((tL >= fit['L'][1]) | (tS >= fit['S'][1]))), f'newest {TAIL_HOURS} h, unlabelled (out of sample), {len(sel)} rows'
+            X_rate, source = D['Xt'][sel], f'newest {TAIL_HOURS} h, unlabelled (out of sample), {len(sel)} rows'
+            tL, tS = fit['L'][0].predict(X_rate), fit['S'][0].predict(X_rate)
+            new_rate = float(np.mean((tL >= fit['L'][1]) | (tS >= fit['S'][1])))
             out['rows_tail'] = int(len(sel))
-    corr = None
+    corr = champ_rate = ratio = None
+    rate_check, rate_ok = 'absolute band (no champion; reported only)', True
     if champion is not None:
         corr = {s: _spearman(p, champion[s].predict(D['X'][tail])) for s, p in (('L', pL), ('S', pS))}
-    ok = thr_ok and SIGNAL_BAND[0] <= rate <= SIGNAL_BAND[1] and (corr is None or all(c >= RANK_CORR_FLOOR for c in corr.values()))
-    return dict(ok=bool(ok), signal_rate=round(rate, 4), signal_rate_source=source, signal_rate_30d_in_sample=round(rate30, 4), band=SIGNAL_BAND,
-                rank_corr_champion=None if corr is None else {k: round(v, 4) for k, v in corr.items()}, rank_corr_floor=RANK_CORR_FLOOR, **out)
+        cL, cS = champion['L'].predict(X_rate), champion['S'].predict(X_rate)
+        champ_rate = float(np.mean((cL >= float(champion['meta']['thr_L'])) | (cS >= float(champion['meta']['thr_S']))))
+        if champ_rate < RATE_MIN_CHAMPION:
+            rate_check = f'skipped: the champion\'s own rate on these rows is {champ_rate * 100:.2f} % (< {RATE_MIN_CHAMPION * 100:.0f} %); numbers reported'
+        else:
+            ratio = new_rate / champ_rate
+            rate_ok = bool(RATE_RATIO[0] <= ratio <= RATE_RATIO[1])
+            rate_check = f'ratio to the champion on the same rows {ratio:.2f}x (allowed {RATE_RATIO[0]}x - {RATE_RATIO[1]}x)'
+    ok = thr_ok and rate_ok and (corr is None or all(c >= RANK_CORR_FLOOR for c in corr.values()))
+    return dict(ok=bool(ok), signal_rate=round(new_rate, 4), signal_rate_source=source, champion_signal_rate_same_rows=None if champ_rate is None else round(champ_rate, 4),
+                rate_ratio_to_champion=None if ratio is None else round(ratio, 3), rate_check=rate_check, signal_rate_30d_in_sample=round(rate30, 4),
+                absolute_band_reported_only=SIGNAL_BAND, rank_corr_champion=None if corr is None else {k: round(v, 4) for k, v in corr.items()}, rank_corr_floor=RANK_CORR_FLOOR, **out)
 
 
 # ------------------------------------------------------------------------------------------------ 6 verdict
@@ -540,6 +623,15 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         stage = 'wf'
         res, info, span_h, folds = st.run('wf', wf_run, D, grid0, cfg, log, guard_fn)
         summary = summarize(res, info, span_h, expected_halves(folds, grid0))
+        try:
+            live = st.run('live_setup', live_setup_report, D, raw, grid0, span_h)
+        except Exception as e:  # noqa: BLE001
+            live = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
+        log(format_live_setup(live))
+        if cfg.get('report_only'):
+            digest = 'REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published): ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live)
+            notify(digest)
+            return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, summary=summary)
         stage = 'fit'
         end_ms = int(D['tms'].max())
         idx = fit_window_idx(D, end_ms, cfg['years'])
@@ -557,6 +649,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 'years': cfg['years'], 'purge_h': PURGE_H}, 'coins': list(raw), 'skipped_coins': skipped, 'rows': int(len(D['tms'])), 'train_rows': int(len(idx)),
                 'input_hash': SP.sha(json.dumps([(s, int(len(a)), float(a[:, 4].sum())) for s, a in raw.items()]).encode())}
         wf = evidence_block(summary, gates, ok_block, prov)
+        wf['live_setup_descriptive'] = live                          # reported, never part of recipe_ok
         report = format_wf_report(summary, f'trained_at {trained_at}, {len(raw)} coins, {len(idx)} fit rows, threads {cfg["threads"]}, code {prov["code_commit"][:8]}')
         blobs = {'model_L.txt': fit['L'][0].model_to_string().encode(), 'model_S.txt': fit['S'][0].model_to_string().encode(), 'meta.json': SP.dumps(meta), 'wf.json': SP.dumps(wf),
                  'wf_report.txt': report.encode('utf-8')}
@@ -698,7 +791,7 @@ def main(workdir=None, now=None):
     if finished:                                               # the marker only after a finished run: a failed run may be retried inside the window
         t = time.gmtime(time.time() if now is None else now)
         _atomic(os.path.join(cfg['workdir'], MARKER), json.dumps({'month': f'{t.tm_year:04d}-{t.tm_mon:02d}', 'status': r.get('status'), 'version': r.get('version'), 'at': time.time()}))
-    return 0 if finished else 1
+    return 0 if finished or r.get('status') == 'report_only' else 1
 
 
 if __name__ == '__main__':

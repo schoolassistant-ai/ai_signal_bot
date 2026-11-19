@@ -195,7 +195,7 @@ def test_publication_order_latest_last_state_and_a_verifiable_package(world, tmp
     assert pkg['wf']['provenance']['threads'] == 2 and pkg['wf']['provenance']['gate_a_threads'] == 2 and pkg['wf']['gates']['a_recipe_control']['threads'] == 2
     assert pkg['meta']['feature_set'] == 'xs1-ref' and len(pkg['meta']['features']) == 65 and pkg['wf']['embargo_hours'] == 48
     assert 'PUBLISHED' in said[-1] and 'secret' not in said[-1].lower()
-    assert [g['stage'] for g in r['g5']][:4] == ['fetch', 'build', 'wf', 'fit']
+    assert [g['stage'] for g in r['g5']][:5] == ['fetch', 'build', 'wf', 'live_setup', 'fit']
     # the second run records the first as `previous` and uses it as the recipe reference
     s3b = FakeS3()
     r2 = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=s3b, notify=said.append, log=lambda *a: None)
