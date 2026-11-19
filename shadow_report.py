@@ -14,6 +14,9 @@ LABEL = '🧪 ظل | '
 CHAMPION = 'champion'
 CHAMPION_NAME = 'الموديل الحالي (الأساسي)'
 HOUR = pd.Timedelta(hours=1)
+# the exit plan EVERY shadow book (the champion's too) is scored with: shadow.py opens its hypothetical trades with exit_plan='CURRENT' (trades.EXIT_PLAN_LEGS: half at TP2,
+# half at TP3, SL 2 ATR, 48 h) - NOT the TP1 plan. Shown in the header so a comparison with live results is read with the right plan.
+PLAN_LINE = 'خطة الخروج في الظل لكل الموديلات: CURRENT (نص عند TP2 ونص عند TP3، SL 2 ATR، 48 ساعة) - مش خطة TP1'
 
 
 def _load(root, book):
@@ -100,6 +103,7 @@ def shadow_text(data):
         return LABEL + 'لسه مفيش بيانات كفاية للمقارنة (الظل بيجمّع).' + (f"\n{data['feed_line']}" if data.get('feed_line') else '')
     s, e = data['period']
     lines = [f"{LABEL}مقارنة الموديلات من {s:%Y-%m-%d %H:%M} لحد {e:%Y-%m-%d %H:%M} UTC ({data['hours']} ساعة، نفس الفترة لكل الموديلات)"]
+    lines.append(PLAN_LINE)
     if data.get('feed_line'):
         lines.append(data['feed_line'])
     champ = next((r for r in data['books'] if r['id'] == CHAMPION), None)

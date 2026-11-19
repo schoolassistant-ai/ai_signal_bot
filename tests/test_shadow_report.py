@@ -56,6 +56,7 @@ def test_same_period_for_every_book_both_vs_extra_gaps_drift_and_the_two_se_word
     text = SR.shadow_text(data)
     assert text == (
         '🧪 ظل | مقارنة الموديلات من 2026-11-16 12:00 لحد 2026-11-17 10:00 UTC (23 ساعة، نفس الفترة لكل الموديلات)\n'
+        'خطة الخروج في الظل لكل الموديلات: CURRENT (نص عند TP2 ونص عند TP3، SL 2 ATR، 48 ساعة) - مش خطة TP1\n'
         'الموديل الحالي (الأساسي): صفقات 4 | متوسط صافي R +0.00 (SE 0.46) | فوز 50% | مفتوحة 1 | معدل الإشارات 4.8%\n'
         '  فجوات: 0 من 23 ساعة\n'
         f'{rid}: صفقات 4 | متوسط صافي R +1.25 (SE 0.85) | فوز 75% | مفتوحة 2 | معدل الإشارات 12.0% | ⚠️ drift\n'
@@ -146,3 +147,10 @@ def test_a_broken_state_file_never_breaks_the_daily_report_or_the_command(world,
     monkeypatch.setattr(telegram, 'send_long', lambda text, *a, **k: sent.append(text))
     bot._cmd_shadow()
     assert sent == ['🧪 ظل | مقدرتش أقرا بيانات الظل دلوقتي.']
+
+
+def test_the_header_names_the_exit_plan_the_shadow_books_really_use():
+    import trades
+    assert SR.PLAN_LINE.startswith('خطة الخروج في الظل لكل الموديلات: CURRENT') and trades.EXIT_PLAN_LEGS['CURRENT'] == [(2, 0.5), (3, 0.5)]
+    src = open(os.path.join(os.path.dirname(SR.__file__), 'shadow.py'), encoding='utf-8').read()
+    assert "exit_plan='CURRENT'" in src                                  # if shadow.py ever scores with another plan this test forces the header to change
