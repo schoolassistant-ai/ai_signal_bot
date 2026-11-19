@@ -45,3 +45,19 @@ R0 feasibility on the futures-trainer (JOB_MODE=rel, ~ the cost of B1: one walk-
  4. Paired book (B) in the study from the start, or independent trades (A) only until R0 passes.
  5. Futures line first (proposal: the build is already on the trainer), spot line after.
  6. Start with R0 only (feasibility) - proposal - and write the full R1 pre-registration only if it passes.
+
+---
+# DECISIONS (Ahmed, 2026-11-19) AND THE FROZEN R0 (FEASIBILITY) STOP RULE
+
+Decisions: (a) benchmark = equal-weight mean of the eligible coins; (b) H = 24 h; (c) K = 1 and 2 per side per hour; (d) independent trades first (live exit plans), the paired book only later and only if the independent version passes (it needs bot changes); (e) futures line first, spot after; (f) the FEASIBILITY step ONLY for now - no model trading study until it passes. The rest of this note (sections 1-9) stays the design of the later steps and is NOT run now.
+
+## R0 - exact definition (FROZEN 2026-11-19, before any number; a later change = a new version of this step)
+- Mode `JOB_MODE=rel` (stage L), trainer only, one-way like the others; futures line (the T1.1 full build on the volume, the T1.1d walk-forward windows: quarterly folds, 365 d minimum train, purge >= 48 h, train rows vol24 >= 5M$ as in the recipe).
+- **Label** y = clip( (r - m) / atr%, -5, +5 ) with r = C(t+24) / O(t+1) - 1 (entry at the next open, exit at the close of the 24th bar), m(t) = the equal-weight mean of r over the ELIGIBLE rows of that hour (vol24 >= 10M$, at least 10 of them, else the row has no label), atr% = ATR14(t) / close(t). The label of a row only looks at bars t+1 .. t+24 and at the same hour's eligible rows; the 48 h purge covers its 24 h window.
+- **Model** one LightGBM regression per fold on y with the live futures feature set (the recipe's parameters, 150 rounds, per-coin stride 3); the test predictions of the fold are out of sample.
+- **Evaluation population**: test-fold rows with vol24 >= 10M$ (the trade tier), hours with at least 10 eligible coins.
+- **Primary spread (the gate)**: each hour is one cohort: the top decile of the eligible coins by prediction (long) minus the bottom decile (short), equal weights, `max(1, n // 10)` coins per side. Gross = mean r(top) - mean r(bottom) (the market mean cancels). **Net = gross - 2 x 0.0008** (one round-trip label cost per leg). Cohorts overlap (one per hour); standard errors use DAY blocks (the mean of the hours of each UTC day, then the standard error over days).
+- **STOP rule (frozen)**: R0 PASSES only if ALL of: (1) the mean NET decile spread over all evaluated hours is > 0 with a day-block t >= 2; (2) the mean NET decile spread is > 0 in at least 4 of 5 half-years (all but one if fewer exist); (3) the hourly rank-correlation summary is REPORTED (it does not gate): the mean IC between the prediction and y, its day-block t, the share of positive days, by half-year, and the same against the plain excess return r - m. Otherwise R0 = STOP (NEEDS DECISION) and no trading study is written.
+- **Reported, not gated**: gross decile spread (and in ATR units), the NET spread of top-K minus bottom-K for K = 1 and 2 (by half-year), the average number of eligible coins per hour, hours evaluated, trades-equivalent per month.
+- **Integrity gates** (stop before any number): the T1.1d control reproduces (n 2320, +0.137, maxDD -9.3 %); label causality unit tests (the label depends only on bars t+1..t+24 and on the same hour's eligible rows; perturbing later bars or other hours changes nothing; fewer than 10 eligible = no label); the purge is asserted per fold (every train row's label window ends before the fold: max train hour + 24 < test start); the decile / K / IC / cost arithmetic is unit-tested on hand-built hours.
+- **Output**: rel_report.txt, rel_results.json and rel_hourly.csv (one line per evaluated hour) on the volume and in the log.
