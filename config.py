@@ -191,7 +191,7 @@ SHADOW_MAX_RSS_MB = _f('SHADOW_MAX_RSS_MB', 0.0)                # 0 = no RSS cap
 SHADOW_FAIL_LIMIT = 3                                           # consecutive failed hours before a challenger is suspended
 SHADOW_COST_FRAC = _f('SHADOW_COST_FRAC', 0.0008)               # round-trip fees+slippage as a fraction of price; = the training label cost (features.coin_features COST)
 SHADOW_RATE_BAND_LO = _f('SHADOW_RATE_BAND_LO', 0.025)          # signal-rate monitor band (training rate is ~5 %)
-SHADOW_RATE_BAND_HI = _f('SHADOW_RATE_BAND_HI', 0.10)
+SHADOW_RATE_BAND_HI = _f('SHADOW_RATE_BAND_HI', 0.17)          # = T1.4 minimum 5's upper bound: the walk-forward fold maximum (16.8 %) rounded; the 7-day MEAN is judged
 SHADOW_RATE_DAYS = _i('SHADOW_RATE_DAYS', 3)                    # consecutive UTC days outside the band before one alert + a drift flag
 
 # T1.3 futures feed for the futures challenger (shadow only). OFF by default. Public market data only; it shares NOTHING with live order calls.

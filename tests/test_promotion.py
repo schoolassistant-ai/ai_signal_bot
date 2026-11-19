@@ -735,3 +735,7 @@ def test_minimum_5_band_is_the_seven_day_mean_up_to_the_walk_forward_maximum_and
     for rate in (0.024, 0.171):
         env.write(env.rid, book(CHALL_R, rate=rate))
         _refused(env, 5)
+
+
+def test_the_shadow_monitor_alert_band_follows_minimum_5(env):
+    assert config.SHADOW_RATE_BAND_LO == P.MINIMUMS['rate_lo'] == 0.025 and config.SHADOW_RATE_BAND_HI == P.MINIMUMS['rate_hi'] == 0.17
