@@ -15,7 +15,7 @@ def row(sym, base):
     return dict(symbol=sym, base=base, tick=0.01, qv=9e6, futures=sym, step_size=1.0, min_notional=5.0)
 
 
-ROWS = [row('BTCUSDT', 'BTC'), row('AAAUSDT', 'AAA')]
+ROWS = [row('BTCUSDT', 'BTC'), row('AAAUSDT', 'AAA')] + [row(f'C{i}USDT', f'C{i}') for i in range(25)]
 
 
 @pytest.fixture(autouse=True)
@@ -30,8 +30,10 @@ def banned():
     raise binance.RateLimited('spot', time.time() + 900, 418)
 
 
-def write(tmp, rows=ROWS, age_h=1.0):
-    (tmp / 'universe_cache.json').write_text(json.dumps({'at': time.time() - age_h * 3600, 'rows': rows}))
+def write(tmp, rows=ROWS, age_h=1.0, **over):
+    d = {'version': bot.UNIVERSE_CACHE_VERSION, 'at': time.time() - age_h * 3600, 'cfg': bot._universe_cfg(), 'rows': rows}
+    d.update(over)
+    (tmp / 'universe_cache.json').write_text(json.dumps(d))
 
 
 def test_default_is_off_and_listed():
@@ -59,13 +61,13 @@ def test_flag_on_a_banned_first_fetch_uses_the_saved_universe_and_retries_next_c
     monkeypatch.setattr(binance, 'universe', banned)
     assert bot.refresh_universe(force=True) == ROWS and bot.UNIVERSE['ts'] == 0
     calls = []
-    monkeypatch.setattr(binance, 'universe', lambda: calls.append(1) or [row('BTCUSDT', 'BTC'), row('NEWUSDT', 'NEW')])
+    monkeypatch.setattr(binance, 'universe', lambda: calls.append(1) or [row('BTCUSDT', 'BTC'), row('NEWUSDT', 'NEW')] + ROWS[2:])
     out = bot.refresh_universe()                                                # ts == 0: the next cycle asks the exchange again ...
-    assert calls == [1] and [r['symbol'] for r in out] == ['BTCUSDT', 'NEWUSDT'] and bot.UNIVERSE['ts'] > 0        # ... and the fresh answer replaces the saved one
+    assert calls == [1] and [r['symbol'] for r in out][:2] == ['BTCUSDT', 'NEWUSDT'] and bot.UNIVERSE['ts'] > 0        # ... and the fresh answer replaces the saved one
     assert json.load(open(env / 'universe_cache.json'))['rows'][1]['symbol'] == 'NEWUSDT'
 
 
-@pytest.mark.parametrize('how', ['old', 'corrupt', 'empty', 'no_btc', 'missing_fields', 'missing_file'])
+@pytest.mark.parametrize('how', ['old', 'corrupt', 'empty', 'no_btc', 'missing_fields', 'missing_file', 'future', 'other_version', 'other_config'])
 def test_flag_on_an_unusable_file_degrades_as_today(env, monkeypatch, how):
     monkeypatch.setattr(config, 'UNIVERSE_DISK_CACHE', True)
     if how == 'old':
@@ -78,6 +80,12 @@ def test_flag_on_an_unusable_file_degrades_as_today(env, monkeypatch, how):
         write(env, rows=[row('AAAUSDT', 'AAA')])
     elif how == 'missing_fields':
         write(env, rows=[dict(symbol='BTCUSDT')])
+    elif how == 'future':
+        write(env, age_h=-3)                                                    # a future-dated file (clock skew) never expires: refused
+    elif how == 'other_version':
+        write(env, version=99)
+    elif how == 'other_config':
+        write(env, cfg=dict(bot._universe_cfg(), exclude=['XYZ']))             # EXCLUDE / FUTURES_BASE / MIN_VOLUME_USD / FUTURES_ONLY changed since the file was written
     monkeypatch.setattr(binance, 'universe', banned)
     with pytest.raises(binance.RateLimited):
         bot.refresh_universe(force=True)
@@ -107,4 +115,25 @@ def test_run_cycle_goes_on_with_the_saved_universe_when_the_flag_is_on(env, monk
     with pytest.raises(binance.RateLimited):
         bot.refresh_universe()
     monkeypatch.setattr(config, 'UNIVERSE_DISK_CACHE', True)
-    assert [r['symbol'] for r in bot.refresh_universe()] == ['BTCUSDT', 'AAAUSDT']
+    assert [r['symbol'] for r in bot.refresh_universe()][:2] == ['BTCUSDT', 'AAAUSDT']
+
+
+def test_a_degraded_answer_never_replaces_a_good_cache(env, monkeypatch):
+    monkeypatch.setattr(binance, 'universe', lambda: ROWS)
+    bot.refresh_universe(force=True)
+    good = (env / 'universe_cache.json').read_text()
+    monkeypatch.setattr(binance, 'universe', lambda: [dict(row('BTCUSDT', 'BTC'))] + [dict(row(f'D{i}USDT', 'D'), futures=None) for i in range(30)])   # futures_bases() failed: no mapping
+    bot.refresh_universe(force=True)
+    assert (env / 'universe_cache.json').read_text() == good
+    monkeypatch.setattr(binance, 'universe', lambda: [row('BTCUSDT', 'BTC')])                                                                  # a BTC-only stub
+    bot.refresh_universe(force=True)
+    assert (env / 'universe_cache.json').read_text() == good
+
+
+def test_using_the_saved_universe_is_logged_at_error_level(env, monkeypatch, caplog):
+    monkeypatch.setattr(config, 'UNIVERSE_DISK_CACHE', True)
+    write(env)
+    monkeypatch.setattr(binance, 'universe', banned)
+    with caplog.at_level('ERROR'):
+        bot.refresh_universe(force=True)
+    assert any('using the universe saved on disk' in r.message and r.levelname == 'ERROR' for r in caplog.records)

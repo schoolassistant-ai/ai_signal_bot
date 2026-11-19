@@ -59,7 +59,10 @@ def gap_hours(gaps, start, end=None):
     for g in gaps or []:
         t = pd.Timestamp(g['t'])
         if g.get('reason') == 'missed_hours':
-            n = max(1, int(g.get('hours', 1) or 1))
+            try:
+                n = max(1, int(g.get('hours', 1) or 1))
+            except (TypeError, ValueError):
+                n = 1
             out.update(t - k * HOUR for k in range(1, n + 1))
         else:
             out.add(t)

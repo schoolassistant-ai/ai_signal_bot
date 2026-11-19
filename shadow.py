@@ -130,7 +130,8 @@ def _judge_day(rs, cur, lo, hi, days, min_cycles):
         return None
     win = rs.setdefault('win', [])                    # [day, cand, elig, cycles, burst_hours] of the last RATE_WINDOW_DAYS judged-quality days
     win.append([cur['day'], cur['cand'], cur['elig'], cur['cycles'], cur.get('burst', 0)])
-    rs['win'] = win = win[-RATE_WINDOW_DAYS:]
+    day0 = pd.Timestamp(cur['day'])
+    rs['win'] = win = [w for w in win if 0 <= (day0 - pd.Timestamp(w[0])).days < RATE_WINDOW_DAYS][-RATE_WINDOW_DAYS:]       # 7 CALENDAR days: outage days age out, a gap never stretches the window
     cyc, elig = sum(w[3] for w in win), sum(w[2] for w in win)
     if cyc < RATE_WINDOW_MIN_CYCLES or elig <= 0:
         return None

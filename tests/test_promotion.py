@@ -714,3 +714,13 @@ def test_the_table_shows_burst_share_hours_and_the_correlation_rows(env):
     assert 'ساعات اندفاع (>50% من العملات): ؟% | 25%' in t and 'فجوات التغطية (ساعات): 0 | 0 (من 385 ساعة)' in t
     assert 'للمعلومة بس: أقصى صفقات مفتوحة بنفس الاتجاه معًا:' in t and 'للمعلومة بس: أكبر عنقود خسارة مترابط:' in t
     assert len(P.checks_text(ev).split('\n')) == 13                                          # the info rows are never checks
+
+
+def test_a_broken_cluster_computation_never_breaks_the_evaluation(env):
+    st = book(CHALL_R)
+    st['closed'][3]['entry_time'] = 'not a date'
+    st['closed'][3]['side'] = 'SHORT'
+    env.write(env.rid, st)
+    assert P._safe_clusters(st, T0, T0 + pd.Timedelta(days=20)) == dict(maxdir=0, worst_cluster=None)
+    assert P.cluster_stats({'closed': [dict(entry_time='2026-11-20T00:00', last_checked='2026-11-20T02:00', side='SHORT', net_R=None)], 'open': []},
+                           pd.Timestamp('2026-11-19'), pd.Timestamp('2026-11-22'))['worst_cluster'] == (1, 'SHORT', 0.0)

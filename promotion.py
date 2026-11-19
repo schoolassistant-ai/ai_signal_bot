@@ -273,11 +273,12 @@ def cluster_stats(st, start, end):
     moment (closed trades span entry_time .. last_checked, open ones run to `end`); worst_cluster = the connected group of same-direction trades whose holding periods
     overlap (a chain counts) with the lowest summed net R of its CLOSED members: (n trades, side, net R). {'maxdir': 0, 'worst_cluster': None} for an empty book."""
     items = []
-    for t in (st.get('closed') or []) + (st.get('open') or []):
+    closed = st.get('closed') or []
+    for t in closed + (st.get('open') or []):
         if not t.get('entry_time') or not t.get('side'):
             continue
         a = pd.Timestamp(t['entry_time'])
-        done = t.get('net_R') is not None and t in (st.get('closed') or [])
+        done = t.get('net_R') is not None and any(t is c for c in closed)
         b = pd.Timestamp(t.get('last_checked') or end) if done else end
         if b < a:
             b = a
@@ -307,6 +308,14 @@ def cluster_stats(st, start, end):
     return dict(maxdir=maxdir, worst_cluster=worst)
 
 
+def _safe_clusters(st, start, end):
+    """cluster_stats is INFORMATION: any problem in it (a bad timestamp, a missing field) must never break the promotion evaluation."""
+    try:
+        return cluster_stats(st, start, end)
+    except Exception:  # noqa: BLE001
+        return dict(maxdir=0, worst_cluster=None)
+
+
 def _view(st, start, end, hours):
     from shadow import cost_r
     closed = [t for t in st.get('closed') or [] if t.get('entry_time') and start <= pd.Timestamp(t['entry_time']) <= end]
@@ -321,7 +330,7 @@ def _view(st, start, end, hours):
     acct = all(abs(float(t['net_R']) - (float(t['realized_R']) - cost_r(t))) < 1e-9 for t in closed)
     return dict(n=n, mean=float(r.mean()) if n else float('nan'),
                 se=float(r.std(ddof=1) / math.sqrt(n)) if n > 1 else float('nan'), win=float((r > 0).mean()) if n else float('nan'),
-                dd=dd, rate=SR._rate(st), burst=(st.get('rate') or {}).get('burst_share'), clusters=cluster_stats(st, start, end),
+                dd=dd, rate=SR._rate(st), burst=(st.get('rate') or {}).get('burst_share'), clusters=_safe_clusters(st, start, end),
                 gaps=len(ghours), scored=max(0, hours - len(ghours)), fails=int(st.get('fails', 0) or 0),
                 not_ready_recent=len([g for g in gaps if g.get('reason') == 'not_ready' and pd.Timestamp(g['t']) >= recent_from]),
                 drift=bool((st.get('rate') or {}).get('drift')), accounting_ok=acct)

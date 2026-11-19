@@ -174,3 +174,8 @@ def test_the_shadow_text_shows_hours_and_the_burst_share(world):
     json.dump(st, open(os.path.join(env.root, rid, 'state.json'), 'w', encoding='utf-8'))
     text = SR.shadow_text(SR.collect(env.root, env.reg, BOTH))
     assert 'معدل الإشارات 8.0% | ساعات اندفاع (>50% من العملات) 30%' in text and 'فجوات: 5 من 23 ساعة (آخر سبب: missed_hours)' in text
+
+
+def test_a_garbage_hours_field_counts_as_one_hour():
+    import pandas as pd
+    assert SR.gap_hours([dict(t='2026-11-17T03:00:00', reason='missed_hours', hours='x')], pd.Timestamp('2026-11-01')) == {pd.Timestamp('2026-11-17 02:00')}

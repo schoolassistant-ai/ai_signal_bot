@@ -473,6 +473,20 @@ def test_a_bursty_regime_timing_model_with_a_normal_mean_is_not_flagged_and_the_
     assert 0.04 < st['burst_share'] < 0.09                                       # ~ 4 burst hours in 72
 
 
+def test_the_window_is_seven_calendar_days_an_outage_does_not_stretch_it():
+    st = {}
+    t = pd.Timestamp('2026-03-01')
+    for d in (0, 1, 2):                                                          # three good days at 5 %
+        for hh in range(24):
+            S.rate_observe(st, t + pd.Timedelta(days=d, hours=hh), 5, 100, 0.025, 0.10, 3, 12)
+    for d in (20, 21):                                                           # ... then a 17-day outage and two days at 20 %
+        for hh in range(24):
+            S.rate_observe(st, t + pd.Timedelta(days=d, hours=hh), 20, 100, 0.025, 0.10, 3, 12)
+    S.rate_observe(st, t + pd.Timedelta(days=22), 20, 100, 0.025, 0.10, 3, 12)    # day 21 is finalised
+    assert [w[0] for w in st['win']] == ['2026-03-21', '2026-03-22']             # the March 1-3 days aged out of the 7-calendar-day window
+    assert abs(st['last_rate'] - 0.20) < 1e-9
+
+
 def test_the_mean_over_the_window_is_what_is_judged_a_constantly_hot_book_still_drifts():
     st = {}
     assert [e for _, e in _burst_feed(st, 12, burst_every=1, burst_hours=24)] == ['drift']
