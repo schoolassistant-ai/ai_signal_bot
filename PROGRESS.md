@@ -1074,3 +1074,5 @@ SPOT FEED REVIEWS (safety-reviewer: no blocker for the default-off merge, 2 HIGH
  * exchangeInfo failures back off 5/10/20... min instead of retrying every 5 s; audit.json writes are serialised; frames() flushes queued WS candles first.
 Accepted/noted: a mature coin whose archive window has missing months is 'incomplete' and stays on REST (fail-safe); exchangeInfo is up to 24 h old (new listings lag: the audit compares universes); Windows os.replace races are the existing futfeed behaviour (production is Linux).
 ### T1.5 trainer side (Lane B) - IMPLEMENTED 2026-11-18, branch rm/B-t1.5-monthly-job (JOB_MODE=monthly; design + schemas in research/DESIGN_T1.5_TRAINER.md). Review (no-lookahead) + CI next, then STOP. Bot side T1.5b = Lane A.
+
+### (d) signal-concentration dump (Lane B, 2026-11-19): signal_dump.py + stage J / JOB_MODE=sigdump (descriptive, counts only, no R), branch rm/B-signal-dump. Output sigdump_report.txt + sigdump_hourly.csv + sigdump_results.json on the trainer volume. (e) research/PREREG_B3_CONCENTRATION.md = DRAFT for review (not frozen, nothing run).
