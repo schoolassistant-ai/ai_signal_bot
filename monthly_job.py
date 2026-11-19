@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 import exit_research as XR
+import sl_research as SR
 import features as F
 import futures_data as FD
 import spot_data as SD
@@ -390,6 +391,104 @@ def format_live_setup(r):
     return '\n'.join(L)
 
 
+# ------------------------------------------------------------------------------------------------ descriptive: ONE decision table (plans x risk x c2) for the live spot setup
+DT_PLANS = ('TP1', 'TP2', 'TP3', 'CURRENT')
+DT_RISKS = (0.0025, 0.0035, 0.005, 0.0075, 0.01)
+STOP_FRACTION = 0.85                       # the bot's EQUITY_STOP_PCT = 15 %: equity (wallet + unrealised) BELOW 85 % of the BASELINE (the equity at the switch to CONFIRM/AUTO or /reset_baseline)
+
+
+def mtm_curve(h, hold, R, paths, risk, weight=None):
+    """The mark-to-market equity curve of exit_research.mtm_maxdd (same construction, one value per hour from t0), returned instead of only its drawdown: (t0, equity array, start = 1.0)."""
+    h, hold, R = np.asarray(h, dtype=np.int64), np.asarray(hold, dtype=np.int64), np.asarray(R, dtype=np.float64)
+    w = np.ones(len(R)) if weight is None else np.asarray(weight, dtype=np.float64)
+    t0, t1 = int(h.min()) + 1, int((h + hold).max())
+    n = t1 - t0 + 1
+    unreal, logf = np.zeros(n), np.zeros(n)
+    for i in range(len(R)):
+        p = paths[i]
+        e = int(h[i]) + 1
+        for k in range(len(p) - 1):
+            idx = e + k - t0
+            if 0 <= idx < n:
+                unreal[idx] += w[i] * p[k]
+        logf[int(h[i] + hold[i]) - t0] += np.log(max(1.0 + risk * w[i] * R[i], 1e-9))
+    return t0, np.exp(np.cumsum(logf)) * (1.0 + risk * unreal)
+
+
+def stop_events(t0, eq, grid0_ms, floor=STOP_FRACTION, dd=0.15):
+    """When the bot's equity stop would FIRST have fired (equity below `floor` x the starting baseline) and when the drawdown from the running peak first exceeded `dd`."""
+    peak = np.maximum.accumulate(np.r_[1.0, eq])[1:]
+    when = lambda k: time.strftime('%Y-%m-%d', time.gmtime((int(grid0_ms) + (t0 + int(k)) * HOUR_MS) / 1000))      # noqa: E731
+    below = np.nonzero(eq < floor)[0]
+    deep = np.nonzero(eq / peak - 1.0 < -dd)[0]
+    return dict(min_equity_vs_start_pct=round(float(eq.min() - 1.0) * 100, 1), stop_first=when(below[0]) if len(below) else None, dd15_first=when(deep[0]) if len(deep) else None)
+
+
+def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
+    """DESCRIPTIVE, never part of a verdict: ONE table for the live spot setup (the walk-forward signals of the xs1 recipe, tier vol24 >= 5M$, cap 5, one position per coin), for each exit plan
+    (TP1, TP2, TP3, CURRENT), c2 on and off, and each risk per trade: compounded return, MTM maxDD in EQUITY %, the worst equity against the START (the bot measures its 15 % stop from the baseline,
+    not from the peak), the date that stop would first have fired, and the date the drawdown from the running peak first exceeded 15 %. Plan legs get no maker rebate; label cost in every R."""
+    tr = D.get('wf_signals')
+    if tr is None:
+        return {'error': 'no walk-forward signals'}
+    m = np.asarray(tr['vol']) >= TIER_USD
+    h, cid, side, score = (np.asarray(tr[k])[m] for k in ('h', 'cid', 'side', 'score'))
+    n_sig = len(h)
+    R = {p: np.full(n_sig, np.nan) for p in plans}
+    hold = {p: np.zeros(n_sig, np.int64) for p in plans}
+    paths = {p: [None] * n_sig for p in plans}
+    coins = D['coins']
+    for j in np.unique(cid):
+        a = raw[coins[int(j)]]
+        t = a[:, 0]
+        o, hi, lo, cl = (a[:, k].astype(np.float64) for k in (1, 2, 3, 4))
+        atr = F.rma(F.tr(hi, lo, cl), 14)
+        for k in np.nonzero(cid == j)[0]:
+            ts = int(grid0_ms) + int(h[k]) * HOUR_MS
+            i = int(np.searchsorted(t, ts))
+            if i >= len(t) or int(t[i]) != ts or i + XR.MAXB + 1 >= len(t) or not np.isfinite(atr[i]) or atr[i] <= 0:
+                continue
+            for p in plans:
+                r = XR.simulate(o, hi, lo, cl, i, atr[i], int(side[k]), SR.PLANS[p])
+                R[p][k], hold[p][k], paths[p][k] = r['R'], r['hold'], r['path']
+    months = max(span_h / 730.5, 1e-9)
+    out = {'signals_in_tier': int(n_sig), 'plans': {}}
+    for p in plans:
+        ok = np.isfinite(R[p])
+        ix = np.nonzero(ok)[0]
+        taken = XR.portfolio(h[ix], cid[ix], hold[p][ix], score[ix], side[ix])
+        tk = ix[taken]
+        wc2 = XR.same_direction_weights(h[tk], hold[p][tk], side[tk], cid=cid[tk], score=score[tk])
+        st = XR._stats(R[p][tk])
+        pl = {'n': int(len(tk)), 'trades_per_month': round(len(tk) / months, 1), 'mean_R': round(st['mean'], 4), 'c2_half_size_trades': int((wc2 < 1).sum()), 'cells': {}}
+        for c2name, w in (('c2_on', wc2), ('c2_off', None)):
+            for risk in risks:
+                ret, dd = XR.equity(h[tk], hold[p][tk], R[p][tk], risk, weight=w)
+                t0, eq = mtm_curve(h[tk], hold[p][tk], R[p][tk], [paths[p][k] for k in tk], risk, w)
+                mtm = float(np.min(eq / np.maximum.accumulate(np.r_[1.0, eq])[1:] - 1.0))
+                cell = {'return_pct': round(ret * 100, 1), 'maxdd_realised_pct': round(dd * 100, 2), 'maxdd_mtm_pct': round(mtm * 100, 2)}
+                cell.update(stop_events(t0, eq, grid0_ms))
+                pl['cells'][f'{c2name}|{risk * 100:g}%'] = cell
+        out['plans'][p] = pl
+    return out
+
+
+def format_decision_table(r):
+    if 'error' in r:
+        return 'DECISION TABLE (descriptive): ' + r['error']
+    L = [f"DECISION TABLE (descriptive, not a verdict) - the LIVE SPOT setup: the xs1 walk-forward signals (vol24 >= {TIER_USD / 1e6:.0f}M$, {r['signals_in_tier']} signals), cap 5, one position per coin, label cost, plan legs without maker rebate. "
+         "Per cell: compounded return | MTM maxDD in equity % (peak to trough) | worst equity vs the START | the date the bot's 15 % stop (equity below 85 % of the START baseline) would FIRST have fired | the date the drawdown from the PEAK first exceeded 15 %."]
+    for p, pl in r['plans'].items():
+        L.append(f"-- plan {p}: {pl['n']} trades ({pl['trades_per_month']}/month), mean R {pl['mean_R']:+.3f}, c2 halves {pl['c2_half_size_trades']} of them --")
+        for key, c in pl['cells'].items():
+            c2name, risk = key.split('|')
+            stop = c['stop_first'] if c['stop_first'] else 'never'
+            dd15 = c['dd15_first'] if c['dd15_first'] else 'never'
+            L.append(f"  {p:<7} {c2name.replace('_', ' '):<6} risk {risk:>5}: return {c['return_pct']:+8.1f} % | MTM maxDD {c['maxdd_mtm_pct']:6.1f} % | worst vs start {c['min_equity_vs_start_pct']:+6.1f} % | STOP first {stop} | DD>15 % from peak first {dd15}"
+                     + ('  <-- crosses the 15 % stop' if c['stop_first'] else ''))
+    return chr(10).join(L)
+
+
 # ------------------------------------------------------------------------------------------------ 5 gates
 def load_champion(champion_dir):
     """The xs1-ref champion artifact (committed under research/champion/xs1-ref by tools/champion_from_backup.py, or CHAMPION_DIR). None when absent/invalid."""
@@ -635,9 +734,15 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             live = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
         log(format_live_setup(live))
         if cfg.get('report_only'):
-            digest = 'REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published): ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live)
+            try:
+                table = st.run('decision_table', decision_table, D, raw, grid0, span_h)
+            except Exception as e:  # noqa: BLE001
+                table = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
+            text_table = format_decision_table(table)
+            log(text_table)
+            digest = 'REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published): ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
             notify(digest)
-            return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, summary=summary)
+            return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, summary=summary)
         stage = 'fit'
         end_ms = int(D['tms'].max())
         idx = fit_window_idx(D, end_ms, cfg['years'])
@@ -716,6 +821,21 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         return dict(status='failed', stage=stage, error=msg)
 
 
+def split_message(text, limit=3500):
+    """Whole lines per message, each at most `limit` characters (a single longer line is cut)."""
+    parts, cur = [], ''
+    for line in str(text).split(chr(10)):
+        line = line[:limit]
+        if cur and len(cur) + 1 + len(line) > limit:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = line if not cur else cur + chr(10) + line
+    if cur:
+        parts.append(cur)
+    return parts or ['']
+
+
 def telegram_notifier():
     """The JOB's own research bot (never the live bot's token): one sendMessage, best effort, no secret in the text."""
     import train_futures as T
@@ -726,7 +846,8 @@ def telegram_notifier():
     def send(text):
         try:
             import requests
-            requests.post(f'https://api.telegram.org/bot{auth}/sendMessage', data={'chat_id': chat, 'text': text[:3500]}, timeout=20)
+            for part in split_message(text):
+                requests.post(f'https://api.telegram.org/bot{auth}/sendMessage', data={'chat_id': chat, 'text': part}, timeout=20)
         except Exception:  # noqa: BLE001
             print('research chat send failed (not retried): ' + text[:200], flush=True)
     return send
