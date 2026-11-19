@@ -91,7 +91,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('LIVE_STARTUP_ORPHAN_RECOVERY', 'true' if config.LIVE_STARTUP_ORPHAN_RECOVERY else 'false', 'default'),
                                         ('MODEL_PROMOTION', 'true' if config.MODEL_PROMOTION else 'false', 'default'),
                                         ('SPOT_WEIGHT_LOG', 'true' if config.SPOT_WEIGHT_LOG else 'false', 'default'),
-                                        ('SPOT_FEED', config.SPOT_FEED, 'default')]
+                                        ('SPOT_FEED', config.SPOT_FEED, 'default'),
+                                        ('UNIVERSE_DISK_CACHE', 'true' if config.UNIVERSE_DISK_CACHE else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -121,7 +122,8 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• LIVE_STARTUP_ORPHAN_RECOVERY = false (default)\n'
                                          '• MODEL_PROMOTION = false (default)\n'
                                          '• SPOT_WEIGHT_LOG = true (default)\n'
-                                         '• SPOT_FEED = off (default)')
+                                         '• SPOT_FEED = off (default)\n'
+                                         '• UNIVERSE_DISK_CACHE = false (default)')
 
 
 def test_flags_command_shows_the_flags_before_the_delisting_list(monkeypatch, tmp_path):

@@ -154,3 +154,23 @@ def test_the_header_names_the_exit_plan_the_shadow_books_really_use():
     assert SR.PLAN_LINE.startswith('خطة الخروج في الظل لكل الموديلات: CURRENT') and trades.EXIT_PLAN_LEGS['CURRENT'] == [(2, 0.5), (3, 0.5)]
     src = open(os.path.join(os.path.dirname(SR.__file__), 'shadow.py'), encoding='utf-8').read()
     assert "exit_plan='CURRENT'" in src                                  # if shadow.py ever scores with another plan this test forces the header to change
+
+
+def test_gap_hours_count_the_hours_a_missed_hours_record_stands_for():
+    import pandas as pd
+    g = [dict(t='2026-11-17T03:00:00', reason='missed_hours', hours=7), dict(t='2026-11-17T04:00:00', reason='not_ready'), dict(t='2026-11-18T20:00:00', reason='missed_hours', hours=11)]
+    hs = SR.gap_hours(g, pd.Timestamp('2026-11-16 06:00'))
+    assert len(hs) == 7 + 1 + 11 and pd.Timestamp('2026-11-16 20:00') in hs and pd.Timestamp('2026-11-17 03:00') not in hs and pd.Timestamp('2026-11-18 19:00') in hs
+    assert len(SR.gap_hours(g, pd.Timestamp('2026-11-17 00:00'), pd.Timestamp('2026-11-17 12:00'))) == 3 + 1       # clipped: 00:00-02:00 of the first record + the not_ready hour
+    assert SR.gap_hours([dict(t='2026-11-17T03:00:00', reason='missed_hours')], pd.Timestamp('2026-11-01')) == {pd.Timestamp('2026-11-17 02:00')}      # no `hours` field = 1
+    assert SR.gap_hours(None, pd.Timestamp('2026-11-01')) == set()
+
+
+def test_the_shadow_text_shows_hours_and_the_burst_share(world):
+    env, rid = world
+    st = json.load(open(os.path.join(env.root, rid, 'state.json'), encoding='utf-8'))
+    st['gaps'] = [dict(t='2026-11-17T08:00:00', reason='missed_hours', hours=5)]
+    st['rate'] = dict(last_rate=0.08, burst_share=0.3)
+    json.dump(st, open(os.path.join(env.root, rid, 'state.json'), 'w', encoding='utf-8'))
+    text = SR.shadow_text(SR.collect(env.root, env.reg, BOTH))
+    assert 'معدل الإشارات 8.0% | ساعات اندفاع (>50% من العملات) 30%' in text and 'فجوات: 5 من 23 ساعة (آخر سبب: missed_hours)' in text

@@ -51,6 +51,21 @@ def _rate(st):
     return cur['cand'] / cur['elig'] if cur and cur.get('elig') else None
 
 
+def gap_hours(gaps, start, end=None):
+    """The set of UNSCORED hours the gap records stand for, clipped to [start, end]: a 'missed_hours' record (t = the hour at which the missing cycles were noticed,
+    `hours` = how many hours before t never ran) stands for t-hours .. t-1h; every other record is the single hour t. (/shadow used to count RECORDS: 6 records
+    were 23 hours.)"""
+    out = set()
+    for g in gaps or []:
+        t = pd.Timestamp(g['t'])
+        if g.get('reason') == 'missed_hours':
+            n = max(1, int(g.get('hours', 1) or 1))
+            out.update(t - k * HOUR for k in range(1, n + 1))
+        else:
+            out.add(t)
+    return {h for h in out if h >= start and (end is None or h <= end)}
+
+
 def collect(root, registry, both_futures=None):
     """{'period': (start, end) | None, 'hours': int, 'books': [row, ...]} - champion first, then every challenger slot (suspended too)."""
     ids = [CHAMPION] + [e['id'] for e in registry.challengers()]
@@ -70,8 +85,8 @@ def collect(root, registry, both_futures=None):
                    has_state=st is not None)
         if st and period:
             closed = [t for t in st.get('closed') or [] if pd.Timestamp(t['entry_time']) >= period[0]]
-            row.update(all=_stats(closed), open=len(st.get('open') or []), rate=_rate(st),
-                       gaps=len([g for g in st.get('gaps') or [] if pd.Timestamp(g['t']) >= period[0]]), fails=st.get('fails', 0))
+            row.update(all=_stats(closed), open=len(st.get('open') or []), rate=_rate(st), burst=(st.get('rate') or {}).get('burst_share'),
+                       gaps=len(gap_hours(st.get('gaps'), period[0], period[1])), fails=st.get('fails', 0))
             in_period = [g for g in st.get('gaps') or [] if pd.Timestamp(g['t']) >= period[0]]
             row['last_gap'] = in_period[-1].get('reason') if in_period else None
             if row['feed'] == 'futures' and both_futures is not None:
@@ -113,7 +128,8 @@ def shadow_text(data):
             continue
         rate = '؟' if r['rate'] is None else f"{r['rate'] * 100:.1f}%"
         status = '' if r['status'] in ('champion', 'challenger') else f" [{r['status']}]"
-        lines.append(f"{r['name']}{status}: {_fmt(r['all'])} | مفتوحة {r['open']} | معدل الإشارات {rate}" + (' | ⚠️ drift' if r['drift'] else ''))
+        burst = '' if r.get('burst') is None else f" | ساعات اندفاع (>50% من العملات) {r['burst'] * 100:.0f}%"
+        lines.append(f"{r['name']}{status}: {_fmt(r['all'])} | مفتوحة {r['open']} | معدل الإشارات {rate}{burst}" + (' | ⚠️ drift' if r['drift'] else ''))
         if 'both' in r:
             lines.append(f"  ↳ عملات موجودة في الاتنين: {_fmt(r['both'])}")
             lines.append(f"  ↳ عملات زيادة (futures بس): {_fmt(r['extra'])}")

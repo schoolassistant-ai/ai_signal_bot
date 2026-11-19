@@ -120,7 +120,7 @@ def test_all_minimums_met_and_the_exact_check_lines(env):
         '✅ 2. تغطية الساعات: ساعات متقيّمة 385 من 385 للأساسي (الحد 90%)',
         f'✅ 3. متوسط R: {ch.mean():+.3f}R مقابل {cm.mean():+.3f}R للأساسي (الحد: مش أقل بأكتر من 0.05R ولازم فوق صفر)',
         f'✅ 4. أقصى سحب: {dd(ch):.1f}R مقابل {dd(cm):.1f}R للأساسي (الحد: مش أسوأ بأكتر من 5.0 R (= {5.0 * config.RISK_PCT:g}% equity at RISK_PCT {config.RISK_PCT:g}%))',
-        '✅ 5. معدل الإشارات: معدل الإشارات 5.0% (النطاق 2.5-10%)',
+        '✅ 5. معدل الإشارات: متوسط 7 أيام 5.0% (النطاق 2.5-10%) | ساعات اندفاع (>50% من العملات) ؟%',
         '✅ 6. سلامة المرشّح: الحالة challenger | إخفاقات 0 | فجوات not_ready آخر 7 أيام: 0',
         '✅ 7. دليل walk-forward: فرق +0.030R (t=2.5) | نصف سنوي 4/5 | سحب مش أسوأ: نعم | الحكم: pass',
         '✅ 8. التوقيت: دخول جاري: 0 | الدقيقة 30 (مرفوض في أول وآخر 10 دقايق من الساعة)',
@@ -661,7 +661,7 @@ def test_the_table_shows_the_live_journal_mean_r_as_info_only(env):
     t = P.table_text(cmp, ev, ce, he, True, journal=dict(n=12, mean=0.0834))
     assert 'للمعلومة بس (مش شرط): متوسط R الفعلي لصفقات اللايف بعد العمولات الحقيقية: +0.083 (n=12)\n' in t
     assert P.table_text(cmp, ev, ce, he, True, journal=dict(n=0, mean=None)).count('؟ (n=0)') == 1
-    assert 'للمعلومة' not in P.table_text(cmp, ev, ce, he, True)
+    assert 'للمعلومة بس (مش شرط): متوسط R الفعلي' not in P.table_text(cmp, ev, ce, he, True)
     assert len(P.checks_text(ev).split('\n')) == 13 and ev['ok']                      # the info line is never one of the checks
 
 
@@ -670,3 +670,47 @@ def test_the_live_journal_info_reads_only_binance_sourced_closed_live_trades(env
         return dict(live_status=st, live_realized_R=r, live_pnl_source=src)
     monkeypatch.setattr(bot, 'STATE', {'open': [], 'closed': [s(1.0, 'binance'), s(-0.5, 'binance'), s(9.0, 'estimate'), s(5.0, 'binance', 'open')]})
     assert bot._live_journal_info() == dict(n=2, mean=0.25)
+
+
+# ---------------------------------------------------------------- 7-day mean rate, burst share, unscored hours, correlation info rows
+def test_minimum_5_judges_the_7_day_mean_so_a_bursty_book_with_a_normal_mean_passes(env):
+    st = book(CHALL_R, rate=0.07)
+    st['rate']['burst_share'] = 0.31                                                   # a third of the hours are burst hours: information, not a refusal
+    env.write(env.rid, st)
+    cmp, ev, ce, he = evaluate(env)
+    assert ev['ok'] and [c for c in ev['checks'] if c['n'] == 5][0]['text'] == 'متوسط 7 أيام 7.0% (النطاق 2.5-10%) | ساعات اندفاع (>50% من العملات) 31%'
+    st['rate']['last_rate'] = 0.31                                                     # a 7-day MEAN that high is out of band
+    env.write(env.rid, st)
+    _refused(env, 5)
+
+
+def test_unscored_hours_come_from_the_records_hours_and_are_clipped_to_the_window(env):
+    gaps = [dict(t=(T0 + pd.Timedelta(hours=100)).isoformat(), reason='missed_hours', hours=7),
+            dict(t=(T0 + pd.Timedelta(hours=3)).isoformat(), reason='missed_hours', hours=11),         # hours -8 .. 2: only hours 0..2 are inside the window
+            dict(t=(T0 + pd.Timedelta(hours=50)).isoformat(), reason='low_coverage')]
+    env.write('champion', dict(book(CHAMP_R), gaps=gaps))
+    cmp, ev, *_ = evaluate(env)
+    assert cmp['champ']['gaps'] == 7 + 3 + 1 and cmp['champ']['scored'] == cmp['hours'] - 11
+
+
+def test_correlation_info_rows_max_same_direction_and_worst_cluster():
+    st = {'closed': [dict(entry_time='2026-11-20T00:00', last_checked='2026-11-20T10:00', side='SHORT', net_R=-1.0),
+                     dict(entry_time='2026-11-20T05:00', last_checked='2026-11-20T12:00', side='SHORT', net_R=-1.0),      # overlaps the first: one cluster
+                     dict(entry_time='2026-11-20T06:00', last_checked='2026-11-20T08:00', side='LONG', net_R=0.5),
+                     dict(entry_time='2026-11-21T00:00', last_checked='2026-11-21T02:00', side='SHORT', net_R=0.4)],        # separate, later
+          'open': [dict(entry_time='2026-11-20T07:00', side='SHORT')]}
+    r = P.cluster_stats(st, pd.Timestamp('2026-11-19'), pd.Timestamp('2026-11-22'))
+    assert r['maxdir'] == 3 and r['worst_cluster'] == (4, 'SHORT', -1.6)                  # 3 shorts open together; the still-open short runs on and chains the 11-21 short into the same cluster (closed members: -1 -1 +0.4)
+    assert P.cluster_stats({}, pd.Timestamp('2026-11-19'), pd.Timestamp('2026-11-22')) == dict(maxdir=0, worst_cluster=None)
+    assert P._cl(None) == 'مفيش' and P._cl((3, 'SHORT', -2.0)) == '3 صفقة SHORT -2.00R'
+
+
+def test_the_table_shows_burst_share_hours_and_the_correlation_rows(env):
+    st = book(CHALL_R)
+    st['rate']['burst_share'] = 0.25
+    env.write(env.rid, st)
+    cmp, ev, ce, he = evaluate(env)
+    t = P.table_text(cmp, ev, ce, he, True)
+    assert 'ساعات اندفاع (>50% من العملات): ؟% | 25%' in t and 'فجوات التغطية (ساعات): 0 | 0 (من 385 ساعة)' in t
+    assert 'للمعلومة بس: أقصى صفقات مفتوحة بنفس الاتجاه معًا:' in t and 'للمعلومة بس: أكبر عنقود خسارة مترابط:' in t
+    assert len(P.checks_text(ev).split('\n')) == 13                                          # the info rows are never checks
