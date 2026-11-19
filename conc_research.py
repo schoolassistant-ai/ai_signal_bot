@@ -17,6 +17,7 @@ from exit_research import BASELINES, MAXB, StudyStop, boot_maxdd_diff, equity, h
 HOUR_MS = 3_600_000
 X_BURST, N_HOUR, MIN_ELIGIBLE, MIN_AFFECTED = 0.25, 2, 10, 40
 RULES = ('h1', 'h2', 'h3')
+DUMP_HOURS, DUMP_SHARE_GT25 = 17472, (0.0985, 0.0995)       # (None = skip the share check, tests only) the sigdump numbers (2026-11-19): 17472 hours, 9.9 % of the hours with MORE than 25 % of the eligible coins on one side
 # what the T2.1 run printed (RESULTS_T2_1.md): the baselines AND c2 must be reproduced before anything else is read
 T21_REF = {'CURRENT': dict(n=2081, mean=0.118, mtm=-0.142, mtm_c2=-0.087), 'TP1': dict(n=3316, mean=0.053, mtm=-0.116, mtm_c2=-0.069)}
 C_MIN_R_DIFF, C_MIN_DD_BETTER, C2_EXTRA_PT = -0.01, 0.02, 0.01
@@ -72,6 +73,18 @@ def burst_flags(h, side, elig_by_hour, nside_by_hour, lo, x=X_BURST, min_eligibl
         el, ns = elig_by_hour[idx[m]], nside_by_hour[sd][idx[m]]
         out[m] = (el >= min_eligible) & (ns >= x * np.maximum(el, 1))
     return out
+
+
+def burst_hour_count(table, x=X_BURST, min_eligible=MIN_ELIGIBLE):
+    """Hours (either side) that are burst hours under the rule's definition (share >= x, >= min_eligible eligible coins)."""
+    el = np.asarray(table['n_eligible'])
+    ns = np.maximum(np.asarray(table['n_long']), np.asarray(table['n_short']))
+    return int(((el >= min_eligible) & (ns >= x * np.maximum(el, 1))).sum())
+
+
+def combined_weight(c2_weight, h2_weight):
+    """A trade halved by c2 AND by h2 has weight 0.5, not 0.25 (the secondary section's rule, fixed in the prereg before freezing)."""
+    return np.minimum(c2_weight, h2_weight)
 
 
 def best_of_burst(h, cid, side, score, burst):
@@ -161,8 +174,7 @@ def run_conc_study(sig, table, lo, coin_loader, grid0_ms, span_h, log=print, gua
     nside = {1: np.asarray(table['n_long']), -1: np.asarray(table['n_short'])}
     burst = burst_flags(h, side, elig, nside, lo, x)
     allowed3 = best_of_burst(h, cid, side, score, burst)
-    el_ok = elig >= MIN_ELIGIBLE
-    burst_hours = int((el_ok & ((nside[1] >= x * np.maximum(elig, 1)) | (nside[-1] >= x * np.maximum(elig, 1)))).sum())
+    burst_hours = burst_hour_count(table, x)
     total_hours = int(len(elig))
     # ---- the taken sets per baseline and rule
     taken, rules = {}, {}
@@ -282,13 +294,13 @@ def run_conc_study(sig, table, lo, coin_loader, grid0_ms, span_h, log=print, gua
                          f'(bootstrap median {bo_c2[0] * 100:+.1f} [{bo_c2[1] * 100:+.1f}, {bo_c2[2] * 100:+.1f}]); return {v["ret"] * 100:+.1f} % vs {bv["ret"] * 100:+.1f} % (c2 {c2["ret"] * 100:+.1f} %); '
                          f'half-years with positive return {v["pos_halves"]}/{v["n_halves"]}; power count {power_n} ({"burst hours" if r == "h3" else "affected trades"}); '
                          f'criteria c-i..c-v {"".join("Y" if x_ else "n" for x_ in crit)} | IMPROVEMENT test (report) {"".join("Y" if x_ else "n" for x_ in imp)}{" = IMPROVEMENT" if all(imp) else ""}')
-            rows_out[r] = dict(n=int(len(ti)), mean=float(Rr.mean()), diff=d['mean'], se=d['se'], t=d['t'], holm_p=holm_p[r], affected=affected, power_n=power_n, mtm=v['mtm'], calmar=v['calmar'], ret=v['ret'],
-                               boot=bo, boot_vs_c2=bo_c2, crit=crit, adds_over_c2=bool(extra), improvement_report=bool(all(imp)), verdict=verdict, trades_per_month=len(ti) / span_months)
+            rows_out[r] = dict(n=int(len(ti)), mean=float(Rr.mean()), diff=d['mean'], se=d['se'], t=d['t'], holm_p=holm_p[r], affected=affected, power_n=int(power_n), mtm=v['mtm'], calmar=v['calmar'], ret=v['ret'],
+                               boot=bo, boot_vs_c2=bo_c2, crit=[bool(c_) for c_ in crit], adds_over_c2=bool(extra), improvement_report=bool(all(imp)), verdict=verdict, trades_per_month=len(ti) / span_months)
         out['baselines'][p] = dict(n=int(len(t_idx)), mean=sb['mean'], mtm=bv['mtm'], calmar=bv['calmar'], c2=dict(mtm=c2['mtm'], calmar=c2['calmar'], ret=c2['ret']), rows=rows_out)
     adj_all, _ = holm(p_all)
     lines += ['', 'Holm over ALL 6 tests (information only; verdicts use the 3-test family per baseline): ' + ', '.join(f'{p}/{r} {a:.3f}' for (p, r), a in zip(ids_all, adj_all)),
               'CAVEATS: same period and baselines as T2.1; the rules were designed after c2\'s result was known (h4, the nearest variant of c2, was dropped for that reason); burst hours are the NORM for this model '
-              '(most signals sit in them), so h3 changes the trade set a lot; within-hour ordering = score margin as the portfolio does; half-size rules change exposure, not R per trade; MTM = real bar-close paths; '
+              '(most signals sit in them), so h3 changes the trade set a lot; within-hour ordering = score margin as the portfolio does; h3 allows only the single best-scored signal of a bursting side BEFORE the cap / one-per-coin rules (if that coin is already open or the cap is full nothing from that side is taken that hour, no substitute: slightly more restrictive than h1); half-size rules change exposure, not R per trade; MTM = real bar-close paths; '
               'the maxDD bootstrap is on the realised curve (7-day blocks, 2000 resamples, seed 20261117); a backtest.']
     return out, '\n'.join(lines)
 
@@ -339,7 +351,7 @@ def secondary_spot(sig, spot_elig, spot_nside, lo, coin_arrays, coins, grid0_ms,
         w = np.ones(len(ti))
         w *= XR.same_direction_weights(h[ti], hold[ti], side[ti], cid=cid[ti], score=score[ti])                  # c2 on
         if kind == 'h2':
-            w = np.minimum(w, hourly_half_weights(h[ti], cid[ti], side[ti], score[ti], n_hour))                    # 0.5 if halved by either rule, not 0.25
+            w = combined_weight(w, hourly_half_weights(h[ti], cid[ti], side[ti], score[ti], n_hour))              # 0.5 if halved by either rule, not 0.25
         st = _stats(R[ti])
         row = dict(n=int(len(ti)), trades_per_month=round(len(ti) / months, 1), mean_R=round(st['mean'], 4), half_sized=int((w < 1).sum()), by_risk={})
         for risk in SECONDARY_RISKS:
@@ -350,4 +362,5 @@ def secondary_spot(sig, spot_elig, spot_nside, lo, coin_arrays, coins, grid0_ms,
             flag = ' (DEEPER than the stop)' if -v['maxdd_mtm_pct'] > EQUITY_STOP_PCT else ''
             parts.append(f"risk {rk}: return {v['return_pct']:+.1f} %, maxDD {v['maxdd_realised_pct']:.1f} %, MTM maxDD {v['maxdd_mtm_pct']:.1f} %{flag}")
         text.append(f"  {name:<32} n {row['n']:>5} ({row['trades_per_month']}/mo), mean R {row['mean_R']:+.3f}, half-sized {row['half_sized']} | " + ' | '.join(parts))
+    text.append('  note: the live-setup row uses the cached spot archive up to the last closed day of THIS run, so it need not equal the T1.5 report row to the digit (no gate compares them).')
     return dict(signals=int(nsig), burst_share=float(burst.mean()), rows=rows), '\n'.join(text)

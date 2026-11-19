@@ -971,8 +971,7 @@ def _spot_secondary(CR):
     try:
         cfg = MJ.make_cfg()
         champ = MJ.load_champion(cfg['champion_dir'])
-        import config as _config
-        bundled = _read_json(os.path.join(_config.BUNDLED_MODEL_DIR, 'meta.json'))
+        bundled = MJ.bundled_meta()
         feats = champ['meta']['features'] if champ else MJ.base_features(bundled['features']) + list(MJ.F.XS_FEATURES)
         raw, grid0, skipped = MJ.fetch_all(cfg, MJ.coin_list(cfg), SPD.load_symbol, SPD.RestBudget(), lambda *a: print(*a, flush=True))
         D, _xs_in, _xs = MJ.build_dataset(raw, feats, grid0)
@@ -1019,10 +1018,14 @@ def stage_K(cfg):
         raise RuntimeError('integrity check 2 failed: this build does not reproduce the T1.1d control - STOP (NEEDS DECISION), the rules were not run')
     table, lo = SDmp.hourly_table(D['hidx'], D['V'], folds, tr, W.TIERS[0])
     entries = int(table['entries_long'].sum() + table['entries_short'].sum())
-    line4 = f"INTEGRITY 4 (dump portfolio == control portfolio; hourly table of the sigdump code): {entries} entries, control taken n {r0['taken']['n']}, {len(table['hour'])} hours -> {'OK' if entries == r0['taken']['n'] else 'FAILED'}"
+    summ_dump = SDmp.summarize(table, uni['grid_start_ms'])
+    share_gt = summ_dump['hours_any_side_share_gt_25pct']
+    ok4 = (entries == r0['taken']['n'] and len(table['hour']) == CR.DUMP_HOURS and (CR.DUMP_SHARE_GT25 is None or (share_gt is not None and CR.DUMP_SHARE_GT25[0] <= share_gt < CR.DUMP_SHARE_GT25[1])))
+    line4 = (f"INTEGRITY 4 (the sigdump table reproduces the dump: {len(table['hour'])} hours (dump {CR.DUMP_HOURS}), hours with MORE than 25 % same side {'n/a' if share_gt is None else format(share_gt * 100, '.2f')} % (dump 9.9 %), "
+             f"{entries} portfolio entries (control taken n {r0['taken']['n']}); the study's rule uses >= 25 %: {int(CR.burst_hour_count(table, CR.X_BURST))} burst hours) -> {'OK' if ok4 else 'FAILED'}")
     print(line4, flush=True)
-    if entries != r0['taken']['n']:
-        raise RuntimeError('integrity check 4 failed: the dump portfolio differs from the T1.1d portfolio - STOP (NEEDS DECISION)')
+    if not ok4:
+        raise RuntimeError('integrity check 4 failed: the hourly table does not reproduce the sigdump numbers / the T1.1d portfolio - STOP (NEEDS DECISION)')
     del D['X']
     coins = uni['coins']
 
@@ -1036,6 +1039,12 @@ def stage_K(cfg):
     print(line2b, flush=True)
     if not same:
         raise RuntimeError('integrity check 2b failed: the study portfolio differs from the walk-forward portfolio - STOP (NEEDS DECISION)')
+    tk_label = XR.portfolio(sig['h'], sig['cid'], tr['hold'][m], sig['score'], sig['side'])
+    per_hour_ok = all(np.array_equal(np.bincount(sig['h'][tk_label & (sig['side'] == sd)] - lo, minlength=len(table['hour'])), table[key]) for sd, key in ((1, 'entries_long'), (-1, 'entries_short')))
+    line4b = f"INTEGRITY 4b (same entries PER HOUR and side: the study's label-plan portfolio == the dump table) -> {'OK' if per_hour_ok else 'FAILED'}"
+    print(line4b, flush=True)
+    if not per_hour_ok:
+        raise RuntimeError('integrity check 4b failed: the entries per hour differ between the study portfolio and the dump table - STOP (NEEDS DECISION)')
     ok1, n1, share, worst, skipped = XR.label_integrity(sig['h'], sig['cid'], sig['side'], tr['R'][m], coin_loader, uni['grid_start_ms'])
     line1 = (f"INTEGRITY 1 (label plan): {n1} signals re-simulated ({skipped} skipped: data end / no ATR / no file), {share * 100:.2f} % identical (<= 1e-4 R), "
              f"worst |diff| {worst:.4f} R -> {'OK' if ok1 else 'FAILED'}")
@@ -1045,7 +1054,7 @@ def stage_K(cfg):
     del D
     out, text = CR.run_conc_study(sig, table, lo, coin_loader, uni['grid_start_ms'], span_h, log=lambda *a: print(*a, flush=True), guard_fn=lambda w: guard(cfg['max_rss_mb'], w),
                                   regression=CR.T21_REF)
-    text = '\n'.join([line2, line4, line2b, line1, text])
+    text = '\n'.join([line2, line4, line4b, line2b, line1, text])
     print(text, flush=True)
     with open(P(cfg, 'conc_report.txt.tmp'), 'w', encoding='utf-8') as f:
         f.write(text + '\n')

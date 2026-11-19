@@ -63,6 +63,12 @@ def make_cfg(env=None, workdir=None):
                 ref_mtm_dd_pct=float(e['RECIPE_REF_MTM_DD_PCT']) if e.get('RECIPE_REF_MTM_DD_PCT') else None)
 
 
+def bundled_meta():
+    """The bundled model's meta.json (read-only; its base feature list is the head of the xs1-ref list)."""
+    import config
+    return _json(os.path.join(config.BUNDLED_MODEL_DIR, 'meta.json'), {}) or {}
+
+
 def coin_list(cfg):
     if cfg.get('coins'):
         syms = [s.strip().upper() for s in cfg['coins']]

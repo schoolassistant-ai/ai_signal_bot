@@ -173,15 +173,20 @@ def test_stage_k_runs_end_to_end_stops_on_a_wrong_control_or_baseline_and_a_fail
         T.stage_K(cfg)
     assert not os.path.exists(T.P(cfg, 'conc_report.txt'))
     monkeypatch.setattr(W, 'T11D_CONTROL', _control_of(cfg))
-    with pytest.raises(XR.StudyStop, match='2c'):
-        T.stage_K(cfg)                                                                          # the synthetic build is not the T2.1 build
+    with pytest.raises(RuntimeError, match='integrity check 4 failed'):
+        T.stage_K(cfg)                                                                          # the synthetic build does not reproduce the sigdump numbers (17472 hours, 9.9 %)
     assert not os.path.exists(T.P(cfg, 'conc_report.txt'))
+    hours = int(__import__('re').search(r"the sigdump table reproduces the dump: (\d+) hours", capsys.readouterr().out).group(1))
+    monkeypatch.setattr(CR, 'DUMP_HOURS', hours)
+    monkeypatch.setattr(CR, 'DUMP_SHARE_GT25', None)                                                 # a 6-coin synthetic build has no hour with >= 10 eligible coins
+    with pytest.raises(XR.StudyStop, match='2c'):
+        T.stage_K(cfg)                                                                          # the baselines / c2 are checked against RESULTS_T2_1
     monkeypatch.setattr(CR, 'T21_REF', None)
     monkeypatch.setattr(T, '_spot_secondary', lambda CR_: (None, 'SECONDARY (report only) NOT AVAILABLE: RuntimeError: no spot data on this machine'))
     capsys.readouterr()
     r = T.stage_K(cfg)
     out = capsys.readouterr().out
-    for need in ('INTEGRITY 2 (control)', 'INTEGRITY 4', 'INTEGRITY 2b', 'INTEGRITY 1 (label plan)', 'INTEGRITY 3 (empty rule', 'B3 CONCENTRATION STUDY', 'SECONDARY (report only) NOT AVAILABLE'):
+    for need in ('INTEGRITY 2 (control)', 'INTEGRITY 4 (the sigdump table reproduces', 'INTEGRITY 4b', 'INTEGRITY 2b', 'INTEGRITY 1 (label plan)', 'INTEGRITY 3 (empty rule', 'B3 CONCENTRATION STUDY', 'SECONDARY (report only) NOT AVAILABLE'):
         assert need in out, need
     assert '-> FAILED' not in out
     rep = open(T.P(cfg, 'conc_report.txt'), encoding='utf-8').read()
@@ -215,3 +220,67 @@ def test_the_module_has_no_bot_network_or_order_code():
     src = open(CR.__file__, encoding='utf-8').read()
     for bad in ('import bot', 'import execution', 'import trades', 'import telegram', 'import requests', 'urllib', 'new_order'):
         assert bad not in src, bad
+
+
+# ------------------------------------------------------------------------------------------------ review additions
+def test_the_burst_count_follows_the_rule_and_differs_from_the_dumps_more_than_only_at_exactly_25_percent():
+    import signal_dump as S
+    table = dict(n_eligible=np.array([20, 20, 20, 8, 20]), n_long=np.array([5, 6, 4, 8, 0]), n_short=np.array([0, 0, 0, 0, 5]), hour=np.arange(5), n_eligible_=None)
+    assert CR.burst_hour_count(table, 0.25) == 3                       # 5/20 (exactly 25 %), 6/20, short 5/20; the 8-coin hour is excluded (< 10 eligible)
+    ok = table['n_eligible'] >= 10
+    strictly_more = ((np.maximum(table['n_long'], table['n_short']) / np.maximum(table['n_eligible'], 1)) > 0.25)[ok].sum()
+    assert strictly_more == 1                                           # the dump counts only "MORE than 25 %": hour 2 (6/20); the two exact-25 % hours are the difference
+
+
+def test_h3_with_an_empty_trigger_set_and_the_no_substitute_behaviour():
+    lo = 0
+    h = np.array([5, 5, 5, 6])
+    cid = np.array([0, 1, 2, 3])
+    side = np.ones(4, int)
+    score = np.array([3.0, 2.0, 1.0, 1.0])
+    elig = np.full(10, 12)
+    nside = {1: np.array([0, 0, 0, 0, 0, 3, 1, 0, 0, 0]), -1: np.zeros(10, int)}
+    none = CR.burst_flags(h, side, elig, nside, lo, x=np.inf)
+    assert not none.any() and CR.best_of_burst(h, cid, side, score, none).all()
+    assert np.array_equal(CR.portfolio_rules(h, cid, np.full(4, 3), score, side, allowed=CR.best_of_burst(h, cid, side, score, none)), XR.portfolio(h, cid, np.full(4, 3), score, side))
+    # a REAL burst (3 of 12 = 25 %) at hour 5: only coin 0 (best) is allowed - if coin 0 is already open the side takes NOTHING that hour (no substitute)
+    b = CR.burst_flags(h, side, elig, nside, lo, x=0.25)
+    assert b.tolist() == [True, True, True, False]
+    h2 = np.concatenate([[4], h]); cid2 = np.concatenate([[0], cid]); side2 = np.ones(5, int); score2 = np.concatenate([[0.1], score]); hold2 = np.array([9, 3, 3, 3, 3])
+    b2 = np.concatenate([[False], b])
+    t = CR.portfolio_rules(h2, cid2, hold2, score2, side2, allowed=CR.best_of_burst(h2, cid2, side2, score2, b2))
+    assert t.tolist() == [True, False, False, False, True]              # coin 0 opened at hour 4 and still open: its hour-5 signal is rejected, coins 1 and 2 were never allowed; hour 6 (not a burst) is untouched
+
+
+def test_earlier_hours_do_not_depend_on_later_batches_or_later_outcomes():
+    rng = np.random.default_rng(2)
+    n = 200
+    h, cid, side = np.sort(rng.integers(0, 60, n)), rng.integers(0, 15, n), rng.choice([-1, 1], n)
+    hold, score = rng.integers(1, 20, n), rng.normal(size=n)
+    elig = np.full(80, 15)
+    nl, ns = np.bincount(h[side == 1], minlength=80), np.bincount(h[side == -1], minlength=80)
+    flags = CR.burst_flags(h, side, elig, {1: nl, -1: ns}, 0, 0.25)
+    t = CR.portfolio_rules(h, cid, hold, score, side, max_same_hour=2, allowed=CR.best_of_burst(h, cid, side, score, flags))
+    cut = 30
+    # (a) append a later batch: the flags / allowed / taken of the earlier hours are identical
+    h2, cid2, side2 = np.r_[h, np.full(8, 70)], np.r_[cid, np.arange(8)], np.r_[side, np.ones(8, int)]
+    hold2, score2 = np.r_[hold, np.full(8, 5)], np.r_[score, np.arange(8) / 10.0]
+    nl2, ns2 = np.bincount(h2[side2 == 1], minlength=80), np.bincount(h2[side2 == -1], minlength=80)
+    flags2 = CR.burst_flags(h2, side2, elig, {1: nl2, -1: ns2}, 0, 0.25)
+    t2 = CR.portfolio_rules(h2, cid2, hold2, score2, side2, max_same_hour=2, allowed=CR.best_of_burst(h2, cid2, side2, score2, flags2))
+    e = h < cut
+    assert np.array_equal(flags2[:n][e], flags[e]) and np.array_equal(t2[:n][e], t[e])
+    # (b) scramble the holds and scores of every LATER signal: the earlier decisions do not move
+    hold3, score3 = hold.copy(), score.copy()
+    hold3[~e] = rng.integers(1, 48, (~e).sum())
+    score3[~e] = rng.normal(size=(~e).sum())
+    t3 = CR.portfolio_rules(h, cid, hold3, score3, side, max_same_hour=2, allowed=CR.best_of_burst(h, cid, side, score3, flags))
+    assert np.array_equal(t3[e], t[e])
+
+
+def test_a_trade_halved_by_c2_and_by_h2_has_weight_one_half_not_a_quarter_and_the_json_has_real_booleans():
+    assert CR.combined_weight(np.array([0.5, 0.5, 1.0, 1.0]), np.array([0.5, 1.0, 0.5, 1.0])).tolist() == [0.5, 0.5, 0.5, 1.0]
+    sig, table, lo, loader, _ = conc_world()
+    out, _ = CR.run_conc_study(sig, table, lo, loader, A0, 340, log=lambda *a: None, regression=None)
+    json.dumps(out)                                                                                   # no numpy booleans left in the results (they would have become the strings "True"/"False")
+    assert all(isinstance(c, bool) for p in out['baselines'].values() for r in p['rows'].values() for c in r['crit'])
