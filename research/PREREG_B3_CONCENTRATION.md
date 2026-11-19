@@ -1,7 +1,7 @@
 # B3 - Concentration control for regime-timing models: PRE-REGISTRATION
 
-Written 2026-11-19 BEFORE any code or number of the rules below. Branch rm/B-signal-dump (from origin/master). Lane B: research only (new module + stage + tests + research/ files). Nothing here can reach the bot.
-STATUS: **DRAFT v2 (Ahmed's decisions of 2026-11-19 applied) - NOT frozen. Nothing is implemented or run.** It is frozen only AFTER the sigdump run (descriptive dump, no outcomes) has fixed the burst threshold X, which is then recorded in this file; a later change = a new experiment, reported as such.
+Written 2026-11-19 BEFORE any code or number of the rules below. Drafted on rm/B-signal-dump, frozen on rm/B-conc. Lane B: research only (new module + stage + tests + research/ files). Nothing here can reach the bot.
+STATUS: **FROZEN 2026-11-19** (Ahmed's decisions of 2026-11-19; the burst threshold X = 25 % was fixed from the sigdump run, which contains no outcome R, and is recorded below; the SECONDARY section was added at Ahmed's request BEFORE freezing). No further edit; a later change = a new experiment, reported as such. Implementation (JOB_MODE=conc) follows on a new branch.
 
 ## Why (what is already known, what is new)
 The futures model behaves like a regime-timing model: many coins signal the same side in the same hour. T2.1 already tested rules on the number of same-direction POSITIONS that are open at once: **c1** (cap 3) FAILED (CURRENT mean R -0.026, Calmar 4.13 vs 5.78), **c2** (4th and 5th concurrent same-direction position at HALF size) PASSED against both baselines (MTM maxDD CURRENT -14.2 % -> -8.7 %, TP1 -11.6 % -> -6.9 %, bootstrap interval excludes 0, Calmar better), and T2.2 ships it behind `SAME_DIR_HALF_SIZE` (off | testnet | live | both). What is NOT known: whether controlling the concentration at the SIGNAL-HOUR level (how many same-side entries are opened in ONE hour, and what a "burst hour" is) adds anything beyond c2. The descriptive dump (d, `JOB_MODE=sigdump`, no outcomes) gives the frequencies the thresholds below are based on.
@@ -43,7 +43,7 @@ Anything else = "no evidence". A pass against one baseline only is reported agai
 1. Label plan reproduces the shard labels (>= 99.5 % identical, rest within 0.02 R); T1.1d control (n 2320, +0.137, maxDD -9.3 %) and the portfolio-code equality - as T2.1/B1/B2.
 2. The baselines reproduce RESULTS_T2_1 (CURRENT n 2081, +0.118, MTM -14.2 %; TP1 n 3316, +0.053, MTM -11.6 %) AND c2 reproduces its T2.1 numbers (CURRENT MTM -8.7 %, TP1 -6.9 %).
 3. A rule with an empty trigger set (X = infinity, cap = 5) is bit-identical to its baseline (taken set, R, hold, weights).
-4. The dump (d) portfolio and this study's baseline portfolio agree (same entries per hour).
+4. The dump (d) portfolio and this study's baseline label-plan portfolio agree (same entries per hour), and the burst-hour count at X = 25 % reproduces the dump (9.9 % of 17472 hours, same table code).
 5. Unit tests of the in-hour ordering: the k-th taken same-direction entry, ties, a signal rejected by the cap does not count, hours with both sides signalling, the first/last hour of a fold.
 6. Causality: the burst share and the entry ranks use only the signal-hour batch (all computed at the same close); no outcome (R, hold) of any trade enters a rule's decision.
 7. No-lookahead reviewer on the new module before the first full run.
@@ -61,6 +61,13 @@ Ahmed starts JOB_MODE=conc on the futures-trainer after the push (one run = the 
 4. **Incremental-value bar kept:** a rule must be at least 1 point of MTM maxDD better than c2's own (same baseline, same run), bootstrap median agreeing, Calmar not lower than c2's.
 5. **New mode JOB_MODE=conc** (stage K, trainer only): approved. Implementation starts on a NEW branch after this file is frozen.
 
-## To be filled in at freezing (after the sigdump run)
-- sigdump run date / log: ____ ; same-side share per hour p50 / p90 / p95 / p99 / max: ____ ; hours > 10 / 25 / 50 %: ____
-- **X = ____ %** (nearest round share to p99) ; burst hours at X = ____ (>= 40 required for h3) ; FROZEN on ____
+## Burst threshold, fixed from the sigdump run (2026-11-19, trainer log of `JOB_MODE=sigdump`; INTEGRITY 2 and 3 OK; no outcome R in it)
+- Hours in the test folds: 17472. Same-side signal share per hour (hours with >= 10 eligible coins): p50 0.0 %, p90 24.6 %, p95 61.6 %, p99 100.0 %.
+- Hours with MORE than 25 % of the eligible coins signalling the same side: 9.9 % of the hours (~1730 hours), and those hours hold **86.3 % of all signals**.
+- Portfolio slots (T1.1d label plan): all 5 slots full in 6491 hours, of which 5776 in ONE direction; >= 3 positions open in 9907 hours, of which 8720 in one direction.
+- **X = 25 %**: the allowed share (10 / 15 / 20 / 25 %) nearest to p99 = 100 %. Burst hours at X: 9.9 % of 17472 (~1730, >= 40), so h3 STAYS in the family.
+- Consequence stated before any rule is run: because 86.3 % of the signals sit in burst hours, h3 (only the best signal of the bursting side) removes most signals and will cut the number of trades a lot; the trades/month change is reported for every rule, and no trade-count limit applies to the RISK REDUCTION criteria (c-v), as in T2.1 (c1). Burst hours are the NORM for this model, not a rare event.
+
+## SECONDARY, report-only (added before freezing, at Ahmed's request 2026-11-19): the same rules on the LIVE SPOT setup
+No verdict, not in the Holm family, not used in any criterion above. The rules h1, h2 and h3 (same definitions, X = 25 %, N = 2) are applied to the walk-forward signals of the spot xs1 recipe as the T1.5 monthly job builds them (spot 1h bars of the live 64-coin list from the data.binance.vision archives already cached on the trainer volume, the T1.5 walk-forward, tier vol24 >= 5M$ = the live spot universe filter), traded like the live bot: plan TP1 (all at 1R), cap 5, one position per coin, **c2 ON in every row** (the 4th / 5th same-direction position at half size; a trade that is half-sized by c2 AND by h2 has weight 0.5, not 0.25), label cost, limit legs without maker rebate. Rows: live setup alone (c2 on), + h1, + h2, + h3. For each row and for risk 0.25 % and 1.0 % per trade (compounding): trades, mean R, return, realised-close maxDD and MTM maxDD in EQUITY %, next to the bot's 15 % equity stop (flagged where the MTM maxDD is deeper). The burst share on the spot side is the spot signals' share of the spot eligible coins (vol24 >= 5M$, hours with >= 10 eligible). A failure of this section never stops the primary study.
+
