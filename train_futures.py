@@ -1191,7 +1191,7 @@ def run_macro(workdir=None):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--small', action='store_true')
-    ap.add_argument('--mode', choices=['small', 'full', 'pack', 'exits', 'slmgmt', 'macro'])
+    ap.add_argument('--mode', choices=['small', 'full', 'pack', 'exits', 'slmgmt', 'macro', 'monthly'])
     ap.add_argument('--stage', choices=STAGES + ('G', 'H', 'I'))
     ap.add_argument('--cfg')
     ap.add_argument('--from', dest='first', default='A')
@@ -1202,13 +1202,13 @@ def main(argv=None):
     if a.stage:
         return run_stage(a.stage, _read_json(a.cfg))
     env_mode = os.getenv('JOB_MODE', '').strip().lower()
-    if env_mode not in ('', 'small', 'full', 'pack', 'exits', 'slmgmt', 'macro'):
-        raise SystemExit(f'JOB_MODE={env_mode!r} is not one of full | pack | exits | slmgmt | macro: refusing to guess')
+    if env_mode not in ('', 'small', 'full', 'pack', 'exits', 'slmgmt', 'macro', 'monthly'):
+        raise SystemExit(f'JOB_MODE={env_mode!r} is not one of full | pack | exits | slmgmt | macro | monthly: refusing to guess')
     # JOB_MODE=pack wins over the start command's --mode full (Railway config-as-code pins the command; the variable is the switch). It is
     # one-way on purpose: no variable can turn a pack/small start command INTO a full rebuild.
-    mode = env_mode if env_mode in ('pack', 'exits', 'slmgmt', 'macro') else ('small' if a.small else (a.mode or env_mode))
-    if mode not in ('small', 'full', 'pack', 'exits', 'slmgmt', 'macro'):
-        raise SystemExit('give --small, --mode full, --mode pack, --mode exits, --mode slmgmt or --mode macro')
+    mode = env_mode if env_mode in ('pack', 'exits', 'slmgmt', 'macro', 'monthly') else ('small' if a.small else (a.mode or env_mode))
+    if mode not in ('small', 'full', 'pack', 'exits', 'slmgmt', 'macro', 'monthly'):
+        raise SystemExit('give --small, --mode full, --mode pack, --mode exits, --mode slmgmt, --mode macro or --mode monthly')
     if mode == 'pack':
         return run_pack(a.workdir)
     if mode == 'exits':
@@ -1217,6 +1217,9 @@ def main(argv=None):
         return run_slmgmt(a.workdir)
     if mode == 'macro':
         return run_macro(a.workdir)
+    if mode == 'monthly':
+        import monthly_job
+        return monthly_job.main(a.workdir)
     if mode == 'full' and os.getenv('JOB_ENABLED', '').lower() != 'true':
         print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
         return 0

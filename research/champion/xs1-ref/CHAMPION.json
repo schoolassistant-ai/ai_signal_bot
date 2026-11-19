@@ -1,0 +1,23 @@
+{
+ "feature_set": "xs1-ref",
+ "files": {
+  "meta.json": {
+   "sha256": "0cd693fececffc3539bffd205396547c57b14c36edd724a20240a1c0ee9bb46e",
+   "size": 1151
+  },
+  "model_L.txt": {
+   "sha256": "f7b46c2e2b4bdec5c84b2c1cce2ff204560e289acf15cc30c66f9046d3ac7a67",
+   "size": 245715
+  },
+  "model_S.txt": {
+   "sha256": "2be1b7ed314e0439746551bc407753b70c32c1fd53d8784eb21a1a47ec55951d",
+   "size": 245884
+  }
+ },
+ "n_features": 65,
+ "source_archive_created_utc": "2026-11-18T00:03:54.981132+00:00",
+ "thr_L": 0.17684419016979153,
+ "thr_S": 0.24019796063847157,
+ "train_rows": 456523,
+ "trained_at": "2026-10-30 17:00:00"
+}

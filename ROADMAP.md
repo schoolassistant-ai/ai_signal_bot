@@ -231,6 +231,7 @@ Acceptance: G1–G5. STOP: give Ahmed the push + what to watch for 1 week.
 - Promotion criteria (pre-registered): WF evidence ≥ +0.02R/trade vs champion with ≥ 2 SE, drawdown not
   worse, ≥ 4/5 half-years; AND shadow non-inferiority (no worse than champion beyond noise, no anomalies,
   parity clean) over ≥ 1 week.
+- WF-evidence minimum (T1.4 minimum 7, wording agreed 2026-11-18): the registry entry carries the job-written evidence block `wf` (schema in `spot_pack.py` docstring). `wf.evidence_kind == "variant"` (T1.7): `wf.superiority.verdict == "pass"` (the pre-registered test above: >= +0.02 R vs the champion with >= 2 SE, drawdown not worse, >= 4/5 half-years). `wf.evidence_kind == "refit"` (the monthly same-recipe refit of T1.5, where the walk-forward difference to the champion recipe is 0 by construction and `superiority.verdict == "n/a"`): `wf.recipe_ok.verdict == "pass"` (gates a-d pass, mean R > 0, MTM maxDD no worse than the reference recipe's + 1 pt (null on the first run), >= 4/5 half-years positive), AND the shadow minimums 1-6 and 10-12 still apply. `purged == true` and `embargo_hours >= 48` are required in both cases. The block is written by the job, never by the bot.
 - Telegram message with the comparison + buttons (رقّي / ارمي), gated, two-step. `/models`, `/promote`,
   `/rollback` (previous champion in seconds). Promotion swaps the entry model only; all risk guards persist.
 - On promotion of a new entry model: freeze the current model's 300-signal evaluation at its count and keep
@@ -253,6 +254,7 @@ Acceptance: G1, G5 (job RAM/time with 3 variants), correction method tested on s
 Monthly (and on drift alert later), separate process, memory-capped: retrain → WF report → register as
 challenger → shadow. Never auto-promotes. Failure → alert, champion unchanged.
 Acceptance: G1, G5 on Railway-size data.
+Trainer side (DONE locally 2026-11-18, Lane B, design `research/DESIGN_T1.5_TRAINER.md`): `JOB_MODE=monthly` on the futures-trainer (Railway cron day 2, 03:20 UTC), spot xs1-ref line, data.binance.vision archives (REST only for <= 3 missing days under a 60 % weight budget), evidence block + package -> Railway Bucket (write-only credentials; `spot/<version>/package.tar.gz`, `manifest.json`, then `spot/latest.json` LAST), a worse retrain is NOT published. Bot side (poll `spot/latest.json`, verify, register a CHALLENGER) = T1.5b, Lane A.
 
 ### T1.6 Research: monthly vs quarterly refit; 4H model       deps: T1.1 (research only, no bot changes)
 Walk-forward comparisons with section 0.5 standards. 4H model: same features on 4H bars, SL/TP in 4H ATR,

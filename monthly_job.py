@@ -1,0 +1,631 @@
+"""T1.5 (trainer side): the MONTHLY retraining job of the SPOT xs1-ref line. JOB_MODE=monthly on the futures-trainer service; own process; never imports bot.py / execution /
+trades / telegram; public data only; one-way to the bot through a Railway Bucket (write-only credentials here).
+
+Pipeline (all-or-nothing, every failure = NO publication, champion unchanged):
+  1 fetch   spot 1h klines of the live 64-coin list from the data.binance.vision archives (+ at most 3 days of throttled REST), cached on the volume
+  2 build   features.coin_features + features.cross_sectional (the SAME code the bot runs), labels, float32
+  3 wf      walk-forward evidence (quarterly folds, 365 d min train, purge >= 48 h, thr = 95th pct of TRAIN predictions) = train_futures.run_walk_forward
+  4 fit     the final model exactly like train.py (3 y window cut at end - 48 h, stride 3, 150 rounds, thr = 95th pct of train predictions)
+  5 gates   a recipe control (the champion window re-fitted == the champion artifact), b feature parity, c no-lookahead, d sanity
+  6 verdict recipe_ok (D1) - a retrain that is not recipe_ok is NOT published: summary to the research chat, files stay on the volume
+  7 publish package + manifest to the bucket, then latest.json LAST (the single commit point); only with MONTHLY_PUBLISH=true
+Design: research/DESIGN_T1.5_TRAINER.md.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+
+import features as F
+import futures_data as FD
+import spot_data as SD
+import spot_pack as SP
+import wf_futures as W
+
+HOUR_MS = 3_600_000
+DAY_MS = 24 * HOUR_MS
+FEATURE_SET = 'xs1-ref'
+BTC = 'BTCUSDT'
+YEARS, WARMUP_DAYS, PURGE_H = 3, 90, 48
+MIN_COIN_BARS = 2000                      # train.py: a coin with fewer bars is skipped
+GATE_THREADS = 2                          # the champion was trained with PARAMS num_threads=2: pinned for gate a and recorded in the provenance
+TIER_USD = 5_000_000.0                    # config.MIN_VOLUME_USD default: the live spot universe filter (W.TIERS contains it)
+TRAIN_ROWS_TOL, THR_TOL, RANK_CORR_FLOOR, SIGNAL_BAND, MAX_NAN_SHARE = 0.005, 0.02, 0.80, (0.025, 0.10), 0.05
+MAX_SKIPPED_COINS_SHARE, MAX_MISSING_BARS_SHARE, COINS_TOL = 0.05, 0.005, 3
+TAIL_HOURS, MIN_TAIL_ROWS = 96, 100
+REF_DD_SLACK_PT = 1.0                     # D1: MTM maxDD no worse than the champion recipe's reference + 1 point
+CHAMPION_DIR_DEFAULT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'research', 'champion', FEATURE_SET)
+
+
+class JobError(RuntimeError):
+    def __init__(self, stage, msg):
+        super().__init__(f'{stage}: {msg}')
+        self.stage = stage
+
+
+# ------------------------------------------------------------------------------------------------ config / small helpers
+def make_cfg(env=None, workdir=None):
+    e = os.environ if env is None else env
+    data_dir = e.get('DATA_DIR') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'state')
+    now = int(time.time() * 1000)
+    return dict(workdir=workdir or os.path.join(data_dir, 'spot'), years=float(e.get('MONTHLY_YEARS', YEARS)), warmup_days=int(e.get('MONTHLY_WARMUP_DAYS', WARMUP_DAYS)),
+                wf_min_train_days=int(e.get('MONTHLY_WF_MIN_TRAIN_DAYS', 365)), wf_test_days=int(e.get('MONTHLY_WF_TEST_DAYS', 91)),
+                threads=int(e.get('NUM_THREADS', GATE_THREADS)), max_rss_mb=float(e.get('MAX_RSS_MB', 3000)),
+                end_ms=int(e['MONTHLY_END_MS']) if e.get('MONTHLY_END_MS') else now // DAY_MS * DAY_MS,
+                publish=e.get('MONTHLY_PUBLISH', '').lower() == 'true', champion_dir=e.get('CHAMPION_DIR') or CHAMPION_DIR_DEFAULT,
+                coins=[c for c in e.get('MONTHLY_COINS', '').split(',') if c] or None,
+                ref_mtm_dd_pct=float(e['RECIPE_REF_MTM_DD_PCT']) if e.get('RECIPE_REF_MTM_DD_PCT') else None)
+
+
+def coin_list(cfg):
+    if cfg.get('coins'):
+        syms = [s.strip().upper() for s in cfg['coins']]
+    else:
+        import config
+        syms = [s.strip().upper() + 'USDT' for s in config.TRAIN_SYMBOLS if s.strip()]
+    return list(dict.fromkeys([BTC] + syms))
+
+
+def ts_ms(x):
+    """A naive timestamp string / Timestamp (UTC by convention) -> epoch milliseconds, independent of the pandas datetime resolution."""
+    return int(pd.Timestamp(x).tz_localize('UTC').timestamp() * 1000) if pd.Timestamp(x).tzinfo is None else int(pd.Timestamp(x).timestamp() * 1000)
+
+
+def _json(path, default=None):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _atomic(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(data if isinstance(data, bytes) else data.encode('utf-8'))
+    os.replace(tmp, path)
+
+
+def code_commit():
+    for k in ('RAILWAY_GIT_COMMIT_SHA', 'GIT_COMMIT_SHA'):
+        if os.getenv(k):
+            return os.getenv(k)[:40]
+    try:
+        return subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, timeout=5, text=True, cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip() or 'unknown'
+    except Exception:  # noqa: BLE001
+        return 'unknown'
+
+
+class Stages:
+    """Seconds + peak RSS per stage (the G5 numbers)."""
+
+    def __init__(self, log):
+        self.rows, self.log = [], log
+
+    def run(self, name, fn, *a, **k):
+        import train_futures as T
+        t0 = time.time()
+        try:
+            return fn(*a, **k)
+        finally:
+            cur, peak = T.mem_mb()
+            self.rows.append(dict(stage=name, seconds=round(time.time() - t0, 1), peak_rss_mb=round(peak) if peak else None))
+            self.log(f'  [G5] stage {name}: {self.rows[-1]["seconds"]} s, peak RSS {self.rows[-1]["peak_rss_mb"]} MB')
+
+
+# ------------------------------------------------------------------------------------------------ 1 fetch
+def fetch_all(cfg, symbols, loader, budget, log, guard_fn=None):
+    """Returns (raw, grid0, skipped). A coin is SKIPPED (and the skip recorded in the provenance) when it has < MIN_COIN_BARS bars, a data gap the archive cannot fill
+    (SD.DataGap: delisted / halted / just listed), or more than MAX_MISSING_BARS_SHARE missing hourly bars (the features are positional, a hole misaligns them).
+    BTCUSDT must load; more than MAX_SKIPPED_COINS_SHARE of the coin list skipped = the job stops (the cross-sectional population would no longer be the live one)."""
+    grid0 = int(cfg['end_ms'] - (cfg['years'] * 365 + cfg['warmup_days']) * DAY_MS) // HOUR_MS * HOUR_MS
+    cache = os.path.join(cfg['workdir'], 'raw')
+    raw, skipped = {}, {}
+    for s in symbols:
+        if guard_fn:
+            guard_fn(f'fetch {s}')
+        try:
+            a = loader(s, cache, grid0, cfg['end_ms'], budget)
+        except SD.DataGap as e:
+            if s == BTC:
+                raise JobError('fetch', f'BTCUSDT: {e}')
+            skipped[s] = f'data gap: {e}'
+            log(f'  skip {s}: {skipped[s]}')
+            continue
+        gap = SD.missing_share(a) if len(a) else 0.0
+        if s == BTC and (len(a) < MIN_COIN_BARS or gap > MAX_MISSING_BARS_SHARE):
+            raise JobError('fetch', 'BTCUSDT has too little or too holey history')
+        if len(a) < MIN_COIN_BARS:
+            skipped[s] = f'only {len(a)} bars'
+        elif gap > MAX_MISSING_BARS_SHARE:
+            skipped[s] = f'{gap * 100:.2f} % of the hourly bars are missing'
+        else:
+            raw[s] = a
+            continue
+        log(f'  skip {s}: {skipped[s]}')
+    if len(skipped) > MAX_SKIPPED_COINS_SHARE * len(symbols):
+        raise JobError('fetch', f'{len(skipped)} of {len(symbols)} coins skipped ({", ".join(sorted(skipped))}): the training population would differ from the live one')
+    return raw, grid0, skipped
+
+
+# ------------------------------------------------------------------------------------------------ 2 build
+def to_frame(a):
+    return pd.DataFrame({'time': pd.to_datetime(a[:, 0].astype('int64'), unit='ms'), 'open': a[:, 1], 'high': a[:, 2], 'low': a[:, 3], 'close': a[:, 4],
+                         'volume': a[:, 5], 'quote_volume': a[:, 6]})
+
+
+def base_features(meta_feats):
+    return [f for f in meta_feats if f not in F.XS_FEATURES]
+
+
+def build_dataset(raw, feats, grid0_ms, guard_fn=None):
+    """Per coin (in the dict order train.py uses): features + labels, the cross-sectional columns over ALL coins, rows with RL/RS/ret168 present, float32.
+    Returns D (X, hidx, cid, RL, RS, HL, HS, V, tms) + the xs inputs for the parity gate."""
+    syms = list(raw)
+    btc = F.btc_frame(to_frame(raw[BTC]))
+    base_cols = [c for c in feats if c not in F.XS_FEATURES]
+    parts, xs_in = {}, {}
+    for s in syms:
+        if guard_fn:
+            guard_fn(f'build {s}')
+        X = F.coin_features(to_frame(raw[s]), btc, with_labels=True)
+        X['vol24'] = pd.Series(raw[s][:, 6]).rolling(24).sum().to_numpy()
+        xs_in[s] = X[['time'] + F.XS_BASE_COLS].copy()
+        keep = list(dict.fromkeys(base_cols + ['time', 'RL', 'RS', 'HL', 'HS', 'vol24', 'ret168']))
+        P = X[keep].copy()
+        num = [c for c in keep if c != 'time']
+        P[num] = P[num].astype(np.float32)                   # float32 as soon as the coin is done (train.py casts the same way): halves the build's memory
+        parts[s] = P
+        del X, P
+    xs = F.cross_sectional(xs_in)
+    cols = {k: [] for k in ('X', 'hidx', 'cid', 'RL', 'RS', 'HL', 'HS', 'V', 'tms')}
+    tail_x, tail_v = [], []
+    for j, s in enumerate(syms):
+        X = pd.concat([parts.pop(s).reset_index(drop=True), xs[s].drop(columns='time').reset_index(drop=True).astype(np.float32)], axis=1)
+        last_t = X['time'].max()
+        tl = X[(X['time'] >= last_t - pd.Timedelta(hours=TAIL_HOURS - 1)) & X['ret168'].notna()]       # the newest bars: features exist, labels do not (out of sample for the fit)
+        tail_x.append(tl[feats].to_numpy(np.float32))
+        tail_v.append(tl['vol24'].to_numpy(np.float32))
+        X = X.dropna(subset=['RL', 'RS', 'ret168'])
+        tms = X['time'].to_numpy('datetime64[ms]').astype('int64')
+        cols['X'].append(X[feats].to_numpy(np.float32))
+        cols['hidx'].append(((tms - grid0_ms) // HOUR_MS).astype(np.int64))
+        cols['cid'].append(np.full(len(X), j, np.int32))
+        for k in ('RL', 'RS', 'HL', 'HS'):
+            cols[k].append(X[k].to_numpy(np.float32))
+        cols['V'].append(X['vol24'].to_numpy(np.float32))
+        cols['tms'].append(tms)
+    D = {k: np.concatenate(v) for k, v in cols.items()}
+    D['coins'] = syms
+    D['Xt'], D['Vt'] = np.concatenate(tail_x), np.concatenate(tail_v)
+    return D, xs_in, xs
+
+
+# ------------------------------------------------------------------------------------------------ 3 walk-forward evidence
+def wf_run(D, grid0_ms, cfg, log, guard_fn=None):
+    import train_futures as T
+    lo_h = cfg['warmup_days'] * 24
+    end_h = int(D['hidx'].max()) + 1
+    folds = W.make_folds(lo_h, end_h, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+    if not folds:
+        raise JobError('wf', f'not enough data for a walk-forward fold ({end_h - lo_h} h after warm-up)')
+    params = dict(T.PARAMS, num_threads=cfg['threads'])
+    tr, info = T.run_walk_forward(D, folds, lo_h, params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=log)
+    span_h = folds[-1][1] - folds[0][0]
+    res = W.evaluate(tr, grid0_ms, span_h)
+    return res, info, span_h, folds
+
+
+def expected_halves(folds, grid0_ms):
+    out = set()
+    for t_lo, t_hi in folds:
+        for hh in range(int(t_lo), int(t_hi), 24):
+            t = pd.Timestamp(int(grid0_ms) + hh * HOUR_MS, unit='ms')
+            out.add(f'{t.year}H{1 if t.month <= 6 else 2}')
+    return sorted(out)
+
+
+def summarize(res, info, span_h, halves=None):
+    r = res[TIER_USD]
+    t = r['taken']
+    h = lambda s: {'n': int(s['n']), 'mean_R': None if not s['n'] or s['mean'] != s['mean'] else round(float(s['mean']), 4)}      # noqa: E731
+    return {'n': int(t['n']), 'mean_R': round(float(t['mean']), 4), 'se_R': round(float(t['se']), 4), 'win_pct': round(float(t['win']) * 100, 1), 'pf': round(float(t['pf']), 3),
+            'max_dd_realised_pct': round(float(r['maxdd']) * 100, 2), 'max_dd_mtm_pct': round(float(r['maxdd_mtm']) * 100, 2),
+            'calmar': round(float(r['ret'] / abs(r['maxdd_mtm'])), 3) if r['maxdd_mtm'] else None, 'return_pct': round(float(r['ret']) * 100, 1),
+            'trades_per_month': round(float(t['per_month']), 1), 'by_half': {k: (h(r['by_half'][k]) if k in r['by_half'] else {'n': 0, 'mean_R': None}) for k in (halves or sorted(r['by_half']))}, 'long_short': {k: h(v) for k, v in r['by_side'].items()},
+            'folds': [{k: i.get(k) for k in ('fold', 'thr_L', 'thr_S', 'signal_rate', 'signals', 'train_rows', 'test_rows')} for i in info], 'span_h': int(span_h)}
+
+
+def format_wf_report(summary, meta_line):
+    L = ['=== T1.5 SPOT xs1-ref WALK-FORWARD REPORT ===', meta_line,
+         f"train_q95 thresholds, purge>={PURGE_H}h, quarterly folds, vol24 >= {TIER_USD / 1e6:.0f}M$ tier, portfolio cap {W.CAP}, risk {W.RISK_PCT * 100:.2f}%/trade, label cost 0.0008",
+         f"PORTFOLIO n={summary['n']} meanR={summary['mean_R']:+.3f} SE={summary['se_R']:.3f} win={summary['win_pct']:.0f}% PF={summary['pf']:.2f} /mo={summary['trades_per_month']:.1f} "
+         f"maxDD={summary['max_dd_realised_pct']:+.1f}% maxDD(MTM)={summary['max_dd_mtm_pct']:+.1f}% return={summary['return_pct']:+.0f}% Calmar={summary['calmar']}",
+         'by half: ' + ' | '.join(f"{k}: n={v['n']} {v['mean_R']}" for k, v in summary['by_half'].items()),
+         'long/short: ' + ' | '.join(f"{k}: n={v['n']} {v['mean_R']}" for k, v in summary['long_short'].items()),
+         'folds: ' + ' | '.join(f"{f['fold'] + 1}: thrL {f['thr_L']:.3f} thrS {f['thr_S']:.3f} rate {f['signal_rate']}" for f in summary['folds'])]
+    return '\n'.join(L)
+
+
+# ------------------------------------------------------------------------------------------------ 4 final fit (train.py recipe, exactly)
+def fit_window_idx(D, end_ms, years=YEARS, upto_ms=None):
+    """train.py: tr = D[(time >= end - years*365d) & (time < end - 48h)].iloc[::3]  (global stride over the coin-ordered rows). upto_ms restricts D to rows <= it
+    first (gate a re-creates the champion's data cut)."""
+    tms = D['tms']
+    ok = (tms >= end_ms - int(years * 365) * DAY_MS) & (tms < end_ms - PURGE_H * HOUR_MS)
+    if upto_ms is not None:
+        ok &= tms <= upto_ms
+    return np.nonzero(ok)[0][::3]
+
+
+def fit_models(D, idx, feats, threads, rounds=None):
+    import lightgbm as lgb
+    import train_futures as T
+    params = dict(T.PARAMS, num_threads=threads)
+    out = {}
+    for side in 'LS':
+        y = D['R' + side][idx].clip(-2, 2.2)
+        m = lgb.train(params, lgb.Dataset(D['X'][idx], y, feature_name=list(feats)), rounds or T.ROUNDS)      # named columns: a column-order mismatch on the bot side cannot go unnoticed
+        out[side] = (m, float(np.quantile(m.predict(D['X'][idx]), 0.95)))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ 5 gates
+def load_champion(champion_dir):
+    """The xs1-ref champion artifact (committed under research/champion/xs1-ref by tools/champion_from_backup.py, or CHAMPION_DIR). None when absent/invalid."""
+    import lightgbm as lgb
+    meta = _json(os.path.join(champion_dir, 'meta.json'))
+    if not (isinstance(meta, dict) and meta.get('feature_set') == FEATURE_SET and isinstance(meta.get('features'), list) and meta.get('trained_at')):
+        return None
+    try:
+        import challenger_pack as CP
+        CP.validate_models_in_child(champion_dir, len(meta['features']))              # LightGBM ABORTS the process on a damaged model file: look at it in a child first
+        return dict(meta=meta, L=lgb.Booster(model_file=os.path.join(champion_dir, 'model_L.txt')), S=lgb.Booster(model_file=os.path.join(champion_dir, 'model_S.txt')))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _spearman(a, b):
+    if len(a) < 10:
+        return float('nan')
+    ra, rb = pd.Series(a).rank().to_numpy(), pd.Series(b).rank().to_numpy()
+    return float(np.corrcoef(ra, rb)[0, 1])
+
+
+def gate_a(D, champion, threads=GATE_THREADS):
+    """RECIPE CONTROL: re-fit the champion's own window with the job's code and compare with the champion artifact (rows, thresholds, prediction rank correlation).
+    The thread count is pinned and recorded (LightGBM determinism)."""
+    meta = champion['meta']
+    end_c = ts_ms(meta['trained_at'])
+    idx = fit_window_idx(D, end_c, upto_ms=end_c)
+    feats_ok = D['feats'] == meta['features']
+    if not len(idx) or not feats_ok:
+        return dict(ok=False, reason='no rows in the champion window' if not len(idx) else 'feature list differs from the champion', threads=threads)
+    fit = fit_models(D, idx, meta['features'], threads)
+    tail = np.nonzero((D['tms'] > end_c - 30 * DAY_MS) & (D['tms'] <= end_c))[0]
+    if len(tail) > 100_000:
+        tail = tail[:: max(1, len(tail) // 100_000)]
+    corr = {s: _spearman(fit[s][0].predict(D['X'][tail]), champion[s].predict(D['X'][tail])) for s in 'LS'}
+    rows_diff = abs(len(idx) - int(meta.get('train_rows', 0))) / max(int(meta.get('train_rows', 1)), 1)
+    thr_diff = {s: abs(fit[s][1] - float(meta['thr_' + s])) / max(abs(float(meta['thr_' + s])), 1e-9) for s in 'LS'}
+    n_coins, champ_coins = len(D['coins']), meta.get('coins')
+    coins_ok = champ_coins is None or abs(n_coins - int(champ_coins)) <= COINS_TOL
+    ok = rows_diff <= TRAIN_ROWS_TOL and all(v <= THR_TOL for v in thr_diff.values()) and all(c >= 0.99 for c in corr.values()) and coins_ok
+    return dict(ok=bool(ok), threads=threads, coins=n_coins, champion_coins=champ_coins, coins_ok=bool(coins_ok), train_rows=int(len(idx)), champion_train_rows=int(meta.get('train_rows', 0)), rows_diff=round(rows_diff, 5),
+                thr_diff={k: round(v, 5) for k, v in thr_diff.items()}, rank_corr={k: round(v, 5) for k, v in corr.items()},
+                tolerances=dict(rows=TRAIN_ROWS_TOL, thr=THR_TOL, rank_corr=0.99), last_data_time=str(pd.Timestamp(D['tms'].max(), unit='ms')))
+
+
+def windowed_parity(raw, D, bars=2500, n=3, back=100):
+    """REPORT ONLY (never gates): the live bot computes features on the last WINDOW_BARS (2500) candles; training uses the full history. For a few coins, features at the bar
+    `back` hours before the end computed on a 2500-bar window ending there vs the full-history row: the largest absolute differences per feature."""
+    feats = D['feats']
+    base = [f for f in feats if f not in F.XS_FEATURES]
+    out = {}
+    btc_full = raw[BTC]
+    for s in list(raw)[:n]:
+        a = raw[s]
+        k = len(a) - back
+        t_star = int(a[k, 0])
+        if k < bars:
+            continue
+        bt = btc_full[btc_full[:, 0] <= t_star][-bars:]
+        win = F.coin_features(to_frame(a[k - bars + 1:k + 1]), F.btc_frame(to_frame(bt)), with_labels=False)
+        row_w = win.iloc[-1]
+        j = D['coins'].index(s)
+        sel = np.nonzero((D['cid'] == j) & (D['tms'] == t_star))[0]
+        if not len(sel):
+            continue
+        full = D['X'][sel[0]]
+        for f in base:
+            v, w = float(full[feats.index(f)]), float(row_w[f])
+            if np.isfinite(v) and np.isfinite(w):
+                out[f] = max(out.get(f, 0.0), abs(v - w) / max(1.0, abs(v)))
+    return {'max_rel_diff': round(max(out.values()), 6) if out else None, 'features_over_1e-3': sorted(f for f, d in out.items() if d > 1e-3), 'coins_checked': n}
+
+
+def gate_b(D, xs_in, xs, feats, lo_h=0, raw=None):
+    """FEATURE PARITY (train/serve skew): the cross-sectional columns of the latest hour from the FULL history == the way the bot computes them (one row per coin, ranked against the
+    fixed reference population: features.cross_sectional_vs_reference, the live function); no +-inf and a bounded NaN share after the warm-up. The 2500-bar window parity is
+    reported, not gated."""
+    t_all = pd.concat([f['time'].dropna() for f in xs_in.values()])
+    counts = t_all.value_counts()
+    cand = counts[counts >= max(2, int(0.5 * len(xs_in)))]
+    last = cand.index.max() if len(cand) else None
+    mism = mism_ref = checked = 0
+    if last is not None:
+        rows = {s: f[f['time'] == last] for s, f in xs_in.items() if (f['time'] == last).any()}
+        single = F.cross_sectional(rows)
+        live = F.cross_sectional_vs_reference(rows, rows)
+        for s in single:
+            full = xs[s][xs[s]['time'] == last]
+            if len(full) == 1 and len(single[s]) == 1:
+                b = full.drop(columns='time').to_numpy(float)
+                checked += 1
+                mism += int(not np.allclose(single[s].drop(columns='time').to_numpy(float), b, rtol=0, atol=1e-12, equal_nan=True))
+                mism_ref += int(not np.allclose(live[s].drop(columns='time').to_numpy(float), b, rtol=0, atol=1e-9, equal_nan=True))
+    X = D['X'][D['hidx'] >= lo_h]                                    # after the warm-up period: the features must be complete there
+    sample = X[:: max(1, len(X) // 200_000)]
+    inf = bool(np.isinf(sample).any())
+    nan_share = float(np.isnan(sample).mean(axis=0).max()) if len(sample) else 1.0
+    out = dict(ok=bool(checked > 0 and mism == 0 and mism_ref == 0 and not inf and nan_share <= MAX_NAN_SHARE), xs_hour=str(last), xs_coins_checked=checked, xs_mismatches=mism,
+               xs_vs_reference_mismatches=mism_ref, has_inf=inf, max_nan_share=round(nan_share, 4))
+    if raw is not None:
+        try:
+            out['windowed_2500_report_only'] = windowed_parity(raw, dict(D, feats=feats))
+        except Exception as e:  # noqa: BLE001
+            out['windowed_2500_report_only'] = {'error': e.__class__.__name__}
+    return out
+
+
+def gate_c(D, idx, end_ms, folds=None, lo_h=0):
+    """NO LOOKAHEAD: (1) the final fit - every training row's 48 h label window ends before the cut (train.py: time < end - 48 h); (2) the walk-forward - for EVERY fold the
+    training rows (the same mask run_walk_forward builds) end at least 48 h before the test fold starts."""
+    import train_futures as T
+    last_train = int(D['tms'][idx].max()) if len(idx) else 0
+    fit_ok = bool(len(idx) and last_train + PURGE_H * HOUR_MS <= end_ms)
+    wf_ok, worst = True, None
+    for t_lo, t_hi in (folds or []):
+        m = np.nonzero((D['hidx'] >= lo_h) & T.purged_train_mask(D['hidx'], t_lo, t_hi) & (D['hidx'] < t_lo))[0]
+        if len(m):
+            gap = int(t_lo) - int(D['hidx'][m].max())
+            worst = gap if worst is None else min(worst, gap)
+            wf_ok &= gap > PURGE_H
+    return dict(ok=bool(fit_ok and wf_ok), fit_ok=fit_ok, wf_purge_ok=bool(wf_ok), min_hours_train_end_to_test_start=worst, folds_checked=len(folds or []),
+                last_train_time=str(pd.Timestamp(last_train, unit='ms')) if len(idx) else None, embargo_hours=PURGE_H)
+
+
+def gate_d(D, fit, champion, end_ms):
+    """SANITY of the new fit: finite thresholds; the signal rate on the NEWEST bars (the last ~4 days: features exist, labels do not, so they are out of sample for the fit;
+    falls back to the last 30 labelled days when there are too few) inside the band; rank correlation with the champion on the last 30 days."""
+    thr_ok = all(np.isfinite(fit[s][1]) for s in 'LS')
+    tail = np.nonzero((D['tms'] > end_ms - 30 * DAY_MS) & (D['V'] >= TIER_USD))[0]
+    out = dict(thr_L=fit['L'][1], thr_S=fit['S'][1], rows_30d=int(len(tail)))
+    if not len(tail):
+        return dict(ok=False, reason='no rows in the last 30 days', **out)
+    pL, pS = fit['L'][0].predict(D['X'][tail]), fit['S'][0].predict(D['X'][tail])
+    rate30 = float(np.mean((pL >= fit['L'][1]) | (pS >= fit['S'][1])))
+    rate, source = rate30, 'last 30 labelled days (in sample)'
+    if 'Xt' in D:
+        sel = np.nonzero(D['Vt'] >= TIER_USD)[0]
+        if len(sel) >= MIN_TAIL_ROWS:
+            tL, tS = fit['L'][0].predict(D['Xt'][sel]), fit['S'][0].predict(D['Xt'][sel])
+            rate, source = float(np.mean((tL >= fit['L'][1]) | (tS >= fit['S'][1]))), f'newest {TAIL_HOURS} h, unlabelled (out of sample), {len(sel)} rows'
+            out['rows_tail'] = int(len(sel))
+    corr = None
+    if champion is not None:
+        corr = {s: _spearman(p, champion[s].predict(D['X'][tail])) for s, p in (('L', pL), ('S', pS))}
+    ok = thr_ok and SIGNAL_BAND[0] <= rate <= SIGNAL_BAND[1] and (corr is None or all(c >= RANK_CORR_FLOOR for c in corr.values()))
+    return dict(ok=bool(ok), signal_rate=round(rate, 4), signal_rate_source=source, signal_rate_30d_in_sample=round(rate30, 4), band=SIGNAL_BAND,
+                rank_corr_champion=None if corr is None else {k: round(v, 4) for k, v in corr.items()}, rank_corr_floor=RANK_CORR_FLOOR, **out)
+
+
+# ------------------------------------------------------------------------------------------------ 6 verdict
+def recipe_ok(summary, gates, reference):
+    """D1: gates a-d pass, mean R > 0, MTM maxDD no worse than the reference recipe numbers + 1 point (null when there is no reference: first run), >= 4 of 5
+    half-years positive (all but one when fewer exist)."""
+    halves = [v['mean_R'] if v['n'] else None for v in summary['by_half'].values()]        # an EMPTY half-year is not positive
+    n_pos = sum(1 for m in halves if m is not None and m > 0)
+    need = 4 if len(halves) >= 5 else max(len(halves) - 1, 1)
+    crit = {'gates_pass': bool(all(g.get('ok') for g in gates.values())), 'mean_R_positive': bool(summary['mean_R'] > 0),
+            'mtm_maxdd_vs_reference': None if not reference else bool(summary['max_dd_mtm_pct'] >= reference['max_dd_mtm_pct'] - REF_DD_SLACK_PT),
+            'half_years_positive': {'n_pos': n_pos, 'n_total': len(halves), 'need': need, 'ok': bool(n_pos >= need)}}
+    ok = crit['gates_pass'] and crit['mean_R_positive'] and crit['mtm_maxdd_vs_reference'] is not False and crit['half_years_positive']['ok']
+    return {'verdict': 'pass' if ok else 'fail', 'criteria': crit, 'reference': reference, 'first_run': reference is None}
+
+
+def evidence_block(summary, gates, ok_block, provenance):
+    return {'schema': 1, 'embargo_hours': PURGE_H, 'purged': True, 'evidence_kind': 'refit', 'policy': 'train_q95', 'tier_usd': TIER_USD, 'summary': summary, 'recipe_ok': ok_block,
+            'superiority': {'verdict': 'n/a', 'reason': 'same-recipe refit: the walk-forward difference to the champion recipe is 0 by construction (judged in shadow)'},
+            'gates': gates, 'provenance': provenance}
+
+
+# ------------------------------------------------------------------------------------------------ 7 publish
+def version_id(trained_at, package_hash):
+    return 'spot-' + pd.Timestamp(trained_at).strftime('%Y%m%d') + '-' + FEATURE_SET + '-' + package_hash[:8]
+
+
+def upload(s3, version, package, manifest_bytes, latest_bytes, log):
+    """package + manifest first, `latest.json` LAST. The job has WRITE-ONLY credentials: it cannot read back, so each PUT's ETag is checked against the md5 of what was sent
+    when the store returns one; the bot re-verifies the sha256 of what it downloads."""
+    import hashlib
+    for key, data in ((f'spot/{version}/package.tar.gz', package), (f'spot/{version}/manifest.json', manifest_bytes)):
+        s3.put(key, data)
+        log(f'  uploaded {key} ({len(data)} bytes, sha256 {SP.sha(data)[:12]})')
+    s3.put('spot/latest.json', latest_bytes)
+    log(f'  committed spot/latest.json -> {version}')
+    return hashlib.md5(package).hexdigest()
+
+
+# ------------------------------------------------------------------------------------------------ the whole job
+def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, budget=None):
+    """Returns dict(status, ...). status: published | unpublished_worse | no_champion | dry_run_ok | failed. Never raises for a job-level failure (alerts instead)."""
+    import train_futures as T
+    wd = cfg['workdir']
+    os.makedirs(wd, exist_ok=True)
+    notify = notify or (lambda text: None)
+    st = Stages(log)
+    guard_fn = lambda w: T.guard(cfg['max_rss_mb'], w)       # noqa: E731
+    state = _json(os.path.join(wd, 'state.json'), {}) or {}
+    now = time.time()
+    if state.get('rate_limited_until', 0) > now:
+        msg = f"monthly retrain NOT started: the spot REST API asked us to wait until {time.strftime('%Y-%m-%d %H:%M', time.gmtime(state['rate_limited_until']))} UTC; champion unchanged"
+        notify(msg)
+        return dict(status='failed', stage='fetch', error='rate limited earlier')
+    stage = 'start'
+    try:
+        symbols = coin_list(cfg)
+        champion = load_champion(cfg['champion_dir'])
+        import config as _config                                       # read-only: the bundled model's feature list (train.py does the same)
+        bundled = _json(os.path.join(_config.BUNDLED_MODEL_DIR, 'meta.json'), {}) or {}
+        feats = champion['meta']['features'] if champion else base_features(bundled.get('features', [])) + list(F.XS_FEATURES)
+        stage = 'fetch'
+        budget = budget or SD.RestBudget()
+        raw, grid0, skipped = st.run('fetch', fetch_all, cfg, symbols, loader, budget, log, guard_fn)
+        stage = 'build'
+        D, xs_in, xs = st.run('build', build_dataset, raw, feats, grid0, guard_fn)
+        D['feats'] = feats
+        log(f'  rows {len(D["tms"])}, coins {len(raw)}, features {len(feats)}')
+        stage = 'wf'
+        res, info, span_h, folds = st.run('wf', wf_run, D, grid0, cfg, log, guard_fn)
+        summary = summarize(res, info, span_h, expected_halves(folds, grid0))
+        stage = 'fit'
+        end_ms = int(D['tms'].max())
+        idx = fit_window_idx(D, end_ms, cfg['years'])
+        fit = st.run('fit', fit_models, D, idx, feats, cfg['threads'])
+        stage = 'gates'
+        gates = {'a_recipe_control': st.run('gate_a', gate_a, D, champion) if champion else {'ok': False, 'reason': 'no xs1-ref champion artifact (research/champion/xs1-ref or CHAMPION_DIR)'},
+                 'b_feature_parity': gate_b(D, xs_in, xs, feats, cfg['warmup_days'] * 24, raw), 'c_no_lookahead': gate_c(D, idx, end_ms, folds, cfg['warmup_days'] * 24), 'd_sanity': gate_d(D, fit, champion, end_ms)}
+        reference = ({'max_dd_mtm_pct': cfg['ref_mtm_dd_pct'], 'source': 'RECIPE_REF_MTM_DD_PCT'} if cfg.get('ref_mtm_dd_pct') is not None else state.get('reference'))
+        stage = 'verdict'
+        ok_block = recipe_ok(summary, gates, reference)
+        trained_at = str(pd.Timestamp(end_ms, unit='ms'))
+        meta = dict(bundled, trained_at=trained_at, train_rows=int(len(idx)), coins=len(raw), features=feats, feature_set=FEATURE_SET, thr_L=fit['L'][1], thr_S=fit['S'][1],
+                    recipe=FEATURE_SET, params_threads=cfg['threads'])
+        prov = {'code_commit': code_commit(), 'threads': cfg['threads'], 'gate_a_threads': GATE_THREADS, 'window': {'grid_start_ms': int(grid0), 'end_ms': int(cfg['end_ms']), 'last_label_time': trained_at,
+                'years': cfg['years'], 'purge_h': PURGE_H}, 'coins': list(raw), 'skipped_coins': skipped, 'rows': int(len(D['tms'])), 'train_rows': int(len(idx)),
+                'input_hash': SP.sha(json.dumps([(s, int(len(a)), float(a[:, 4].sum())) for s, a in raw.items()]).encode())}
+        wf = evidence_block(summary, gates, ok_block, prov)
+        report = format_wf_report(summary, f'trained_at {trained_at}, {len(raw)} coins, {len(idx)} fit rows, threads {cfg["threads"]}, code {prov["code_commit"][:8]}')
+        blobs = {'model_L.txt': fit['L'][0].model_to_string().encode(), 'model_S.txt': fit['S'][0].model_to_string().encode(), 'meta.json': SP.dumps(meta), 'wf.json': SP.dumps(wf),
+                 'wf_report.txt': report.encode('utf-8')}
+        h8 = SP.sha(b''.join(blobs[n] for n in SP.FILES))
+        version = version_id(trained_at, h8)
+        package, manifest_bytes, manifest = SP.build_package(blobs, version, evidence_summary={'kind': 'refit', 'recipe_ok': ok_block['verdict'], 'superiority': 'n/a'}, provenance=prov)
+        out_dir = os.path.join(wd, 'out', version)
+        for n, b in blobs.items():
+            _atomic(os.path.join(out_dir, n), b)
+        _atomic(os.path.join(out_dir, 'g5.json'), json.dumps(st.rows, indent=1))        # timings/RSS stay OUT of the package: the same inputs must give the same bytes
+        _atomic(os.path.join(out_dir, 'package.tar.gz'), package)
+        _atomic(os.path.join(out_dir, 'manifest.json'), manifest_bytes)
+        crit = ok_block['criteria']
+        digest = (f"{version}: n {summary['n']} meanR {summary['mean_R']:+.3f} (SE {summary['se_R']:.3f}), MTM maxDD {summary['max_dd_mtm_pct']:+.1f}%, recipe_ok {ok_block['verdict']} "
+                  f"(gates {'OK' if crit['gates_pass'] else 'FAILED: ' + ','.join(k for k, g in gates.items() if not g.get('ok'))}, half-years {crit['half_years_positive']['n_pos']}/"
+                  f"{crit['half_years_positive']['n_total']}, vs reference {crit['mtm_maxdd_vs_reference']})")
+        log(report)
+        log(json.dumps({'gates': gates, 'recipe_ok': ok_block}, default=str)[:3000])
+        if not champion:
+            notify('monthly retrain: ran WITHOUT a champion artifact (gate a not available) - NOT published. ' + digest)
+            return dict(status='no_champion', version=version, digest=digest, g5=st.rows)
+        if ok_block['verdict'] != 'pass':
+            notify('monthly retrain WORSE / failed its gates - NOT published, files kept on the job volume. ' + digest)
+            return dict(status='unpublished_worse', version=version, digest=digest, g5=st.rows)
+        if not cfg['publish']:
+            notify('monthly retrain DRY RUN OK (MONTHLY_PUBLISH is not true) - nothing uploaded. ' + digest)
+            return dict(status='dry_run_ok', version=version, digest=digest, g5=st.rows)
+        stage = 'upload'
+        client = s3
+        if client is None:
+            import s3sigv4
+            client = s3sigv4.S3Client.from_env()
+        prev = state.get('last_published')
+        latest = SP.latest_json(version, SP.sha(package), len(package), SP.sha(manifest_bytes), {'kind': 'refit', 'recipe_ok': 'pass', 'superiority': 'n/a'},
+                                previous={'version': prev['version'], 'package_sha256': prev['package_sha256']} if prev else None)
+        upload(client, version, package, manifest_bytes, latest, log)
+        state['last_published'] = {'version': version, 'package_sha256': SP.sha(package), 'max_dd_mtm_pct': summary['max_dd_mtm_pct'], 'mean_R': summary['mean_R'], 'at': time.time()}
+        state.setdefault('reference', {'version': version, 'max_dd_mtm_pct': summary['max_dd_mtm_pct'], 'mean_R': summary['mean_R'], 'source': 'first published run (anchor, never ratcheted)'})
+        try:
+            _atomic(os.path.join(wd, 'state.json'), json.dumps(state, indent=1))
+        except OSError as e:
+            notify(f'monthly retrain PUBLISHED {version} but state.json could not be written ({e.__class__.__name__}): the next run will lack the previous/reference numbers')
+            return dict(status='published', version=version, digest=digest, g5=st.rows, warning='state not saved')
+        notify('monthly retrain PUBLISHED as a challenger for shadow. ' + digest)
+        return dict(status='published', version=version, digest=digest, g5=st.rows)
+    except FD.RateLimited as e:
+        wait = getattr(e, 'retry_after', None) or (86400 if getattr(e, 'status', None) == 418 else 3600)
+        state['rate_limited_until'] = time.time() + min(max(int(wait), 3600), 7 * 86400)         # honour Retry-After (at least an hour, at most a week)
+        _atomic(os.path.join(wd, 'state.json'), json.dumps(state, indent=1))
+        notify(f'monthly retrain FAILED at {stage}: {e}. Champion unchanged; no new attempt before {time.strftime("%Y-%m-%d %H:%M", time.gmtime(state["rate_limited_until"]))} UTC.')
+        return dict(status='failed', stage=stage, error=str(e))
+    except BaseException as e:  # noqa: BLE001  (also MemoryGuard): alert, never publish
+        msg = f'{e.__class__.__name__}: {e}'
+        notify(f'monthly retrain FAILED at {stage}: {msg[:300]}. Champion unchanged; workdir kept.')
+        log(f'monthly retrain FAILED at {stage}: {msg}')
+        if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            raise
+        return dict(status='failed', stage=stage, error=msg)
+
+
+def telegram_notifier():
+    """The JOB's own research bot (never the live bot's token): one sendMessage, best effort, no secret in the text."""
+    import train_futures as T
+    auth, chat = os.getenv(T.RESEARCH_AUTH_VAR, ''), os.getenv('RESEARCH_CHAT_ID', '')
+    if not (auth and chat):
+        return lambda text: print('research chat not configured: ' + text[:300], flush=True)
+
+    def send(text):
+        try:
+            import requests
+            requests.post(f'https://api.telegram.org/bot{auth}/sendMessage', data={'chat_id': chat, 'text': text[:3500]}, timeout=20)
+        except Exception:  # noqa: BLE001
+            print('research chat send failed (not retried): ' + text[:200], flush=True)
+    return send
+
+
+SCHEDULE_DAY, SCHEDULE_HOURS = 2, (3, 6)                    # day 2 of the month, 03:00 <= hour < 06:00 UTC (the cron is 03:20)
+MARKER = 'last_run.json'
+
+
+def schedule_check(workdir, env=None, now=None):
+    """Redeploy guard: every push to master redeploys the trainer, and JOB_ENABLED=true + JOB_MODE=monthly would then start a run. The job runs only in its window
+    (day 2 UTC, 03:00-06:00) and at most once per calendar month (a marker written only after a FINISHED run), unless MONTHLY_FORCE_RUN=true. Returns (run, reason)."""
+    e = os.environ if env is None else env
+    t = time.gmtime(time.time() if now is None else now)
+    month = f'{t.tm_year:04d}-{t.tm_mon:02d}'
+    if (e.get('MONTHLY_FORCE_RUN') or '').lower() == 'true':
+        return True, 'MONTHLY_FORCE_RUN=true'
+    if not (t.tm_mday == SCHEDULE_DAY and SCHEDULE_HOURS[0] <= t.tm_hour < SCHEDULE_HOURS[1]):
+        return False, f'outside the window (day {SCHEDULE_DAY} UTC, {SCHEDULE_HOURS[0]:02d}:00-{SCHEDULE_HOURS[1]:02d}:00); now {time.strftime("%Y-%m-%d %H:%M", t)} UTC'
+    done = _json(os.path.join(workdir, MARKER), {}) or {}
+    if done.get('month') == month:
+        return False, f'already ran for {month} (marker {MARKER})'
+    return True, 'in the window'
+
+
+def main(workdir=None, now=None):
+    import train_futures as T
+    T.check_env()                                              # the same refusal as train_futures.main: never start where the bot's secrets exist
+    if os.getenv('JOB_ENABLED', '').lower() != 'true':
+        print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
+        return 0
+    cfg = make_cfg(workdir=workdir)
+    go, why = schedule_check(cfg['workdir'], now=now)
+    if not go:
+        print(f'monthly: not scheduled, exit ({why})', flush=True)
+        return 0
+    r = run_monthly(cfg, notify=telegram_notifier(), log=lambda *a: print(*a, flush=True))
+    print(f"monthly job finished: {r.get('status')} {r.get('digest', r.get('error', ''))}", flush=True)
+    finished = r.get('status') in ('published', 'dry_run_ok', 'unpublished_worse', 'no_champion')
+    if finished:                                               # the marker only after a finished run: a failed run may be retried inside the window
+        t = time.gmtime(time.time() if now is None else now)
+        _atomic(os.path.join(cfg['workdir'], MARKER), json.dumps({'month': f'{t.tm_year:04d}-{t.tm_mon:02d}', 'status': r.get('status'), 'version': r.get('version'), 'at': time.time()}))
+    return 0 if finished else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
