@@ -207,6 +207,15 @@ def close_keyboard(sid):
     return {'inline_keyboard': [[{'text': '🚪 قفلت الصفقة', 'callback_data': f'close:{sid}'}]]}
 
 
+def risk_pct(sig):
+    """The RISK_PCT this trade was opened under (sig['risk_pct_at_entry']); a trade that predates the field (or a corrupt value)
+    falls back to the current config.RISK_PCT - the previous behaviour. A later RISK_PCT change never re-scales a past trade's R->$."""
+    v = sig.get('risk_pct_at_entry')
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0:
+        return float(v)
+    return config.RISK_PCT
+
+
 def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_notional=None, step_size=None,
                price_scale=1, model_version=None, entry_fut=None, exit_plan=None):
     """t_open: open time (UTC, naive) of the signal candle. Entry = its close (= next candle open).
@@ -234,6 +243,7 @@ def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_not
             'min_notional': min_notional, 'step_size': step_size, 'price_scale': price_scale or 1,
             'entry_fut': entry_fut, 'model_version': model_version,
             'exit_plan': exit_plan or config.DEFAULT_EXIT_PLAN,
+            'risk_pct_at_entry': config.RISK_PCT,
             # user layer
             'user_status': 'pending', 'entry_deadline': deadline.isoformat(),
             'user_exit_price': None, 'user_exit_reason': None, 'user_R': None,
@@ -610,7 +620,7 @@ def stats_text(st, days=None, include_version=None, exclude_version=None):
         return f'📊 <b>كل إشارات البوت {label}</b>\nلسه مفيش صفقات اتقفلت.'
     R = [c['realized_R'] for c in closed]
     wins = sum(r > 0 for r in R)
-    usd = sum(R) * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
+    usd = sum(c['realized_R'] * risk_pct(c) for c in closed) * config.ACCOUNT_BALANCE / 100
     return (f"📊 <b>كل إشارات البوت {label}</b>\n"
             f"صفقات: {len(R)} | كسبانة: {wins} ({wins / len(R) * 100:.0f}%)\n"
             f"متوسط الصفقة: {sum(R) / len(R):+.3f}R | المجموع: <b>{sum(R):+.2f}R</b> (≈ {usd:+,.2f}$ بإعداداتك)")
@@ -632,7 +642,7 @@ def user_stats_text(st, days=None, include_version=None, exclude_version=None):
     R = [c['user_R'] for c in closed]
     wins = sum(r > 0 for r in R)
     usd = sum(c['real_pnl_usdt'] if c.get('real_pnl_usdt') is not None
-             else c['user_R'] * config.ACCOUNT_BALANCE * config.RISK_PCT / 100 for c in closed)
+             else c['user_R'] * config.ACCOUNT_BALANCE * risk_pct(c) / 100 for c in closed)
     n_real = sum(1 for c in closed if c.get('user_exit_reason') == 'binance')
     real_line = f"\nمن Binance مباشر: {n_real} | بالأزرار: {len(closed) - n_real}" if n_real else ''
     return (f"👤 <b>صفقاتي {label}</b>\n"
@@ -743,10 +753,10 @@ def daily_report_text(st, day, model_version):
     lines.append('')
     if closed_today:
         total_r = sum(c['user_R'] for c in closed_today)
-        total_usd = total_r * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
+        total_usd = sum(c['user_R'] * risk_pct(c) for c in closed_today) * config.ACCOUNT_BALANCE / 100
         lines.append(f"🏁 <b>صفقات قفلتها النهاردة</b> ({len(closed_today)}، المجموع {total_r:+.2f}R ≈ {total_usd:+,.2f}$)")
         for c in closed_today:
-            usd = c['user_R'] * config.ACCOUNT_BALANCE * config.RISK_PCT / 100
+            usd = c['user_R'] * config.ACCOUNT_BALANCE * risk_pct(c) / 100
             lines.append(f"• {c.get('futures') or c['symbol']} {c['side']} | {c['user_R']:+.2f}R ≈ {usd:+,.2f}$")
     else:
         lines.append('🏁 مفيش صفقات قفلتها النهاردة.')

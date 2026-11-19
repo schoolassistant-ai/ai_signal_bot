@@ -1777,6 +1777,9 @@ def _feature_flags_text():
     """/flags header: the effective value of every feature flag (as the bot parsed it; 'default' = the env variable is unset). Read-only."""
     lines = ['⚙️ <b>إعدادات الميزات (القيم الفعلية)</b>']
     lines += [f'• {n} = {v} ({s})' for n, v, s in config.effective_flags()]
+    rp = os.getenv('RISK_PCT')
+    lines.append(f"• DEFAULT_EXIT_PLAN (/mode) = {_default_plan()}")
+    lines.append(f"• RISK_PCT = {config.RISK_PCT:g} ({'env' if rp is not None and rp.strip() else 'default'})")
     return '\n'.join(lines)
 
 

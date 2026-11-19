@@ -79,6 +79,7 @@ def capture_entry_context(sig):
     bal, source = get_balance_for_sizing()
     sig['balance_at_entry'] = bal
     sig['balance_at_entry_source'] = source
+    sig['risk_pct_at_entry'] = config.RISK_PCT    # the RISK_PCT in force when the trade became real - later R->$ conversions use this
 
 
 def get_balance_for_sizing():
@@ -218,7 +219,7 @@ def _finish_binance_close(st, sig, fsym):
     except Exception as e:
         log.warning('journal real-pnl resolution failed for %s - closing without a real USDT figure yet: %s', fsym, e)
     real_pnl = sig.get('real_pnl_usdt')
-    risk_usd = sig.get('balance_at_entry', config.ACCOUNT_BALANCE) * config.RISK_PCT / 100
+    risk_usd = sig.get('balance_at_entry', config.ACCOUNT_BALANCE) * trades.risk_pct(sig) / 100
     sig['user_R'] = (real_pnl / risk_usd) if (real_pnl is not None and risk_usd) else \
         trades.user_close_r(sig, sig['user_exit_price'])
     base = sig.get('message_text') or ''

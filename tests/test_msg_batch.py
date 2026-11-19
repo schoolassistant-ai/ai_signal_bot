@@ -113,6 +113,10 @@ def test_the_flags_header_text_is_exact(monkeypatch):
     monkeypatch.setattr(config, 'SHADOW_ENABLED', True)
     monkeypatch.setenv('SHADOW_ENABLED', 'true')
     monkeypatch.setattr(config, 'FUTFEED_ENABLED', False)
+    monkeypatch.delenv('RISK_PCT', raising=False)
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    monkeypatch.setattr(config, 'DEFAULT_EXIT_PLAN', 'CURRENT')
+    bot.STATE.pop('default_exit_plan', None)
     assert bot._feature_flags_text() == ('⚙️ <b>إعدادات الميزات (القيم الفعلية)</b>\n'
                                          '• FLAT_CHECK = live (env)\n'
                                          '• SAME_DIR_HALF_SIZE = off (default)\n'
@@ -123,7 +127,9 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• MODEL_PROMOTION = false (default)\n'
                                          '• SPOT_WEIGHT_LOG = true (default)\n'
                                          '• SPOT_FEED = off (default)\n'
-                                         '• UNIVERSE_DISK_CACHE = false (default)')
+                                         '• UNIVERSE_DISK_CACHE = false (default)\n'
+                                         '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
+                                         '• RISK_PCT = 0.25 (default)')
 
 
 def test_flags_command_shows_the_flags_before_the_delisting_list(monkeypatch, tmp_path):

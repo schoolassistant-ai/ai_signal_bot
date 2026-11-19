@@ -58,7 +58,7 @@ def _account_risk_fn(sig):
     """Risk-per-trade in $ for a manual (journal/real) close, from this trade's OWN captured
     balance_at_entry (account_sync.capture_entry_context) - falling back to the env
     ACCOUNT_BALANCE if that was never captured (e.g. a signal that predates this feature)."""
-    return sig.get('balance_at_entry', config.ACCOUNT_BALANCE) * config.RISK_PCT / 100
+    return sig.get('balance_at_entry', config.ACCOUNT_BALANCE) * trades.risk_pct(sig) / 100
 
 
 _RESOLVERS = {
@@ -71,11 +71,11 @@ _RESOLVERS = {
     'exec': dict(client=be, pnl_field='exec_realized_pnl_usdt', source_field='exec_pnl_source',
                  pending_field='exec_pnl_pending_since', start_field='exec_opened_at',
                  end_field='exec_closed_at', r_field='exec_realized_R',
-                 risk_fn=lambda sig: sig.get('exec_risk_usd') or (config.ACCOUNT_BALANCE * config.RISK_PCT / 100)),
+                 risk_fn=lambda sig: sig.get('exec_risk_usd') or (config.ACCOUNT_BALANCE * trades.risk_pct(sig) / 100)),
     'live': dict(client=live_be, pnl_field='live_realized_pnl_usdt', source_field='live_pnl_source',
                  pending_field='live_pnl_pending_since', start_field='live_opened_at',
                  end_field='live_closed_at', r_field='live_realized_R',
-                 risk_fn=lambda sig: sig.get('live_risk_usd') or (config.ACCOUNT_BALANCE * config.RISK_PCT / 100)),
+                 risk_fn=lambda sig: sig.get('live_risk_usd') or (config.ACCOUNT_BALANCE * trades.risk_pct(sig) / 100)),
 }
 
 
@@ -727,7 +727,7 @@ def _manual_pnl_and_source(sig):
         return sig['real_pnl_usdt'], sig.get('real_pnl_source', 'binance')
     if sig.get('journal_pnl_usdt') is not None:
         return sig['journal_pnl_usdt'], sig.get('journal_pnl_source', 'binance')
-    estimate = sig['user_R'] * sig.get('balance_at_entry', config.ACCOUNT_BALANCE) * config.RISK_PCT / 100
+    estimate = sig['user_R'] * sig.get('balance_at_entry', config.ACCOUNT_BALANCE) * trades.risk_pct(sig) / 100
     return estimate, sig.get('real_pnl_source') or sig.get('journal_pnl_source') or 'estimate'
 
 
