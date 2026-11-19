@@ -1,0 +1,137 @@
+"""Spot weight observability (weightlog.py + the hook in binance._get + /weight). Read-only: no behaviour change, never raises, spot only, bounded file. No network (fake session)."""
+import json
+import os
+
+import pytest
+
+import binance
+import bot
+import config
+import telegram
+import weightlog as W
+
+
+@pytest.fixture(autouse=True)
+def _iso(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(config, 'SPOT_WEIGHT_LOG', True)
+    W._CUR.clear()
+    W._BAD['errors'] = 0
+    binance._BACKOFF.clear()
+    yield
+    W._CUR.clear()
+
+
+T = 1_794_996_000.0          # 2026-11-18 10:00:00 UTC
+
+
+def rows(tmp_path):
+    p = tmp_path / 'spot_weight.jsonl'
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def test_default_is_on_and_the_flag_is_listed():
+    assert config.SPOT_WEIGHT_LOG is True and 'SPOT_WEIGHT_LOG' in config.FEATURE_FLAGS
+
+
+def test_estimated_weights_follow_the_documented_table():
+    assert W.est_weight('/api/v3/klines', {'symbol': 'X'}) == 2
+    assert W.est_weight('/api/v3/exchangeInfo') == 20
+    assert W.est_weight('/api/v3/ticker/24hr') == 80 and W.est_weight('/api/v3/ticker/24hr', {'symbol': 'X'}) == 2
+    assert W.est_weight('/api/v3/ticker/price') == 4 and W.est_weight('/api/v3/ticker/price', {'symbol': 'X'}) == 2
+    assert W.est_weight('/api/v3/other') == 1
+
+
+def test_a_minute_is_aggregated_and_written_when_the_next_minute_starts(tmp_path):
+    W.observe('spot', '/api/v3/klines', {'symbol': 'A'}, 200, {'X-MBX-USED-WEIGHT-1M': '100'}, now=T + 5)
+    W.observe('spot', '/api/v3/klines', {'symbol': 'B'}, 200, {'X-MBX-USED-WEIGHT-1M': '840'}, now=T + 20)
+    W.observe('spot', '/api/v3/exchangeInfo', None, 418, {'X-MBX-USED-WEIGHT-1M': '846'}, now=T + 30)
+    assert rows(tmp_path) == []                                                       # the minute is still open
+    W.observe('spot', '/api/v3/klines', {'symbol': 'A'}, 429, {'X-MBX-USED-WEIGHT-1M': '10'}, now=T + 65)
+    assert rows(tmp_path) == [dict(m='2026-11-18T10:00', used_max=846, n=3, ours=24, c418=1, c429=0)]
+    W.flush_current()
+    assert rows(tmp_path)[1] == dict(m='2026-11-18T10:01', used_max=10, n=1, ours=2, c418=0, c429=1)
+
+
+def test_only_spot_is_observed_and_the_flag_off_records_nothing(tmp_path, monkeypatch):
+    W.observe('https://fapi.binance.com', '/fapi/v1/klines', None, 200, {'X-MBX-USED-WEIGHT-1M': '5'}, now=T)
+    monkeypatch.setattr(config, 'SPOT_WEIGHT_LOG', False)
+    W.observe('spot', '/api/v3/klines', None, 200, {'X-MBX-USED-WEIGHT-1M': '5'}, now=T)
+    W.flush_current()
+    assert rows(tmp_path) == [] and W._CUR == {}
+
+
+@pytest.mark.parametrize('headers', [None, {}, {'X-MBX-USED-WEIGHT-1M': 'abc'}, {'X-MBX-USED-WEIGHT-1M': None}, 'not a dict'])
+def test_bad_headers_never_raise_and_still_count_the_request(tmp_path, headers):
+    W.observe('spot', '/api/v3/klines', None, 200, headers, now=T)
+    W.flush_current()
+    r = rows(tmp_path)
+    assert len(r) == 1 and r[0]['n'] == 1 and r[0]['used_max'] == 0
+
+
+def test_an_unwritable_directory_never_raises(monkeypatch):
+    monkeypatch.setattr(config, 'DATA_DIR', os.path.join(str(os.sep), 'nonexistent_dir_for_test', 'x\0y'))
+    W.observe('spot', '/api/v3/klines', None, 200, {'X-MBX-USED-WEIGHT-1M': '1'}, now=T)
+    W.flush_current()
+    assert W._BAD['errors'] >= 1
+
+
+def test_the_file_is_bounded_to_the_newest_lines(tmp_path, monkeypatch):
+    monkeypatch.setattr(W, 'KEEP_MINUTES', 10)
+    for i in range(40):
+        W._append(dict(m=f'2026-11-18T10:{i:02d}', used_max=i, n=1, ours=2, c418=0, c429=0))
+    got = rows(tmp_path)
+    assert len(got) <= 20 and got[-1]['used_max'] == 39
+
+
+class FakeResp:
+    def __init__(self, status, headers=None):
+        self.status_code, self.headers = status, headers or {}
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {'ok': 1}
+
+
+def test_binance_get_feeds_the_log_on_success_and_on_a_ban_and_behaviour_is_unchanged(tmp_path, monkeypatch):
+    seq = [FakeResp(200, {'X-MBX-USED-WEIGHT-1M': '300'}), FakeResp(418, {'X-MBX-USED-WEIGHT-1M': '846', 'Retry-After': '524'})]
+    monkeypatch.setattr(binance.S, 'get', lambda url, params=None, timeout=0: seq.pop(0))
+    monkeypatch.setattr(binance, 'BAN_NOTIFIER', None)
+    assert binance._get('/api/v3/klines', {'symbol': 'A'}) == {'ok': 1}
+    with pytest.raises(binance.RateLimited):
+        binance._get('/api/v3/exchangeInfo')
+    W.flush_current()
+    r = rows(tmp_path)
+    assert len(r) == 1 and r[0]['used_max'] == 846 and r[0]['n'] == 2 and r[0]['c418'] == 1 and r[0]['ours'] == 22
+    assert binance.backoff_remaining() > 400                                           # the ban handling is exactly as before
+
+
+def test_futures_requests_are_not_logged(tmp_path, monkeypatch):
+    monkeypatch.setattr(binance.S, 'get', lambda url, params=None, timeout=0: FakeResp(200, {'X-MBX-USED-WEIGHT-1M': '9'}))
+    binance._get('/fapi/v1/ticker/price', {'symbol': 'A'}, bases=[config.FUTURES_BASE], tries=1)
+    W.flush_current()
+    assert rows(tmp_path) == []
+
+
+def test_summary_text_exact():
+    data = [dict(m='2026-11-18T10:03', used_max=846, n=900, ours=120, c418=1, c429=0), dict(m='2026-11-18T10:04', used_max=300, n=40, ours=250, c418=0, c429=0)]
+    assert W.summary_text(data) == ('📊 <b>وزن طلبات السبوت</b> (آخر 48 ساعة، الحد 6000 في الدقيقة)\n'
+                                    'دقايق فيها طلبات: 2 | طلبات 418: 1 | طلبات 429: 0\n'
+                                    'أعلى وزن مستخدم (1m): 846 الساعة 2026-11-18T10:03 UTC (إحنا حوالي 120)\n'
+                                    'أعلى دقايق (الوزن المستخدم | تقديرنا | الباقي من غيرنا):\n'
+                                    '• 2026-11-18T10:03 | 846 | 120 | 726\n'
+                                    '• 2026-11-18T10:04 | 300 | 250 | 50\n'
+                                    'أعلى وزن من غيرنا: 726 الساعة 2026-11-18T10:03 UTC')
+    assert W.summary_text([]) == '📊 <b>وزن طلبات السبوت</b>\nلسه مفيش بيانات (التسجيل بيبدأ مع أول طلب).'
+
+
+def test_the_weight_command_is_owner_only_and_read_only(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(telegram, 'send_long', lambda text, *a, **k: sent.append(text) or 1)
+    monkeypatch.setattr(config, 'TELEGRAM_CHAT_ID', '111')
+    bot.handle_message({'text': '/weight', 'from': {'id': 999}})
+    assert sent == []
+    bot.handle_message({'text': '/weight', 'from': {'id': 111}})
+    assert sent[-1].startswith('📊 <b>وزن طلبات السبوت</b>')

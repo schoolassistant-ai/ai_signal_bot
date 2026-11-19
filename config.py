@@ -101,6 +101,19 @@ ANNOUNCE_BLIND_H = _i('ANNOUNCE_BLIND_H', 6)                     # no successful
 ANNOUNCE_REMIND_H = _i('ANNOUNCE_REMIND_H', 6)                   # a position still open on a flagged symbol is re-announced this often
 FLAT_CHECK = _mode('FLAT_CHECK', ('off', 'testnet', 'live', 'both'), 'off')         # T0.7: a light 'is the position flat?' check per engine (default off): a close on the exchange is finalized + announced within ~60 s
 FLAT_CHECK_INTERVAL_SECONDS = _i('FLAT_CHECK_INTERVAL_SECONDS', 60)
+SPOT_FEED = _mode('SPOT_FEED', ('off', 'audit', 'on'), 'off')      # spot kline WebSocket feed (spotfeed.py): off = byte-identical to REST-only; audit = the feed runs and is compared with the REST frames (REST still drives); on = the feed drives the cycle, REST only for what it lacks
+SPOT_WS_BASE = os.getenv('BINANCE_SPOT_WS_BASE', 'wss://data-stream.binance.vision')   # market-data-only stream host (no trading); stream.binance.com:9443 also works
+SPOTFEED_CACHE_BARS = _i('SPOTFEED_CACHE_BARS', 2600)             # bars kept per coin (>= WINDOW_BARS)
+SPOTFEED_WEIGHT_LIMIT = _i('SPOTFEED_WEIGHT_LIMIT', 6000)         # spot request weight per minute per IP
+SPOTFEED_WEIGHT_PER_MIN = _i('SPOTFEED_WEIGHT_PER_MIN', 600)      # the feed's own REST budget = 10 % of the limit
+SPOTFEED_PAUSE_FRAC = _f('SPOTFEED_PAUSE_FRAC', 0.5)              # self-pause for the rest of the minute when X-MBX-USED-WEIGHT-1M reaches this fraction (shared-IP neighbours count)
+SPOTFEED_REST_GAP_S = _f('SPOTFEED_REST_GAP_S', 0.4)              # minimum spacing between two feed REST calls
+SPOTFEED_STREAMS_PER_CONN = _i('SPOTFEED_STREAMS_PER_CONN', 200)
+SPOTFEED_MIN_COVERAGE = _f('SPOTFEED_MIN_COVERAGE', 0.98)
+SPOTFEED_MAX_DISK_MB = _i('SPOTFEED_MAX_DISK_MB', 300)
+SPOTFEED_SEED_WORKERS = _i('SPOTFEED_SEED_WORKERS', 4)            # archive downloads (data.binance.vision CDN, zero API weight)
+SPOTFEED_BUILD_GRACE_S = _i('SPOTFEED_BUILD_GRACE_S', 45)         # after the hour closes: wait this long for the WS closed candles before the REST backfill of what is missing
+SPOT_WEIGHT_LOG = _b('SPOT_WEIGHT_LOG', True)                   # read-only: per-minute summary of X-MBX-USED-WEIGHT-1M on spot REST responses (DATA_DIR/spot_weight.jsonl, 48 h) - /weight; no behaviour change
 MODEL_PROMOTION = _b('MODEL_PROMOTION', False)                  # T1.4a: allow /promote to switch the live ENTRY model to a shadow challenger (two taps, minimums enforced); default OFF. /rollback_model works whenever a switch happened
 LIVE_STARTUP_RECOVERY_BUDGET_S = _f('LIVE_STARTUP_RECOVERY_BUDGET_S', 60.0)       # total time the startup recovery may spend before the rest is handed to the 10 s SL watchdog
 LIVE_STARTUP_ORPHAN_RECOVERY = _b('LIVE_STARTUP_ORPHAN_RECOVERY', False)   # follow-up (a) of 2026-11-11: at startup recover a live signal a crash left 'entering' (adopt + protect, or settle) before the live SL watchdog starts; default OFF
@@ -202,7 +215,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
-FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION')
+FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED')
 
 
 def effective_flags():

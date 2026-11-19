@@ -380,6 +380,36 @@ jobs:
           name: g2-promotion
           path: g2-promotion.txt
 
+  g2-spotfeed:
+    # Spot kline feed plumbing: SPOT_FEED=on with a fake feed serving ~75 % of the coins; the cycle must be BIT-IDENTICAL to the REST-driven one, so the 3 % fingerprints
+    # must equal the baseline (d036afa4.../456f98fd..., n=360). Full-matrix only (workflow_dispatch). If the baseline ever changes on purpose, update the two values here.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: install
+        run: pip install -r requirements.txt pytest psutil hypothesis
+      - name: G2 SIM_SPOTFEED=1 SIM_FAULT_RATE=0.03
+        shell: bash
+        env:
+          SIM_SPOTFEED: '1'
+          SIM_FAULT_RATE: '0.03'
+        run: |
+          set -o pipefail
+          python -m pytest -m replay -s tests/test_long_run_simulation.py -q 2>&1 | tee g2-spotfeed.txt
+          grep -E 'G2LINE|spotfeed:|[0-9]+ passed|[0-9]+ failed' g2-spotfeed.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+          grep -q 'SIGNALS=d036afa4f5e601be OUTCOMES=456f98fd3620e2e0 n=360' g2-spotfeed.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g2-spotfeed
+          path: g2-spotfeed.txt
+
   g5:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

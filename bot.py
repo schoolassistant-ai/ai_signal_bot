@@ -209,7 +209,20 @@ def _position_price(sig):
 
 def refresh_universe(force=False):
     if force or time.time() - UNIVERSE['ts'] > 6 * 3600 or not UNIVERSE['rows']:
-        UNIVERSE['rows'] = binance.universe()
+        feed, rows = _spot_feed(), None
+        if feed is not None and config.SPOT_FEED == 'on':
+            try:
+                rows = feed.universe()          # mini-ticker volume + the cached exchangeInfo: no spot REST; None when a stream/cache is not ready
+            except Exception as e:  # noqa: BLE001
+                log.warning('spotfeed universe failed (%s) - REST', e.__class__.__name__)
+        if rows is None:
+            rows = binance.universe()
+            if feed is not None and config.SPOT_FEED == 'audit':
+                try:
+                    feed.audit_universe(rows)
+                except Exception as e:  # noqa: BLE001
+                    log.warning('spotfeed universe audit failed (%s)', e.__class__.__name__)
+        UNIVERSE['rows'] = rows
         UNIVERSE['ts'] = time.time()
         log.info('universe: %d coins', len(UNIVERSE['rows']))
     return UNIVERSE['rows']
@@ -316,6 +329,78 @@ def fetch_all(symbols):
     return out
 
 
+def _spot_feed():
+    """The spot kline feed, or None when SPOT_FEED=off / it never started. Never raises."""
+    try:
+        if config.SPOT_FEED == 'off':
+            return None
+        import spotfeed
+        return spotfeed.get_feed()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _fetch_market(symbols):
+    """The cycle's candles. SPOT_FEED=off: fetch_all (REST) exactly as before. audit: REST drives, the feed's frames are compared. on: the feed serves every coin
+    whose cache is current and complete, fetch_all (REST) only the others; the result keeps the order of `symbols`; an abort of the REST remainder is tolerated when
+    BTC is there and the coverage stays >= SPOTFEED_MIN_COVERAGE (the coins missing then simply have no frame this cycle)."""
+    feed = _spot_feed()
+    if feed is None:
+        return fetch_all(symbols)
+    try:
+        feed.set_population(symbols)
+    except Exception as e:  # noqa: BLE001
+        log.warning('spotfeed: population not updated (%s)', e.__class__.__name__)
+    if config.SPOT_FEED == 'audit':
+        data = fetch_all(symbols)
+        try:
+            feed.audit_frames(data, symbols, rest_failed=bool(FETCH_STATE['aborted']))
+        except Exception as e:  # noqa: BLE001
+            log.warning('spotfeed audit failed (%s)', e.__class__.__name__)
+        return data
+    try:
+        served, missing = feed.frames(symbols)
+    except Exception as e:  # noqa: BLE001
+        log.warning('spotfeed: frames failed (%s) - REST for everything', e.__class__.__name__)
+        return fetch_all(symbols)
+    rest = fetch_all(missing) if missing else {}
+    merged = {}
+    for s in symbols:                      # the same order the REST path produces
+        df = served.get(s)
+        if df is None:
+            df = rest.get(s)
+        if df is not None and len(df):
+            merged[s] = df
+    if missing and FETCH_STATE['aborted'] and 'BTCUSDT' in merged and len(merged) >= config.SPOTFEED_MIN_COVERAGE * len(symbols) and _must_have_frames() <= set(merged):
+        log.warning('spotfeed: REST for %d missing coin(s) was cut short (%s) - continuing with %d/%d coins', len(missing), FETCH_STATE['reason'], len(merged), len(symbols))
+        FETCH_STATE.update(aborted=False, reason=None)
+    return merged
+
+
+def _must_have_frames():
+    """Symbols the cycle cannot do without: every open position (its bot-layer SL/TP/time exit and no_data_count must never depend on a ban) and the train reference
+    coins (the xs_* ranks). A tolerated ban on the REST remainder requires all of them to be present."""
+    try:
+        with trades.LOCK:
+            open_syms = {o['symbol'] for o in STATE['open']}
+    except Exception:  # noqa: BLE001
+        open_syms = set()
+    return open_syms | {s.strip().upper() + 'USDT' for s in config.TRAIN_SYMBOLS if s.strip()} | {'BTCUSDT'}
+
+
+def _spot_prices(required=None):
+    """The spot price snapshot of the price check: the feed's mini-ticker when SPOT_FEED=on and fresh, else REST."""
+    feed = _spot_feed()
+    if feed is not None and config.SPOT_FEED == 'on':
+        try:
+            p = feed.prices(required)
+            if p:
+                return p
+        except Exception:  # noqa: BLE001
+            pass
+    return binance.spot_prices()
+
+
 def _price_scale_and_mismatches(info, data):
     """Each cycle: compare each coin's LIVE futures price against its LIVE spot price x the
     nearest power-of-ten scale (1/1000/1000000, for 1000PEPEUSDT-style contracts) - both fetched
@@ -336,7 +421,7 @@ def _price_scale_and_mismatches(info, data):
     can get a signal and how prices are displayed."""
     try:
         fut_prices = binance.futures_prices()
-        spot_prices = binance.spot_prices()
+        spot_prices = _spot_prices([s for s, i in info.items() if i.get('futures') and data.get(s) is not None])
     except Exception as e:
         log.warning('futures/spot prices unavailable this cycle (%s) - cannot verify contract '
                     'scales, no new signals this cycle', e)
@@ -998,6 +1083,17 @@ def _promotion_eval(rid):
     return cmp, promotion.evaluate(cmp, ce, he, _promotion_facts()), ce, he
 
 
+def _live_journal_info():
+    """INFO for the /promote table: mean live_realized_R (real commissions) of closed live trades whose PnL came from the Binance journal. Read-only."""
+    try:
+        with trades.LOCK:
+            rs = [s['live_realized_R'] for s in STATE['closed'] if s.get('live_status') == 'closed' and s.get('live_realized_R') is not None
+                  and s.get('live_pnl_source') == 'binance']
+        return dict(n=len(rs), mean=(sum(rs) / len(rs)) if rs else None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _cmd_promote(m):
     import promotion
     parts = (m.get('text') or '').split()
@@ -1017,7 +1113,7 @@ def _cmd_promote(m):
     if cmp is None:
         telegram.send(he)
         return
-    text = promotion.table_text(cmp, ev, ce, he, config.MODEL_PROMOTION)
+    text = promotion.table_text(cmp, ev, ce, he, config.MODEL_PROMOTION, journal=_live_journal_info())
     if not (config.MODEL_PROMOTION and ev['ok']):
         telegram.send_long(text)
         return
@@ -1251,7 +1347,7 @@ def run_cycle():
     symbols = list(dict.fromkeys(['BTCUSDT'] + [r['symbol'] for r in rows] + list(open_syms) + train_syms))
     t0 = time.time()
     FETCH_STATE.update(aborted=False, reason=None)
-    data = fetch_all(symbols)
+    data = _fetch_market(symbols)
     if FETCH_STATE['aborted'] or 'BTCUSDT' not in data:
         # T0.4e: no signals this cycle (no follow-up, no no_data_count, no new entries) - but the exchange
         # maintenance already ran above, so closes are still finalized and the SL/TP are still checked.
@@ -1551,6 +1647,14 @@ def run_cycle():
 
 
 SHADOW_LABEL = '🧪 ظل | '
+
+
+SPOTFEED_OFF_TEXT = '🛰 فيد السبوت مقفول (SPOT_FEED=off).'
+
+
+def _spotfeed_alert(text):
+    """The spot feed's ONLY outbound channel: one health message (never a signal, never a keyboard)."""
+    telegram.send(text)
 
 
 def _shadow_alert(text):
@@ -2621,6 +2725,8 @@ def handle_message(m):
                       '/restore (ردّ على ملف نسخة احتياطية) استرجاع الحالة - بتأكيد، ومش وقت صفقات مفتوحة\n'
                       '/shadow مقارنة الموديلات المرشّحة بالأساسي (ظل، من غير تداول)\n'
                       '/import_model (ردّ على ملف موديل مرشّح) تسجيله في الظل - بتأكيد، من غير تداول\n'
+                      '/spotfeed حالة فيد السبوت (WebSocket) ومعايير التحويل من audit إلى on\n'
+                      '/weight وزن طلبات السبوت لكل دقيقة (آخر 48 ساعة) - إحنا ولا غيرنا على نفس الـ IP\n'
                       '/promote [الاسم] مقارنة المرشّح بالأساسي وترقيته (بتأكيدين، بشروط دنيا) - /rollback_model الرجوع للموديل السابق\n'
                       '/chatid (في أي جروب) رقم الجروب - ليك إنت بس\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
@@ -2666,6 +2772,15 @@ def handle_message(m):
     elif low.startswith('/import_model'):
         if _sender_is_owner(m):
             _cmd_import_model(m)
+    elif low.startswith('/spotfeed'):
+        if _sender_is_owner(m):
+            _sf = _spot_feed()
+            telegram.send_long(_sf.status_text() if _sf is not None else SPOTFEED_OFF_TEXT)
+    elif low.startswith('/weight'):
+        if _sender_is_owner(m):
+            import weightlog
+            weightlog.flush_current()
+            telegram.send_long(weightlog.summary_text(weightlog.load()))
     elif low.startswith('/promote'):
         if _sender_is_owner(m):
             _cmd_promote(m)
@@ -2824,11 +2939,26 @@ def main():
     except Exception as e:
         log.warning('futfeed start failed: %s', e)
 
+    try:
+        import spotfeed                     # spot kline WebSocket feed: a no-op unless SPOT_FEED is audit/on
+        _sf = spotfeed.start(alert_fn=_spotfeed_alert)
+        if _sf is not None and config.SPOT_FEED == 'on':
+            _sf.wait_ready(10.0)            # the first mini-ticker snapshot, so the startup universe needs no REST when the exchangeInfo copy is cached
+    except Exception as e:
+        log.warning('spotfeed start failed: %s', e)
+
     rows = []
     try:
         rows = refresh_universe(force=True)
     except Exception as e:
         log.exception('startup universe fetch failed: %s', e)
+    try:
+        _sf = _spot_feed()
+        if _sf is not None and rows:
+            _train = [s.strip().upper() + 'USDT' for s in config.TRAIN_SYMBOLS if s.strip()]
+            _sf.set_population(list(dict.fromkeys(['BTCUSDT'] + [r['symbol'] for r in rows] + [o['symbol'] for o in STATE['open']] + _train)))
+    except Exception as e:
+        log.warning('spotfeed population at startup failed: %s', e)
 
     if trades.LOAD_WARNING:
         # trades.load() ran at module-import time, too early for Telegram - warn now that it's up.

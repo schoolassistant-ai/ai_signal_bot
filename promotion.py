@@ -346,7 +346,7 @@ def evaluate(cmp, champ_entry, chall_entry, facts):
         add(3, 'mean_r', h['n'] > 0 and c['n'] > 0 and h['mean'] >= c['mean'] - M['max_mean_r_below'] and h['mean'] > M['min_mean_r'],
             f"{_f(h['mean'], '{:+.3f}')}R مقابل {_f(c['mean'], '{:+.3f}')}R للأساسي (الحد: مش أقل بأكتر من {M['max_mean_r_below']:.2f}R ولازم فوق صفر)")
         add(4, 'drawdown', h['dd'] <= c['dd'] + M['max_dd_worse_r'],
-            f"{h['dd']:.1f}R مقابل {c['dd']:.1f}R للأساسي (الحد: مش أسوأ بأكتر من {M['max_dd_worse_r']:.1f}R)")
+            f"{h['dd']:.1f}R مقابل {c['dd']:.1f}R للأساسي (الحد: مش أسوأ بأكتر من {M['max_dd_worse_r']:.1f} R (= {M['max_dd_worse_r'] * config.RISK_PCT:g}% equity at RISK_PCT {config.RISK_PCT:g}%))")
         rate = h['rate']
         add(5, 'rate', rate is not None and M['rate_lo'] <= rate <= M['rate_hi'] and not h['drift'],
             f"معدل الإشارات {_f(None if rate is None else rate * 100, '{:.1f}')}% (النطاق {M['rate_lo'] * 100:.1f}-{M['rate_hi'] * 100:.0f}%)" + (' | ⚠️ drift' if h['drift'] else ''))
@@ -389,7 +389,7 @@ def checks_text(ev):
     return '\n'.join(f"{'✅' if x['ok'] else '❌'} {x['n']}. {LABELS[x['n']]}: {x['text']}" for x in ev['checks'])
 
 
-def table_text(cmp, ev, champ_entry, chall_entry, flag_on):
+def table_text(cmp, ev, champ_entry, chall_entry, flag_on, journal=None):
     head = (f"🔁 <b>مقارنة للترقية</b>\nR صافي = R المحقق − تكلفة الظل الثابتة ({config.SHADOW_COST_FRAC * 100:.2f}% من السعر ذهاب وعودة)، نفس الدالة للدفترين؛ "
             f"مش عمولات دفتر اليوميات الفعلية.")
     w = cmp.get('window')
@@ -404,6 +404,8 @@ def table_text(cmp, ev, champ_entry, chall_entry, flag_on):
             f"أقصى سحب (R): {c['dd']:.1f} | {h['dd']:.1f}",
             f"معدل الإشارات: {_f(None if c['rate'] is None else c['rate'] * 100, '{:.1f}')}% | {_f(None if h['rate'] is None else h['rate'] * 100, '{:.1f}')}%",
             f"فجوات التغطية: {c['gaps']} | {h['gaps']} (من {cmp['hours']} ساعة)"]
+    if journal is not None:      # INFO ONLY (never a check): the live journal's real-fee mean R of the trades the bot really took
+        rows.append(f"للمعلومة بس (مش شرط): متوسط R الفعلي لصفقات اللايف بعد العمولات الحقيقية: {_f(journal.get('mean'), '{:+.3f}')} (n={journal.get('n', 0)})")
     verdict = ('✅ كل الحدود الدنيا متحققة' if ev['ok'] else f"⛔ مرفوض: {len(ev['unmet'])} شرط مش متحقق ({', '.join(str(n) for n in ev['unmet'])})")
     tail = '' if flag_on else '\n⚙️ الترقية مقفولة (MODEL_PROMOTION=off) - ده عرض بس.'
     return head + '\n' + '\n'.join(rows) + '\n' + checks_text(ev) + '\n' + verdict + tail
