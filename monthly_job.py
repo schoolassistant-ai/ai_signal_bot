@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import numpy as np
@@ -110,6 +111,7 @@ class Stages:
     def run(self, name, fn, *a, **k):
         import train_futures as T
         t0 = time.time()
+        self.log(f'  [G5] stage {name} started')
         try:
             return fn(*a, **k)
         finally:
@@ -126,31 +128,52 @@ def fetch_all(cfg, symbols, loader, budget, log, guard_fn=None):
     grid0 = int(cfg['end_ms'] - (cfg['years'] * 365 + cfg['warmup_days']) * DAY_MS) // HOUR_MS * HOUR_MS
     cache = os.path.join(cfg['workdir'], 'raw')
     raw, skipped = {}, {}
-    for s in symbols:
-        if guard_fn:
-            guard_fn(f'fetch {s}')
-        try:
-            a = loader(s, cache, grid0, cfg['end_ms'], budget)
-        except SD.DataGap as e:
-            if s == BTC:
-                raise JobError('fetch', f'BTCUSDT: {e}')
-            skipped[s] = f'data gap: {e}'
+    t_start, state = time.time(), {'i': 0, 'stop': False}
+    for k in ('files_downloaded', 'files_cached', 'rest_calls'):
+        SD.STATS[k] = 0
+    log(f'  fetch: {len(symbols)} coins, window {pd.Timestamp(grid0, unit="ms")} .. {pd.Timestamp(cfg["end_ms"], unit="ms")} UTC (archive files cached under {cache})')
+
+    def heartbeat():                                          # a line every 2 minutes even while ONE coin is slow: "still fetching" vs "hung"
+        while not state['stop']:
+            time.sleep(HEARTBEAT_S)
+            if not state['stop']:
+                log(f'  fetch heartbeat: coin {state["i"]}/{len(symbols)} ({SD.STATS["current"]}), {SD.STATS["files_downloaded"]} files downloaded, {SD.STATS["files_cached"]} from cache, '
+                    f'{SD.STATS["rest_calls"]} REST calls, {time.time() - t_start:.0f} s elapsed')
+    threading.Thread(target=heartbeat, daemon=True).start()
+    try:
+        for n_done, s in enumerate(symbols, 1):
+            state['i'] = n_done
+            if guard_fn:
+                guard_fn(f'fetch {s}')
+            t_coin = time.time()
+            try:
+                a = loader(s, cache, grid0, cfg['end_ms'], budget)
+            except SD.DataGap as e:
+                if s == BTC:
+                    raise JobError('fetch', f'BTCUSDT: {e}')
+                skipped[s] = f'data gap: {e}'
+                log(f'  skip {s}: {skipped[s]}')
+                continue
+            finally:
+                if n_done % 10 == 0 or n_done == len(symbols) or time.time() - t_coin > 60:
+                    log(f'  fetch {n_done}/{len(symbols)} ({s}, {time.time() - t_coin:.0f} s): {SD.STATS["files_downloaded"]} files downloaded, {SD.STATS["files_cached"]} from cache, '
+                        f'{SD.STATS["rest_calls"]} REST calls, {time.time() - t_start:.0f} s elapsed')
+            gap = SD.missing_share(a) if len(a) else 0.0
+            if s == BTC and (len(a) < MIN_COIN_BARS or gap > MAX_MISSING_BARS_SHARE):
+                raise JobError('fetch', 'BTCUSDT has too little or too holey history')
+            if len(a) < MIN_COIN_BARS:
+                skipped[s] = f'only {len(a)} bars'
+            elif gap > MAX_MISSING_BARS_SHARE:
+                skipped[s] = f'{gap * 100:.2f} % of the hourly bars are missing'
+            else:
+                raw[s] = a
+                continue
             log(f'  skip {s}: {skipped[s]}')
-            continue
-        gap = SD.missing_share(a) if len(a) else 0.0
-        if s == BTC and (len(a) < MIN_COIN_BARS or gap > MAX_MISSING_BARS_SHARE):
-            raise JobError('fetch', 'BTCUSDT has too little or too holey history')
-        if len(a) < MIN_COIN_BARS:
-            skipped[s] = f'only {len(a)} bars'
-        elif gap > MAX_MISSING_BARS_SHARE:
-            skipped[s] = f'{gap * 100:.2f} % of the hourly bars are missing'
-        else:
-            raw[s] = a
-            continue
-        log(f'  skip {s}: {skipped[s]}')
-    if len(skipped) > MAX_SKIPPED_COINS_SHARE * len(symbols):
-        raise JobError('fetch', f'{len(skipped)} of {len(symbols)} coins skipped ({", ".join(sorted(skipped))}): the training population would differ from the live one')
-    return raw, grid0, skipped
+        if len(skipped) > MAX_SKIPPED_COINS_SHARE * len(symbols):
+            raise JobError('fetch', f'{len(skipped)} of {len(symbols)} coins skipped ({", ".join(sorted(skipped))}): the training population would differ from the live one')
+        return raw, grid0, skipped
+    finally:
+        state['stop'] = True
 
 
 # ------------------------------------------------------------------------------------------------ 2 build
@@ -589,6 +612,7 @@ def telegram_notifier():
 
 SCHEDULE_DAY, SCHEDULE_HOURS = 2, (3, 6)                    # day 2 of the month, 03:00 <= hour < 06:00 UTC (the cron is 03:20)
 MARKER = 'last_run.json'
+HEARTBEAT_S = 120
 
 
 def schedule_check(workdir, env=None, now=None):
@@ -607,6 +631,30 @@ def schedule_check(workdir, env=None, now=None):
     return True, 'in the window'
 
 
+def startup_summary(cfg, go, why, env=None):
+    """One banner group at the very start (no secret value is ever printed: the bucket / chat variables show only whether they are set)."""
+    import shutil
+    e = os.environ if env is None else env
+    champ = None
+    try:
+        champ = (_json(os.path.join(cfg['champion_dir'], 'meta.json')) or {}).get('trained_at')
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        probe = cfg['workdir'] if os.path.isdir(cfg['workdir']) else (os.path.dirname(cfg['workdir']) or '.')
+        free_gb = shutil.disk_usage(probe).free / 1e9
+    except Exception:  # noqa: BLE001
+        free_gb = float('nan')
+    raw_dir = os.path.join(cfg['workdir'], 'raw')
+    cached = sum(len(fs) for _, _, fs in os.walk(raw_dir)) if os.path.isdir(raw_dir) else 0
+    bucket = all(e.get(k) for k in ('AWS_ENDPOINT_URL', 'AWS_S3_BUCKET_NAME', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_' + 'KEY'))
+    chat = bool(e.get('RESEARCH_CHAT_ID') and e.get('RESEARCH_TG_' + 'TOKEN'))
+    return [f'monthly: start {time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())} UTC, python {sys.version.split()[0]}, code {code_commit()[:8]}',
+            f'monthly: schedule decision = {"RUN" if go else "EXIT"} ({why}); MONTHLY_FORCE_RUN={e.get("MONTHLY_FORCE_RUN", "")!r}, MONTHLY_PUBLISH={e.get("MONTHLY_PUBLISH", "")!r} (publish={cfg["publish"]})',
+            f'monthly: workdir {cfg["workdir"]} (free {free_gb:.1f} GB, {cached} cached archive files), threads {cfg["threads"]}, MAX_RSS_MB {cfg["max_rss_mb"]:.0f}, years {cfg["years"]} + {cfg["warmup_days"]} d warm-up',
+            f'monthly: champion artifact {"present, trained_at " + str(champ) if champ else "MISSING (gate a cannot run)"}; bucket variables {"set" if bucket else "not set"}; research chat {"set" if chat else "not set"}']
+
+
 def main(workdir=None, now=None):
     import train_futures as T
     T.check_env()                                              # the same refusal as train_futures.main: never start where the bot's secrets exist
@@ -615,6 +663,8 @@ def main(workdir=None, now=None):
         return 0
     cfg = make_cfg(workdir=workdir)
     go, why = schedule_check(cfg['workdir'], now=now)
+    for line in startup_summary(cfg, go, why):
+        print(line, flush=True)
     if not go:
         print(f'monthly: not scheduled, exit ({why})', flush=True)
         return 0

@@ -34,6 +34,9 @@ MAX_REST_CALLS = 400               # hard cap per run (64 coins x a few days is 
 KLINE_WEIGHT = 2                   # /api/v3/klines costs weight 2 (limit <= 1000); the real used weight is read from the response header
 
 
+STATS = {'files_downloaded': 0, 'files_cached': 0, 'rest_calls': 0, 'current': ''}          # read by the job's progress / heartbeat lines
+
+
 class DataGap(RuntimeError):
     pass
 
@@ -79,6 +82,7 @@ def rest_tail(symbol, since_ms, end_ms, budget, session=None):
     out, st = [], int(since_ms)
     while st < end_ms:
         budget.before()
+        STATS['rest_calls'] += 1
         r = sess.get(f'{SPOT_BASE}/api/v3/klines', params={'symbol': symbol, 'interval': '1h', 'startTime': st, 'endTime': int(end_ms) - 1, 'limit': 1000}, timeout=20)
         if r.status_code in (418, 429):
             ra = (getattr(r, 'headers', {}) or {}).get('Retry-After', '?')
@@ -101,15 +105,18 @@ def load_symbol(symbol, cache_dir, start_ms, end_ms, budget, session=None):
     MAX_REST_DAYS missing days. Sorted, de-duplicated float64 [n,7]; an empty array if the symbol has no data in the window."""
     d = os.path.join(cache_dir, symbol)
     os.makedirs(d, exist_ok=True)
+    STATS['current'] = symbol
     parts, gap_from = [], None
     for ym in FD.month_range(start_ms, end_ms - 1):
         f, miss = os.path.join(d, f'{ym}.npy'), os.path.join(d, f'{ym}.none')
         if os.path.exists(f):
+            STATS['files_cached'] += 1
             parts.append(np.load(f, allow_pickle=False))
             continue
         if os.path.exists(miss):
             continue
         a = FD.fetch_archive_file(spot_url(symbol, ym))
+        STATS['files_downloaded'] += 1
         if a is None:
             if FD._is_recent(ym, end_ms):
                 gap_from = gap_from or FD._month_start_ms(ym)
@@ -129,6 +136,7 @@ def load_symbol(symbol, cache_dir, start_ms, end_ms, budget, session=None):
                 a = np.load(f, allow_pickle=False)
             else:
                 a = FD.fetch_archive_file(spot_url(symbol, day, 'daily'))
+                STATS['files_downloaded'] += 1
                 if a is None:
                     break
                 np.save(f + '.tmp.npy', a, allow_pickle=False)
