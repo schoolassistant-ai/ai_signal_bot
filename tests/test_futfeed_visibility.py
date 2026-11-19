@@ -186,7 +186,7 @@ def test_shadow_text_prints_the_feed_line_with_and_without_a_period_and_the_gap_
     p = (pd.Timestamp('2026-11-16 07:00'), pd.Timestamp('2026-11-16 09:00'))
     text = SR.shadow_text(_data(p, line, gaps=3, last_gap='not_ready'))
     lines = text.split('\n')
-    assert lines[1] == line
+    assert lines[1] == SR.PLAN_LINE and lines[2] == line                         # the exit-plan line sits right under the header, then the feed line
     assert 'فجوات: 3 من 3 ساعة (آخر سبب: not_ready)' in text
     assert 'فجوات: 0 من 3 ساعة\n' in SR.shadow_text(_data(p, None, gaps=0, last_gap=None)) + '\n'
 
