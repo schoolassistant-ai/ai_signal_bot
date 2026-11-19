@@ -120,7 +120,7 @@ def test_all_minimums_met_and_the_exact_check_lines(env):
         '✅ 2. تغطية الساعات: ساعات متقيّمة 385 من 385 للأساسي (الحد 90%)',
         f'✅ 3. متوسط R: {ch.mean():+.3f}R مقابل {cm.mean():+.3f}R للأساسي (الحد: مش أقل بأكتر من 0.05R ولازم فوق صفر)',
         f'✅ 4. أقصى سحب: {dd(ch):.1f}R مقابل {dd(cm):.1f}R للأساسي (الحد: مش أسوأ بأكتر من 5.0 R (= {5.0 * config.RISK_PCT:g}% equity at RISK_PCT {config.RISK_PCT:g}%))',
-        '✅ 5. معدل الإشارات: متوسط 7 أيام 5.0% (النطاق 2.5-10%) | ساعات اندفاع (>50% من العملات) ؟%',
+        '✅ 5. معدل الإشارات: متوسط 7 أيام 5.0% (النطاق 2.5-17%) | ساعات اندفاع (>50% من العملات) ؟%',
         '✅ 6. سلامة المرشّح: الحالة challenger | إخفاقات 0 | فجوات not_ready آخر 7 أيام: 0',
         '✅ 7. دليل walk-forward: فرق +0.030R (t=2.5) | نصف سنوي 4/5 | سحب مش أسوأ: نعم | الحكم: pass',
         '✅ 8. التوقيت: دخول جاري: 0 | الدقيقة 30 (مرفوض في أول وآخر 10 دقايق من الساعة)',
@@ -173,7 +173,7 @@ def test_minimum_4_drawdown_not_worse_than_5r(env):
     _refused(env, 4)
 
 
-@pytest.mark.parametrize('rate,drift', [(0.001, False), (0.2, False), (0.05, True), (None, False)])
+@pytest.mark.parametrize('rate,drift', [(0.001, False), (0.2, False), (0.18, True), (None, False)])
 def test_minimum_5_signal_rate_band_and_drift(env, rate, drift):
     st = book(CHALL_R, rate=rate, drift=drift)
     if rate is None:
@@ -678,7 +678,7 @@ def test_minimum_5_judges_the_7_day_mean_so_a_bursty_book_with_a_normal_mean_pas
     st['rate']['burst_share'] = 0.31                                                   # a third of the hours are burst hours: information, not a refusal
     env.write(env.rid, st)
     cmp, ev, ce, he = evaluate(env)
-    assert ev['ok'] and [c for c in ev['checks'] if c['n'] == 5][0]['text'] == 'متوسط 7 أيام 7.0% (النطاق 2.5-10%) | ساعات اندفاع (>50% من العملات) 31%'
+    assert ev['ok'] and [c for c in ev['checks'] if c['n'] == 5][0]['text'] == 'متوسط 7 أيام 7.0% (النطاق 2.5-17%) | ساعات اندفاع (>50% من العملات) 31%'
     st['rate']['last_rate'] = 0.31                                                     # a 7-day MEAN that high is out of band
     env.write(env.rid, st)
     _refused(env, 5)
@@ -724,3 +724,14 @@ def test_a_broken_cluster_computation_never_breaks_the_evaluation(env):
     assert P._safe_clusters(st, T0, T0 + pd.Timedelta(days=20)) == dict(maxdir=0, worst_cluster=None)
     assert P.cluster_stats({'closed': [dict(entry_time='2026-11-20T00:00', last_checked='2026-11-20T02:00', side='SHORT', net_R=None)], 'open': []},
                            pd.Timestamp('2026-11-19'), pd.Timestamp('2026-11-22'))['worst_cluster'] == (1, 'SHORT', 0.0)
+
+
+def test_minimum_5_band_is_the_seven_day_mean_up_to_the_walk_forward_maximum_and_the_drift_flag_alone_never_refuses(env):
+    assert P.MINIMUMS['rate_lo'] == 0.025 and P.MINIMUMS['rate_hi'] == 0.17
+    for rate in (0.025, 0.098, 0.12, 0.17):
+        env.write(env.rid, book(CHALL_R, rate=rate, drift=(rate > 0.10)))               # the shadow monitor (band 2.5-10 %) may flag drift: information, not a refusal
+        cmp, ev, *_ = evaluate(env)
+        assert [c for c in ev['checks'] if c['n'] == 5][0]['ok'] is True, rate
+    for rate in (0.024, 0.171):
+        env.write(env.rid, book(CHALL_R, rate=rate))
+        _refused(env, 5)

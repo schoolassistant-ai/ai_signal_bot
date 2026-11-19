@@ -37,7 +37,7 @@ MINIMUMS = dict(
     min_mean_r=0.0,            # 3. ... and the challenger's own mean R must be above this
     max_dd_worse_r=5.0,        # 4. challenger max drawdown (cumulative net R, peak to trough) <= champion's + this (R)
     rate_lo=0.025,             # 5. signal-rate band (the training rate is ~5 %) ...
-    rate_hi=0.10,              # 5. ... and no drift flag
+    rate_hi=0.17,              # 5. ... = the walk-forward fold maximum (16.8 %) rounded; the 7-day MEAN is judged (a regime-timing model is bursty by design)
     not_ready_days=7,          # 6. no 'not_ready' gap in the last N days of the window
     wf_min_diff_r=0.02,        # 7. pre-registered walk-forward evidence: >= +0.02 R/trade vs the champion ...
     wf_min_t=2.0,              # 7. ... with >= 2 SE ...
@@ -398,7 +398,7 @@ def evaluate(cmp, champ_entry, chall_entry, facts):
         add(4, 'drawdown', h['dd'] <= c['dd'] + M['max_dd_worse_r'],
             f"{h['dd']:.1f}R مقابل {c['dd']:.1f}R للأساسي (الحد: مش أسوأ بأكتر من {M['max_dd_worse_r']:.1f} R (= {M['max_dd_worse_r'] * config.RISK_PCT:g}% equity at RISK_PCT {config.RISK_PCT:g}%))")
         rate = h['rate']
-        add(5, 'rate', rate is not None and M['rate_lo'] <= rate <= M['rate_hi'] and not h['drift'],
+        add(5, 'rate', rate is not None and M['rate_lo'] <= rate <= M['rate_hi'],
             f"متوسط 7 أيام {_f(None if rate is None else rate * 100, '{:.1f}')}% (النطاق {M['rate_lo'] * 100:.1f}-{M['rate_hi'] * 100:.0f}%) | ساعات اندفاع (>50% من العملات) "
             f"{_f(None if h['burst'] is None else h['burst'] * 100, '{:.0f}')}%" + (' | ⚠️ drift' if h['drift'] else ''))
         add(6, 'health', chall_entry.get('status') == 'challenger' and h['fails'] == 0 and h['not_ready_recent'] == 0,
