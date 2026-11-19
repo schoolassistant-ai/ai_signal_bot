@@ -73,7 +73,9 @@ def test_a_coin_with_a_gap_or_too_few_bars_is_skipped_visibly_btc_is_not_optiona
         M.fetch_all(cfg, COINS, loader, SD.RestBudget(), log.append)                            # 2 of 6 = 33 % > 5 %: the population would no longer be the live one
 
     def no_btc(s, *a):
-        raise SD.DataGap('gap') if s == 'BTCUSDT' else None
+        if s == 'BTCUSDT':
+            raise SD.DataGap('gap')
+        return base(s, *a)
     with pytest.raises(M.JobError, match='BTCUSDT'):
         M.fetch_all(cfg, COINS, no_btc, SD.RestBudget(), log.append)
     assert SD.missing_share(raw['BTCUSDT']) == 0.0 and 0.02 < SD.missing_share(holey) < 0.03

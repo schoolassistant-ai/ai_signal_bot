@@ -11,6 +11,7 @@ Everything here is PUBLIC and UNSIGNED: no key, no order endpoint, no account en
 Array layout = futures_data.COLS: open_time_ms, open, high, low, close, base_volume, quote_volume (the 12-column spot CSV; newer archive files use microsecond timestamps).
 """
 import os
+import threading
 import time
 
 import numpy as np
@@ -34,7 +35,61 @@ MAX_REST_CALLS = 400               # hard cap per run (64 coins x a few days is 
 KLINE_WEIGHT = 2                   # /api/v3/klines costs weight 2 (limit <= 1000); the real used weight is read from the response header
 
 
-STATS = {'files_downloaded': 0, 'files_cached': 0, 'rest_calls': 0, 'current': ''}          # read by the job's progress / heartbeat lines
+STATS = {'files_downloaded': 0, 'files_cached': 0, 'rest_calls': 0, 'current': '', 'active': set()}          # read by the job's progress / heartbeat lines
+_STATS_LOCK = threading.Lock()
+REST_LOCK = threading.Lock()       # the archive files are fetched in parallel; the REST tail is ONE call at a time under the shared weight budget
+
+
+def bump(key, n=1):
+    with _STATS_LOCK:
+        STATS[key] += n
+
+
+def reset_stats():
+    with _STATS_LOCK:
+        STATS.update(files_downloaded=0, files_cached=0, rest_calls=0, current='', active=set())
+
+
+def save_atomic(path, arr):
+    """temp file in the same directory (unique per process and thread) -> flush + fsync -> os.replace: a killed run leaves at most a *.part file, never a half file under the
+    final name. (The archive file's sha256 was verified by futures_data.fetch_archive_file BEFORE this is called.)"""
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.part'
+    with open(tmp, 'wb') as f:
+        np.save(f, arr, allow_pickle=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def load_cached(path):
+    """A cached archive file, or None when it is missing or not a sane [n,7] time-ordered array (a corrupt / truncated file is deleted so it is fetched again, never trusted)."""
+    try:
+        a = np.load(path, allow_pickle=False)
+        if not (isinstance(a, np.ndarray) and a.ndim == 2 and a.shape[1] == 7 and len(a) > 0 and np.isfinite(a).all() and bool(np.all(np.diff(a[:, 0]) > 0))):
+            raise ValueError('not a sane kline array')
+        return a
+    except FileNotFoundError:
+        return None
+    except Exception:  # noqa: BLE001
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
+
+
+def sweep_partials(cache_dir):
+    """Remove temp files a killed run left behind (*.part, and the old *.tmp.npy name). They are never read; this just keeps the volume tidy. Returns how many."""
+    n = 0
+    for root, _dirs, files in os.walk(cache_dir):
+        for fn in files:
+            if fn.endswith('.part') or fn.endswith('.tmp.npy'):
+                try:
+                    os.remove(os.path.join(root, fn))
+                    n += 1
+                except OSError:
+                    pass
+    return n
 
 
 class DataGap(RuntimeError):
@@ -77,12 +132,17 @@ class RestBudget:
 
 
 def rest_tail(symbol, since_ms, end_ms, budget, session=None):
+    with REST_LOCK:                                                # REST stays serial: one call at a time under the weight budget
+        return _rest_tail(symbol, since_ms, end_ms, budget, session)
+
+
+def _rest_tail(symbol, since_ms, end_ms, budget, session=None):
     """Closed 1h bars in [since_ms, end_ms) from the public klines endpoint. 429 / 418 -> RateLimited at once (Retry-After in the message)."""
     sess = session or FD.S
     out, st = [], int(since_ms)
     while st < end_ms:
         budget.before()
-        STATS['rest_calls'] += 1
+        bump('rest_calls')
         r = sess.get(f'{SPOT_BASE}/api/v3/klines', params={'symbol': symbol, 'interval': '1h', 'startTime': st, 'endTime': int(end_ms) - 1, 'limit': 1000}, timeout=20)
         if r.status_code in (418, 429):
             ra = (getattr(r, 'headers', {}) or {}).get('Retry-After', '?')
@@ -102,45 +162,55 @@ def rest_tail(symbol, since_ms, end_ms, budget, session=None):
 
 def load_symbol(symbol, cache_dir, start_ms, end_ms, budget, session=None):
     """All closed 1h bars of `symbol` in [start_ms, end_ms): cached monthly files; daily files for the months the monthly archive has not published; REST for at most
-    MAX_REST_DAYS missing days. Sorted, de-duplicated float64 [n,7]; an empty array if the symbol has no data in the window."""
+    MAX_REST_DAYS missing days. Sorted, de-duplicated float64 [n,7]; an empty array if the symbol has no data in the window. Safe to call from several threads for DIFFERENT
+    symbols (each symbol has its own directory; counters are locked; REST is serialised)."""
     d = os.path.join(cache_dir, symbol)
     os.makedirs(d, exist_ok=True)
-    STATS['current'] = symbol
+    with _STATS_LOCK:
+        STATS['current'] = symbol
+        STATS['active'].add(symbol)
+    try:
+        return _load_symbol(symbol, d, start_ms, end_ms, budget, session)
+    finally:
+        with _STATS_LOCK:
+            STATS['active'].discard(symbol)
+
+
+def _load_symbol(symbol, d, start_ms, end_ms, budget, session):
     parts, gap_from = [], None
     for ym in FD.month_range(start_ms, end_ms - 1):
         f, miss = os.path.join(d, f'{ym}.npy'), os.path.join(d, f'{ym}.none')
-        if os.path.exists(f):
-            STATS['files_cached'] += 1
-            parts.append(np.load(f, allow_pickle=False))
+        a = load_cached(f)
+        if a is not None:
+            bump('files_cached')
+            parts.append(a)
             continue
         if os.path.exists(miss):
             continue
-        a = FD.fetch_archive_file(spot_url(symbol, ym))
-        STATS['files_downloaded'] += 1
+        a = FD.fetch_archive_file(spot_url(symbol, ym))                 # checksum verified inside; raises on a mismatch: nothing is cached then
+        bump('files_downloaded')
         if a is None:
             if FD._is_recent(ym, end_ms):
                 gap_from = gap_from or FD._month_start_ms(ym)
             else:
                 open(miss, 'w').close()
             continue
-        tmp = f + '.tmp.npy'
-        np.save(tmp, a, allow_pickle=False)
-        os.replace(tmp, f)
+        save_atomic(f, a)
         parts.append(a)
     if gap_from is not None:
         t = max(gap_from, start_ms)
         while t + 24 * HOUR_MS <= end_ms:
             day = time.strftime('%Y-%m-%d', time.gmtime(t / 1000))
             f = os.path.join(d, f'{day}.npy')
-            if os.path.exists(f):
-                a = np.load(f, allow_pickle=False)
+            a = load_cached(f)
+            if a is not None:
+                bump('files_cached')
             else:
                 a = FD.fetch_archive_file(spot_url(symbol, day, 'daily'))
-                STATS['files_downloaded'] += 1
+                bump('files_downloaded')
                 if a is None:
                     break
-                np.save(f + '.tmp.npy', a, allow_pickle=False)
-                os.replace(f + '.tmp.npy', f)
+                save_atomic(f, a)
             parts.append(a)
             t += 24 * HOUR_MS
         missing_days = (end_ms - t) / (24 * HOUR_MS)

@@ -12,9 +12,12 @@ HOUR = 3_600_000
 
 def fake_loader(delay=0.0, bars=3000):
     def load(s, cache, start, end, budget):
-        SD.STATS['current'] = s
-        SD.STATS['files_downloaded'] += 2
+        with SD._STATS_LOCK:
+            SD.STATS['active'].add(s)
+        SD.bump('files_downloaded', 2)
         time.sleep(delay)
+        with SD._STATS_LOCK:
+            SD.STATS['active'].discard(s)
         t = start + np.arange(bars) * HOUR
         return np.column_stack([t, np.ones(bars), np.ones(bars), np.ones(bars), np.ones(bars), np.ones(bars), np.ones(bars)]).astype(float)
     return load
@@ -29,10 +32,10 @@ def test_progress_lines_every_ten_coins_and_the_counters(tmp_path):
     syms = ['BTCUSDT'] + [f'C{i}USDT' for i in range(24)]
     M.fetch_all(cfg(tmp_path), syms, fake_loader(), SD.RestBudget(), log.append)
     text = '\n'.join(log)
-    assert text.startswith('  fetch: 25 coins, window ') and 'archive files cached under' in log[0]
+    assert text.startswith('  fetch: 25 coins with 6 parallel archive workers, window ') and 'archive files cached under' in log[0]
     for n in (10, 20, 25):
         assert f'fetch {n}/25 (' in text
-    assert 'fetch 5/25' not in text and 'fetch 11/25' not in text
+    assert 'fetch 5/25' not in text and 'fetch 11/25' not in text and 'fetch 21/25' not in text
     assert '50 files downloaded' in log[-1] and 'elapsed' in log[-1]
 
 
@@ -41,7 +44,7 @@ def test_a_slow_coin_gets_its_own_line_and_a_heartbeat_runs_while_it_loads(tmp_p
     log = []
     M.fetch_all(cfg(tmp_path), ['BTCUSDT'], fake_loader(delay=0.4), SD.RestBudget(), log.append)
     beats = [l for l in log if 'fetch heartbeat' in l]
-    assert len(beats) >= 3 and 'coin 1/1 (BTCUSDT)' in beats[0] and 'files downloaded' in beats[0]
+    assert len(beats) >= 3 and '0/1 coins done, in flight BTCUSDT' in beats[0] and 'files downloaded' in beats[0]
     n = len(log)
     time.sleep(0.3)
     assert len(log) == n                                                                    # the heartbeat stops with the fetch

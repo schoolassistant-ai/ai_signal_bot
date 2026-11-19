@@ -122,58 +122,81 @@ class Stages:
 
 # ------------------------------------------------------------------------------------------------ 1 fetch
 def fetch_all(cfg, symbols, loader, budget, log, guard_fn=None):
-    """Returns (raw, grid0, skipped). A coin is SKIPPED (and the skip recorded in the provenance) when it has < MIN_COIN_BARS bars, a data gap the archive cannot fill
-    (SD.DataGap: delisted / halted / just listed), or more than MAX_MISSING_BARS_SHARE missing hourly bars (the features are positional, a hole misaligns them).
-    BTCUSDT must load; more than MAX_SKIPPED_COINS_SHARE of the coin list skipped = the job stops (the cross-sectional population would no longer be the live one)."""
+    """Returns (raw, grid0, skipped). The archive files of up to FETCH_WORKERS coins are downloaded IN PARALLEL (public archive host, no rate limit; the REST tail inside
+    the loader stays serial under the weight budget); the results are processed in the ORIGINAL symbol order (the coin order of the dataset is part of the recipe).
+    A coin is SKIPPED (and the skip recorded in the provenance) when it has < MIN_COIN_BARS bars, a data gap the archive cannot fill (SD.DataGap: delisted / halted / just
+    listed), or more than MAX_MISSING_BARS_SHARE missing hourly bars (the features are positional, a hole misaligns them). BTCUSDT must load; more than
+    MAX_SKIPPED_COINS_SHARE of the coin list skipped = the job stops. Any RateLimited / other error stops the whole fetch (queued coins are cancelled)."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     grid0 = int(cfg['end_ms'] - (cfg['years'] * 365 + cfg['warmup_days']) * DAY_MS) // HOUR_MS * HOUR_MS
     cache = os.path.join(cfg['workdir'], 'raw')
-    raw, skipped = {}, {}
-    t_start, state = time.time(), {'i': 0, 'stop': False}
-    for k in ('files_downloaded', 'files_cached', 'rest_calls'):
-        SD.STATS[k] = 0
-    log(f'  fetch: {len(symbols)} coins, window {pd.Timestamp(grid0, unit="ms")} .. {pd.Timestamp(cfg["end_ms"], unit="ms")} UTC (archive files cached under {cache})')
+    os.makedirs(cache, exist_ok=True)
+    swept = SD.sweep_partials(cache)
+    SD.reset_stats()
+    workers = max(1, int(cfg.get('fetch_workers', FETCH_WORKERS)))
+    t_start, state = time.time(), {'done': 0, 'stop': False}
+    log(f'  fetch: {len(symbols)} coins with {workers} parallel archive workers, window {pd.Timestamp(grid0, unit="ms")} .. {pd.Timestamp(cfg["end_ms"], unit="ms")} UTC '
+        f'(archive files cached under {cache}; {swept} stale temp files removed)')
 
-    def heartbeat():                                          # a line every 2 minutes even while ONE coin is slow: "still fetching" vs "hung"
+    def heartbeat():                                          # a line every 2 minutes even while a coin is slow: "still fetching" vs "hung"
         while not state['stop']:
             time.sleep(HEARTBEAT_S)
             if not state['stop']:
-                log(f'  fetch heartbeat: coin {state["i"]}/{len(symbols)} ({SD.STATS["current"]}), {SD.STATS["files_downloaded"]} files downloaded, {SD.STATS["files_cached"]} from cache, '
-                    f'{SD.STATS["rest_calls"]} REST calls, {time.time() - t_start:.0f} s elapsed')
+                act = sorted(SD.STATS['active'])
+                log(f'  fetch heartbeat: {state["done"]}/{len(symbols)} coins done, in flight {",".join(act[:8])}{"..." if len(act) > 8 else ""}, {SD.STATS["files_downloaded"]} files downloaded, '
+                    f'{SD.STATS["files_cached"]} from cache, {SD.STATS["rest_calls"]} REST calls, {time.time() - t_start:.0f} s elapsed')
     threading.Thread(target=heartbeat, daemon=True).start()
+
+    def one(s):
+        t0 = time.time()
+        try:
+            return s, loader(s, cache, grid0, cfg['end_ms'], budget), None, time.time() - t0
+        except SD.DataGap as e:
+            return s, None, e, time.time() - t0
+
+    results = {}
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='fetch')
     try:
-        for n_done, s in enumerate(symbols, 1):
-            state['i'] = n_done
+        futs = [pool.submit(one, s) for s in symbols]
+        for fut in as_completed(futs):
+            s, a, err, secs = fut.result()                        # a RateLimited / network error raised in a worker surfaces here and stops everything
+            results[s] = (a, err)
+            state['done'] += 1
             if guard_fn:
                 guard_fn(f'fetch {s}')
-            t_coin = time.time()
-            try:
-                a = loader(s, cache, grid0, cfg['end_ms'], budget)
-            except SD.DataGap as e:
-                if s == BTC:
-                    raise JobError('fetch', f'BTCUSDT: {e}')
-                skipped[s] = f'data gap: {e}'
-                log(f'  skip {s}: {skipped[s]}')
-                continue
-            finally:
-                if n_done % 10 == 0 or n_done == len(symbols) or time.time() - t_coin > 60:
-                    log(f'  fetch {n_done}/{len(symbols)} ({s}, {time.time() - t_coin:.0f} s): {SD.STATS["files_downloaded"]} files downloaded, {SD.STATS["files_cached"]} from cache, '
-                        f'{SD.STATS["rest_calls"]} REST calls, {time.time() - t_start:.0f} s elapsed')
-            gap = SD.missing_share(a) if len(a) else 0.0
-            if s == BTC and (len(a) < MIN_COIN_BARS or gap > MAX_MISSING_BARS_SHARE):
-                raise JobError('fetch', 'BTCUSDT has too little or too holey history')
-            if len(a) < MIN_COIN_BARS:
-                skipped[s] = f'only {len(a)} bars'
-            elif gap > MAX_MISSING_BARS_SHARE:
-                skipped[s] = f'{gap * 100:.2f} % of the hourly bars are missing'
-            else:
-                raw[s] = a
-                continue
-            log(f'  skip {s}: {skipped[s]}')
-        if len(skipped) > MAX_SKIPPED_COINS_SHARE * len(symbols):
-            raise JobError('fetch', f'{len(skipped)} of {len(symbols)} coins skipped ({", ".join(sorted(skipped))}): the training population would differ from the live one')
-        return raw, grid0, skipped
+            if state['done'] % 10 == 0 or state['done'] == len(symbols) or secs > 60:
+                log(f'  fetch {state["done"]}/{len(symbols)} ({s}, {secs:.0f} s): {SD.STATS["files_downloaded"]} files downloaded, {SD.STATS["files_cached"]} from cache, '
+                    f'{SD.STATS["rest_calls"]} REST calls, {time.time() - t_start:.0f} s elapsed')
+    except BaseException:
+        for f in futs:
+            f.cancel()                                            # queued coins never start; in-flight files finish their atomic write
+        raise
     finally:
         state['stop'] = True
+        pool.shutdown(wait=True, cancel_futures=True)
+    raw, skipped = {}, {}
+    for s in symbols:                                             # the ORIGINAL order
+        a, err = results[s]
+        if err is not None:
+            if s == BTC:
+                raise JobError('fetch', f'BTCUSDT: {err}')
+            skipped[s] = f'data gap: {err}'
+            log(f'  skip {s}: {skipped[s]}')
+            continue
+        gap = SD.missing_share(a) if len(a) else 0.0
+        if s == BTC and (len(a) < MIN_COIN_BARS or gap > MAX_MISSING_BARS_SHARE):
+            raise JobError('fetch', 'BTCUSDT has too little or too holey history')
+        if len(a) < MIN_COIN_BARS:
+            skipped[s] = f'only {len(a)} bars'
+        elif gap > MAX_MISSING_BARS_SHARE:
+            skipped[s] = f'{gap * 100:.2f} % of the hourly bars are missing'
+        else:
+            raw[s] = a
+            continue
+        log(f'  skip {s}: {skipped[s]}')
+    if len(skipped) > MAX_SKIPPED_COINS_SHARE * len(symbols):
+        raise JobError('fetch', f'{len(skipped)} of {len(symbols)} coins skipped ({", ".join(sorted(skipped))}): the training population would differ from the live one')
+    return raw, grid0, skipped
 
 
 # ------------------------------------------------------------------------------------------------ 2 build
@@ -613,6 +636,7 @@ def telegram_notifier():
 SCHEDULE_DAY, SCHEDULE_HOURS = 2, (3, 6)                    # day 2 of the month, 03:00 <= hour < 06:00 UTC (the cron is 03:20)
 MARKER = 'last_run.json'
 HEARTBEAT_S = 120
+FETCH_WORKERS = 6                                           # parallel coins for the ARCHIVE downloads only (REST stays serial)
 
 
 def schedule_check(workdir, env=None, now=None):
