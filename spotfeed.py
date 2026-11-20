@@ -762,7 +762,7 @@ class SpotFeed:
         cov = '؟' if pr['cov_min'] is None else f"{pr['cov_min'] * 100:.1f}%"
         wcov = '؟' if pr['warm_min'] is None else f"{pr['warm_min'] * 100:.1f}%"
         lines = [f"🛰 <b>فيد السبوت</b> (الوضع: {config.SPOT_FEED})",
-                 f"عملات في الكاش: {len(self.cache.symbols())} من {len(self.population)} | WS: {len(self._ws_symbols)} عملة | آخر تيكر: {'؟' if age is None else f'{age:.0f} ث'}",
+                 f"ملفات الكاش / العملات المتابَعة: {len(self.cache.symbols())} / {len(self.population)} | WS: {len(self._ws_symbols)} عملة | آخر تيكر: {'؟' if age is None else f'{age:.0f} ث'}",
                  f"آخر دورة: تغطية {la.get('ready', 0)}/{la.get('symbols', 0)} | قورنت {la.get('compared', 0)} | مختلفة {len(la.get('diffs', []))}",
                  f"التدقيق (آخر {PROMO_DAYS} أيام فيها بيانات): {pr['days']}/{PROMO_DAYS} يوم",
                  f"{mk(pr['checks'][0])} 1. الشموع المقفولة مطابقة لـ REST: قورنت {pr['compared']} | مختلفة {pr['diff']}",

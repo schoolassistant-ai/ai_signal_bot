@@ -446,7 +446,7 @@ def test_status_text_exact(env, monkeypatch):
     f.last_audit = dict(ready=2, symbols=2, compared=2, diffs=[])
     seed(f, 'AAAUSDT')
     assert f.status_text() == ('🛰 <b>فيد السبوت</b> (الوضع: audit)\n'
-                               'عملات في الكاش: 1 من 2 | WS: 0 عملة | آخر تيكر: ؟\n'
+                               'ملفات الكاش / العملات المتابَعة: 1 / 2 | WS: 0 عملة | آخر تيكر: ؟\n'
                                'آخر دورة: تغطية 2/2 | قورنت 2 | مختلفة 0\n'
                                'التدقيق (آخر 7 أيام فيها بيانات): 7/7 يوم\n'
                                '✅ 1. الشموع المقفولة مطابقة لـ REST: قورنت 1680 | مختلفة 0\n'
