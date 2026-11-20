@@ -61,7 +61,8 @@ def make_cfg(env=None, workdir=None):
                 end_ms=int(e['MONTHLY_END_MS']) if e.get('MONTHLY_END_MS') else now // DAY_MS * DAY_MS,
                 publish=e.get('MONTHLY_PUBLISH', '').lower() == 'true', report_only=e.get('MONTHLY_REPORT_ONLY', '').lower() == 'true', champion_dir=e.get('CHAMPION_DIR') or CHAMPION_DIR_DEFAULT,
                 coins=[c for c in e.get('MONTHLY_COINS', '').split(',') if c] or None,
-                ref_mtm_dd_pct=float(e['RECIPE_REF_MTM_DD_PCT']) if e.get('RECIPE_REF_MTM_DD_PCT') else None)
+                ref_mtm_dd_pct=float(e['RECIPE_REF_MTM_DD_PCT']) if e.get('RECIPE_REF_MTM_DD_PCT') else None,
+                stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)))      # report-only run: shifted walk-forward windows (0 = off)
 
 
 def bundled_meta():
@@ -274,6 +275,24 @@ def wf_run(D, grid0_ms, cfg, log, guard_fn=None):
     res = W.evaluate(tr, grid0_ms, span_h)
     D['wf_signals'] = tr                                       # the walk-forward signals (for the descriptive live-setup block)
     return res, info, span_h, folds
+
+
+def _stability(D, raw, grid0, cfg, log, guard_fn=None):
+    import spot_report as SRp
+    r = SRp.run_stability(D, raw, grid0, lambda shift_h: wf_shifted(D, cfg, shift_h, guard_fn), TIER_USD, D['wf_signals'], n_windows=int(cfg['stability_windows']), log=log)
+    return r, chr(10).join(SRp.fmt_stability(r, cfg['threads']))
+
+
+def wf_shifted(D, cfg, shift_h, guard_fn=None):
+    """The same walk-forward as wf_run with the training start and every fold boundary moved `shift_h` hours later (report-only stability windows). Returns (signals, folds). Does not touch D."""
+    import train_futures as T
+    lo_h = cfg['warmup_days'] * 24 + int(shift_h)
+    end_h = int(D['hidx'].max()) + 1
+    folds = W.make_folds(lo_h, end_h, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+    if not folds:
+        raise JobError('wf', f'not enough data for a shifted walk-forward fold (shift {shift_h} h)')
+    tr, _info = T.run_walk_forward(D, folds, lo_h, dict(T.PARAMS, num_threads=cfg['threads']), T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None)
+    return tr, folds
 
 
 def expected_halves(folds, grid0_ms):
@@ -747,8 +766,16 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             except Exception as e:  # noqa: BLE001
                 text_b2 = f'BATCH 2 (rolling starts / SL variants / funding): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
             log(text_b2)
+            text_stab = ''
+            if int(cfg.get('stability_windows', 0)) > 0:
+                try:
+                    stab, text_stab = st.run('stability', lambda: _stability(D, raw, grid0, cfg, log, guard_fn))
+                    batch2['stability'] = stab
+                except Exception as e:  # noqa: BLE001
+                    text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+                log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published): ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + chr(10) + text_b2)
+                      + chr(10) + text_b2 + (chr(10) + text_stab if text_stab else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
