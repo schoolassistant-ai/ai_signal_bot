@@ -1127,3 +1127,4 @@ Found 2026-11-20 from /spotfeed (audit, 2/7 days): check 3 failed 4 of 4 checks 
 - execution: the step-rounded quantity's real risk is stored (`<p>_real_risk_usd`, <= target: qty only ever rounds DOWN, never up) and an info line is sent after the
   entry confirmation when it is under 50% of the target. Nothing is skipped or resized; no 1.5x guard (nothing rounds up).
 - Tests: tests/test_spotfeed_unicode_warmup.py (chunk 7); test_spotfeed exact /spotfeed text + the warm-up in the coverage test.
+- Review fixes: regex ends in \Z (a trailing newline is refused); the new audit keys are written under the audit lock; check 2 also fails when more than PROMO_MAX_WARM_PER_DAY (3) warm-up cycles per counted day or no counted cycle exists; exec_real_risk_usd asserted in test_execution.

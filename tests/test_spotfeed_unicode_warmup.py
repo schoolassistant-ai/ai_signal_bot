@@ -40,7 +40,7 @@ def test_the_spot_symbol_rule_accepts_real_pairs(sym):
     assert SF.SYMBOL_RE.match(sym)
 
 
-@pytest.mark.parametrize('sym', ['btcusdt', 'A/BUSDT', '../XUSDT', 'A_BUSDT', 'A.BUSDT', 'A BUSDT', 'USDT', '', '牛来/USDT', 'X' * 21 + 'USDT', '牛来usdt'])
+@pytest.mark.parametrize('sym', ['btcusdt', 'A/BUSDT', '../XUSDT', 'A_BUSDT', 'A.BUSDT', 'A BUSDT', 'USDT', '', '牛来/USDT', 'X' * 21 + 'USDT', '牛来usdt', '牛来USDT\n', 'BTCUSDT\n'])
 def test_the_spot_symbol_rule_still_refuses_anything_path_like_or_malformed(sym):
     assert not SF.SYMBOL_RE.match(sym)
 
@@ -158,6 +158,20 @@ def test_the_day_record_of_an_old_audit_file_without_the_new_keys_still_promotes
         f.days[f'2026-11-{10 + i:02d}'] = dict(cycles=24, compared=240, diff=0, cov_sum=23.8, cov_min=0.99, uni_checks=4, uni_diff=0, uni_boundary=0, ban_gaps=0, rest_ban_cycles=0, served=0)
     p = f.promotion()
     assert p['ready'] is True and p['warm_cycles'] == 0 and p['warm_min'] is None
+
+
+def test_too_many_warm_up_cycles_or_none_counted_fail_check_2(env):
+    f = env.feed
+    for i in range(7):
+        f.days[f'2026-11-{10 + i:02d}'] = dict(cycles=24, compared=240, diff=0, cov_sum=23.8, cov_min=0.99, uni_checks=4, uni_diff=0, uni_boundary=0, ban_gaps=0,
+                                               rest_ban_cycles=0, served=0, warm_cycles=3, warm_min=0.0)
+    assert f.promotion()['checks'][1] is True and f.promotion()['ready'] is True        # 3 per day is tolerated
+    f.days['2026-11-12']['warm_cycles'] = 4 + 3 * 6
+    assert f.promotion()['checks'][1] is False and f.promotion()['ready'] is False
+    for k in f.days:
+        f.days[k]['warm_cycles'] = f.days[k]['cycles']                                  # a day made only of warm-up cycles has nothing counted
+        f.days[k]['cov_min'] = 1.0
+    assert f.promotion()['checks'][1] is False
 
 
 # ---------------------------------------------------------------- (3) the symbols behind a difference are persisted

@@ -37,7 +37,7 @@ GROUP = 'spot'
 HOUR_MS = FF.HOUR_MS
 # A spot pair may carry a non-ASCII base (e.g. a CJK-named listing): ASCII upper-case/digits OR any non-ASCII letter/digit, never '/', '.', '\' or '_' (the name
 # becomes a cache file name and a URL path). futfeed's own SYMBOL_RE (futures, ASCII only) is deliberately untouched.
-SYMBOL_RE = re.compile(r'^(?:[A-Z0-9]|[^\x00-\x7f\W_]){1,20}USDT$')
+SYMBOL_RE = re.compile(r'^(?:[A-Z0-9]|[^\x00-\x7f\W_]){1,20}USDT\Z')
 WARMUP_MAX_S = 3 * 3600               # after a process start, cycles below the coverage line count as warm-up (shown apart, not in check 2) for at most this long
 DIFF_SYMS_KEEP = 20                   # symbols stored per day in audit.json for a frame / universe difference
 
@@ -76,6 +76,7 @@ BOUNDARY_FRAC = 0.02                  # a universe difference on a coin within 2
 FRAME_COLS = ['open_time', 'open', 'high', 'low', 'close', 'volume', 'quote_volume']
 PROMO_DAYS = 7
 PROMO_MIN_COMPARED_PER_DAY = 12
+PROMO_MAX_WARM_PER_DAY = 3             # warm-up cycles tolerated per counted day (a restart costs 1-2); more than that fails check 2
 
 
 # ---------------------------------------------------------------------------------------------------- REST (backfill only)
@@ -308,23 +309,24 @@ class SpotFeed:
     def _count_cov(self, d, cov, n_symbols):
         """Adds one cycle's coverage to the day record. After a process start the cycles below SPOTFEED_MIN_COVERAGE are warm-up (the cache is still being seeded): counted in
         warm_cycles / warm_min, NOT in cov_sum / cov_min, until the first cycle at or above the line or WARMUP_MAX_S after the start. Every later dip counts."""
-        if n_symbols and not self._warm:
-            if cov >= config.SPOTFEED_MIN_COVERAGE:
-                self._warm = True
-            elif self._clock() - self._t0 < WARMUP_MAX_S:
-                d['warm_cycles'] = d.get('warm_cycles', 0) + 1
-                d['warm_min'] = min(d.get('warm_min', 1.0), cov)
-                return
-        d['cov_sum'] += cov
-        d['cov_min'] = min(d['cov_min'], cov)
+        with self._audit_lock:                                  # _save_audit dumps the day dicts under this lock: no key may appear mid-dump
+            if n_symbols and not self._warm:
+                if cov >= config.SPOTFEED_MIN_COVERAGE:
+                    self._warm = True
+                elif self._clock() - self._t0 < WARMUP_MAX_S:
+                    d['warm_cycles'] = d.get('warm_cycles', 0) + 1
+                    d['warm_min'] = min(d.get('warm_min', 1.0), cov)
+                    return
+            d['cov_sum'] += cov
+            d['cov_min'] = min(d['cov_min'], cov)
 
-    @staticmethod
-    def _keep_syms(d, key, syms):
+    def _keep_syms(self, d, key, syms):
         """Remembers (per UTC day, capped) which symbols differed, so a failed check can be explained from audit.json."""
-        have = d.setdefault(key, [])
-        for s in syms:
-            if s not in have and len(have) < DIFF_SYMS_KEEP:
-                have.append(s)
+        with self._audit_lock:
+            have = d.setdefault(key, [])
+            for s in syms:
+                if s not in have and len(have) < DIFF_SYMS_KEEP:
+                    have.append(s)
 
     # ---------------------------------------------------------------- population + websocket
     def target_t(self, now=None):
@@ -746,6 +748,8 @@ class SpotFeed:
         c2 = cov_min is not None and cov_min >= config.SPOTFEED_MIN_COVERAGE
         c3 = uni_checks > 0 and uni_bad == 0
         c4 = ban_gaps == 0
+        counted = sum(v['cycles'] - v.get('warm_cycles', 0) for _, v in days)
+        c2 = c2 and counted > 0 and warm <= PROMO_MAX_WARM_PER_DAY * len(days)            # a feed that keeps restarting / never warms up is not 'ready'
         return dict(days=len(days), compared=compared, diff=diff, cov_min=cov_min, cov_mean=cov_mean, warm_cycles=warm, warm_min=warm_min, uni_checks=uni_checks, uni_bad=uni_bad, ban_gaps=ban_gaps,
                     checks=(c1, c2, c3, c4), ready=len(days) >= PROMO_DAYS and c1 and c2 and c3 and c4)
 

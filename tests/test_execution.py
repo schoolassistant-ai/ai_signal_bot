@@ -126,6 +126,7 @@ def test_entry_sizing_uses_account_sync_balance_not_the_demo_wallet(monkeypatch)
     assert demo_balance_calls == []  # the testnet wallet balance was never even fetched
     assert sig['exec_balance_source'] == 'env'
     assert seen_qty['entry'] == pytest.approx(37.0 * 0.01 / 4.0)
+    assert sig['exec_real_risk_usd'] == pytest.approx(sig['exec_risk_usd'] * seen_qty['entry'] / (37.0 * 0.01 / 4.0)) and sig['exec_real_risk_usd'] <= sig['exec_risk_usd'] + 1e-12
 
 
 # ---------------- min_notional pre-check (AUDIT v3) ----------------
