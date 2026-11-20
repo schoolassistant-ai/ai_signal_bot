@@ -132,7 +132,7 @@ def test_the_batch_runs_every_part_and_agrees_with_the_decision_table(world, tmp
         t = np.arange(start, end, 8 * H, dtype=np.float64)
         return {s: np.column_stack([t, np.full(len(t), 0.0001)]) for s in symbols}
     out, text = SRp.run_batch2(D, world['raw'], world['grid0'], span_h, folds, str(tmp_path), M.TIER_USD, log=lambda *a: None, loader=fake_funding)
-    assert set(out) == {'funding', 'rolling', 'sl_variants', 'cap_compare'}
+    assert set(out) == {'funding', 'rolling', 'sl_variants', 'cap_compare', 'margin_caps'}
     table = M.decision_table(D, world['raw'], world['grid0'], span_h)
     for p in SRp.PLANS:
         base = out['funding']['plans'][p]['without_funding']['cells']['c2_on|1%']
@@ -183,3 +183,75 @@ def test_the_portfolio_cap_is_what_the_cap_argument_says():
     assert SRp.plan_cells(sig, sim, (0.01,), 1_700_000_000_000)['n'] == 5
     assert SRp.plan_cells(sig, sim, (0.01,), 1_700_000_000_000, cap=10)['n'] == 8
     assert SRp.plan_cells(sig, sim, (0.01,), 1_700_000_000_000, cap=10)['c2_half_size_trades'] == 5       # 4th..8th same-direction trade at half size
+
+
+# ------------------------------------------------------------------------------------------------ the bot's money caps at cap 10
+def _book(n, e=100.0, risk=2.0, hold=30):
+    sig = dict(h=np.zeros(n, np.int64), cid=np.arange(n), side=np.ones(n, int), score=np.arange(n, 0, -1.0), te=np.zeros(n, np.int64), e=np.full(n, e), risk=np.full(n, risk))
+    sim = dict(R=np.full(n, 0.5), hold=np.full(n, hold), path=[[0.1] * (hold - 1) + [0.5] for _ in range(n)])
+    return sig, sim
+
+
+def test_margin_cap_blocks_the_positions_above_the_margin_limit_and_the_notional_cap_comes_first():
+    # risk 1 % of 305 = 3.05 $ ; 1R = 2 on a price of 100 -> notional 152.5 $, margin 15.25 $ at 10x: 13 positions fit under 200 $, the 14th would not
+    sig, sim = _book(12)
+    r = SRp.margin_cap_model(sig, sim, 0.01, cap=10)
+    assert r['n'] == 10 and r['blocked_pct'] == 0.0 and r['median_notional_usd'] == pytest.approx(152.5) and r['max_open'] == 10 and r['n_6_to_10'] == 5
+    r = SRp.margin_cap_model(sig, sim, 0.01, cap=10, max_margin=76.0)                    # room for 4 x 15.25 = 61 $: the 5th (76.25 $ > 76 $) and every later one are blocked
+    assert r['blocked_margin_pct'] == pytest.approx(60.0) and r['blocked_notional_pct'] == 0.0 and r['max_open'] == 5
+    assert r['n_6_to_10'] == 0 and r['blocked_6_to_10_pct'] is None and r['blocked_1_to_5_pct'] == pytest.approx(60.0)       # a blocked trade opens nothing: it never reaches the 6th position
+    r = SRp.margin_cap_model(sig, sim, 0.01, cap=10, max_margin=15.25 * 5 + 0.01)         # five fit; the 6th arrives as the 6th position and is blocked, as are the rest
+    assert r['n_6_to_10'] == 5 and r['blocked_6_to_10_pct'] == 100.0 and r['blocked_1_to_5_pct'] == 0.0
+    big = SRp.margin_cap_model(sig, sim, 0.02, cap=10)                                    # notional 305 $ > 300 $: every trade is blocked by the notional cap, none by the margin cap
+    assert big['blocked_pct'] == 100.0 and big['blocked_notional_pct'] == 100.0 and big['blocked_margin_pct'] == 0.0
+    half = SRp.margin_cap_model(sig, sim, 0.02, cap=10, c2=True)                           # c2: the 4th.. trade has half size (152.5 $): only the first three are over the notional cap
+    assert half['blocked_notional_pct'] == pytest.approx(30.0)
+
+
+# ------------------------------------------------------------------------------------------------ the stability windows
+def test_stability_windows_are_reproducible_and_report_median_min_max(world, tmp_path):
+    import monthly_job as MJ
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']))
+    D = dict(world['D'])
+    res, info, span_h, folds = M.wf_run(D, world['grid0'], cfg, lambda *a: None)
+    base = D['wf_signals']
+    calls = []
+
+    def wf_fn(shift_h):
+        calls.append(shift_h)
+        return MJ.wf_shifted(D, cfg, shift_h)
+    r = SRp.run_stability(D, world['raw'], world['grid0'], wf_fn, M.TIER_USD, base, n_windows=3, step_h=72, log=lambda *a: None)
+    assert calls == [0, 72, 144] and r['reproduced'] is True                                # window 0 = the main run, bit for bit
+    assert D['wf_signals'] is base                                                           # the main run's signals are untouched
+    assert r['windows'][0]['overlap_vs_w0'] == 1.0 and r['windows'][1]['overlap_vs_w0'] is not None
+    assert r['windows'][1]['folds'] <= r['windows'][0]['folds'] and r['windows'][0]['cells'].keys() == r['windows'][2]['cells'].keys()
+    assert len(r['windows'][0]['cells']) == 3 * 2 * 2                                        # plans x caps x risks
+    key = 'TP2|cap5|0.25%'
+    vals = [w['cells'][key]['mean_R'] for w in r['windows']]
+    assert r['agg'][key]['mean_R'] == (float(np.median(vals)), min(vals), max(vals))
+    # window 0 cap 5 equals the decision table
+    t = M.decision_table(D, world['raw'], world['grid0'], span_h)['plans']['TP2']['cells']['c2_off|0.25%']
+    assert r['windows'][0]['cells'][key]['maxdd_mtm_pct'] == t['maxdd_mtm_pct']
+    txt = chr(10).join(SRp.fmt_stability(r, 2))
+    assert 'STABILITY OVER SHIFTED WINDOWS' in txt and 'IDENTICAL' in txt and 'TP3' in txt and 'cap10' in txt
+    # a second shifted run gives the same numbers (pinned)
+    r2 = SRp.run_stability(D, world['raw'], world['grid0'], wf_fn, M.TIER_USD, base, n_windows=3, step_h=72, log=lambda *a: None)
+    assert [w['cells'] for w in r2['windows']] == [w['cells'] for w in r['windows']]
+
+
+def test_the_stability_stage_is_off_by_default_and_the_cfg_key_reads_the_env():
+    import monthly_job as MJ
+    assert MJ.make_cfg(env={})['stability_windows'] == 8 and MJ.make_cfg(env={'MONTHLY_STABILITY_WINDOWS': '0'})['stability_windows'] == 0
+
+
+def test_report_only_runs_the_stability_stage_when_enabled_and_a_failure_is_isolated(world, tmp_path, monkeypatch):
+    from test_monthly_job import FakeS3
+    said = []
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), publish=True, report_only=True, stability_windows=2)
+    r = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=FakeS3(), notify=said.append, log=lambda *a: None)
+    assert r['status'] == 'report_only' and [g['stage'] for g in r['g5']][-2:] == ['batch2', 'stability'] and r['batch2']['stability']['reproduced'] is True
+    assert 'STABILITY OVER SHIFTED WINDOWS' in said[-1] and 'BOT MONEY CAPS' in said[-1]
+    monkeypatch.setattr(SRp, 'run_stability', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('boom')))
+    said.clear()
+    r = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=FakeS3(), notify=said.append, log=lambda *a: None)
+    assert r['status'] == 'report_only' and 'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE (RuntimeError: boom)' in said[-1]

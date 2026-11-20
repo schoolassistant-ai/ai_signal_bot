@@ -27,6 +27,9 @@ TABLE_RISKS = (0.0025, 0.0035, 0.005, 0.0075, 0.01)
 SIX_MONTHS_H = int(6 * 730.5)
 STOP_FLOOR = 0.85
 CAP_PLAN, CAP_RISKS, CAPS = 'TP2', (0.0025, 0.0035, 0.005), (5, 10)
+STAB_PLANS, STAB_CAPS, STAB_RISKS, STAB_STEP_H = ('TP2', 'TP3', 'CURRENT'), (5, 10), (0.0025, 0.0035), 72      # stability windows: the fold offsets move by 3 days per window
+MARGIN_RISKS = (0.0025, 0.0035, 0.005, 0.01)
+BOT_BALANCE_USD, BOT_LEVERAGE, BOT_MAX_TOTAL_MARGIN_USD, BOT_MAX_NOTIONAL_USD = 305.0, 10.0, 200.0, 300.0
 
 
 # ------------------------------------------------------------------------------------------------ funding (archive only)
@@ -203,7 +206,7 @@ def cell_stats(t0, eq, grid0_ms, ret_pct):
                 stop_first=_date(grid0_ms, t0 + below[0]) if len(below) else None, dd15_first=_date(grid0_ms, t0 + deep[0]) if len(deep) else None)
 
 
-def plan_cells(sig, sim, risks, grid0_ms, R_override=None, path_override=None, cap=5):
+def plan_cells(sig, sim, risks, grid0_ms, R_override=None, path_override=None, cap=5, c2_modes=('c2_on', 'c2_off')):
     """The decision-table cells (c2 on / off x risk) of ONE spec on the tier signals (optionally with funding-adjusted R / paths)."""
     R = sim['R'] if R_override is None else R_override
     paths = sim['path'] if path_override is None else path_override
@@ -215,7 +218,7 @@ def plan_cells(sig, sim, risks, grid0_ms, R_override=None, path_override=None, c
     st = XR._stats(R[tk])
     out = dict(n=int(len(tk)), mean_R=round(st['mean'], 4), c2_half_size_trades=int((wc2 < 1).sum()), cells={})
     pt = [paths[k] for k in tk]
-    for c2name, w in (('c2_on', wc2), ('c2_off', None)):
+    for c2name, w in ((c2, ww) for c2, ww in (('c2_on', wc2), ('c2_off', None)) if c2 in c2_modes):
         t0, curves = mtm_curves(sig['h'][tk], sim['hold'][tk], R[tk], pt, risks, w)
         for risk in risks:
             ret, _dd = XR.equity(sig['h'][tk], sim['hold'][tk], R[tk], risk, weight=w)
@@ -234,7 +237,7 @@ def fmt_cells(name, pl, risks):
 
 
 # ------------------------------------------------------------------------------------------------ 1: rolling-start risk
-def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONTHS_H, step_h=168, cap=5):
+def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONTHS_H, step_h=168, cap=5, c2_modes=('c2_on', 'c2_off')):
     """For every weekly start in [lo_h, hi_h): a FRESH book (cap 5, one per coin) from that hour; the equity (MTM, c2 on / off) is followed for `horizon_h` hours and to the end of the span.
     Per risk: the share of starts where the bot's stop (equity < 85 % of the START) fires, the median and worst minimum equity vs the start, the median and worst final return."""
     R = sim['R']
@@ -246,7 +249,7 @@ def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONT
     h, cid, side, score, hold = sig['h'][ix], sig['cid'][ix], sig['side'][ix], sig['score'][ix], sim['hold'][ix]
     Rv = R[ix]
     paths = [sim['path'][k] for k in ix]
-    res = {hz: {(c2, r): dict(stop=[], minq=[], final=[]) for c2 in ('c2_on', 'c2_off') for r in risks} for hz in ('6m', 'to_end')}
+    res = {hz: {(c2, r): dict(stop=[], minq=[], final=[]) for c2 in c2_modes for r in risks} for hz in ('6m', 'to_end')}
     starts = np.arange(lo_h, hi_h, step_h)
     n_used = {'6m': 0, 'to_end': 0}
     for s in starts:
@@ -266,7 +269,7 @@ def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONT
                 continue
             w_use = wc2[h[tk] < end]
             n_used[hz] += 1
-            for c2name, w in (('c2_on', w_use), ('c2_off', None)):
+            for c2name, w in ((c2, ww) for c2, ww in (('c2_on', w_use), ('c2_off', None)) if c2 in c2_modes):
                 t0, curves = mtm_curves(h[use], hold[use], Rv[use], [paths[k] for k in use], risks, w)
                 last = int(end) - t0                                          # the window's last hour inside the curve
                 for risk in risks:
@@ -295,6 +298,128 @@ def fmt_rolling(plan, r, risks, tag=''):
                 if c:
                     L.append(f"  {plan:<7} {title:<24} {c2name.replace('_', ' '):<6} risk {risk * 100:g}%".ljust(62) + f": stop fires in {c['stop_share']:5.1f} % of {c['starts']} starts | min equity vs start median {c['median_min_equity_pct']:+6.1f} %, worst {c['worst_min_equity_pct']:+6.1f} % | "
                              f"final return median {c['median_return_pct']:+7.1f} %, worst {c['worst_return_pct']:+7.1f} %")
+    return L
+
+
+# ------------------------------------------------------------------------------------------------ 3: the bot's margin / notional caps at cap 10
+def margin_cap_model(sig, sim, risk, cap=10, c2=False, balance=BOT_BALANCE_USD, lev=BOT_LEVERAGE, max_margin=BOT_MAX_TOTAL_MARGIN_USD, max_notional=BOT_MAX_NOTIONAL_USD):
+    """The bot's two money caps (execution.py: skipped_notional_cap, then skipped_margin_cap) applied to the portfolio's trades in the portfolio's own order. Sizing as trades.sizing:
+    risk_usd = balance x risk (x 0.5 for a c2 half-size trade), notional = risk_usd / (1R / entry), margin = notional / leverage. A trade is skipped when its notional is above `max_notional`
+    (checked first) or when the margin already in use plus its own margin is above `max_margin`; a skipped trade opens nothing (no margin, no slot). The balance is fixed (no compounding).
+    FIRST-ORDER only: the freed slot of a skipped trade is not given to a later signal, exchange minimum notionals / step sizes are ignored."""
+    R = sim['R']
+    ix = np.nonzero(np.isfinite(R))[0]
+    taken = XR.portfolio(sig['h'][ix], sig['cid'][ix], sim['hold'][ix], sig['score'][ix], sig['side'][ix], cap=cap)
+    tk = ix[taken]
+    w = XR.same_direction_weights(sig['h'][tk], sim['hold'][tk], sig['side'][tk], cid=sig['cid'][tk], score=sig['score'][tk]) if c2 else np.ones(len(tk))
+    order = np.lexsort((sig['cid'][tk], -sig['score'][tk], sig['h'][tk]))
+    open_pos, rows = [], []                                     # open: (last_bar, margin)
+    for j in order:
+        k = tk[j]
+        e_bar = int(sig['h'][k]) + 1
+        open_pos = [q for q in open_pos if q[0] >= e_bar]
+        notional = balance * risk * w[j] * sig['e'][k] / sig['risk'][k]
+        margin = notional / lev
+        in_use = sum(q[1] for q in open_pos)
+        by_notional = bool(notional > max_notional)
+        by_margin = (not by_notional) and bool(in_use + margin > max_margin)
+        rows.append((len(open_pos) + 1, by_notional, by_margin, notional, in_use))
+        if not (by_notional or by_margin):
+            open_pos.append((int(sig['h'][k] + sim['hold'][k]), margin))
+    if not rows:
+        return dict(n=0)
+    pos, bn, bm, notional, in_use = (np.array([r[i] for r in rows], dtype=float) for i in range(5))
+    blocked = (bn + bm) > 0
+    hi = pos >= 6
+    return dict(n=len(rows), blocked_pct=round(float(blocked.mean()) * 100, 2), blocked_notional_pct=round(float(bn.mean()) * 100, 2), blocked_margin_pct=round(float(bm.mean()) * 100, 2),
+                n_6_to_10=int(hi.sum()), blocked_6_to_10_pct=round(float(blocked[hi].mean()) * 100, 2) if hi.any() else None, blocked_1_to_5_pct=round(float(blocked[~hi].mean()) * 100, 2) if (~hi).any() else None,
+                median_notional_usd=round(float(np.median(notional)), 1), p95_notional_usd=round(float(np.percentile(notional, 95)), 1), max_notional_usd=round(float(notional.max()), 1),
+                median_margin_in_use_usd=round(float(np.median(in_use)), 1), max_margin_in_use_usd=round(float(in_use.max()), 1), max_open=int(pos.max()))
+
+
+def fmt_margin_caps(r):
+    L = [f"BOT MONEY CAPS at cap 10 (descriptive, report only): balance {BOT_BALANCE_USD:g}$ (fixed), leverage {BOT_LEVERAGE:g}x, MAX_TOTAL_MARGIN {BOT_MAX_TOTAL_MARGIN_USD:g}$, MAX_NOTIONAL_PER_TRADE {BOT_MAX_NOTIONAL_USD:g}$; "
+         "sizing as trades.sizing (risk $ = balance x risk, notional = risk $ / (1R / entry), margin = notional / leverage); a trade is skipped when its notional is above the notional cap, else when the margin in use + its own margin is above the margin cap "
+         "(execution.py order). 'pos 6-10' = trades that would be the 6th..10th open position. First-order: a skipped trade frees no slot for a later signal; exchange minimum notionals are ignored. "
+         "NOTE the live bot's own position limit MAX_OPEN_LIVE (config default 3, Railway value not visible here) comes before all of this."]
+    for p, by_risk in r.items():
+        for key, m in by_risk.items():
+            if not m.get('n'):
+                continue
+            L.append(f"  {p:<8} {key:<22}: {m['n']} trades | blocked {m['blocked_pct']:5.2f} % (notional cap {m['blocked_notional_pct']:5.2f} %, margin cap {m['blocked_margin_pct']:5.2f} %) | "
+                     f"pos 6-10: {m['n_6_to_10']} trades, blocked {('%.2f %%' % m['blocked_6_to_10_pct']) if m['blocked_6_to_10_pct'] is not None else 'n/a'} (pos 1-5: {('%.2f %%' % m['blocked_1_to_5_pct']) if m['blocked_1_to_5_pct'] is not None else 'n/a'}) | "
+                     f"notional median {m['median_notional_usd']}$ p95 {m['p95_notional_usd']}$ max {m['max_notional_usd']}$ | margin in use median {m['median_margin_in_use_usd']}$ max {m['max_margin_in_use_usd']}$ | max open {m['max_open']}")
+    return L
+
+
+# ------------------------------------------------------------------------------------------------ 2: stability over shifted windows
+def _med_min_max(vals):
+    a = np.array([v for v in vals if v is not None and np.isfinite(v)], dtype=float)
+    return (float(np.median(a)), float(a.min()), float(a.max())) if len(a) else (None, None, None)
+
+
+def _signal_overlap(sig_a, sig_b, lo_h):
+    """Share of window A's signals (coin, hour) at hours >= lo_h that window B also signals, and the same for B in A (identical models would give 1.0 / 1.0)."""
+    a = {(int(c), int(h)) for c, h in zip(sig_a['cid'], sig_a['h']) if h >= lo_h}
+    b = {(int(c), int(h)) for c, h in zip(sig_b['cid'], sig_b['h']) if h >= lo_h}
+    return (len(a & b) / len(a) if a else None, len(a & b) / len(b) if b else None, len(a), len(b))
+
+
+def run_stability(D, raw, grid0_ms, wf_fn, tier_usd, base_tr, n_windows=8, step_h=STAB_STEP_H, log=print, plans=STAB_PLANS, caps=STAB_CAPS, risks=STAB_RISKS):
+    """The key cells on `n_windows` shifted windows. Window k moves the training start and EVERY fold boundary k x 3 days later (end of the data unchanged), exactly what one more / one fewer
+    day of data does to a monthly run (grid0 moves, the folds are anchored to it); each window is a full pinned walk-forward (wf_fn(shift_h) -> (signals, folds), same recipe, thread count and
+    seed as the main run). Window 0 is RECOMPUTED and compared with the main run's signals bit for bit (the reproducibility check). Per cell and metric: median / min / max over windows."""
+    specs = {p: dict(plan=p, moves=(), tie='pess') for p in plans}
+    wins, sig0, folds0, repro = [], None, None, None
+    for k in range(n_windows):
+        t_start = time.time()
+        tr_k, folds_k = wf_fn(k * step_h)
+        if k == 0:
+            repro = all(np.array_equal(np.asarray(tr_k[f]), np.asarray(base_tr[f])) for f in ('h', 'cid', 'side', 'R', 'hold', 'vol', 'score'))
+        Dk = {'coins': D['coins'], 'wf_signals': tr_k}
+        sig, sims = simulate_all(Dk, raw, grid0_ms, specs, tier_usd)
+        lo_h, hi_h = int(folds_k[0][0]), int(folds_k[-1][1])
+        if k == 0:
+            sig0, folds0 = sig, folds_k
+        ov = _signal_overlap(sig0, sig, max(int(folds0[0][0]), lo_h))
+        w = dict(k=k, shift_days=k * step_h / 24.0, folds=len(folds_k), span_days=round((hi_h - lo_h) / 24.0, 1), n_signals=int(len(sig['h'])), overlap_vs_w0=ov[0], overlap_of_w0=ov[1], cells={})
+        for p in plans:
+            for cap in caps:
+                pl = plan_cells(sig, sims[p], risks, grid0_ms, cap=cap, c2_modes=('c2_off',))
+                ro = rolling_start_risk(sig, sims[p], risks, grid0_ms, lo_h, hi_h, cap=cap, c2_modes=('c2_off',))
+                for r in risks:
+                    c = pl['cells'][f'c2_off|{r * 100:g}%']
+                    q = ro['cells'].get(f'6m|c2_off|{r * 100:g}%')
+                    w['cells'][f'{p}|cap{cap}|{r * 100:g}%'] = dict(n=pl['n'], mean_R=pl['mean_R'], maxdd_mtm_pct=c['maxdd_mtm_pct'], return_pct=c['return_pct'],
+                                                                  stop6_pct=q['stop_share'] if q else None, median_return6_pct=q['median_return_pct'] if q else None, starts6=q['starts'] if q else 0)
+        w['seconds'] = round(time.time() - t_start)
+        wins.append(w)
+        log(f"  stability window {k + 1}/{n_windows} (shift {w['shift_days']:g} d): {w['n_signals']} signals, {w['seconds']} s")
+    agg = {}
+    for key in wins[0]['cells']:
+        agg[key] = {m: _med_min_max([w['cells'][key][m] for w in wins]) for m in ('mean_R', 'maxdd_mtm_pct', 'stop6_pct', 'median_return6_pct')}
+    rank_first = {p: 0 for p in plans}
+    for cap in caps:
+        for w in wins:
+            best = max(plans, key=lambda p: w['cells'][f'{p}|cap{cap}|{risks[0] * 100:g}%']['mean_R'])
+            rank_first[best] += 1
+    return dict(windows=wins, agg=agg, reproduced=repro, step_days=step_h / 24.0, rank_first_counts=rank_first, plans=list(plans), caps=list(caps), risks=list(risks))
+
+
+def fmt_stability(r, threads=None):
+    n = len(r['windows'])
+    L = [f"STABILITY OVER SHIFTED WINDOWS (descriptive, report only): {n} full walk-forwards (same recipe, seed 7, {threads} threads, train_q95, label cost; pinned), window k = the training start and EVERY quarterly fold boundary "
+         f"moved {r['step_days']:g} x k days later (end of the data unchanged); this is the effect of one more or fewer day of data on a monthly run (the 3-year window start, and with it the folds, is anchored to the end date). "
+         f"Reproducibility: window 0 recomputed vs the main run's signals = {'IDENTICAL' if r['reproduced'] else 'DIFFERENT (the run is NOT reproducible - read nothing into the spread below)'}. "
+         "c2 off, no funding. Per cell: median [min .. max] over windows."]
+    L.append('  per window: ' + ' | '.join(f"k={w['k']}: {w['n_signals']} sig, {w['folds']} folds, span {w['span_days']:g} d, overlap with w0 {'-' if w['overlap_vs_w0'] is None else '%.0f %%' % (w['overlap_vs_w0'] * 100)}" for w in r['windows']))
+    L.append(f"  best mean R at risk {r['risks'][0] * 100:g}% by window and cap (count of windows x caps where the plan has the highest mean R): " + ', '.join(f'{p} {c}' for p, c in r['rank_first_counts'].items()))
+
+    def f(t, d=3, sign=True):
+        return 'n/a' if t[0] is None else (f'{t[0]:+.{d}f} [{t[1]:+.{d}f} .. {t[2]:+.{d}f}]' if sign else f'{t[0]:.{d}f} [{t[1]:.{d}f} .. {t[2]:.{d}f}]')
+    for key, a in r['agg'].items():
+        p, cap, risk = key.split('|')
+        L.append(f"  {p:<8} {cap:<6} risk {risk:>5}: mean R {f(a['mean_R'])} | MTM maxDD {f(a['maxdd_mtm_pct'], 1)} % | 6-month stop share {f(a['stop6_pct'], 1, False)} % | 6-month median return {f(a['median_return6_pct'], 1)} %")
     return L
 
 
@@ -370,6 +495,18 @@ def run_batch2(D, raw, grid0_ms, span_h, folds, workdir, tier_usd, log=print, lo
         out['cap_compare'] = capres
     except Exception as e:  # noqa: BLE001
         text.append(f'CAP 5 vs CAP 10 (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})')
+    # ---- 3: the bot's money caps at cap 10
+    try:
+        mc = {}
+        for p in PLANS:
+            mc[p] = {}
+            for risk in MARGIN_RISKS:
+                for c2 in (False, True):
+                    mc[p][f"risk {risk * 100:g}% c2 {'on' if c2 else 'off'}"] = margin_cap_model(sig, sims[p], risk, cap=10, c2=c2)
+        out['margin_caps'] = mc
+        text += fmt_margin_caps(mc)
+    except Exception as e:  # noqa: BLE001
+        text.append(f'BOT MONEY CAPS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})')
     # ---- 2: exploratory SL-to-entry variants
     try:
         sl = {}
