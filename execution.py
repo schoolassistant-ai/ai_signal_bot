@@ -864,6 +864,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         return
     sig[f'{p}_leverage'] = lev
     sig[f'{p}_risk_usd'] = z['risk_usd']
+    sig[f'{p}_real_risk_usd'] = (z['risk_usd'] * qty / z['qty']) if z['qty'] > 0 else None    # what the step-rounded qty really risks (<= the target: qty only ever rounds DOWN)
 
     client_id = f"{sig['id']}-E"
     sig[f'{p}_client_id'] = client_id
@@ -929,6 +930,21 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     telegram.send(f"{ctx.telegram_prefix} ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
     if sig.get(f'{p}_risk_scale'):
         telegram.send(f"{ctx.telegram_prefix} ⚖️ {fsym}: نص المخاطرة (فيه {sig.get(f'{p}_same_dir_open')} صفقات مفتوحة في نفس الاتجاه)")
+    note = _undersized_note(sig, p, fsym, ctx)
+    if note:
+        telegram.send(note)
+
+
+UNDERSIZED_FRAC = 0.5      # info only: a trade whose step-rounded quantity risks less than this fraction of the target risk is announced (nothing is skipped or resized)
+
+
+def _undersized_note(sig, p, fsym, ctx):
+    """Info line (never a skip): the quantity rounds DOWN to the symbol's step, so the real risk can only be below the target - say so when it is under half of it."""
+    real, target = sig.get(f'{p}_real_risk_usd'), sig.get(f'{p}_risk_usd')
+    if not real or not target or real >= UNDERSIZED_FRAC * target:
+        return None
+    return (f"{ctx.telegram_prefix} ℹ️ {fsym}: الكمية اتقرّبت لأقرب خطوة للعملة - المخاطرة الفعلية {real:.2f}$ "
+            f"({real / target * 100:.0f}% من المستهدف {target:.2f}$)")
 
 
 def _record_entry_slippage(sig, p, signal_price, fill_price):

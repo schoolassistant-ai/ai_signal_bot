@@ -1112,3 +1112,18 @@ DRIFT BAND (Ahmed 2026-11-19): the shadow monitor's alert band now follows minim
 ### T1.7r R0 - DONE 2026-11-19: research/RESULTS_R0.md (verbatim from research/logs/r0_rel_railway.json). STOP as frozen: NET decile spread -2.9 bp (t -0.215), positive in 2 of 5 half-years; gross +13.1 bp; IC +0.059 (t 13.9). T1.7r parked, no trading study. Top-1/top-2 net spreads (+69.8 / +43.3 bp, t 1.64 / 1.36, mostly 2026H1) NOT tested: a possible forward test on data after 2026-11-19 only, with its own prereg, not before ~Feb 2027.
 
 ### Batch 2 (Lane B, 2026-11-19, descriptive, report-only): spot_report.py (rolling-start risk, exploratory SL-to-entry variants s1/s3/s5/s6 on the spot setup, funding from the archive) in the MONTHLY_REPORT_ONLY run; tools/live_vs_sim.py (local, from a bot backup). Branch rm/B-batch2 stacked on rm/B-results-r0.
+
+## spotfeed-unicode-warmup (HIGH tier: spot feed + one info line in the entry path; SPOT_FEED default off unchanged)
+Found 2026-11-20 from /spotfeed (audit, 2/7 days): check 3 failed 4 of 4 checks on 11-20 and check 2 showed 0.0%.
+- Check 3 = a REAL feed gap: the live universe contains 牛来USDT (CJK base, ~6.7M$ vs the 5M$ line); futfeed.SYMBOL_RE is `[A-Z0-9]{1,20}USDT`, so the spot feed
+  dropped it everywhere (stream, ticker file, cache file, seeding) and its universe differed from REST's. Fix, spot only (futfeed.py untouched): `spotfeed.SYMBOL_RE`
+  = ASCII upper-case/digits or any non-ASCII letter/digit (never `/ . \ _`), `SpotKlineCache` (same cache, spot rule), percent-encoded lower-case stream names
+  (`quote_stream_url`; live-checked on data-stream.binance.vision: only `%E7%89%9B%E6%9D%A5usdt@kline_1h` answers - raw and upper-case get nothing), percent-encoded
+  archive URL.
+- Check 2 = restart warm-up (first cycle after a process start has an empty cache: 0/N). Cycles below SPOTFEED_MIN_COVERAGE (98%, unchanged) after a start are counted
+  apart (`warm_cycles`, `warm_min`, shown in /spotfeed) until the first cycle at/above the line or WARMUP_MAX_S (3 h) after the start; any later dip counts. Day records
+  of older audit files stay valid (missing keys read as 0/None). NOTE: the 11-19 record already in audit.json keeps its 0.0 cov_min until that day leaves the 7-day window.
+- audit.json keeps the symbols behind a difference per UTC day (`diff_syms`, `uni_syms`, capped at 20).
+- execution: the step-rounded quantity's real risk is stored (`<p>_real_risk_usd`, <= target: qty only ever rounds DOWN, never up) and an info line is sent after the
+  entry confirmation when it is under 50% of the target. Nothing is skipped or resized; no 1.5x guard (nothing rounds up).
+- Tests: tests/test_spotfeed_unicode_warmup.py (chunk 7); test_spotfeed exact /spotfeed text + the warm-up in the coverage test.

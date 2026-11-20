@@ -123,7 +123,7 @@ def test_frames_keep_the_order_report_missing_and_count_coverage(env):
     data, missing = f.frames(['CCCUSDT', 'BBBUSDT', 'AAAUSDT'])
     assert list(data) == ['CCCUSDT', 'AAAUSDT'] and missing == ['BBBUSDT']
     d = f._day()
-    assert d['cycles'] == 1 and d['served'] == 2 and abs(d['cov_min'] - 2 / 3) < 1e-9
+    assert d['cycles'] == 1 and d['served'] == 2 and d['warm_cycles'] == 1 and abs(d['warm_min'] - 2 / 3) < 1e-9 and d['cov_min'] == 1.0     # right after the start: warm-up, not check 2
 
 
 # ---------------------------------------------------------------- bot._fetch_market
@@ -451,6 +451,7 @@ def test_status_text_exact(env, monkeypatch):
                                'التدقيق (آخر 7 أيام فيها بيانات): 7/7 يوم\n'
                                '✅ 1. الشموع المقفولة مطابقة لـ REST: قورنت 1680 | مختلفة 0\n'
                                '✅ 2. التغطية ≥ 98%: أقل تغطية 99.0%\n'
+                               '   إحماء بعد التشغيل (مش محسوب في الفحص 2): 0 دورة | أقل تغطية ؟\n'
                                '✅ 3. اختيار العملات مطابق (24h quote volume مقابل ticker/24hr): فحوصات 28 | اختلافات حقيقية 0\n'
                                '✅ 4. مفيش فجوات بسبب حظر: 0\n'
                                '✅ جاهز للتحويل من audit إلى on')

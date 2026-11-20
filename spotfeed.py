@@ -16,8 +16,10 @@ import concurrent.futures
 import json
 import logging
 import os
+import re
 import threading
 import time
+import urllib.parse
 
 import numpy as np
 import pandas as pd
@@ -33,7 +35,31 @@ log = logging.getLogger('spotfeed')
 
 GROUP = 'spot'
 HOUR_MS = FF.HOUR_MS
-SYMBOL_RE = FF.SYMBOL_RE
+# A spot pair may carry a non-ASCII base (e.g. a CJK-named listing): ASCII upper-case/digits OR any non-ASCII letter/digit, never '/', '.', '\' or '_' (the name
+# becomes a cache file name and a URL path). futfeed's own SYMBOL_RE (futures, ASCII only) is deliberately untouched.
+SYMBOL_RE = re.compile(r'^(?:[A-Z0-9]|[^\x00-\x7f\W_]){1,20}USDT$')
+WARMUP_MAX_S = 3 * 3600               # after a process start, cycles below the coverage line count as warm-up (shown apart, not in check 2) for at most this long
+DIFF_SYMS_KEEP = 20                   # symbols stored per day in audit.json for a frame / universe difference
+
+
+class SpotKlineCache(FF.KlineCache):
+    """futfeed's cache with the spot symbol rule (same files, same atomic writes)."""
+
+    def path(self, sym):
+        if not SYMBOL_RE.match(sym or ''):
+            raise ValueError(f'invalid symbol {sym!r}')
+        return os.path.join(self.root, sym + '.npy')
+
+
+def quote_stream_url(url):
+    """Percent-encodes the non-ASCII part of a combined-stream URL (`.../stream?streams=<lowercase name>@kline_1h/...`): the market-data host only answers the encoded,
+    lower-case form (live-checked for a CJK pair); ASCII names come out unchanged."""
+    head, sep, tail = url.partition('?streams=')
+    if not sep:
+        return url
+    return head + sep + '/'.join(urllib.parse.quote(p, safe='@_!') for p in tail.split('/'))
+
+
 KLINES_WEIGHT = 2                     # spot /api/v3/klines request weight (documented)
 INFO_FILE = 'exchange_info.json'
 AUDIT_FILE = 'audit.json'
@@ -125,7 +151,7 @@ def _server_ms(headers):
 
 
 def spot_archive_url(symbol, period, kind='monthly'):
-    return f'{fd.ARCHIVE_BASE}/data/spot/{kind}/klines/{symbol}/1h/{symbol}-1h-{period}.zip'
+    return f'{fd.ARCHIVE_BASE}/data/spot/{kind}/klines/{urllib.parse.quote(symbol)}/1h/{urllib.parse.quote(symbol)}-1h-{period}.zip'
 
 
 def load_spot_archive(symbol, start_ms, end_ms, fetch=None):
@@ -181,12 +207,13 @@ class SpotFeed:
     def __init__(self, root=None, rest=None, cache=None, clock=time.time, sleep=time.sleep, alert_fn=None, archive_fn=None, ws_factory=None, fut_fn=None):
         self.root = root or os.path.join(config.DATA_DIR, 'spotcache')
         os.makedirs(self.root, exist_ok=True)
-        self.cache = cache or FF.KlineCache(self.root, bars=config.SPOTFEED_CACHE_BARS)
+        self.cache = cache or SpotKlineCache(self.root, bars=config.SPOTFEED_CACHE_BARS)
         gov = FF.Governor(per_min=config.SPOTFEED_WEIGHT_PER_MIN, limit=config.SPOTFEED_WEIGHT_LIMIT, pause_frac=config.SPOTFEED_PAUSE_FRAC, clock=clock,
                           backoff_fn=lambda: binance.backoff_remaining(GROUP))
         self.rest = rest or SpotRest(gov, clock=clock, sleep=sleep)
         self.gov = self.rest.gov
         self._clock, self._sleep = clock, sleep
+        self._t0, self._warm = clock(), False                # warm-up: cycles below the coverage line right after a process start are counted apart (check 2)
         self.alert_fn = alert_fn
         self._archive_fn = archive_fn or fd.fetch_archive_file
         self._ws_factory = ws_factory
@@ -278,6 +305,27 @@ class SpotFeed:
         return self.days.setdefault(key, dict(cycles=0, compared=0, diff=0, cov_sum=0.0, cov_min=1.0, uni_checks=0, uni_diff=0, uni_boundary=0, ban_gaps=0,
                                               rest_ban_cycles=0, served=0))
 
+    def _count_cov(self, d, cov, n_symbols):
+        """Adds one cycle's coverage to the day record. After a process start the cycles below SPOTFEED_MIN_COVERAGE are warm-up (the cache is still being seeded): counted in
+        warm_cycles / warm_min, NOT in cov_sum / cov_min, until the first cycle at or above the line or WARMUP_MAX_S after the start. Every later dip counts."""
+        if n_symbols and not self._warm:
+            if cov >= config.SPOTFEED_MIN_COVERAGE:
+                self._warm = True
+            elif self._clock() - self._t0 < WARMUP_MAX_S:
+                d['warm_cycles'] = d.get('warm_cycles', 0) + 1
+                d['warm_min'] = min(d.get('warm_min', 1.0), cov)
+                return
+        d['cov_sum'] += cov
+        d['cov_min'] = min(d['cov_min'], cov)
+
+    @staticmethod
+    def _keep_syms(d, key, syms):
+        """Remembers (per UTC day, capped) which symbols differed, so a failed check can be explained from audit.json."""
+        have = d.setdefault(key, [])
+        for s in syms:
+            if s not in have and len(have) < DIFF_SYMS_KEEP:
+                have.append(s)
+
     # ---------------------------------------------------------------- population + websocket
     def target_t(self, now=None):
         """Open time (ms) of the last CLOSED 1H candle."""
@@ -296,7 +344,7 @@ class SpotFeed:
             fut = config.BINANCE_FUTURES_WS_BASE.rstrip('/')
             if url.startswith(fut):                              # futfeed's stream_url builds the futures host: swap in the spot market-data host
                 url = config.SPOT_WS_BASE.rstrip('/') + url[len(fut):]
-            return base_factory(url, on_message)
+            return base_factory(quote_stream_url(url), on_message)
         return factory
 
     def ensure_ws(self, now=None):
@@ -619,8 +667,7 @@ class SpotFeed:
         d['cycles'] += 1
         d['served'] += len(out)
         cov = len(out) / len(symbols) if symbols else 1.0
-        d['cov_sum'] += cov
-        d['cov_min'] = min(d['cov_min'], cov)
+        self._count_cov(d, cov, len(symbols))
         self._save_audit()
         return out, missing
 
@@ -646,8 +693,9 @@ class SpotFeed:
         cov = ready / len(symbols) if symbols else 1.0
         d['compared'] += compared
         d['diff'] += len(diffs)
-        d['cov_sum'] += cov
-        d['cov_min'] = min(d['cov_min'], cov)
+        if diffs:
+            self._keep_syms(d, 'diff_syms', diffs)
+        self._count_cov(d, cov, len(symbols))
         if rest_failed:
             d['rest_ban_cycles'] += 1
         self.last_audit = dict(t=target, symbols=len(symbols), ready=ready, compared=compared, diffs=diffs[:10], coverage=cov)
@@ -671,6 +719,8 @@ class SpotFeed:
         d['uni_checks'] += 1
         d['uni_diff'] += 1 if diff else 0
         d['uni_boundary'] += 1 if diff and len(boundary) == len(diff) else 0
+        if diff and len(boundary) != len(diff):
+            self._keep_syms(d, 'uni_syms', [s for s in diff if s not in boundary])
         self._save_audit()
         res = dict(rest=len(a), feed=len(b), diff=diff[:10], boundary_only=bool(diff) and len(boundary) == len(diff))
         self.last_audit['universe'] = res
@@ -686,7 +736,9 @@ class SpotFeed:
         diff = sum(v['diff'] for _, v in days)
         covs = [v['cov_min'] for _, v in days]
         cov_min = min(covs) if covs else None
-        cov_mean = (sum(v['cov_sum'] for _, v in days) / max(1, sum(v['cycles'] for _, v in days))) if days else None
+        warm = sum(v.get('warm_cycles', 0) for _, v in days)
+        warm_min = min([v['warm_min'] for _, v in days if 'warm_min' in v], default=None)
+        cov_mean = (sum(v['cov_sum'] for _, v in days) / max(1, sum(v['cycles'] - v.get('warm_cycles', 0) for _, v in days))) if days else None
         uni_checks = sum(v['uni_checks'] for _, v in days)
         uni_bad = sum(v['uni_diff'] - v['uni_boundary'] for _, v in days)
         ban_gaps = sum(v['ban_gaps'] for _, v in days)
@@ -694,7 +746,7 @@ class SpotFeed:
         c2 = cov_min is not None and cov_min >= config.SPOTFEED_MIN_COVERAGE
         c3 = uni_checks > 0 and uni_bad == 0
         c4 = ban_gaps == 0
-        return dict(days=len(days), compared=compared, diff=diff, cov_min=cov_min, cov_mean=cov_mean, uni_checks=uni_checks, uni_bad=uni_bad, ban_gaps=ban_gaps,
+        return dict(days=len(days), compared=compared, diff=diff, cov_min=cov_min, cov_mean=cov_mean, warm_cycles=warm, warm_min=warm_min, uni_checks=uni_checks, uni_bad=uni_bad, ban_gaps=ban_gaps,
                     checks=(c1, c2, c3, c4), ready=len(days) >= PROMO_DAYS and c1 and c2 and c3 and c4)
 
     def status_text(self):
@@ -704,12 +756,14 @@ class SpotFeed:
         la = self.last_audit or {}
         mk = lambda ok: '✅' if ok else '❌'  # noqa: E731
         cov = '؟' if pr['cov_min'] is None else f"{pr['cov_min'] * 100:.1f}%"
+        wcov = '؟' if pr['warm_min'] is None else f"{pr['warm_min'] * 100:.1f}%"
         lines = [f"🛰 <b>فيد السبوت</b> (الوضع: {config.SPOT_FEED})",
                  f"عملات في الكاش: {len(self.cache.symbols())} من {len(self.population)} | WS: {len(self._ws_symbols)} عملة | آخر تيكر: {'؟' if age is None else f'{age:.0f} ث'}",
                  f"آخر دورة: تغطية {la.get('ready', 0)}/{la.get('symbols', 0)} | قورنت {la.get('compared', 0)} | مختلفة {len(la.get('diffs', []))}",
                  f"التدقيق (آخر {PROMO_DAYS} أيام فيها بيانات): {pr['days']}/{PROMO_DAYS} يوم",
                  f"{mk(pr['checks'][0])} 1. الشموع المقفولة مطابقة لـ REST: قورنت {pr['compared']} | مختلفة {pr['diff']}",
                  f"{mk(pr['checks'][1])} 2. التغطية ≥ {config.SPOTFEED_MIN_COVERAGE * 100:.0f}%: أقل تغطية {cov}",
+                 f"   إحماء بعد التشغيل (مش محسوب في الفحص 2): {pr['warm_cycles']} دورة | أقل تغطية {wcov}",
                  f"{mk(pr['checks'][2])} 3. اختيار العملات مطابق (24h quote volume مقابل ticker/24hr): فحوصات {pr['uni_checks']} | اختلافات حقيقية {pr['uni_bad']}",
                  f"{mk(pr['checks'][3])} 4. مفيش فجوات بسبب حظر: {pr['ban_gaps']}",
                  '✅ جاهز للتحويل من audit إلى on' if pr['ready'] else '⏳ لسه مش جاهز للتحويل إلى on']
