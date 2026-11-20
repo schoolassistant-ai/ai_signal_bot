@@ -132,7 +132,7 @@ def test_the_batch_runs_every_part_and_agrees_with_the_decision_table(world, tmp
         t = np.arange(start, end, 8 * H, dtype=np.float64)
         return {s: np.column_stack([t, np.full(len(t), 0.0001)]) for s in symbols}
     out, text = SRp.run_batch2(D, world['raw'], world['grid0'], span_h, folds, str(tmp_path), M.TIER_USD, log=lambda *a: None, loader=fake_funding)
-    assert set(out) == {'funding', 'rolling', 'sl_variants'}
+    assert set(out) == {'funding', 'rolling', 'sl_variants', 'cap_compare'}
     table = M.decision_table(D, world['raw'], world['grid0'], span_h)
     for p in SRp.PLANS:
         base = out['funding']['plans'][p]['without_funding']['cells']['c2_on|1%']
@@ -156,3 +156,30 @@ def test_a_failing_part_does_not_stop_the_others(world, tmp_path):
         raise RuntimeError('archive host unreachable')
     out, text = SRp.run_batch2(D, world['raw'], world['grid0'], span_h, folds, str(tmp_path), M.TIER_USD, log=lambda *a: None, loader=broken)
     assert 'funding' not in out and 'FUNDING (descriptive): NOT AVAILABLE (RuntimeError: archive host unreachable)' in text and {'rolling', 'sl_variants'} <= set(out)
+
+
+def test_cap_10_next_to_cap_5_for_tp2_and_cap_5_is_unchanged(world, tmp_path):
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']))
+    D = dict(world['D'])
+    res, info, span_h, folds = M.wf_run(D, world['grid0'], cfg, lambda *a: None)
+    out, text = SRp.run_batch2(D, world['raw'], world['grid0'], span_h, folds, str(tmp_path), M.TIER_USD, log=lambda *a: None, loader=lambda syms, c, s, e, log=print: {x: np.zeros((0, 2)) for x in syms})
+    cc = out['cap_compare']
+    assert cc['plan'] == 'TP2' and set(cc['decision']) == {5, 10} and set(cc['rolling']) == {5, 10}
+    keys = {f'{c}|{r}%' for c in ('c2_on', 'c2_off') for r in ('0.25', '0.35', '0.5')}
+    assert set(cc['decision'][5]['cells']) == keys == set(cc['decision'][10]['cells'])
+    table = M.decision_table(D, world['raw'], world['grid0'], span_h)['plans']['TP2']
+    for k in keys:                                                                   # cap 5 is exactly the decision table / the rolling block
+        assert cc['decision'][5]['cells'][k]['maxdd_mtm_pct'] == table['cells'][k]['maxdd_mtm_pct'] and cc['decision'][5]['cells'][k]['return_pct'] == table['cells'][k]['return_pct']
+    assert cc['decision'][5]['n'] == table['n'] and cc['decision'][10]['n'] >= cc['decision'][5]['n']
+    for k, v in cc['rolling'][5]['cells'].items():
+        assert out['rolling']['TP2']['cells'][k] == v
+    assert 'CAP 5 vs CAP 10' in text and 'TP2 cap 10' in text and 'plan TP2 cap 10' in text
+
+
+def test_the_portfolio_cap_is_what_the_cap_argument_says():
+    h = np.zeros(8, np.int64)
+    sig = dict(h=h, cid=np.arange(8), side=np.ones(8, int), score=np.arange(8, 0, -1.0), te=np.zeros(8, np.int64), e=np.ones(8), risk=np.ones(8))
+    sim = dict(R=np.full(8, 0.5), hold=np.full(8, 20), path=[[0.1] * 19 + [0.5] for _ in range(8)])
+    assert SRp.plan_cells(sig, sim, (0.01,), 1_700_000_000_000)['n'] == 5
+    assert SRp.plan_cells(sig, sim, (0.01,), 1_700_000_000_000, cap=10)['n'] == 8
+    assert SRp.plan_cells(sig, sim, (0.01,), 1_700_000_000_000, cap=10)['c2_half_size_trades'] == 5       # 4th..8th same-direction trade at half size

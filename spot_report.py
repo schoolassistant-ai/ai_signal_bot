@@ -26,6 +26,7 @@ SL_RISKS = (0.0025, 0.0035)
 TABLE_RISKS = (0.0025, 0.0035, 0.005, 0.0075, 0.01)
 SIX_MONTHS_H = int(6 * 730.5)
 STOP_FLOOR = 0.85
+CAP_PLAN, CAP_RISKS, CAPS = 'TP2', (0.0025, 0.0035, 0.005), (5, 10)
 
 
 # ------------------------------------------------------------------------------------------------ funding (archive only)
@@ -202,13 +203,13 @@ def cell_stats(t0, eq, grid0_ms, ret_pct):
                 stop_first=_date(grid0_ms, t0 + below[0]) if len(below) else None, dd15_first=_date(grid0_ms, t0 + deep[0]) if len(deep) else None)
 
 
-def plan_cells(sig, sim, risks, grid0_ms, R_override=None, path_override=None):
+def plan_cells(sig, sim, risks, grid0_ms, R_override=None, path_override=None, cap=5):
     """The decision-table cells (c2 on / off x risk) of ONE spec on the tier signals (optionally with funding-adjusted R / paths)."""
     R = sim['R'] if R_override is None else R_override
     paths = sim['path'] if path_override is None else path_override
     ok = np.isfinite(R)
     ix = np.nonzero(ok)[0]
-    taken = XR.portfolio(sig['h'][ix], sig['cid'][ix], sim['hold'][ix], sig['score'][ix], sig['side'][ix])
+    taken = XR.portfolio(sig['h'][ix], sig['cid'][ix], sim['hold'][ix], sig['score'][ix], sig['side'][ix], cap=cap)
     tk = ix[taken]
     wc2 = XR.same_direction_weights(sig['h'][tk], sim['hold'][tk], sig['side'][tk], cid=sig['cid'][tk], score=sig['score'][tk])
     st = XR._stats(R[tk])
@@ -233,7 +234,7 @@ def fmt_cells(name, pl, risks):
 
 
 # ------------------------------------------------------------------------------------------------ 1: rolling-start risk
-def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONTHS_H, step_h=168):
+def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONTHS_H, step_h=168, cap=5):
     """For every weekly start in [lo_h, hi_h): a FRESH book (cap 5, one per coin) from that hour; the equity (MTM, c2 on / off) is followed for `horizon_h` hours and to the end of the span.
     Per risk: the share of starts where the bot's stop (equity < 85 % of the START) fires, the median and worst minimum equity vs the start, the median and worst final return."""
     R = sim['R']
@@ -252,7 +253,7 @@ def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONT
         sel = np.nonzero(h >= s)[0]
         if len(sel) < 5:
             continue
-        taken = XR.portfolio(h[sel], cid[sel], hold[sel], score[sel], side[sel])
+        taken = XR.portfolio(h[sel], cid[sel], hold[sel], score[sel], side[sel], cap=cap)
         tk = sel[taken]
         if len(tk) < 3:
             continue
@@ -285,8 +286,8 @@ def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONT
     return out
 
 
-def fmt_rolling(plan, r, risks):
-    L = [f"-- plan {plan}: weekly starts {r['starts']} (6-month windows: {r['starts']['6m']}, to the end: {r['starts']['to_end']}) --"]
+def fmt_rolling(plan, r, risks, tag=''):
+    L = [f"-- plan {plan}{tag}: weekly starts {r['starts']} (6-month windows: {r['starts']['6m']}, to the end: {r['starts']['to_end']}) --"]
     for hz, title in (('6m', '6 months forward'), ('to_end', 'to the end of the span')):
         for c2name in ('c2_on', 'c2_off'):
             for risk in risks:
@@ -352,6 +353,23 @@ def run_batch2(D, raw, grid0_ms, span_h, folds, workdir, tier_usd, log=print, lo
         out['rolling'] = roll
     except Exception as e:  # noqa: BLE001
         text.append(f'ROLLING-START RISK (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})')
+    # ---- 4: cap 5 vs cap 10 (TP2)
+    try:
+        capres = {'plan': CAP_PLAN, 'decision': {}, 'rolling': {}}
+        text += [f"CAP 5 vs CAP 10 (descriptive, report only, plan {CAP_PLAN}, risk 0.25 / 0.35 / 0.5 %, c2 off and on, no funding): the same walk-forward signals and the same simulator, only the portfolio cap (maximum concurrent positions, one per coin) differs. "
+                 "c2 keeps its definition (the 4th, 5th, ... concurrent same-direction position at half size), so at cap 10 it halves up to seven positions per side, not two. The cap 5 rows equal the decision table and the rolling-start block."]
+        lo_h, hi_h = int(folds[0][0]), int(folds[-1][1])
+        for cap in CAPS:
+            pl = plan_cells(sig, sims[CAP_PLAN], CAP_RISKS, grid0_ms, cap=cap)
+            capres['decision'][cap] = pl
+            text += fmt_cells(f'{CAP_PLAN} cap {cap}', pl, CAP_RISKS)
+        for cap in CAPS:
+            r = rolling_start_risk(sig, sims[CAP_PLAN], CAP_RISKS, grid0_ms, lo_h, hi_h, cap=cap)
+            capres['rolling'][cap] = r
+            text += fmt_rolling(CAP_PLAN, r, CAP_RISKS, tag=f' cap {cap}')
+        out['cap_compare'] = capres
+    except Exception as e:  # noqa: BLE001
+        text.append(f'CAP 5 vs CAP 10 (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})')
     # ---- 2: exploratory SL-to-entry variants
     try:
         sl = {}
