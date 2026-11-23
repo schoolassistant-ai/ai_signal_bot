@@ -297,3 +297,33 @@ def test_make_cfg_reads_the_documented_variables_and_defaults_to_dry_run():
     assert c['publish'] is True and c['workdir'].replace('\\', '/') == '/data/spot' and c['max_rss_mb'] == 2500 and c['years'] == 3 and c['wf_min_train_days'] == 365
     assert M.make_cfg({})['publish'] is False
     assert M.make_cfg({'MONTHLY_PUBLISH': 'yes'})['publish'] is False                         # only the literal 'true' publishes
+
+
+def test_a_gate_d_warning_is_published_with_sanity_warn_in_wf_and_latest_and_the_digest_says_so(world, tmp_path, monkeypatch):
+    warn = {'ok': False, 'hard_ok': True, 'sanity_warn': True, 'warning_only': True, 'signal_rate': 0.3355, 'champion_signal_rate_same_rows': 0.0683, 'rate_ratio_to_champion': 4.91,
+            'rank_corr_champion': {'L': 0.844, 'S': 0.7955}, 'rank_corr_floor': 0.8, 'rate_check': 'ratio to the champion on the same rows 4.91x', 'signal_rate_30d_in_sample': 0.1}
+    monkeypatch.setattr(M, 'gate_d', lambda *a, **k: warn)
+    monkeypatch.setattr(M, 'recipe_ok', lambda summary, gates, reference: dict(_ok_block(), criteria=dict(_ok_block()['criteria'], sanity_warn=gates['d_sanity']['sanity_warn'])))
+    s3, said = FakeS3(), []
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), publish=True)
+    r = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=s3, notify=said.append, log=lambda *a: None)
+    assert r['status'] == 'published', r
+    blob = dict(s3.puts)
+    latest = SP.read_latest(blob['spot/latest.json'])
+    assert json.loads(blob['spot/latest.json'])['evidence']['sanity_warn'] is True and json.loads(blob['spot/latest.json'])['evidence']['sanity']['rate_ratio_to_champion'] == 4.91
+    pkg = SP.verify_package(blob[latest['package_key']], expect_sha256=latest['package_sha256'])
+    assert pkg['wf']['sanity_warn'] is True and pkg['wf']['sanity']['rank_corr_champion']['L'] == 0.844 and pkg['wf']['gates']['d_sanity']['sanity_warn'] is True
+    assert pkg['manifest']['evidence']['sanity_warn'] is True
+    assert 'PUBLISHED' in said[-1] and 'SANITY WARNING' in said[-1] and '4.91' in said[-1]
+    s3b, said2 = FakeS3(), []                                                                    # a dry run says so too
+    r2 = M.run_monthly(cfg_for(tmp_path / 'dry', champion_dir=str(world['cdir']), publish=False), loader=loader_for(world['raw']), s3=s3b, notify=said2.append, log=lambda *a: None)
+    assert r2['status'] == 'dry_run_ok' and s3b.puts == [] and 'SANITY WARNING' in said2[-1]
+
+
+def test_without_a_warning_the_package_says_sanity_warn_false_and_the_digest_has_no_warning(world, tmp_path, monkeypatch):
+    ok = {'ok': True, 'hard_ok': True, 'sanity_warn': False}
+    monkeypatch.setattr(M, 'gate_d', lambda *a, **k: ok)
+    monkeypatch.setattr(M, 'recipe_ok', lambda summary, gates, reference: dict(_ok_block(), criteria=dict(_ok_block()['criteria'], sanity_warn=False)))
+    s3, said = FakeS3(), []
+    r = M.run_monthly(cfg_for(tmp_path, champion_dir=str(world['cdir']), publish=True), loader=loader_for(world['raw']), s3=s3, notify=said.append, log=lambda *a: None)
+    assert r['status'] == 'published' and json.loads(dict(s3.puts)['spot/latest.json'])['evidence']['sanity_warn'] is False and 'SANITY WARNING' not in said[-1]

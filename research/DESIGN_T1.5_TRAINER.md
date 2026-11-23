@@ -117,3 +117,20 @@ Live vs backtest is a LOCAL tool, not a trainer part (the trainer cannot read th
 Why one more day moves the results: the walk-forward is anchored to the END date (grid0 = end - 3 y - 90 d, the training start and every quarterly fold boundary are offsets from grid0, `make_folds`; the last fold may be short or dropped), so each day every boundary moves one day; `per_coin_stride` (positional stride 3) then trains on different rows, the train_q95 thresholds move, a different set of hours becomes a signal, and the one-position-per-coin / cap book changes which later signals are blocked (a path-dependent selection). With ~2000 trades and a per-trade SD of about 1.3 R the SE of a mean R is about 0.03, which is the size of the day-to-day moves and of the gaps between TP2 / TP3 / CURRENT.
 `MONTHLY_STABILITY_WINDOWS` (default 8, 0 = off; report-only run only) runs `spot_report.run_stability`: window k moves the training start and every fold boundary k x 3 days later (end unchanged), each a full pinned walk-forward (seed 7, same threads, train_q95). Window 0 is recomputed and compared bit for bit with the main run (reproducibility). Cells: TP2 / TP3 / CURRENT x cap 5 / 10 x risk 0.25 / 0.35 % x c2 off; median [min .. max] over windows of mean R, MTM maxDD, 6-month stop share, 6-month median return; per-window signal counts and overlap with window 0; how often each plan has the highest mean R. Cost: about (windows) x the 'wf' stage plus the rolling blocks (see the G5 stage lines).
 BOT MONEY CAPS (always in the batch-2 text): cap 10, balance 305 $, leverage 10x, MAX_TOTAL_MARGIN 200 $, MAX_NOTIONAL_PER_TRADE 300 $, sizing as trades.sizing; share of trades skipped by the notional cap / the margin cap, and for the trades arriving as the 6th..10th position; per plan x risk x c2. First-order (a skipped trade frees no slot); the live MAX_OPEN_LIVE (config default 3) is a separate, earlier limit.
+
+
+## Gate d (sanity) is WARNING-ONLY for publishing (decided 2026-11-23, before the first scheduled run)
+
+Decision (Ahmed, 2026-11-23, before the first scheduled run on 2026-12-02): a refit that passes gates a, b, c and the other recipe_ok criteria (mean R > 0, MTM maxDD vs reference, half-years) is published even if gate d's
+rate / rank-correlation checks fail. It is published with `sanity_warn: true` and the numbers.
+
+Why: two dry runs failed gate d in OPPOSITE directions, on the market regime and not on a defect. 2026-11-19: new model 2.1 % on the newest 96 h in a quiet regime (the old absolute band). 2026-11-23 (forced
+dry run): gates a (thr_diff L 0.0155, rank_corr 0.994 / 1.0), b and c passed, but the newest-96 h signal rate was 0.3355 vs the champion's 0.0683 on the same rows (4.91x) and rank_corr L 0.844 / S 0.7955 (< 0.8).
+A same-recipe refit on a window that moved by days cannot be a broken build when a recipe control (gate a) reproduces the champion; what moved is the regime. Blocking on it would stop publication for a reason
+the shadow period is designed to judge.
+
+What changed (monthly_job.py): `gate_d` returns `hard_ok` (finite thresholds: still HARD, a defect), `sanity_warn` (rate ratio outside 0.5x-2x or rank correlation below the floor) and keeps `ok` (all three) for the
+reports. `recipe_ok.criteria.gates_pass` = a, b, c and d's `hard_ok`; `criteria.sanity_warn` carries the warning. Published: `wf.json` top-level `sanity_warn` + `sanity` (the numbers) and gates.d_sanity, the
+manifest's evidence summary, `latest.json` evidence (`sanity_warn`, `sanity`); the research-chat digest (published and dry-run messages) adds a SANITY WARNING line with the ratio and the rank correlations.
+NOT changed: promotion. The bot still needs shadow minimums 1-12 and Ahmed's two-tap /promote; `sanity_warn` is evidence to read there, not a pass. Gates a, b, c, mean R > 0, the MTM maxDD and half-year
+criteria still block publication. If gate d fails in the same direction several months in a row, that is a reason to review the recipe, not to ignore the warning.

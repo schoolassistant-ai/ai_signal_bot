@@ -6,7 +6,7 @@ SCHEMAS (all JSON, UTF-8, sort_keys):
  latest.json  (bucket key `spot/latest.json`, written LAST = the single commit point)
    {"schema": 1, "kind": "spot-challenger", "version": "<id>", "package_key": "spot/<id>/package.tar.gz", "package_sha256": hex, "package_size": int,
     "manifest_key": "spot/<id>/manifest.json", "manifest_sha256": hex, "created_at": iso, "previous": {"version": id, "package_sha256": hex} | null,
-    "evidence": {"kind": "refit", "recipe_ok": "pass", "superiority": "n/a"}}
+    "evidence": {"kind": "refit", "recipe_ok": "pass", "superiority": "n/a", "sanity_warn": bool, "sanity": {gate d numbers}}}
  manifest.json (also the first member of the package)
    {"schema": 1, "kind": "spot-challenger", "version": id, "created_at": iso, "feature_set": "xs1-ref", "trained_at": str, "files": {name: {"sha256", "size"}},
     "evidence": <wf.json "evidence_summary">, "provenance": {...}}
@@ -17,6 +17,7 @@ SCHEMAS (all JSON, UTF-8, sort_keys):
     "recipe_ok":   {"verdict": "pass" | "fail", "criteria": {"gates_pass", "mean_R_positive", "mtm_maxdd_vs_reference" (true|false|null), "half_years_positive": {...}},
                     "reference": {...} | null, "first_run": bool},
     "superiority": {"verdict": "n/a" | "pass" | "fail", "reason": str},
+    "sanity_warn": bool, "sanity": {"signal_rate", "champion_signal_rate_same_rows", "rate_ratio_to_champion", "rank_corr_champion", ...}   (gate d is warning-only since 2026-11-23; recipe_ok.criteria.sanity_warn too)
     "gates": {"a_recipe_control": {...}, "b_feature_parity": {...}, "c_no_lookahead": {...}, "d_sanity": {...}},
     "provenance": {"code_commit", "params", "threads", "window", "coins", "rows", "input_hash"}}
  promotion minimum 7 (T1.4): evidence_kind "refit" -> recipe_ok.verdict == "pass" (superiority is "n/a"); evidence_kind "variant" (T1.7) -> superiority.verdict == "pass".

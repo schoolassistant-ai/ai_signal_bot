@@ -648,7 +648,7 @@ def gate_d(D, fit, champion, end_ms):
     tail = np.nonzero((D['tms'] > end_ms - 30 * DAY_MS) & (D['V'] >= TIER_USD))[0]
     out = dict(thr_L=fit['L'][1], thr_S=fit['S'][1], rows_30d=int(len(tail)))
     if not len(tail):
-        return dict(ok=False, reason='no rows in the last 30 days', **out)
+        return dict(ok=False, hard_ok=False, sanity_warn=True, reason='no rows in the last 30 days', **out)
     pL, pS = fit['L'][0].predict(D['X'][tail]), fit['S'][0].predict(D['X'][tail])
     rate30 = float(np.mean((pL >= fit['L'][1]) | (pS >= fit['S'][1])))
     X_rate, thr_rows, source = D['X'][tail], None, 'last 30 labelled days (in sample)'
@@ -672,28 +672,49 @@ def gate_d(D, fit, champion, end_ms):
             ratio = new_rate / champ_rate
             rate_ok = bool(RATE_RATIO[0] <= ratio <= RATE_RATIO[1])
             rate_check = f'ratio to the champion on the same rows {ratio:.2f}x (allowed {RATE_RATIO[0]}x - {RATE_RATIO[1]}x)'
-    ok = thr_ok and rate_ok and (corr is None or all(c >= RANK_CORR_FLOOR for c in corr.values()))
-    return dict(ok=bool(ok), signal_rate=round(new_rate, 4), signal_rate_source=source, champion_signal_rate_same_rows=None if champ_rate is None else round(champ_rate, 4),
+    corr_ok = corr is None or all(c >= RANK_CORR_FLOOR for c in corr.values())
+    ok = thr_ok and rate_ok and corr_ok
+    # DECIDED 2026-11-23 (design note, "d_sanity is warning-only"): only the thresholds being finite is a HARD condition (a defect); a signal-rate ratio outside 0.5x-2x or a rank correlation below the floor is regime
+    # sensitivity (two dry runs failed it in opposite directions) and sets `sanity_warn`, which is published, never blocks. `ok` keeps its old meaning (all three) for the reports.
+    return dict(ok=bool(ok), hard_ok=bool(thr_ok), sanity_warn=bool(not (rate_ok and corr_ok)), warning_only=True, signal_rate=round(new_rate, 4), signal_rate_source=source, champion_signal_rate_same_rows=None if champ_rate is None else round(champ_rate, 4),
                 rate_ratio_to_champion=None if ratio is None else round(ratio, 3), rate_check=rate_check, signal_rate_30d_in_sample=round(rate30, 4),
                 absolute_band_reported_only=SIGNAL_BAND, rank_corr_champion=None if corr is None else {k: round(v, 4) for k, v in corr.items()}, rank_corr_floor=RANK_CORR_FLOOR, **out)
 
 
 # ------------------------------------------------------------------------------------------------ 6 verdict
 def recipe_ok(summary, gates, reference):
-    """D1: gates a-d pass, mean R > 0, MTM maxDD no worse than the reference recipe numbers + 1 point (null when there is no reference: first run), >= 4 of 5
+    """D1: gates a-c pass and gate d's HARD part (finite thresholds); gate d's rate / rank-correlation checks are WARNING-ONLY since 2026-11-23 (criteria.sanity_warn), mean R > 0, MTM maxDD no worse than the reference recipe numbers + 1 point (null when there is no reference: first run), >= 4 of 5
     half-years positive (all but one when fewer exist)."""
     halves = [v['mean_R'] if v['n'] else None for v in summary['by_half'].values()]        # an EMPTY half-year is not positive
     n_pos = sum(1 for m in halves if m is not None and m > 0)
     need = 4 if len(halves) >= 5 else max(len(halves) - 1, 1)
-    crit = {'gates_pass': bool(all(g.get('ok') for g in gates.values())), 'mean_R_positive': bool(summary['mean_R'] > 0),
+    sanity = gates.get('d_sanity') or {}
+    crit = {'gates_pass': bool(all(g.get('hard_ok', g.get('ok')) for g in gates.values())), 'sanity_warn': bool(sanity.get('sanity_warn', False)), 'mean_R_positive': bool(summary['mean_R'] > 0),
             'mtm_maxdd_vs_reference': None if not reference else bool(summary['max_dd_mtm_pct'] >= reference['max_dd_mtm_pct'] - REF_DD_SLACK_PT),
             'half_years_positive': {'n_pos': n_pos, 'n_total': len(halves), 'need': need, 'ok': bool(n_pos >= need)}}
     ok = crit['gates_pass'] and crit['mean_R_positive'] and crit['mtm_maxdd_vs_reference'] is not False and crit['half_years_positive']['ok']
     return {'verdict': 'pass' if ok else 'fail', 'criteria': crit, 'reference': reference, 'first_run': reference is None}
 
 
+def sanity_numbers(gates):
+    """The numbers behind gate d's warning (published with the package whether or not it warned)."""
+    d = gates.get('d_sanity') or {}
+    return {k: d.get(k) for k in ('signal_rate', 'signal_rate_source', 'champion_signal_rate_same_rows', 'rate_ratio_to_champion', 'rate_check', 'rank_corr_champion', 'rank_corr_floor', 'signal_rate_30d_in_sample')}
+
+
+def sanity_text(ok_block, gates):
+    """One clear sentence for the research chat when gate d warned ('' when it did not)."""
+    if not ok_block['criteria'].get('sanity_warn'):
+        return ''
+    n = sanity_numbers(gates)
+    rc = n['rank_corr_champion'] or {}
+    return (f"SANITY WARNING (gate d, warning-only: does not block publishing): new-model signal rate {n['signal_rate']} vs champion {n['champion_signal_rate_same_rows']} on the same rows "
+            f"(ratio {n['rate_ratio_to_champion']}, allowed {RATE_RATIO[0]}-{RATE_RATIO[1]}), rank corr L {rc.get('L')} / S {rc.get('S')} (floor {n['rank_corr_floor']}). Regime sensitivity until shadow shows otherwise; promotion is unchanged (shadow minimums + two-tap /promote).")
+
+
 def evidence_block(summary, gates, ok_block, provenance):
     return {'schema': 1, 'embargo_hours': PURGE_H, 'purged': True, 'evidence_kind': 'refit', 'policy': 'train_q95', 'tier_usd': TIER_USD, 'summary': summary, 'recipe_ok': ok_block,
+            'sanity_warn': bool(ok_block['criteria'].get('sanity_warn')), 'sanity': sanity_numbers(gates),
             'superiority': {'verdict': 'n/a', 'reason': 'same-recipe refit: the walk-forward difference to the champion recipe is 0 by construction (judged in shadow)'},
             'gates': gates, 'provenance': provenance}
 
@@ -801,7 +822,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                  'wf_report.txt': report.encode('utf-8')}
         h8 = SP.sha(b''.join(blobs[n] for n in SP.FILES))
         version = version_id(trained_at, h8)
-        package, manifest_bytes, manifest = SP.build_package(blobs, version, evidence_summary={'kind': 'refit', 'recipe_ok': ok_block['verdict'], 'superiority': 'n/a'}, provenance=prov)
+        package, manifest_bytes, manifest = SP.build_package(blobs, version, evidence_summary={'kind': 'refit', 'recipe_ok': ok_block['verdict'], 'superiority': 'n/a', 'sanity_warn': bool(ok_block['criteria'].get('sanity_warn'))}, provenance=prov)
         out_dir = os.path.join(wd, 'out', version)
         for n, b in blobs.items():
             _atomic(os.path.join(out_dir, n), b)
@@ -810,8 +831,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         _atomic(os.path.join(out_dir, 'manifest.json'), manifest_bytes)
         crit = ok_block['criteria']
         digest = (f"{version}: n {summary['n']} meanR {summary['mean_R']:+.3f} (SE {summary['se_R']:.3f}), MTM maxDD {summary['max_dd_mtm_pct']:+.1f}%, recipe_ok {ok_block['verdict']} "
-                  f"(gates {'OK' if crit['gates_pass'] else 'FAILED: ' + ','.join(k for k, g in gates.items() if not g.get('ok'))}, half-years {crit['half_years_positive']['n_pos']}/"
-                  f"{crit['half_years_positive']['n_total']}, vs reference {crit['mtm_maxdd_vs_reference']})")
+                  f"(gates {'OK' if crit['gates_pass'] else 'FAILED: ' + ','.join(k for k, g in gates.items() if not g.get('hard_ok', g.get('ok')))}, half-years {crit['half_years_positive']['n_pos']}/"
+                  f"{crit['half_years_positive']['n_total']}, vs reference {crit['mtm_maxdd_vs_reference']})" + (chr(10) + sanity_text(ok_block, gates) if crit.get('sanity_warn') else ''))
         log(report)
         log(json.dumps({'gates': gates, 'recipe_ok': ok_block}, default=str)[:3000])
         if not champion:
@@ -829,7 +850,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             import s3sigv4
             client = s3sigv4.S3Client.from_env()
         prev = state.get('last_published')
-        latest = SP.latest_json(version, SP.sha(package), len(package), SP.sha(manifest_bytes), {'kind': 'refit', 'recipe_ok': 'pass', 'superiority': 'n/a'},
+        latest = SP.latest_json(version, SP.sha(package), len(package), SP.sha(manifest_bytes), {'kind': 'refit', 'recipe_ok': 'pass', 'superiority': 'n/a', 'sanity_warn': bool(ok_block['criteria'].get('sanity_warn')), 'sanity': sanity_numbers(gates)},
                                 previous={'version': prev['version'], 'package_sha256': prev['package_sha256']} if prev else None)
         upload(client, version, package, manifest_bytes, latest, log)
         state['last_published'] = {'version': version, 'package_sha256': SP.sha(package), 'max_dd_mtm_pct': summary['max_dd_mtm_pct'], 'mean_R': summary['mean_R'], 'at': time.time()}

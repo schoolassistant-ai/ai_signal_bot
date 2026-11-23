@@ -137,3 +137,34 @@ def test_main_does_not_write_the_monthly_marker_after_a_report_only_run(monkeypa
     monkeypatch.setattr(M, 'telegram_notifier', lambda: (lambda t: None))
     assert M.main(str(tmp_path)) == 0 and not os.path.exists(os.path.join(str(tmp_path), M.MARKER))        # the scheduled run of the month is not consumed
     assert M.make_cfg({'MONTHLY_REPORT_ONLY': 'true'})['report_only'] is True and M.make_cfg({'MONTHLY_REPORT_ONLY': 'yes'})['report_only'] is False
+
+
+# ---- DECIDED 2026-11-23: gate d's rate / rank-correlation checks are warning-only; finite thresholds stay a hard condition
+def test_gate_d_marks_regime_failures_as_a_warning_and_only_non_finite_thresholds_as_hard():
+    g = run_gate(0.13, 0.05)                                                                   # rate ratio 2.6x: warns, not hard
+    assert not g['ok'] and g['sanity_warn'] is True and g['hard_ok'] is True and g['warning_only'] is True
+    g = run_gate(0.05, 0.05, correlated=False)                                                 # rank correlation below the floor: warns, not hard
+    assert not g['ok'] and g['sanity_warn'] is True and g['hard_ok'] is True
+    g = run_gate(0.05, 0.05)
+    assert g['ok'] and g['sanity_warn'] is False and g['hard_ok'] is True
+    D, end = tiny_world()
+    m = Fake(ramp)
+    bad = M.gate_d(D, {'L': (m, float('nan')), 'S': (m, 2.0)}, None, end)                      # a defect: not a regime effect
+    assert not bad['ok'] and bad['hard_ok'] is False
+
+
+def test_recipe_ok_ignores_a_gate_d_warning_but_not_a_hard_failure_or_the_other_gates():
+    summ = {'mean_R': 0.1, 'max_dd_mtm_pct': -10.0, 'by_half': {f'20{24 + i // 2}H{i % 2 + 1}': {'n': 5, 'mean_R': 0.1} for i in range(5)}}
+    ok = {'a_recipe_control': {'ok': True}, 'b_feature_parity': {'ok': True}, 'c_no_lookahead': {'ok': True}}
+    warn_d = {'ok': False, 'hard_ok': True, 'sanity_warn': True, 'signal_rate': 0.3355, 'champion_signal_rate_same_rows': 0.0683, 'rate_ratio_to_champion': 4.91,
+              'rank_corr_champion': {'L': 0.844, 'S': 0.7955}, 'rank_corr_floor': 0.8, 'rate_check': 'ratio 4.91x'}
+    r = M.recipe_ok(summ, dict(ok, d_sanity=warn_d), None)
+    assert r['verdict'] == 'pass' and r['criteria']['gates_pass'] is True and r['criteria']['sanity_warn'] is True
+    assert M.recipe_ok(summ, dict(ok, d_sanity=dict(warn_d, hard_ok=False)), None)['verdict'] == 'fail'      # non-finite thresholds still block
+    assert M.recipe_ok(summ, dict(ok, a_recipe_control={'ok': False}, d_sanity=warn_d), None)['verdict'] == 'fail'    # gates a / b / c still block
+    assert M.recipe_ok(summ, dict(ok, d_sanity={'ok': True, 'hard_ok': True, 'sanity_warn': False}), None)['criteria']['sanity_warn'] is False
+    b = M.evidence_block(summ, dict(ok, d_sanity=warn_d), r, {})
+    assert b['sanity_warn'] is True and b['sanity']['rate_ratio_to_champion'] == 4.91 and b['sanity']['rank_corr_champion'] == {'L': 0.844, 'S': 0.7955}
+    txt = M.sanity_text(r, dict(ok, d_sanity=warn_d))
+    assert 'SANITY WARNING' in txt and 'does not block publishing' in txt and '4.91' in txt and '0.844' in txt and 'two-tap /promote' in txt
+    assert M.sanity_text(M.recipe_ok(summ, dict(ok, d_sanity={'ok': True, 'hard_ok': True, 'sanity_warn': False}), None), ok) == ''
