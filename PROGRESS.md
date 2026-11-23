@@ -1128,3 +1128,35 @@ Found 2026-11-20 from /spotfeed (audit, 2/7 days): check 3 failed 4 of 4 checks 
   entry confirmation when it is under 50% of the target. Nothing is skipped or resized; no 1.5x guard (nothing rounds up).
 - Tests: tests/test_spotfeed_unicode_warmup.py (chunk 7); test_spotfeed exact /spotfeed text + the warm-up in the coverage test.
 - Review fixes: regex ends in \Z (a trailing newline is refused); the new audit keys are written under the audit lock; check 2 also fails when more than PROMO_MAX_WARM_PER_DAY (3) warm-up cycles per counted day or no counted cycle exists; exec_real_risk_usd asserted in test_execution.
+
+## auto-messages (branch 1, LOW tier: text + notification routing only; MANUAL / CONFIRM unchanged; no order-path or risk change)
+Ahmed's Telegram review (2026-11-23): trading is correct, the MESSAGES mix the real trade with the signal tracker and the testnet engine. AUTO mode only:
+- (a) signal card: only the legs of the signal's OWN exit plan, each with its share ("TP1 ← نص الصفقة", "TP2 ← النص التاني"; CURRENT: TP2/TP3; TP1: "كل الصفقة"; TP3: thirds),
+  real entry / qty / risk $; no "اقفل 50%", "هولد كامل", unused TP3, plan-statistics line; the 48 h line says "هقفلها تلقائي". `trades.signal_message(..., auto=True)`.
+- (b) tracker messages ("📊 تتبع الإشارة") and the outcome edits of the signal card are OFF in AUTO: `AUTO_TRACKER_MESSAGES` (default false, shown in /flags). The announce-once marker is
+  still set, so switching it on later never replays old events. Tracker stats stay in /shadow.
+- (c) the testnet engine sends nothing unless `TESTNET_NOTIFY=on` (default off): every engine message goes through `execution._tg(ctx, text)`; the LIVE engine always sends.
+  Testnet stays in /status, /stats and the daily health block. A suppressed message is still written to the send log.
+- (d) the real close message names the exit: `🏁 NEARUSDT اتقفلت ✅ TP1 (نص، +1R) + TP2 (نص، +2R) = +1.54R | +1.65$`, `🛑 SL (كل الصفقة، -1.1R)`, `⌛ 48 ساعة`. The legs come from the
+  exchange's own position-reducing fills of the trade (`userTrades`, one read-only GET at close, never raises) via the pure `trades.classify_exit` (fills within 3 s = one leg; matched
+  to SL -1R / TP1..3 +1..3R by R from the real entry; the 48 h routine's last leg = TIME; a dust remainder < 2% is not a leg). Stored: `live_exit_reason`, `live_exit_legs`.
+  When the fills cannot be read the old plain message is sent (with the reason when the bot itself closed it).
+- (e) AUTO daily report = ONE real section: wallet start/end of the local day (derived from the current wallet and the exchange's income rows), closed today with reason / R / $,
+  open trades with real entry, legs done k/N of the trade's own plan, next target, SL, unrealised $ (from positionRisk). No tracker / virtual totals. The network reads happen before trades.LOCK.
+- (f) the 48 h reminder in AUTO: "فاضل ساعتين على الـ48 ساعة في X — هقفلها تلقائي" (MANUAL/CONFIRM keep "اقفلها يدوي").
+- (g) append-only send log `DATA_DIR/telegram_sent.jsonl` (`TELEGRAM_SEND_LOG`, default on; rotated at 2 MB): UTC time, ok, trade id (via `with telegram.ref(id):`), FIRST LINE only.
+Tests: tests/test_auto_messages.py (chunk 7); test_msg_batch (exact /flags text, tracker tests); conftest runs the engine tests with TESTNET_NOTIFY=on and the send log off.
+
+## live-stream-and-dust (branch 2, HIGH tier: order path + a new thread; everything behind a flag default OFF; design only, NOT built yet)
+(h) LIVE_USER_STREAM (default false, shown in /flags): bot.main starts `execution.live_start_user_stream(STATE)` (exists, tested for the testnet engine, never called for live). Today the live
+    reconcile runs only hourly, so `live_tpN_filled_at` is written at HH:00:5x (6 of 6 TP1 fills lagged 3-23 min, XRP 22 min); TP orders and the SL rest on the exchange, so only
+    bookkeeping and messages lag. With the flag on, an ORDER_TRADE_UPDATE triggers the same debounced reconcile (>= EXECUTION_RECONCILE_INTERVAL_SECONDS) the testnet engine already
+    uses. New real message when a TP leg is first recorded as filled (and the position is NOT flat - a final leg gets the close message): announce-once marker `tpmsg:live:tpN`
+    persisted BEFORE the send; text "🎯 XRP: الهدف الأول اتحقق - اتقفل نص الصفقة (+0.5R | +0.53$). الباقي مستني TP2 عند Y، والـ SL عند X." (R and $ from the probed avgPrice and the
+    real entry, gross of fees, "≈"). G2: a flag-on leg `g2-live-stream` drives events through handle_user_stream_event in the simulation and asserts no duplicate order / message and the
+    baseline fingerprints; flag-off legs byte-identical. Safety review: thread lifecycle (listenKey keepalive, reconnect), reconcile re-entrancy, locking.
+(i) dust bug (ARB kept 0.1 open 40 h): root cause found - `_tp_legs.build` computes the LAST leg as `qty - used` in float: 254.7 - 127.3 = 127.39999999999998, which
+    `round_qty_for_order` floors to 127.3 (step 0.1), so 254.6 of 254.7 was covered. Fix: the remainder is computed in Decimal (exact), plus a regression test over every step in
+    {1, 0.1, 0.01, 0.001} with random qty; a guard in the final-leg-filled path: a remainder below one step of the last leg is closed reduceOnly MARKET. The 48 h routine had cleaned it up
+    at 22:00 (so the money effect was nil), but the dust blocked the "closed" state for 40 h. Flag: none needed for the Decimal fix (it only changes a qty by exactly one step in the cases that
+    are wrong today), the dust sweep behind `LIVE_DUST_SWEEP` (default off).

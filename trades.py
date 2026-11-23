@@ -323,10 +323,128 @@ def _plans_stats_line(plan):
     return f"📋 الخطط: {' | '.join(parts)}  (مفعّلة: {EXIT_PLAN_LABELS[plan]})"
 
 
-def signal_message(sig, balance=None, balance_source=None):
+EXIT_LEG_TOL_R = 0.6          # a closing fill within this many R of a target level (+1/+2/+3 R, SL -1 R) is that leg
+EXIT_DUST_FRAC = 0.02         # a closing remainder below this share of the position is not shown as a leg of its own
+
+
+def classify_exit(sig, closing_fills, entry_px, close_reason=None):
+    """The real exit of a trade as legs: [{'label': 'TP1'|'TP2'|'TP3'|'SL'|'TIME'|'PANIC'|'OTHER', 'frac': share of the position, 'r': the leg's price in R, 'px', 'qty'}] and the
+    overall reason. Pure: closing_fills = [{'price','qty','time'}] of the fills that REDUCED the position (any order); consecutive fills within 3 s are one leg.
+    A fill is matched to the nearest of SL (-1 R) / TP1..3 (+1..+3 R) by its R measured from the real entry over the signal's own risk distance; the last leg of a trade the
+    48 h routine closed is 'TIME'; a panic close is 'PANIC'. frac is of the total closed quantity (a dust remainder is merged away, not shown)."""
+    e_disp, sl_disp, _ = _futures_anchor(sig)
+    dist = abs(e_disp - sl_disp)
+    s = 1 if sig['side'] == 'LONG' else -1
+    fills = sorted(({'price': float(f['price']), 'qty': float(f['qty']), 'time': int(f.get('time', 0))} for f in closing_fills), key=lambda f: f['time'])
+    legs = []
+    for f in fills:
+        if legs and f['time'] - legs[-1]['t1'] <= 3000:
+            g = legs[-1]
+            g['px'] = (g['px'] * g['qty'] + f['price'] * f['qty']) / (g['qty'] + f['qty'])
+            g['qty'] += f['qty']
+            g['t1'] = f['time']
+        else:
+            legs.append({'px': f['price'], 'qty': f['qty'], 't1': f['time']})
+    total = sum(g['qty'] for g in legs)
+    if not legs or total <= 0 or dist <= 0 or not entry_px:
+        return [], None
+    out = []
+    for i, g in enumerate(legs):
+        r = s * (g['px'] - entry_px) / dist
+        frac = g['qty'] / total
+        if frac < EXIT_DUST_FRAC:
+            continue
+        if close_reason == 'panic':
+            label = 'PANIC'
+        elif close_reason == 'time' and i == len(legs) - 1:
+            label = 'TIME'
+        else:
+            label, gap = min((('SL', abs(r + 1.0)), ('TP1', abs(r - 1.0)), ('TP2', abs(r - 2.0)), ('TP3', abs(r - 3.0))), key=lambda x: x[1])
+            if gap > EXIT_LEG_TOL_R:
+                label = 'OTHER'
+        out.append({'label': label, 'frac': frac, 'r': r, 'px': g['px'], 'qty': g['qty']})
+    if not out:
+        return [], None
+    labels = [l['label'] for l in out]
+    if 'PANIC' in labels:
+        reason = 'PANIC'
+    elif all(x == 'SL' for x in labels):
+        reason = 'SL'
+    elif 'TIME' in labels and not any(x.startswith('TP') for x in labels):
+        reason = 'TIME'
+    elif any(x.startswith('TP') for x in labels):
+        reason = max(x for x in labels if x.startswith('TP')) if 'TIME' not in labels else 'TP+TIME'
+    else:
+        reason = 'OTHER'
+    return out, reason
+
+
+def _frac_word(frac):
+    if frac >= 0.97:
+        return 'كل الصفقة'
+    if 0.40 <= frac <= 0.60:
+        return 'نص'
+    if 0.28 <= frac <= 0.40:
+        return 'تلت'
+    return f'{frac * 100:.0f}%'
+
+
+_LEG_NOMINAL_R = {'TP1': 1, 'TP2': 2, 'TP3': 3}
+
+
+def exit_summary_text(legs, reason):
+    """'✅ TP1 (نص، +1R) + TP2 (نص، +2R)' / '🛑 SL (كل الصفقة، -1.1R)' / '⌛ 48 ساعة' - the REAL exit legs of a closed trade, '' when unknown."""
+    if not legs:
+        return ''
+    parts = []
+    for l in legs:
+        if l['label'] in _LEG_NOMINAL_R:
+            parts.append(f"{l['label']} ({_frac_word(l['frac'])}، +{_LEG_NOMINAL_R[l['label']]}R)")
+        elif l['label'] == 'SL':
+            parts.append(f"SL ({_frac_word(l['frac'])}، {l['r']:+.1f}R)")
+        elif l['label'] == 'TIME':
+            parts.append(f"48 ساعة ({_frac_word(l['frac'])}، {l['r']:+.1f}R)")
+        elif l['label'] == 'PANIC':
+            parts.append(f"قفل طوارئ ({_frac_word(l['frac'])}، {l['r']:+.1f}R)")
+        else:
+            parts.append(f"خروج ({_frac_word(l['frac'])}، {l['r']:+.1f}R)")
+    icon = {'SL': '🛑', 'TIME': '⌛', 'PANIC': '🚨', 'OTHER': 'ℹ️'}.get(reason, '✅')
+    return f"{icon} " + ' + '.join(parts)
+
+
+_LEG_WORDS = {1: ['كل الصفقة'], 2: ['نص الصفقة', 'النص التاني'], 3: ['تلت الصفقة', 'التلت التاني', 'التلت الأخير']}
+
+
+def _auto_signal_message(sig, head, fut, t_entry, expire, disp, pct, z, bal_disp, unit, qty_d, e_disp, sl_disp, tp_disp, plan, balance_source):
+    legs = EXIT_PLAN_LEGS[plan]
+    words = _LEG_WORDS.get(len(legs), [f'{f * 100:.0f}%' for _, f in legs])
+    lines = [f"{head}  <b>{fut}</b>",
+             f"🕐 شمعة الإشارة قفلت: {local(t_entry)}",
+             '',
+             f"💵 <b>الدخول:</b> <code>{disp(e_disp)}</code>  (سعر السوق دلوقتي)",
+             f"🛑 <b>Stop Loss:</b> <code>{disp(sl_disp)}</code>  ({pct(sig['sl'])})"]
+    for (n, _frac), word in zip(legs, words):
+        lines.append(f"🎯 <b>TP{n}:</b> <code>{disp(tp_disp[n - 1])}</code>  ({pct(sig['tp'][n - 1])}، +{n}R)  ← {word}")
+    lines += [f"⌛ لو موصلتش لحد {local(expire)} هقفلها تلقائي (48 ساعة)",
+              '',
+              f"⚙️ <b>الحجم</b> (رصيد {bal_disp:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",
+              f"• الكمية: <code>{z['qty']:,.{qty_d}f}</code> {unit}  =  {z['notional']:,.2f}$",
+              f"• الهامش: <b>{z['margin']:,.2f}$</b>",
+              f"• الخسارة لو ضرب الـ SL: {z['risk_usd']:,.2f}$",
+              f"• التصفية التقريبية: {disp(z['liq'])} " + ('✅ أبعد من الـ SL' if z['safe'] else
+                                                           f"⚠️ <b>أقرب من الـ SL! خلي الرافعة {z['max_lev']}x أو أقل</b>")]
+    if z['tp2_too_small'] and len(legs) > 1:
+        lines.append('⚠️ الصفقة صغيرة: هتتقفل كلها عند أول هدف')
+    if balance_source is not None:
+        lines.append(f"💳 مصدر الرصيد: {'Binance (مباشر)' if balance_source == 'binance' else 'env (ثابت)'}")
+    return '\n'.join(lines)
+
+
+def signal_message(sig, balance=None, balance_source=None, auto=False):
     """balance/balance_source: the live Binance wallet balance and where it came from ('binance'/
     'env'), for sizing and the footer line - both omitted (the default) reproduces the previous
-    message text exactly, byte for byte."""
+    message text exactly, byte for byte. auto=True (AUTO mode only): the card describes the REAL trade the bot is about to place - only the legs of the signal's own exit
+    plan, no 'close 50%' / 'hold everything' / unused TP3 / plan-statistics lines."""
     scale = sig.get('price_scale') or 1
     tick = sig['tick'] * scale if sig['tick'] else sig['tick']
     s = 1 if sig['side'] == 'LONG' else -1
@@ -346,6 +464,8 @@ def signal_message(sig, balance=None, balance_source=None):
     unit = sig['base'] if scale == 1 else f'{int(scale)}{sig["base"]}'
     qty_d = 0 if z['qty'] >= 100 else (2 if z['qty'] >= 1 else 4)
     plan = exit_plan(sig)
+    if auto:
+        return _auto_signal_message(sig, head, fut, t_entry, expire, disp, pct, z, bal_disp, unit, qty_d, e_disp, sl_disp, tp_disp, plan, balance_source)
     lines = [
         f"{head}  <b>{fut}</b>",
         f"🕐 شمعة الإشارة قفلت: {local(t_entry)}",
@@ -708,7 +828,63 @@ def _live_and_tracker_lines(all_sigs, day):
     return out
 
 
-def daily_report_text(st, day, model_version):
+def _legs_done(sig):
+    plan_legs = EXIT_PLAN_LEGS[exit_plan(sig)]
+    return sum(1 for n, _ in plan_legs if sig.get(f'live_tp{n}_filled_at')), len(plan_legs)
+
+
+def _auto_daily_report(st, all_sigs, day, model_version, extra):
+    """AUTO mode: ONE section about the REAL trades (no tracker / virtual totals). Closed today with exit reason, R and $; the wallet at the start and end of the day when known;
+    open trades with real entry, legs done 'k/N' of the trade's own plan, next target, SL and unrealised $."""
+    lines = [f"📅 <b>تقرير يومي</b> ({day.strftime('%a %d-%m-%Y')})", f"الموديل: {model_version}", '']
+    w = extra.get('wallet')
+    if w:
+        lines.append(f"💰 الرصيد: بداية اليوم {w[0]:,.2f}$ ← نهاية اليوم {w[1]:,.2f}$ ({w[1] - w[0]:+,.2f}$)")
+        lines.append('')
+    live = sorted([s for s in all_sigs if s.get('live_status') == 'closed' and s.get('live_closed_at') and s.get('live_realized_R') is not None
+                   and local_dt(s['live_closed_at']).date() == day], key=lambda s: s['live_closed_at'])
+    sent_today = sum(1 for s in all_sigs if local_dt(s.get('entry_time') or s['signal_time']).date() == day)
+    opened_today = sum(1 for s in all_sigs if s.get('live_opened_at') and local_dt(s['live_opened_at']).date() == day)
+    lines.append(f"📨 إشارات النهاردة: {sent_today} | دخلت حقيقي: {opened_today}")
+    lines.append('')
+    if live:
+        real = [s for s in live if s.get('live_pnl_source') == 'binance' and s.get('live_realized_pnl_usdt') is not None]
+        head = f"🏁 <b>اتقفل النهاردة</b> ({len(live)} صفقة): {sum(s['live_realized_R'] for s in live):+.2f}R | {sum(s['live_realized_pnl_usdt'] for s in real):+,.2f}$"
+        if len(real) < len(live):
+            head += f" (منها {len(live) - len(real)} قيد التأكيد - مش داخلة في الـ$)"
+        lines.append(head)
+        for s in live[:DAILY_LIVE_LINES_MAX]:
+            legs = [{'label': l[0], 'frac': l[1], 'r': l[2]} for l in (s.get('live_exit_legs') or [])]
+            why = exit_summary_text(legs, s.get('live_exit_reason')) if legs else {'TIME': '⌛ 48 ساعة', 'PANIC': '🚨 قفل طوارئ'}.get(s.get('live_exit_reason'), 'السبب غير مسجل')
+            usd = f"{s['live_realized_pnl_usdt']:+,.2f}$" if s in real else '$ قيد التأكيد'
+            lines.append(f"• {s.get('futures') or s['symbol']} {s['side']} | {why} | {s['live_realized_R']:+.2f}R | {usd}")
+        if len(live) > DAILY_LIVE_LINES_MAX:
+            lines.append(f"... و {len(live) - DAILY_LIVE_LINES_MAX} صفقة كمان (المجموع فوق شامل كلها)")
+    else:
+        lines.append('🏁 مفيش صفقات اتقفلت النهاردة.')
+    lines.append('')
+    open_live = [s for s in all_sigs if s.get('live_status') == 'open']
+    if open_live:
+        lines.append(f"📂 <b>صفقات مفتوحة دلوقتي</b> ({len(open_live)})")
+        upnl = extra.get('upnl') or {}
+        for s in open_live:
+            fsym = s.get('futures') or s['symbol']
+            done, n_legs = _legs_done(s)
+            _e, sl_disp, tp_disp = _futures_anchor(s)
+            d = decimals(s['tick'] * (s.get('price_scale') or 1) if s.get('tick') else s.get('tick'), _e)
+            plan_legs = EXIT_PLAN_LEGS[exit_plan(s)]
+            nxt = next((n for n, _ in plan_legs if not s.get(f'live_tp{n}_filled_at')), None)
+            nxt_txt = f"الهدف الجاي TP{nxt} {fmt(tp_disp[nxt - 1], d)}" if nxt else 'مفيش أهداف تانية'
+            u = upnl.get(fsym)
+            u_txt = f"{u:+,.2f}$" if u is not None else '؟'
+            entry = s.get('live_entry_price') or s['entry']
+            lines.append(f"• {fsym} {s['side']} | دخول {fmt(entry, d)} | أهداف {done}/{n_legs} | {nxt_txt} | SL {fmt(sl_disp, d)} | غير محقق {u_txt}")
+    else:
+        lines.append('📂 مفيش صفقات مفتوحة دلوقتي.')
+    return '\n'.join(lines)
+
+
+def daily_report_text(st, day, model_version, live_extra=None):
     """day: a local (TIMEZONE) date. Covers signals SENT that local day, their current
     user-decision breakdown, trades the user actually closed that local day (layer B, with R and
     $), and every taken trade still open right now.
@@ -720,6 +896,8 @@ def daily_report_text(st, day, model_version):
     already "today") was bucketed into YESTERDAY's report by signal_time - silently missing from
     the day it was actually sent, undercounting that day's total."""
     all_sigs = st['open'] + st['closed']
+    if st.get('mode') == 'AUTO':
+        return _auto_daily_report(st, all_sigs, day, model_version, live_extra or {})
     sent_today = [s for s in all_sigs if local_dt(s.get('entry_time') or s['signal_time']).date() == day]
     by_status = {'pending': 0, 'taken': 0, 'skipped': 0, 'expired': 0, 'closed': 0}
     for s in sent_today:

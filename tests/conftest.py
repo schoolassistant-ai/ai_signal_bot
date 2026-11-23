@@ -66,6 +66,16 @@ def _stub_futures_prices(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _telegram_defaults(monkeypatch, tmp_path):
+    """The testnet engine's Telegram messages are OFF by default in production (TESTNET_NOTIFY=off); the existing engine tests assert on those messages, so they run with it ON
+    (tests of the OFF behaviour set it explicitly). The send log never writes into the real state directory during a test."""
+    import config
+    monkeypatch.setattr(config, 'TESTNET_NOTIFY', 'on')
+    monkeypatch.setattr(config, 'TELEGRAM_SEND_LOG', False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def isolate_bot_state():
     """bot.STATE is a module-level singleton loaded once at import time. Tests that import bot
     and use its handlers should not leak signals (or pause/report bookkeeping) between tests, so

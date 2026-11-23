@@ -81,7 +81,7 @@ def test_the_reports_convert_each_trade_with_its_own_risk_pct(monkeypatch):
     st = {'open': [], 'closed': [a, b], 'mode': 'AUTO'}
     out = trades.user_stats_text(st)
     assert '≈ +12.50$' in out                                  # 2.5 + 10, not 100 at the new 5%
-    rep = trades.daily_report_text(st, datetime(2026, 11, 18).date(), 'v1')
+    rep = trades.daily_report_text(dict(st, mode='CONFIRM'), datetime(2026, 11, 18).date(), 'v1')
     assert '+2.00R ≈ +12.50$' in rep and '+1.00R ≈ +2.50$' in rep and '+1.00R ≈ +10.00$' in rep
     assert '≈ +12.50$' in trades.stats_text(st)                  # the model-layer total uses each trade's own risk_pct too
     old = dict(a); old.pop('risk_pct_at_entry')

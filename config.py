@@ -101,6 +101,9 @@ ANNOUNCE_BLIND_H = _i('ANNOUNCE_BLIND_H', 6)                     # no successful
 ANNOUNCE_REMIND_H = _i('ANNOUNCE_REMIND_H', 6)                   # a position still open on a flagged symbol is re-announced this often
 FLAT_CHECK = _mode('FLAT_CHECK', ('off', 'testnet', 'live', 'both'), 'off')         # T0.7: a light 'is the position flat?' check per engine (default off): a close on the exchange is finalized + announced within ~60 s
 FLAT_CHECK_INTERVAL_SECONDS = _i('FLAT_CHECK_INTERVAL_SECONDS', 60)
+AUTO_TRACKER_MESSAGES = _b('AUTO_TRACKER_MESSAGES', False)           # AUTO mode only: send the signal-tracker messages ('تتبع الإشارة': TP/SL/48h of the SIGNAL, not of the real trade) and the card outcome edits; default OFF
+TESTNET_NOTIFY = _mode('TESTNET_NOTIFY', ('off', 'on'), 'off')      # off = no Telegram message from the testnet engine (still in /status, /stats and the daily health block); on = as before
+TELEGRAM_SEND_LOG = _b('TELEGRAM_SEND_LOG', True)                   # append-only DATA_DIR/telegram_sent.jsonl: time, ok, ref (trade id), first line of every message the bot sends (read-only side effect)
 UNIVERSE_DISK_CACHE = _b('UNIVERSE_DISK_CACHE', False)               # use the last good universe saved on disk (<= UNIVERSE_CACHE_MAX_AGE_H old) when the FIRST fetch after a restart fails (ban); default OFF. The file itself is always written (read-only side effect)
 UNIVERSE_CACHE_MAX_AGE_H = _i('UNIVERSE_CACHE_MAX_AGE_H', 24)
 SPOT_FEED = _mode('SPOT_FEED', ('off', 'audit', 'on'), 'off')      # spot kline WebSocket feed (spotfeed.py): off = byte-identical to REST-only; audit = the feed runs and is compared with the REST frames (REST still drives); on = the feed drives the cycle, REST only for what it lacks
@@ -217,7 +220,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
-FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE')
+FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG')
 
 
 def effective_flags():

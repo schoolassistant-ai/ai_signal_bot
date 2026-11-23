@@ -154,8 +154,18 @@ def _queue_event_once(sig, ev, queue):
     if not trades.mark_announced(sig, f"ev:{ev['kind']}"):
         log.info('%s: %s already announced - not sending a second message', sig.get('symbol'), ev.get('kind'))
         return False
+    if not _tracker_visible():
+        log.info('%s: %s tracker message not sent (AUTO mode, AUTO_TRACKER_MESSAGES off) - marker kept', sig.get('symbol'), ev.get('kind'))
+        telegram.log_suppressed(_tracking_text(sig, ev['text']))
+        return True
     queue.append(_tracking_text(sig, ev['text']))
     return True
+
+
+def _tracker_visible():
+    """AUTO mode shows the REAL trade only: the signal-tracker messages (and the outcome edits of the signal card) are off unless AUTO_TRACKER_MESSAGES is on.
+    MANUAL / CONFIRM are unchanged (there the tracker IS the user's trade)."""
+    return STATE.get('mode') != 'AUTO' or config.AUTO_TRACKER_MESSAGES
 
 
 TRACKING_LABEL = '📊 <b>تتبع الإشارة</b> (مش صفقتك الحقيقية - صفقة البوت الحقيقية ليها خطة خروج تانية)\n'
@@ -559,7 +569,8 @@ def _report_bot_auto_close(sig, ev, reason):
     base = sig.get('message_text') or ''
     outcome = BOT_CLOSE_OUTCOME_TEXT.get(ev['kind'], 'الصفقة اتقفلت')
     text = base + f"\n\n{outcome} عند {trades.fmt(ev['price'], d)} | النتيجة {sig['user_R']:+.2f}R"
-    _edit_or_retry_later(sig, text, None)
+    if _tracker_visible():
+        _edit_or_retry_later(sig, text, None)
 
 
 def _report_plan_auto_close(sig, tp_n):
@@ -573,7 +584,8 @@ def _report_plan_auto_close(sig, tp_n):
     label = trades.EXIT_PLAN_LABELS[trades.exit_plan(sig)]
     text = base + (f"\n\n✅ خطتك ({label}) قفلت الصفقة هنا عند {trades.fmt(sig['user_exit_price'], d)} | "
                    f"النتيجة {sig['user_R']:+.2f}R")
-    _edit_or_retry_later(sig, text, None)
+    if _tracker_visible():
+        _edit_or_retry_later(sig, text, None)
 
 
 def _check_48h_reminder(sig):
@@ -590,7 +602,10 @@ def _check_48h_reminder(sig):
     price_txt = ''
     if price is not None:
         price_txt = f" (السعر دلوقتي {trades.fmt(price, trades.decimals(sig['tick'], sig['entry']))})"
-    telegram.send(f"⏰ فاضل ساعتين وتقفل صفقة {sym} — اقفلها يدوي لو لسه مفتوحة{price_txt}")
+    if STATE.get('mode') == 'AUTO':
+        telegram.send(f"⏰ فاضل ساعتين على الـ48 ساعة في {sym} — هقفلها تلقائي{price_txt}")
+    else:
+        telegram.send(f"⏰ فاضل ساعتين وتقفل صفقة {sym} — اقفلها يدوي لو لسه مفتوحة{price_txt}")
     sig['reminder_48h_sent'] = True
 
 
@@ -668,10 +683,14 @@ def maybe_send_daily_report():
         return
     today = now_local.date()
     _shadow_line = _shadow_daily_line()          # T1.3: read-only file reads, done BEFORE trades.LOCK is taken
+    _live_extra = None
+    if STATE.get('mode') == 'AUTO':               # AUTO daily report: wallet start/end of day + unrealised $ of open trades (network, so BEFORE trades.LOCK)
+        _d0 = datetime.combine(today, datetime.min.time(), tzinfo=trades.TZ).astimezone(timezone.utc).replace(tzinfo=None)
+        _live_extra = execution.live_daily_extra(_d0, _d0 + timedelta(days=1))
     with trades.LOCK:
         if STATE.get('last_daily_report_date') == today.isoformat():
             return
-        text = trades.daily_report_text(STATE, today, MODEL.model_version)
+        text = trades.daily_report_text(STATE, today, MODEL.model_version, live_extra=_live_extra)
         try:  # T0.4: a failure building the health block must never cost the daily report
             _day0 = datetime.combine(today, datetime.min.time(), tzinfo=trades.TZ).astimezone(timezone.utc).replace(tzinfo=None)
             text += '\n\n' + health.report_block(STATE, _day0, trades.utcnow())
@@ -1621,7 +1640,7 @@ def run_cycle():
                                             price_scale.get(r.symbol, 1), MODEL.model_version,
                                             entry_fut=fut_price.get(r.symbol),
                                             exit_plan=STATE.get('default_exit_plan', config.DEFAULT_EXIT_PLAN))
-                    text = trades.signal_message(sig, balance=bal, balance_source=bal_source)
+                    text = trades.signal_message(sig, balance=bal, balance_source=bal_source, auto=(STATE.get('mode') == 'AUTO'))
                     # AUDIT v3: MAX_OPEN isn't hard-enforced (the user trades manually on Binance
                     # too, and phase-1 sync auto-detects those positions) - just a clear warning
                     # on the message itself when real exposure is already at or over the cap.

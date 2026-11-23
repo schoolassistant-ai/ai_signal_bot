@@ -23,6 +23,7 @@ LABEL = '📊 <b>تتبع الإشارة</b> (مش صفقتك الحقيقية -
 
 # ---------------------------------------------------------------- (1) tracking label
 def test_the_tracking_message_is_labelled_in_auto_and_for_a_signal_with_a_live_trade(monkeypatch):
+    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', True)           # the tracker is OFF in AUTO by default (test_auto_messages.py); on, it keeps its label
     monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode='AUTO'))
     q = []
     assert bot._queue_event_once(_sig(), EV, q) is True
@@ -42,6 +43,7 @@ def test_the_tracking_message_is_unchanged_in_manual_and_confirm_without_a_live_
 
 
 def test_the_label_does_not_break_announce_once(monkeypatch):
+    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', True)
     monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode='AUTO'))
     s = _sig()
     q = []
@@ -76,7 +78,7 @@ def test_the_daily_report_drops_the_waiting_counters_in_auto_only():
     s['user_status'] = 'pending'
     auto = trades.daily_report_text({'open': [s], 'closed': [], 'mode': 'AUTO'}, day, 'v1')
     manual = trades.daily_report_text({'open': [s], 'closed': [], 'mode': 'CONFIRM'}, day, 'v1')
-    assert '📨 إشارات النهاردة: 1 | دخل: 0 | تخطى: 0\n' in auto + '\n' and 'لسه منتظر' not in auto and 'خلصت بدون رد' not in auto
+    assert '📨 إشارات النهاردة: 1 | دخلت حقيقي: 0\n' in auto + '\n' and 'لسه منتظر' not in auto and 'خلصت بدون رد' not in auto
     assert '📨 إشارات النهاردة: 1 | دخل: 0 | تخطى: 0 | خلصت بدون رد: 0 | لسه منتظر: 1' in manual
 
 
@@ -92,7 +94,10 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('MODEL_PROMOTION', 'true' if config.MODEL_PROMOTION else 'false', 'default'),
                                         ('SPOT_WEIGHT_LOG', 'true' if config.SPOT_WEIGHT_LOG else 'false', 'default'),
                                         ('SPOT_FEED', config.SPOT_FEED, 'default'),
-                                        ('UNIVERSE_DISK_CACHE', 'true' if config.UNIVERSE_DISK_CACHE else 'false', 'default')]
+                                        ('UNIVERSE_DISK_CACHE', 'true' if config.UNIVERSE_DISK_CACHE else 'false', 'default'),
+                                        ('AUTO_TRACKER_MESSAGES', 'true' if config.AUTO_TRACKER_MESSAGES else 'false', 'default'),
+                                        ('TESTNET_NOTIFY', config.TESTNET_NOTIFY, 'default'),
+                                        ('TELEGRAM_SEND_LOG', 'true' if config.TELEGRAM_SEND_LOG else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -113,6 +118,8 @@ def test_the_flags_header_text_is_exact(monkeypatch):
     monkeypatch.setattr(config, 'SHADOW_ENABLED', True)
     monkeypatch.setenv('SHADOW_ENABLED', 'true')
     monkeypatch.setattr(config, 'FUTFEED_ENABLED', False)
+    monkeypatch.setattr(config, 'TESTNET_NOTIFY', 'off')
+    monkeypatch.setattr(config, 'TELEGRAM_SEND_LOG', True)
     monkeypatch.delenv('RISK_PCT', raising=False)
     monkeypatch.setattr(config, 'RISK_PCT', 0.25)
     monkeypatch.setattr(config, 'DEFAULT_EXIT_PLAN', 'CURRENT')
@@ -128,6 +135,9 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• SPOT_WEIGHT_LOG = true (default)\n'
                                          '• SPOT_FEED = off (default)\n'
                                          '• UNIVERSE_DISK_CACHE = false (default)\n'
+                                         '• AUTO_TRACKER_MESSAGES = false (default)\n'
+                                         '• TESTNET_NOTIFY = off (default)\n'
+                                         '• TELEGRAM_SEND_LOG = true (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 

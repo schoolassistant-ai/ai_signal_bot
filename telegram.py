@@ -1,7 +1,10 @@
 import itertools
+import json
 import logging
 import os
+import re
 import sys
+import threading
 import time
 import requests
 import config
@@ -33,7 +36,68 @@ def _buttons_text(reply_markup):
     return '\n[buttons] ' + ' | '.join(labels) if labels else ''
 
 
+_ref = threading.local()
+SEND_LOG_FILE = 'telegram_sent.jsonl'
+SEND_LOG_MAX_BYTES = 2_000_000
+_log_lock = threading.Lock()
+
+
+class ref:
+    """`with telegram.ref(trade_id): telegram.send(...)` - names the trade a message is about in the send log (nothing else changes)."""
+
+    def __init__(self, trade_id):
+        self.trade_id = trade_id
+
+    def __enter__(self):
+        self.prev = getattr(_ref, 'v', None)
+        _ref.v = self.trade_id
+
+    def __exit__(self, *a):
+        _ref.v = self.prev
+        return False
+
+
+def _first_line(text):
+    for ln in str(text).splitlines():
+        ln = re.sub(r'<[^>]+>', '', ln).strip()
+        if ln:
+            return ln[:200]
+    return ''
+
+
+def _log_sent(text, ok, suppressed=False):
+    """Append-only audit of what the bot sent: time (UTC), ok, trade id, first line. Never raises, never holds the text beyond the first line."""
+    if not config.TELEGRAM_SEND_LOG:
+        return
+    try:
+        path = os.path.join(config.DATA_DIR, SEND_LOG_FILE)
+        row = {'t': time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime()), 'ok': bool(ok), 'ref': getattr(_ref, 'v', None), 'line': _first_line(text)}
+        if suppressed:
+            row['suppressed'] = True
+        with _log_lock:
+            try:
+                if os.path.getsize(path) > SEND_LOG_MAX_BYTES:
+                    os.replace(path, path + '.1')
+            except OSError:
+                pass
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write(json.dumps(row, ensure_ascii=False) + '\n')
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def log_suppressed(text):
+    """A message the bot decided NOT to send (e.g. testnet notifications off) - still in the log, marked."""
+    _log_sent(text, False, suppressed=True)
+
+
 def send(text, reply_markup=None):
+    mid = _send(text, reply_markup)
+    _log_sent(text, mid is not None)
+    return mid
+
+
+def _send(text, reply_markup=None):
     """Returns the Telegram message_id, or None on failure. In DRY_RUN/no-token mode, prints
     to console and returns a fake incrementing id so callers can still exercise the edit/button flow."""
     if config.DRY_RUN or not config.TELEGRAM_BOT_TOKEN:

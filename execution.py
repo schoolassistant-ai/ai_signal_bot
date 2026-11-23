@@ -155,7 +155,7 @@ def startup_check(ctx=_TESTNET_CTX):
         if ctx.be.position_mode():
             ctx.blocked['hedge'] = True
             log.error('%s account is in HEDGE mode - execution engine will refuse all trades', ctx.field_prefix)
-            telegram.send(f'{ctx.telegram_prefix} ⚠️ الحساب في Hedge Mode - محرك التنفيذ متوقف لحد ما يتغير لـ One-way.')
+            _tg(ctx, f'{ctx.telegram_prefix} ⚠️ الحساب في Hedge Mode - محرك التنفيذ متوقف لحد ما يتغير لـ One-way.')
         else:
             ctx.blocked['hedge'] = False
     except Exception as e:
@@ -265,6 +265,15 @@ def round_price_for_order(fsym, price, entry, fallback_tick=None, ctx=_TESTNET_C
     return clamped
 
 
+def _tg(ctx, text, **kw):
+    """Every Telegram message of an execution engine goes through here. The TESTNET engine is silent unless TESTNET_NOTIFY=on (it stays visible in /status, /stats
+    and the daily health block, and every suppressed message is still written to the send log); the LIVE engine always sends."""
+    if ctx is _TESTNET_CTX and config.TESTNET_NOTIFY != 'on':
+        telegram.log_suppressed(text)
+        return None
+    return telegram.send(text, **kw)
+
+
 def round_qty_for_order(fsym, qty, fallback_step=None, ctx=_TESTNET_CTX):
     """THE single shared helper for every quantity this module sends to Binance. Rounds DOWN to
     the symbol's real futures LOT_SIZE stepSize (sig['step_size'] is already correctly
@@ -353,7 +362,7 @@ def _mark_error(sig, msg, ctx=_TESTNET_CTX, expect=None):
     sig[f'{ctx.field_prefix}_skip_reason'] = msg
     log.error('%s execution error for %s: %s', ctx.field_prefix, sig.get('symbol'), msg)
     try:
-        telegram.send(f"{ctx.telegram_prefix} ⚠️ {sig.get('futures') or sig['symbol']}: فشل التنفيذ - {str(msg)[:200]}")
+        _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {sig.get('futures') or sig['symbol']}: فشل التنفيذ - {str(msg)[:200]}")
     except Exception:
         pass
 
@@ -375,7 +384,7 @@ def _mark_entry_unconfirmed(sig, fsym, ctx, save_fn=None):
         except Exception as e:
             log.warning('unconfirmed-entry save failed for %s (%s) - continuing anyway', fsym, e)
     try:
-        telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: مقدرناش نأكد أمر الدخول - بنفضل نراقب المركز كل "
+        _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym}: مقدرناش نأكد أمر الدخول - بنفضل نراقب المركز كل "
                       f"{config.SL_WATCHDOG_INTERVAL_SECONDS} ثواني ولو اتفتح هنحميه فوراً")
     except Exception:
         pass
@@ -603,7 +612,7 @@ def _within_limits(st, sig, ctx=_TESTNET_CTX):
     if open_count >= ctx.max_open:
         sig[f'{ctx.field_prefix}_status'] = 'skipped_limit'
         log.info('%s max-open reached (%d) - skipping %s', ctx.field_prefix, ctx.max_open, sig['symbol'])
-        telegram.send(f"{ctx.telegram_prefix} ⏭ {fsym}: اتساب — الحد الأقصى {ctx.max_open} صفقات مفتوحة")
+        _tg(ctx, f"{ctx.telegram_prefix} ⏭ {fsym}: اتساب — الحد الأقصى {ctx.max_open} صفقات مفتوحة")
         return False
     if ctx.check_daily_loss:
         blocked, reason = live_daily_loss_blocked(st)
@@ -611,7 +620,7 @@ def _within_limits(st, sig, ctx=_TESTNET_CTX):
             sig[f'{ctx.field_prefix}_status'] = 'skipped_daily_loss_limit'
             sig[f'{ctx.field_prefix}_skip_reason'] = reason
             log.info('%s daily loss limit hit - skipping %s: %s', ctx.field_prefix, sig['symbol'], reason)
-            telegram.send(f"{ctx.telegram_prefix} ⏭ {fsym}: اتساب — {reason}")
+            _tg(ctx, f"{ctx.telegram_prefix} ⏭ {fsym}: اتساب — {reason}")
             return False
     return True
 
@@ -655,7 +664,7 @@ def _commit_open(sig, ctx, fsym):
     if prev == 'open':
         return True
     log.error('%s %s: status is %r after our entry filled - not overwriting it', p, fsym, prev)
-    telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: حالة الصفقة اتغيرت أثناء الدخول ({prev}) - راجعها يدوي")
+    _tg(ctx, f"{ctx.telegram_prefix} 🚨 {fsym}: حالة الصفقة اتغيرت أثناء الدخول ({prev}) - راجعها يدوي")
     return False
 
 
@@ -680,7 +689,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         manual_syms = {p.get('symbol') for p in (st.get('manual_positions') or [])}
         if fsym in manual_syms:
             sig[f'{p}_status'] = 'skipped_manual_position'
-            telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه صفقة يدوية مفتوحة بالفعل على العملة دي - اتخطينا")
+            _tg(ctx, f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه صفقة يدوية مفتوحة بالفعل على العملة دي - اتخطينا")
             return
 
     # Never send a second entry when a REAL position already exists for this symbol (e.g. a
@@ -715,7 +724,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
                       'entry order %s) - refusing to adopt, skipping this entry entirely', fsym, existing_amt, own_client_id)
             sig[f'{p}_status'] = 'skipped_symbol_occupied'
             sig[f'{p}_skip_reason'] = f'{fsym} already has a real position/order this signal does not own'
-            telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه مركز حقيقي مفتوح بالفعل ملكيته لصفقة تانية - "
+            _tg(ctx, f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه مركز حقيقي مفتوح بالفعل ملكيته لصفقة تانية - "
                           f"مش هنتدخل فيه، راجعها يدوي لو مش متوقع")
             return
         log.warning('%s already has an open position (%.6g) - adopting it instead of entering again',
@@ -753,7 +762,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         log.warning('%s already has a bot entry order in flight (%s) - skipping to avoid a duplicate entry',
                     fsym, [o.get('clientOrderId') for o in in_flight_entries])
         sig[f'{p}_status'] = 'skipped_duplicate_entry_order'
-        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه أمر دخول شغال بالفعل على نفس العملة - اتخطينا لمنع دخول مكرر")
+        _tg(ctx, f"{ctx.telegram_prefix} ⏭️ {fsym}: فيه أمر دخول شغال بالفعل على نفس العملة - اتخطينا لمنع دخول مكرر")
         return
 
     # A real incident: PUMPUSDT was present in this exchange's exchangeInfo (so symbol_filters
@@ -767,7 +776,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     if flag:
         sig[f'{p}_status'] = 'skipped_flagged'
         sig[f'{p}_skip_reason'] = f"{fsym} flagged by Binance: {flag['title']} ({flag['date']})"
-        telegram.send(f"{ctx.telegram_prefix} 🚩 {fsym}: عليها تحذير من Binance ({announcements.KINDS.get(flag['kind'], flag['kind'])} - {flag['date']}) - اتخطينا الصفقة")
+        _tg(ctx, f"{ctx.telegram_prefix} 🚩 {fsym}: عليها تحذير من Binance ({announcements.KINDS.get(flag['kind'], flag['kind'])} - {flag['date']}) - اتخطينا الصفقة")
         return
     try:
         tradable = be.symbol_tradable(fsym)
@@ -777,7 +786,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     if not tradable:
         sig[f'{p}_status'] = 'skipped_not_tradable'
         sig[f'{p}_skip_reason'] = f'{fsym} not tradable on this exchange right now'
-        telegram.send(f"{ctx.telegram_prefix} ⏭ {fsym}: السيمبول مش متاح للتداول دلوقتي - اتخطينا الصفقة")
+        _tg(ctx, f"{ctx.telegram_prefix} ⏭ {fsym}: السيمبول مش متاح للتداول دلوقتي - اتخطينا الصفقة")
         return
 
     # 2c: price check - skip if the price has already moved > ENTRY_PRICE_MOVE_SKIP_R against the
@@ -793,7 +802,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     if moved_r < -config.ENTRY_PRICE_MOVE_SKIP_R:
         sig[f'{p}_status'] = 'skipped_price_move'
         sig[f'{p}_skip_reason'] = f'price moved {moved_r:.2f}R against entry'
-        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: السعر تحرك {moved_r:.2f}R ضد الدخول - اتخطينا الصفقة")
+        _tg(ctx, f"{ctx.telegram_prefix} ⏭️ {fsym}: السعر تحرك {moved_r:.2f}R ضد الدخول - اتخطينا الصفقة")
         return
 
     # Sizing uses the SAME balance resolution as the real account (phase 1's
@@ -833,11 +842,11 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     if qty <= 0 or (min_notional and notional < min_notional):
         sig[f'{p}_status'] = 'skipped_min_notional'
         sig[f'{p}_skip_reason'] = f'qty {qty:g}, notional {notional:.2f}$ < min_notional {min_notional:.2f}$'
-        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: الحجم {notional:.2f}$ أقل من الحد الأدنى {min_notional:.2f}$ للعملة - اتخطينا")
+        _tg(ctx, f"{ctx.telegram_prefix} ⏭️ {fsym}: الحجم {notional:.2f}$ أقل من الحد الأدنى {min_notional:.2f}$ للعملة - اتخطينا")
         return
     if notional > config.MAX_NOTIONAL_PER_TRADE:
         sig[f'{p}_status'] = 'skipped_notional_cap'
-        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: الحجم {notional:.2f}$ أكبر من الحد الأقصى "
+        _tg(ctx, f"{ctx.telegram_prefix} ⏭️ {fsym}: الحجم {notional:.2f}$ أكبر من الحد الأقصى "
                       f"{config.MAX_NOTIONAL_PER_TRADE:.2f}$ - اتخطينا")
         return
     try:
@@ -848,7 +857,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     margin_needed = notional / config.LEVERAGE
     if in_use + margin_needed > config.MAX_TOTAL_MARGIN:
         sig[f'{p}_status'] = 'skipped_margin_cap'
-        telegram.send(f"{ctx.telegram_prefix} ⏭️ {fsym}: الهامش الكلي هيتعدى الحد ({config.MAX_TOTAL_MARGIN:.2f}$) - اتخطينا")
+        _tg(ctx, f"{ctx.telegram_prefix} ⏭️ {fsym}: الهامش الكلي هيتعدى الحد ({config.MAX_TOTAL_MARGIN:.2f}$) - اتخطينا")
         return
 
     try:
@@ -927,12 +936,12 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
             log.warning('post-fill save failed for %s (%s) - continuing anyway', fsym, e)
 
     _place_protective_orders(sig, fsym, opp_side, filled_qty, sl_disp, tp_disp, ctx)
-    telegram.send(f"{ctx.telegram_prefix} ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
+    _tg(ctx, f"{ctx.telegram_prefix} ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
     if sig.get(f'{p}_risk_scale'):
-        telegram.send(f"{ctx.telegram_prefix} ⚖️ {fsym}: نص المخاطرة (فيه {sig.get(f'{p}_same_dir_open')} صفقات مفتوحة في نفس الاتجاه)")
+        _tg(ctx, f"{ctx.telegram_prefix} ⚖️ {fsym}: نص المخاطرة (فيه {sig.get(f'{p}_same_dir_open')} صفقات مفتوحة في نفس الاتجاه)")
     note = _undersized_note(sig, p, fsym, ctx)
     if note:
-        telegram.send(note)
+        _tg(ctx, note)
 
 
 UNDERSIZED_FRAC = 0.5      # info only: a trade whose step-rounded quantity risks less than this fraction of the target risk is announced (nothing is skipped or resized)
@@ -1366,7 +1375,7 @@ def _close_flat_then_cancel(sig, fsym, client_id, ctx=_TESTNET_CTX, alert=True):
     if not ok:
         log.error('%s [%s]: position NOT confirmed flat - SL and TPs left untouched', fsym, p)
         if alert:
-            telegram.send(_close_failed_text(fsym, ctx))
+            _tg(ctx, _close_failed_text(fsym, ctx))
     return ok
 
 
@@ -1448,7 +1457,7 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX, _regen=Fal
             # 2e: a TP limit would execute immediately (price already beyond it) - report it
             # instead of silently failing or retrying as a market order.
             log.warning('%s %s would trigger immediately (price past level): %s', fsym, label, e)
-            telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym} {label.upper()}: السعر فات المستوى بالفعل - "
+            _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym} {label.upper()}: السعر فات المستوى بالفعل - "
                           f"الأمر مش هيتنفذ كـ limit عادي، راجعها يدوي")
             return True
         if e.code == be.ERR_DUPLICATE_ORDER:
@@ -1525,7 +1534,7 @@ def _tp_legs(sig, fsym, qty, tp_disp, ctx):
         sig[f'{p}_tp_split_fallback_alerted'] = True
         log.warning('%s: %s plan split too small (min_notional %.2f$) - closing everything at the '
                     'first level instead', fsym, plan, min_notional)
-        telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: الكمية صغيرة - اتقفل الكل عند أول هدف بدل "
+        _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym}: الكمية صغيرة - اتقفل الكل عند أول هدف بدل "
                       f"تقسيم خطة {trades.EXIT_PLAN_LABELS[plan]}")
     elif not fallback_needed:
         sig[f'{p}_tp_split_fallback_alerted'] = False
@@ -1546,11 +1555,11 @@ def _place_protective_orders(sig, fsym, opp_side, qty, sl_disp, tp_disp, ctx=_TE
         # the Telegram message follow. No-op when called from recovery/reconcile (nothing registered there).
         _inflight_end(sig, ctx)
     if sl_result == 'closed_at_market':
-        telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL قبل ما نضيفه - قفلنا الصفقة فوراً بالسعر الحالي")
+        _tg(ctx, f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL قبل ما نضيفه - قفلنا الصفقة فوراً بالسعر الحالي")
     elif sl_result == 'unknown':
         log.warning('%s [%s]: SL state unknown after -4116 (lookup gave no verdict) - the next pass re-checks', fsym, ctx.field_prefix)
     elif sl_result == 'failed':
-        telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} فشلنا نحمي الصفقة بـ Stop Loss - تدخل يدوي فوري! "
+        _tg(ctx, f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} فشلنا نحمي الصفقة بـ Stop Loss - تدخل يدوي فوري! "
                       f"(هيتعاد المحاولة تلقائياً كل reconcile)")
     for label, leg_qty, price in _tp_legs(sig, fsym, qty, tp_disp, ctx):
         _ensure_tp(sig, fsym, opp_side, label, leg_qty, price, ctx)
@@ -1580,7 +1589,7 @@ def _exit_at_48h(sig, fsym, ctx=_TESTNET_CTX):
     position is flat; a failed close keeps them and the overdue-48h retry in reconcile tries again."""
     p = ctx.field_prefix
     if _close_flat_then_cancel(sig, fsym, f"{sig['id']}-T48", ctx):
-        telegram.send(f"{ctx.telegram_prefix} ⌛ {fsym}: قفلنا الباقي بعد 48 ساعة")
+        _tg(ctx, f"{ctx.telegram_prefix} ⌛ {fsym}: قفلنا الباقي بعد 48 ساعة")
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'time'
 
 
@@ -1617,7 +1626,7 @@ def _resolve_symbol_collisions(st, ctx=_TESTNET_CTX):
             log.error('%s: signal %s and %s both claim an open position - detaching the newer '
                       'one (%s) from tracking, leaving all real orders/positions untouched',
                       fsym, owner['id'], dup['id'], dup['id'])
-            telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: صفقتين بيتابعوا نفس المركز الحقيقي "
+            _tg(ctx, f"{ctx.telegram_prefix} 🚨 {fsym}: صفقتين بيتابعوا نفس المركز الحقيقي "
                           f"({owner['id']} و {dup['id']}) - فصلنا الأحدث عن التتبع بس من غير ما "
                           f"نلمس أي أمر أو مركز حقيقي، راجعها يدوي فوراً")
 
@@ -1667,7 +1676,7 @@ def _hidden_alert(st, ctx, key, text):
     if key in alerted:
         return False
     alerted[key] = trades.utcnow().isoformat()
-    telegram.send(f'{ctx.telegram_prefix} 🚨 {text}')
+    _tg(ctx, f'{ctx.telegram_prefix} 🚨 {text}')
     return True
 
 
@@ -1751,7 +1760,7 @@ def _track_gating_call_failure(sig, fsym, which, ctx=_TESTNET_CTX):
         return
     sig[alerted_key] = True
     minutes = int(config.SL_LISTING_FAILURE_ALERT_SECONDS // 60)
-    telegram.send(f"{ctx.telegram_prefix} ⚠️ مش قادر أتأكد من الـ SL على {fsym} من {minutes} دقايق - "
+    _tg(ctx, f"{ctx.telegram_prefix} ⚠️ مش قادر أتأكد من الـ SL على {fsym} من {minutes} دقايق - "
                   f"Binance مش بيرد. راجع الصفقة يدوي.")
 
 
@@ -1783,7 +1792,7 @@ def _enforce_position_matches_signal(sig, fsym, signed_amt, ctx=_TESTNET_CTX):
     if not sig.get(alerted_key):
         sig[alerted_key] = True
         reason = 'بعكس اتجاه الصفقة' if wrong_side else 'أكبر من اللي البوت فتحه فعلياً'
-        telegram.send(f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} المركز الحقيقي {reason} - بنصغّره فوراً!")
+        _tg(ctx, f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} المركز الحقيقي {reason} - بنصغّره فوراً!")
     try:
         close_side, qty = _fresh_close_side_and_qty(fsym, ctx)
     except Exception as e:
@@ -1886,7 +1895,7 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
         opp_side_and_levels = trades._futures_anchor(sig)
     except Exception as e:
         log.error('cannot verify protective orders for %s - futures_anchor failed: %s', fsym, e)
-        telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} مش قادرين نتأكد من مستويات الحماية - تدخل يدوي فوري! ({e})")
+        _tg(ctx, f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} مش قادرين نتأكد من مستويات الحماية - تدخل يدوي فوري! ({e})")
         return
     _, sl_disp, tp_disp = opp_side_and_levels
     opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
@@ -1918,11 +1927,11 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
                 sig[f'{p}_sl_restore_alerted'] = False
                 sig[f'{p}_sl_restore_failures'] = 0
                 if _placed:       # T0.5: alert only when THIS pass placed the SL (not when another pass/thread already had)
-                    telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} كان بدون Stop Loss - رجعناه تلقائياً عند {sl_disp:g}")
+                    _tg(ctx, f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} كان بدون Stop Loss - رجعناه تلقائياً عند {sl_disp:g}")
             elif sl_result == 'closed_at_market':
                 sig[f'{p}_sl_restore_alerted'] = False
                 sig[f'{p}_sl_restore_failures'] = 0
-                telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL - قفلنا الصفقة فوراً بالسعر الحالي")
+                _tg(ctx, f"{ctx.telegram_prefix} 🚨 {fsym}: السعر فات مستوى الـ SL - قفلنا الصفقة فوراً بالسعر الحالي")
             else:
                 # Retried on every reconcile pass regardless (hourly, stream-triggered, AND the
                 # dedicated SL watchdog below - this is reached from all three the same way) -
@@ -1952,15 +1961,15 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
                     if _closed_ok:
                         sig[f'{p}_sl_restore_alerted'] = False
                         sig[f'{p}_giveup_fail_alerted'] = False
-                        telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع الـ Stop Loss ({trigger}) - "
+                        _tg(ctx, f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع الـ Stop Loss ({trigger}) - "
                                       f"قفلنا الصفقة فوراً بالسعر الحالي للحماية")
                     elif not sig.get(f'{p}_giveup_fail_alerted'):    # once per episode: the watchdog retries every tick
                         sig[f'{p}_giveup_fail_alerted'] = True
-                        telegram.send(f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} فشلنا نرجع الـ Stop Loss ({trigger})، "
+                        _tg(ctx, f"{ctx.telegram_prefix} 🚨🚨 URGENT: {fsym} فشلنا نرجع الـ Stop Loss ({trigger})، "
                                       f"ومحاولة قفل الصفقة بالسعر الحالي فشلت كذلك - تدخل يدوي فوري وعاجل جداً!")
                 elif not unknown and not sig.get(f'{p}_sl_restore_alerted'):
                     sig[f'{p}_sl_restore_alerted'] = True
-                    telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
+                    _tg(ctx, f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} بدون Stop Loss وفشلنا نرجعه تلقائي - تدخل يدوي "
                                   f"فوري! (هيتعاد المحاولة تلقائياً كل reconcile، التنبيه ده مرة واحدة بس)")
 
     rebalance_tp_legs(sig, fsym, ctx, opp_side=opp_side, tp_disp=tp_disp, remaining_amt=remaining_amt)
@@ -2070,7 +2079,7 @@ def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None, 
         if sig[fail_key] >= MAX_TP_RESTORE_ATTEMPTS:
             log.error('%s: giving up restoring %s after %d failed attempts - SL stays untouched, '
                       'manual follow-up needed', fsym, label.upper(), MAX_TP_RESTORE_ATTEMPTS)
-            telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع {label.upper()} بعد {MAX_TP_RESTORE_ATTEMPTS} "
+            _tg(ctx, f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع {label.upper()} بعد {MAX_TP_RESTORE_ATTEMPTS} "
                           f"محاولات - وقفنا المحاولة. الـ SL لسه شغال، لازم تتابعها يدوي.")
 
 
@@ -2169,7 +2178,7 @@ def _recover_entering_one(st, sig, ctx=_TESTNET_CTX):
         _, sl_disp, tp_disp = trades._futures_anchor(sig)
     except Exception as e:
         log.error('cannot protect recovered position %s - futures_anchor failed: %s', fsym, e)
-        telegram.send(f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} عنده صفقة حقيقية بعد إعادة التشغيل بس مقدرناش "
+        _tg(ctx, f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} عنده صفقة حقيقية بعد إعادة التشغيل بس مقدرناش "
                       f"نحسب مستوياتها - تدخل يدوي فوري! ({e})")
         return
     opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
@@ -2184,7 +2193,7 @@ def _recover_entering_one(st, sig, ctx=_TESTNET_CTX):
         return
     _fire_on_fill(st, sig, fsym, ctx)
     _place_protective_orders(sig, fsym, opp_side, amt, sl_disp, tp_disp, ctx)
-    telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
+    _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
 
 
 _ORDER_GONE_STATUSES = {'CANCELED', 'CANCELLED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'REJECTED'}
@@ -2227,14 +2236,14 @@ def _settle_unconfirmed_flat(sig, fsym, ctx):
     if status in ('FILLED', 'PARTIALLY_FILLED') or executed > 0:
         if not sig.get(f'{p}_unconfirmed_alerted'):
             sig[f'{p}_unconfirmed_alerted'] = True
-            telegram.send(f"{ctx.telegram_prefix} 🚨 {fsym}: أمر الدخول اتنفذ على المنصة بس المركز مسطح - "
+            _tg(ctx, f"{ctx.telegram_prefix} 🚨 {fsym}: أمر الدخول اتنفذ على المنصة بس المركز مسطح - "
                           f"اتقفل برة البوت أو القراءة متأخرة. راجعه يدوي")
         if age >= grace:
             _mark_error(sig, 'entry order filled but the position is flat (closed outside the bot?)', ctx, expect=('entering',))
         return
     if age >= grace and not sig.get(f'{p}_unconfirmed_alerted'):
         sig[f'{p}_unconfirmed_alerted'] = True
-        telegram.send(f"{ctx.telegram_prefix} ⚠️ {fsym}: أمر الدخول لسه شغال على المنصة ({status or 'غير معروف'}) "
+        _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym}: أمر الدخول لسه شغال على المنصة ({status or 'غير معروف'}) "
                       f"بعد {int(grace)} ثانية - لسه بنراقبه")
 
 
@@ -2291,8 +2300,40 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     if not first:
         log.info('%s/%s: close already announced - not sending a second message', fsym, p)
         return
-    _persist_state()                                               # marker + closed_at + pnl are on disk BEFORE the send
-    telegram.send(f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}")
+    summary = ''
+    if ctx is not _TESTNET_CTX or config.TESTNET_NOTIFY == 'on':
+        summary = _record_exit(sig, fsym, ctx)                      # the real exit legs from the exchange's own fills (never raises)
+    _persist_state()                                               # marker + closed_at + pnl + exit reason are on disk BEFORE the send
+    if summary:
+        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}")
+    else:
+        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}")
+
+
+def _record_exit(sig, fsym, ctx):
+    """Stores <p>_exit_reason ('TP1'|'TP2'|'TP3'|'SL'|'TIME'|'PANIC'|'OTHER'|'TP+TIME') and <p>_exit_legs from the position-reducing fills of the trade, and returns the
+    one-line summary for the close message ('' when the fills cannot be read: the caller then sends the plain message). Never raises."""
+    p = ctx.field_prefix
+    try:
+        start, end = journal._start_of(sig, p), sig.get(f'{p}_closed_at')
+        if not start or not end:
+            return ''
+        ms = lambda dt: int(dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
+        fills = ctx.be._request('GET', '/fapi/v1/userTrades', {'symbol': fsym, 'startTime': ms(start) - 60_000,
+                                                              'endTime': ms(datetime.fromisoformat(end)) + 120_000, 'limit': 1000})
+        opp = 'SELL' if sig['side'] == 'LONG' else 'BUY'
+        legs, reason = trades.classify_exit(sig, [f for f in fills if f.get('side') == opp], sig.get(f'{p}_entry_price'), sig.get(f'{p}_close_reason'))
+        if not legs:
+            return ''
+        sig[f'{p}_exit_reason'] = reason
+        sig[f'{p}_exit_legs'] = [[l['label'], round(l['frac'], 3), round(l['r'], 2)] for l in legs]
+        return trades.exit_summary_text(legs, reason)
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s/%s: exit legs unavailable (%s) - plain close message', fsym, p, e.__class__.__name__)
+        cr = sig.get(f'{p}_close_reason')
+        if cr in ('time', 'panic'):
+            sig[f'{p}_exit_reason'] = 'TIME' if cr == 'time' else 'PANIC'
+        return ''
 
 
 # ---- /panic ----
@@ -2848,6 +2889,30 @@ def live_daily_loss_blocked(st):
 
 def _to_ms(dt):
     return int(dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def live_daily_extra(day_start_utc, day_end_utc):
+    """Read-only extras for the AUTO daily report (naive UTC datetimes of the local day): {'wallet': (start of day, end of day) | None, 'upnl': {futures symbol: unrealised $}}.
+    The wallet path is derived from the CURRENT wallet and the exchange's own income rows (every row after a moment undoes itself). Never raises; {} when live is off."""
+    out = {}
+    try:
+        if not live_enabled():
+            return out
+        now = trades.utcnow()
+        end_utc = min(day_end_utc, now)
+        wallet_now = live_be.balance()['wallet_balance']
+        rows = live_be.income_paginated(start_ms=_to_ms(day_start_utc), end_ms=_to_ms(now))
+        after_end = _to_ms(end_utc)
+        start = wallet_now - sum(float(r['income']) for r in rows)
+        end = wallet_now - sum(float(r['income']) for r in rows if int(r['time']) >= after_end)
+        out['wallet'] = (start, end)
+    except Exception as e:  # noqa: BLE001
+        log.warning('daily report: wallet path unavailable (%s)', e.__class__.__name__)
+    try:
+        out['upnl'] = {p['symbol']: p['unrealized_pnl'] for p in live_be.position_risk()}
+    except Exception as e:  # noqa: BLE001
+        log.warning('daily report: positions unavailable (%s)', e.__class__.__name__)
+    return out
 
 
 def live_snapshot_equity_baseline(st, source='auto'):
