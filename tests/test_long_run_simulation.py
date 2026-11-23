@@ -979,7 +979,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     monkeypatch.setattr(execution, 'live_daily_extra', lambda *a, **k: {}, raising=False)       # raising=False: g2-master runs this file against master's code, which has no such function
     # The fake Telegram draws from the fault stream on every send, so the NUMBER of sends is coupled to the outcomes: the sim keeps the pre-rm/auto-messages message flow
     # (AUTO tracker messages ON) so the baseline fingerprints stay comparable. Message routing itself is covered by tests/test_auto_messages.py.
-    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', True, raising=False)
+    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', os.environ.get('SIM_TRACKER_OFF', '0') != '1', raising=False)       # ON (the pre-change flow) unless the tracker-off leg asks for the new default
     SIM_BAN_RATE = float(os.environ.get('SIM_BAN_RATE', '0.05'))
     if os.environ.get('SIM_NO_DEAD_ID_REGEN'):
         # PROOF instrument (T0.4d): turns the dead-id regeneration off (pre-T0.4d behaviour) so a run can show that the
