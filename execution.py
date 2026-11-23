@@ -1902,8 +1902,15 @@ def _maybe_sweep_dust(sig, fsym, amt, ctx):
     legs = [n for n, _f in trades.EXIT_PLAN_LEGS[trades.exit_plan(sig)]]
     if not legs or not all(sig.get(f'{p}_tp{n}_filled_at') for n in legs):
         return
+    try:                                                              # the close re-reads the position and closes ALL of it: re-check the size right now
+        now_amt = abs(ctx.be.position_risk(fsym)[0]['position_amt'])
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: dust sweep skipped - position re-read failed (%s)', fsym, e.__class__.__name__)
+        return
+    if not 0 < now_amt <= step * 1.0001:
+        return
     sig[f'{p}_dust_sweep_tried'] = True
-    log.warning('%s: sweeping a %g remainder after every TP leg filled', fsym, amt)
+    log.warning('%s: sweeping a %g remainder after every TP leg filled', fsym, now_amt)
     _close_flat_then_cancel(sig, fsym, f"{sig['id']}-DUST", ctx)
 
 
@@ -2681,14 +2688,19 @@ def _user_stream_loop(st, ctx=_TESTNET_CTX):
             ws = websocket.WebSocketApp(
                 url,
                 on_message=lambda ws, msg: handle_user_stream_event(st, msg, ctx),
-                on_error=lambda ws, err: log.warning('%s user data stream error: %s', ctx.field_prefix, err),
+                on_error=lambda ws, err: log.warning('%s user data stream error: %s', ctx.field_prefix, _redact_stream(err)),
                 on_open=lambda ws: log.info('%s user data stream connected', ctx.field_prefix))
             ws.run_forever(ping_interval=180, ping_timeout=10)
         except Exception as e:
-            log.warning('%s user data stream loop failed: %s', ctx.field_prefix, e)
+            log.warning('%s user data stream loop failed: %s', ctx.field_prefix, _redact_stream(e))
         finally:
             stop.set()
         time.sleep(RECONNECT_DELAY_SECONDS)
+
+
+def _redact_stream(err):
+    """A websocket error text can embed the stream URL (`...?listenKey=<token>`): the token never reaches the log."""
+    return re.sub(r'listenKey=[^&\s]+', 'listenKey=***', str(err))
 
 
 def start_user_stream(st, ctx=_TESTNET_CTX):

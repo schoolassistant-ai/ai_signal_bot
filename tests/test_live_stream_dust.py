@@ -15,8 +15,11 @@ LIVE = execution._LIVE_CTX
 
 
 class FakeBe:
-    def __init__(self, step=0.1, min_notional=5.0):
-        self.step, self.min_notional = step, min_notional
+    def __init__(self, step=0.1, min_notional=5.0, amt=0.1):
+        self.step, self.min_notional, self.amt = step, min_notional, amt
+
+    def position_risk(self, sym=None):
+        return [{'position_amt': self.amt}] if self.amt else []
 
     def symbol_filters(self, sym):
         return {'step_size': self.step, 'min_notional': self.min_notional}
@@ -158,12 +161,13 @@ def test_the_sweep_closes_a_sub_step_remainder_once_after_every_leg_filled(monke
     closed = []
     monkeypatch.setattr(execution, '_close_flat_then_cancel', lambda sig, fsym, cid, ctx=None, alert=True: closed.append((fsym, cid)) or True)
     s = _dust_sig()
+    LIVE.be.amt = 0.1
     execution._maybe_sweep_dust(s, 'ARBUSDT', 0.1, LIVE)
     execution._maybe_sweep_dust(s, 'ARBUSDT', 0.1, LIVE)
     assert closed == [('ARBUSDT', f"{s['id']}-DUST")] and s['live_dust_sweep_tried'] is True
 
 
-@pytest.mark.parametrize('case', ['flag_off', 'testnet', 'not_all_legs', 'too_big', 'above_one_step', 'no_step'])
+@pytest.mark.parametrize('case', ['flag_off', 'testnet', 'not_all_legs', 'too_big', 'above_one_step', 'no_step', 'grew_since_read', 'flat_now', 'reread_fails'])
 def test_the_sweep_never_touches_anything_else(monkeypatch, case):
     monkeypatch.setattr(config, 'LIVE_DUST_SWEEP', case != 'flag_off')
     closed = []
@@ -180,5 +184,17 @@ def test_the_sweep_never_touches_anything_else(monkeypatch, case):
         amt = 0.25
     if case == 'no_step':
         s['step_size'] = None
+    LIVE.be.amt = 0.1
+    if case == 'grew_since_read':                                          # the close would take ALL of it: the position grew after the pass read 0.1
+        LIVE.be.amt = 25.0
+    if case == 'flat_now':
+        LIVE.be.amt = 0.0
+    if case == 'reread_fails':
+        LIVE.be.position_risk = lambda sym=None: (_ for _ in ()).throw(RuntimeError('boom'))
     execution._maybe_sweep_dust(s, 'ARBUSDT', amt, ctx)
     assert closed == [] and 'live_dust_sweep_tried' not in s
+
+
+def test_the_listen_key_never_reaches_the_log():
+    assert execution._redact_stream('Handshake status 403 url=wss://fstream.binance.com/ws/AbC123xyz?listenKey=AbC123xyz&x=1') == 'Handshake status 403 url=wss://fstream.binance.com/ws/AbC123xyz?listenKey=*** x=1'.replace('*** x=1', '***&x=1')
+    assert 'listenKey=***' in execution._redact_stream(RuntimeError('connect ?listenKey=SECRET'))
