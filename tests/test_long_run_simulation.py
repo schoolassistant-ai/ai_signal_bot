@@ -955,6 +955,12 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     # bot.fetch_all does after binance.RateLimited): the cycle must still run the exchange maintenance (finalize,
     # SL/TP restore) but open NO signal, follow up none and never count the outage toward NO_DATA_CYCLES.
     # Its own fault stream, so it never shifts the exchange-call fault streams.
+    # rm/auto-messages: the AUTO daily report reads the wallet / income / positionRisk through the same fake client as the engine; those reads would consume its
+    # fault-injection stream and shift every later fault. They are display-only and not part of any invariant here, so the sim leaves them out: the baseline must not move.
+    monkeypatch.setattr(execution, 'live_daily_extra', lambda *a, **k: {}, raising=False)       # raising=False: g2-master runs this file against master's code, which has no such function
+    # The fake Telegram draws from the fault stream on every send, so the NUMBER of sends is coupled to the outcomes: the sim keeps the pre-rm/auto-messages message flow
+    # (AUTO tracker messages ON) so the baseline fingerprints stay comparable. Message routing itself is covered by tests/test_auto_messages.py.
+    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', True, raising=False)
     SIM_BAN_RATE = float(os.environ.get('SIM_BAN_RATE', '0.05'))
     if os.environ.get('SIM_NO_DEAD_ID_REGEN'):
         # PROOF instrument (T0.4d): turns the dead-id regeneration off (pre-T0.4d behaviour) so a run can show that the
