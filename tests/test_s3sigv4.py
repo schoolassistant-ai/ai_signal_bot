@@ -102,3 +102,16 @@ def test_client_refuses_http_and_missing_credentials_and_from_env_reads_the_rail
     assert c.bucket == 'b' and c.addressing == 'path'
     with pytest.raises(S.S3Error):
         S.S3Client.from_env({})
+
+
+def test_delete_signs_a_delete_and_reports_deleted_gone_or_an_error():
+    s = _Sess(_Resp(204))
+    assert _client(s).delete('selftest/a.txt') is True
+    m, url, data, h = s.calls[0]
+    assert (m, url, data) == ('DELETE', 'https://storage.example.com/bkt/selftest/a.txt', None) and h['Authorization'].startswith('AWS4-HMAC-SHA256 Credential=' + AK)
+    assert _client(_Sess(_Resp(200))).delete('x') is True and _client(_Sess(_Resp(404))).delete('x') is False
+    with pytest.raises(S.S3Error, match='HTTP 403'):
+        _client(_Sess(_Resp(403))).delete('x')
+    with pytest.raises(S.S3Error) as ei:
+        _client(_Sess(boom=True)).delete('x')
+    assert SK not in str(ei.value)
