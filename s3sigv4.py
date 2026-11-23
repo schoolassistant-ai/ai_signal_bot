@@ -1,4 +1,4 @@
-"""Minimal AWS Signature Version 4 + an S3 object client (PUT / GET / HEAD) on the standard library + requests (already a dependency). No boto3.
+"""Minimal AWS Signature Version 4 + an S3 object client (PUT / GET / HEAD / DELETE) on the standard library + requests (already a dependency). No boto3.
 Pure signing code (no clock, no network) is separated from the client so it can be tested against the published AWS test vectors.
 
 Credentials are only ever held in the client object; they never appear in a repr, an exception message or a log line (tests assert it).
@@ -126,3 +126,12 @@ class S3Client:
         if r.status_code != 200:
             raise S3Error(f'HEAD {key}: HTTP {r.status_code}')
         return dict(r.headers)
+
+    def delete(self, key):
+        """Delete one object. Returns True when it was deleted, False when it was already gone (404). S3 answers 204 (some stores 200)."""
+        r = self._request('DELETE', key)
+        if r.status_code == 404:
+            return False
+        if r.status_code not in (200, 202, 204):
+            raise S3Error(f'DELETE {key}: HTTP {r.status_code}')
+        return True

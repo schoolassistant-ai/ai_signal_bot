@@ -704,8 +704,8 @@ def version_id(trained_at, package_hash):
 
 
 def upload(s3, version, package, manifest_bytes, latest_bytes, log):
-    """package + manifest first, `latest.json` LAST. The job has WRITE-ONLY credentials: it cannot read back, so each PUT's ETag is checked against the md5 of what was sent
-    when the store returns one; the bot re-verifies the sha256 of what it downloads."""
+    """package + manifest first, `latest.json` LAST. Railway Buckets give ONE full-access key pair (no write-only keys), but the job never reads
+    back: each PUT's ETag is checked against the md5 of what was sent when the store returns one; the bot re-verifies the sha256 of what it downloads."""
     import hashlib
     for key, data in ((f'spot/{version}/package.tar.gz', package), (f'spot/{version}/manifest.json', manifest_bytes)):
         s3.put(key, data)

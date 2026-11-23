@@ -80,3 +80,13 @@ def test_job_enabled_and_the_environment_guard_still_come_first(monkeypatch, tmp
     monkeypatch.setenv('TELEGRAM_BOT_' + 'TOKEN', 'x')
     with pytest.raises(SystemExit, match='refusing to start'):
         M.main(str(tmp_path), now=at(2026, 12, 2, 3, 20))
+
+
+def test_a_forced_november_dry_run_writes_the_november_marker_and_leaves_december_free(job, monkeypatch):
+    fake, calls, wd = job
+    monkeypatch.setenv('MONTHLY_FORCE_RUN', 'true')
+    assert M.main(wd, now=at(2026, 11, 25, 10, 0)) == 0 and len(calls) == 1
+    assert json.load(open(os.path.join(wd, M.MARKER)))['month'] == '2026-11'                                   # the marker month is the month the run FINISHED in
+    monkeypatch.delenv('MONTHLY_FORCE_RUN')
+    assert M.schedule_check(wd, env={}, now=at(2026, 12, 2, 3, 20)) == (True, 'in the window')                  # the scheduled 12-02 run is not consumed
+    assert M.main(wd, now=at(2026, 12, 2, 3, 20)) == 0 and len(calls) == 2
