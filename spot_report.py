@@ -341,7 +341,7 @@ def fmt_margin_caps(r):
     L = [f"BOT MONEY CAPS at cap 10 (descriptive, report only): balance {BOT_BALANCE_USD:g}$ (fixed), leverage {BOT_LEVERAGE:g}x, MAX_TOTAL_MARGIN {BOT_MAX_TOTAL_MARGIN_USD:g}$, MAX_NOTIONAL_PER_TRADE {BOT_MAX_NOTIONAL_USD:g}$; "
          "sizing as trades.sizing (risk $ = balance x risk, notional = risk $ / (1R / entry), margin = notional / leverage); a trade is skipped when its notional is above the notional cap, else when the margin in use + its own margin is above the margin cap "
          "(execution.py order). 'pos 6-10' = trades that would be the 6th..10th open position. First-order: a skipped trade frees no slot for a later signal; exchange minimum notionals are ignored. "
-         "NOTE the live bot's own position limit MAX_OPEN_LIVE (config default 3, Railway value not visible here) comes before all of this."]
+         "NOTE the live bot's own position limit MAX_OPEN_LIVE (config default 3; Railway value 5 as of 2026-11-23, so the 6th-10th rows below cannot occur live today) comes before all of this."]
     for p, by_risk in r.items():
         for key, m in by_risk.items():
             if not m.get('n'):
