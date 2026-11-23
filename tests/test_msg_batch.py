@@ -97,7 +97,9 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('UNIVERSE_DISK_CACHE', 'true' if config.UNIVERSE_DISK_CACHE else 'false', 'default'),
                                         ('AUTO_TRACKER_MESSAGES', 'true' if config.AUTO_TRACKER_MESSAGES else 'false', 'default'),
                                         ('TESTNET_NOTIFY', config.TESTNET_NOTIFY, 'default'),
-                                        ('TELEGRAM_SEND_LOG', 'true' if config.TELEGRAM_SEND_LOG else 'false', 'default')]
+                                        ('TELEGRAM_SEND_LOG', 'true' if config.TELEGRAM_SEND_LOG else 'false', 'default'),
+                                        ('LIVE_USER_STREAM', 'true' if config.LIVE_USER_STREAM else 'false', 'default'),
+                                        ('LIVE_DUST_SWEEP', 'true' if config.LIVE_DUST_SWEEP else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -138,6 +140,8 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• AUTO_TRACKER_MESSAGES = false (default)\n'
                                          '• TESTNET_NOTIFY = off (default)\n'
                                          '• TELEGRAM_SEND_LOG = true (default)\n'
+                                         '• LIVE_USER_STREAM = false (default)\n'
+                                         '• LIVE_DUST_SWEEP = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 

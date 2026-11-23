@@ -3011,6 +3011,11 @@ def main():
         execution.live_start_sl_watchdog(STATE)
     except Exception as e:
         log.exception('starting live SL watchdog failed: %s', e)
+    if config.LIVE_USER_STREAM:                       # default OFF: with it the live reconcile also runs on every order/account event (TP fills seen in seconds, not at the next hourly cycle)
+        try:
+            execution.live_start_user_stream(STATE)
+        except Exception as e:
+            log.exception('starting the live user data stream failed: %s', e)
     binance.BAN_NOTIFIER = _notify_ban
     try:
         _sync_model()                       # T1.4a: load the promoted model named by active_model.json (if any) BEFORE the first cycle

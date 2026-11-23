@@ -350,6 +350,65 @@ jobs:
           name: g2-startup-recovery
           path: g2-startup-recovery.txt
 
+  g2-live-stream:
+    # rm/live-stream-dust: LIVE_USER_STREAM + LIVE_DUST_SWEEP on, a live stream event after every cycle (extra out-of-cycle reconciles). Judged by the run's invariants (no duplicate order,
+    # SL never cancelled under a position, flat at the end, at most one real TP-leg message per marker, at least one sent) - NOT by fingerprint equality (more reconciles and more
+    # Telegram sends legitimately move the fault stream). Full-matrix only (workflow_dispatch); the default-OFF behaviour is covered by the normal g2 legs.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: install
+        run: pip install -r requirements.txt pytest psutil hypothesis
+      - name: G2 SIM_LIVE_STREAM=1 SIM_FAULT_RATE=0.03
+        shell: bash
+        env:
+          SIM_LIVE_STREAM: '1'
+          SIM_FAULT_RATE: '0.03'
+        run: |
+          set -o pipefail
+          python -m pytest -m replay -s tests/test_long_run_simulation.py -q 2>&1 | tee g2-live-stream.txt
+          grep -E 'G2LINE|live stream|[0-9]+ passed|[0-9]+ failed' g2-live-stream.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g2-live-stream
+          path: g2-live-stream.txt
+
+  g2-tracker-off:
+    # rm/live-stream-dust: AUTO_TRACKER_MESSAGES OFF (the new default message flow). Judged by the run's invariants; the fingerprints differ from the baseline only because the fake
+    # Telegram draws from the fault stream on every send and this flow sends fewer messages. Full-matrix only (workflow_dispatch).
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: install
+        run: pip install -r requirements.txt pytest psutil hypothesis
+      - name: G2 SIM_TRACKER_OFF=1 SIM_FAULT_RATE=0.03
+        shell: bash
+        env:
+          SIM_TRACKER_OFF: '1'
+          SIM_FAULT_RATE: '0.03'
+        run: |
+          set -o pipefail
+          python -m pytest -m replay -s tests/test_long_run_simulation.py -q 2>&1 | tee g2-tracker-off.txt
+          grep -E 'G2LINE|[0-9]+ passed|[0-9]+ failed' g2-tracker-off.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g2-tracker-off
+          path: g2-tracker-off.txt
+
   g2-promotion:
     # T1.4a model promotion: MODEL_PROMOTION on, a promote/rollback request every 37th cycle applied at the cycle boundary, every restart re-syncs the model from the
     # pointer. Full-matrix only (workflow_dispatch); the default-OFF path is covered by the normal g2 legs (a request can only be written by the owner commands).

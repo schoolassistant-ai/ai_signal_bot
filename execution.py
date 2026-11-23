@@ -1517,12 +1517,14 @@ def _tp_legs(sig, fsym, qty, tp_disp, ctx):
     min_notional = min_notional if min_notional is not None else (sig.get('min_notional') or 0.0)
 
     def build(leg_list):
-        out, used = [], 0.0
+        # The LAST leg is the exact remainder - computed in Decimal: float `qty - used` gave 254.7 - 127.3 = 127.39999999999998, which the step floor turned into 127.3
+        # (ARB 2026-11-20: 0.1 left open for 40 h after both legs filled).
+        out, used = [], Decimal(0)
         for i, (n, frac) in enumerate(leg_list):
-            raw = (qty - used) if i == len(leg_list) - 1 else qty * frac
+            raw = float(Decimal(str(qty)) - used) if i == len(leg_list) - 1 else qty * frac
             leg_qty = round_qty_for_order(fsym, raw, step, ctx)
             out.append((f'tp{n}', leg_qty, tp_disp[n - 1]))
-            used += leg_qty
+            used += Decimal(str(leg_qty))
         return out
 
     split = build(legs)
@@ -1883,7 +1885,26 @@ def _reconcile_one_inner(sig, fsym, ctx=_TESTNET_CTX):
     if _enforce_position_matches_signal(sig, fsym, signed_amt, ctx):
         return     # T0.5: the whole position was just closed and the orders cancelled - nothing to protect; the next pass finalizes
     _ensure_protective_orders_present(sig, fsym, ctx, remaining_amt=amt)
+    _maybe_sweep_dust(sig, fsym, amt, ctx)
     _maybe_retry_overdue_48h_exit(sig, fsym, amt, ctx)
+
+
+def _maybe_sweep_dust(sig, fsym, amt, ctx):
+    """LIVE_DUST_SWEEP only (LIVE engine): every planned TP leg has been recorded as filled and what is left is at most ONE quantity step and under 2% of the entry quantity - a
+    rounding remainder that no order will ever close (ARB 2026-11-20: 0.1 open for 40 h). Closes it with the one sanctioned exit (reduceOnly MARKET -> verify flat -> cancel the
+    rest), once per trade (<p>_dust_sweep_tried); a failed close alerts through that helper and is not retried every pass."""
+    p = ctx.field_prefix
+    if not (config.LIVE_DUST_SWEEP and ctx is _LIVE_CTX) or sig.get(f'{p}_dust_sweep_tried'):
+        return
+    step, entered = sig.get('step_size'), sig.get(f'{p}_qty') or 0.0
+    if not step or not entered or amt > step * 1.0001 or amt >= 0.02 * entered:
+        return
+    legs = [n for n, _f in trades.EXIT_PLAN_LEGS[trades.exit_plan(sig)]]
+    if not legs or not all(sig.get(f'{p}_tp{n}_filled_at') for n in legs):
+        return
+    sig[f'{p}_dust_sweep_tried'] = True
+    log.warning('%s: sweeping a %g remainder after every TP leg filled', fsym, amt)
+    _close_flat_then_cancel(sig, fsym, f"{sig['id']}-DUST", ctx)
 
 
 def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt=None):
@@ -1977,6 +1998,49 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
     rebalance_tp_legs(sig, fsym, ctx, opp_side=opp_side, tp_disp=tp_disp, remaining_amt=remaining_amt)
 
 
+_ORDINALS = {1: 'الأول', 2: 'التاني', 3: 'التالت'}
+
+
+def _announce_tp_fill(sig, fsym, label, probed, wanted, remaining_amt, ctx):
+    """LIVE_USER_STREAM only, LIVE engine only: ONE message when a TP leg is first recorded as filled and the position is still open (the last planned leg and a flat position
+    get the close message instead). The announce-once marker is persisted BEFORE the send, so a crash can lose the message but never repeat it. R and $ are the leg's own
+    result at its real average price, gross of fees."""
+    p = ctx.field_prefix
+    if not (config.LIVE_USER_STREAM and ctx is _LIVE_CTX):
+        return
+    planned = sorted(wanted, key=lambda w: w[0])
+    labels = [w[0] for w in planned]
+    if label not in labels or label == labels[-1] or (remaining_amt is not None and remaining_amt <= 0):
+        return
+    k = labels.index(label)
+    leg_qty, leg_px = planned[k][1], planned[k][2]
+    try:
+        px = float(probed.get('avgPrice')) if probed and float(probed.get('avgPrice') or 0) > 0 else leg_px
+        q = float(probed.get('executedQty')) if probed and float(probed.get('executedQty') or 0) > 0 else leg_qty
+    except (TypeError, ValueError):
+        px, q = leg_px, leg_qty
+    s = 1 if sig['side'] == 'LONG' else -1
+    entry = sig.get(f'{p}_entry_price') or trades._futures_anchor(sig)[0]
+    pnl = s * (px - entry) * q
+    risk = sig.get(f'{p}_risk_usd') or 0.0
+    r = pnl / risk if risk else 0.0
+    total = sig.get(f'{p}_qty') or (q + sum(w[1] for w in planned[k + 1:]))
+    word = trades._frac_word(q / total) if total else 'جزء'
+    if word in ('نص', 'تلت'):
+        word += ' الصفقة'
+    _e, sl_disp, tp_disp = trades._futures_anchor(sig)
+    d = trades.decimals(sig['tick'] * (sig.get('price_scale') or 1) if sig.get('tick') else sig.get('tick'), _e)
+    nxt_label, _nq, nxt_px = planned[k + 1]
+    with trades.LOCK:
+        first = trades.mark_announced(sig, f'tpmsg:{p}:{label}')
+    if not first:
+        return
+    _persist_state()                                              # the marker is on disk BEFORE the message
+    n = int(label[2:])
+    _tg(ctx, f"{ctx.telegram_prefix} 🎯 {fsym}: الهدف {_ORDINALS.get(n, n)} اتحقق — اتقفل {word} ({r:+.1f}R | {pnl:+.2f}$). "
+             f"الباقي مستني {nxt_label.upper()} عند {trades.fmt(nxt_px, d)}، والـ SL عند {trades.fmt(sl_disp, d)}.", ref=sig.get('id'))
+
+
 def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None, remaining_amt=None):
     """Reconciles the REAL open TP orders against sig's CURRENT exit_plan (trades.exit_plan):
     cancels any open TP order whose label isn't part of the current plan (a stale leg left over
@@ -2061,10 +2125,16 @@ def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None, 
             # this deployment ever knew about it.
             already_filled = remaining_amt <= (intended_qty - q) * 1.001
         if already_filled:
+            first_record = not sig.get(f'{p}_{label}_filled_at')
             sig[f'{p}_{label}_filled_at'] = sig.get(f'{p}_{label}_filled_at') or trades.utcnow().isoformat()
             if probed and probed.get('avgPrice'):
                 sig[f'{p}_{label}_filled_price'] = probed.get('avgPrice')
             sig.pop(f'{p}_{label}_restore_failures', None)
+            if first_record:
+                try:
+                    _announce_tp_fill(sig, fsym, label, probed, wanted, remaining_amt, ctx)
+                except Exception as e:  # noqa: BLE001  (a message must never break the reconcile)
+                    log.warning('%s: TP fill message failed (%s)', fsym, e.__class__.__name__)
             continue
         fail_key = f'{p}_{label}_restore_failures'
         if sig.get(fail_key, 0) >= MAX_TP_RESTORE_ATTEMPTS:

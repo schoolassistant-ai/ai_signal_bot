@@ -1160,3 +1160,15 @@ Tests: tests/test_auto_messages.py (chunk 7); test_msg_batch (exact /flags text,
     {1, 0.1, 0.01, 0.001} with random qty; a guard in the final-leg-filled path: a remainder below one step of the last leg is closed reduceOnly MARKET. The 48 h routine had cleaned it up
     at 22:00 (so the money effect was nil), but the dust blocked the "closed" state for 40 h. Flag: none needed for the Decimal fix (it only changes a qty by exactly one step in the cases that
     are wrong today), the dust sweep behind `LIVE_DUST_SWEEP` (default off).
+
+### live-stream-and-dust: BUILT (rm/live-stream-dust, 2026-11-23)
+- `LIVE_USER_STREAM` (default off, /flags): bot.main starts `execution.live_start_user_stream` only behind it. `execution._announce_tp_fill` (called once, when `rebalance_tp_legs` first records a leg as
+  filled): LIVE engine only, never for the last planned leg or a flat position (the close message covers those), announce-once marker `tpmsg:live:tpN` set under trades.LOCK and persisted BEFORE the send.
+  Text: "🎯 XRPUSDT: الهدف الأول اتحقق — اتقفل نص الصفقة (+0.5R | +0.53$). الباقي مستني TP2 عند Y، والـ SL عند X." (R and $ at the leg's real average price, gross of fees).
+- Dust: `_tp_legs.build` now takes the last leg as the exact Decimal remainder (always on; the only change is that a quantity the float residual under-covered by one step is now covered).
+  `LIVE_DUST_SWEEP` (default off): `_maybe_sweep_dust` closes (reduceOnly MARKET -> verify flat -> cancel the rest, via `_close_flat_then_cancel`) a LIVE remainder of at most ONE quantity step and under
+  2% of the entry quantity once every planned TP leg is recorded as filled; once per trade (`live_dust_sweep_tried`).
+- G2: sim knobs SIM_LIVE_STREAM (flag on + a live stream event after every cycle; asserts at most one TP-leg message per marker and at least one sent; judged by the run's invariants, not by fingerprint equality) and
+  SIM_TRACKER_OFF (AUTO_TRACKER_MESSAGES off = the new default message flow); dispatch-only legs `g2-live-stream` and `g2-tracker-off`. The default legs keep the baseline fingerprints.
+- Tests: tests/test_live_stream_dust.py (chunk 7): the ARB case, a 4800-case property test (legs sum to the quantity exactly for every plan and step), exact message text, marker-before-send, at-most-once with a dead
+  Telegram, reconcile-driven single message, sweep guards.
