@@ -807,6 +807,25 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     monkeypatch.setattr(account_sync.binance_account, 'income_paginated', lambda **k: live_fake.income_paginated(**k))
     monkeypatch.setattr(account_sync.binance_account, 'INCOME_TYPES_FOR_PNL', live_fake.INCOME_TYPES_FOR_PNL)
     _patch_fake_telegram(monkeypatch, fault_rate=SIM_FAULT_RATE, rng=fault_rng, log=fault_log)
+    # SIM_LIVE_STREAM=1 (rm/live-stream-dust): LIVE_USER_STREAM + LIVE_DUST_SWEEP on, and after every cycle the live engine gets an ORDER_TRADE_UPDATE stream event (debounce reset: the sim
+    # clock is not time.time) that runs an extra out-of-cycle reconcile. Invariants: every other invariant of this run still holds (no duplicate order, SL never cancelled, flat at the end,
+    # ...) and the real TP-leg messages are at most ONE per announce-once marker and at least one is sent. The fingerprints legitimately differ from the baseline (more reconcile passes and
+    # more Telegram sends, which draw from the fault stream), so this leg is judged by the invariants, not by fingerprint equality.
+    SIM_LIVE_STREAM = os.environ.get('SIM_LIVE_STREAM', '0') == '1'
+    tp_msgs = []
+    if SIM_LIVE_STREAM:
+        monkeypatch.setattr(config, 'LIVE_USER_STREAM', True, raising=False)
+        monkeypatch.setattr(config, 'LIVE_DUST_SWEEP', True, raising=False)
+        _fs = telegram.send
+
+        def _send_rec(text, reply_markup=None):
+            if '🎯' in text and 'اتحقق' in text and 'الباقي مستني' in text:
+                tp_msgs.append(text)
+            return _fs(text, reply_markup)
+        monkeypatch.setattr(telegram, 'send', _send_rec)
+    # SIM_TRACKER_OFF=1: the AUTO tracker messages OFF (the new default message flow); judged by the invariants only (fewer Telegram sends shift the fault stream, so the fingerprints differ).
+    if os.environ.get('SIM_TRACKER_OFF', '0') == '1':
+        monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', False, raising=False)
     # T0.5b invariant (LTCUSDT-2026111315): after EVERY bot-layer exit (sl / tp3 / 48h time) BOTH engines' positions for that
     # signal are flat by the end of that cycle (which already contains two reconcile passes), or - with an injected fault -
     # by the end of the next one, unless an alert naming the symbol was sent. Records the exits via trades.update (the one
@@ -960,7 +979,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     monkeypatch.setattr(execution, 'live_daily_extra', lambda *a, **k: {}, raising=False)       # raising=False: g2-master runs this file against master's code, which has no such function
     # The fake Telegram draws from the fault stream on every send, so the NUMBER of sends is coupled to the outcomes: the sim keeps the pre-rm/auto-messages message flow
     # (AUTO tracker messages ON) so the baseline fingerprints stay comparable. Message routing itself is covered by tests/test_auto_messages.py.
-    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', True, raising=False)
+    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', os.environ.get('SIM_TRACKER_OFF', '0') != '1', raising=False)       # ON (the pre-change flow) unless the tracker-off leg asks for the new default
     SIM_BAN_RATE = float(os.environ.get('SIM_BAN_RATE', '0.05'))
     if os.environ.get('SIM_NO_DEAD_ID_REGEN'):
         # PROOF instrument (T0.4d): turns the dead-id regeneration off (pre-T0.4d behaviour) so a run can show that the
@@ -1142,6 +1161,13 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
                     flat_done[_c.field_prefix] += execution.flat_check_tick(bot.STATE, _c, force=True)
                 except Exception as e:
                     violations.append(f'flat_check_tick raised for {_c.field_prefix} at {t}: {e!r}')
+
+        if SIM_LIVE_STREAM:
+            execution._LIVE_CTX.last_stream_reconcile['t'] = 0.0
+            try:
+                execution.live_handle_user_stream_event(bot.STATE, json.dumps({'e': 'ORDER_TRADE_UPDATE'}))
+            except Exception as e:
+                violations.append(f'live stream event raised at {t}: {e!r}')
 
         # T0.13 invariant (only when SIM_ENTRY_TIMEOUT_FILLED > 0): an entry whose order FILLED but could not be confirmed
         # must never be given up on while the real position exists, and must be 'open' (adopted, SL placed by the same pass)
@@ -1539,6 +1565,11 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     if SIM_STARTUP_RECOVERY:
         assert startup_rec['calls'] > 0, 'startup recovery was never invoked'
         print(f'startup recovery: invoked {startup_rec["calls"]}x at restarts, live entering signals handled: {startup_rec["entering"]}')
+    if SIM_LIVE_STREAM:
+        _markers = sum(1 for s in all_sigs_final for k in (s.get('announced') or {}) if k.startswith('tpmsg:live:'))
+        print(f'live stream: TP-leg messages sent {len(tp_msgs)}, announce-once markers {_markers}')
+        assert len(tp_msgs) > 0, 'SIM_LIVE_STREAM=1 but no real TP-leg message was ever sent'
+        assert len(tp_msgs) <= _markers, f'a TP-leg message was sent more than once ({len(tp_msgs)} messages for {_markers} markers)'
     if SIM_FLAT_CHECK:
         assert sum(flat_done.values()) > 0, 'T0.7: SIM_FLAT_CHECK=1 but the flat check never finalized a close'
         print(f'T0.7: closes finalized by the flat check (FLAT_CHECK on): testnet={flat_done["exec"]} live={flat_done["live"]}')
