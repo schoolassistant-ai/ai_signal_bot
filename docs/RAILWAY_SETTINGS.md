@@ -35,7 +35,7 @@ Checked by Ahmed on screenshots, 2026-11-23 (phase 1 of T0.8).
 | Static outbound IPs | OFF (public data only, no keys) |
 | Volume | its own volume at `DATA_DIR` (never the bot's volume) |
 | Healthcheck, pre-deploy, watch paths | none |
-| Config-as-code file | none (`railway.job.json` is only removed after this setup is verified) |
+| Config-as-code file | none: the service's "Railway Config File" field was always empty, so `railway.job.json` was never used; the file was deleted in T0.8 step 20 |
 
 Variables are not repeated here (they hold secrets); the trainer must never carry the bot's exchange keys or bot token.
 
