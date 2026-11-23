@@ -265,13 +265,15 @@ def round_price_for_order(fsym, price, entry, fallback_tick=None, ctx=_TESTNET_C
     return clamped
 
 
-def _tg(ctx, text, **kw):
+def _tg(ctx, text, ref=None, **kw):
     """Every Telegram message of an execution engine goes through here. The TESTNET engine is silent unless TESTNET_NOTIFY=on (it stays visible in /status, /stats
     and the daily health block, and every suppressed message is still written to the send log); the LIVE engine always sends."""
     if ctx is _TESTNET_CTX and config.TESTNET_NOTIFY != 'on':
-        telegram.log_suppressed(text)
+        with telegram.ref(ref):
+            telegram.log_suppressed(text)
         return None
-    return telegram.send(text, **kw)
+    with telegram.ref(ref):
+        return telegram.send(text, **kw)
 
 
 def round_qty_for_order(fsym, qty, fallback_step=None, ctx=_TESTNET_CTX):
@@ -936,12 +938,12 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
             log.warning('post-fill save failed for %s (%s) - continuing anyway', fsym, e)
 
     _place_protective_orders(sig, fsym, opp_side, filled_qty, sl_disp, tp_disp, ctx)
-    _tg(ctx, f"{ctx.telegram_prefix} ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)")
+    _tg(ctx, f"{ctx.telegram_prefix} ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)", ref=sig.get('id'))
     if sig.get(f'{p}_risk_scale'):
         _tg(ctx, f"{ctx.telegram_prefix} ⚖️ {fsym}: نص المخاطرة (فيه {sig.get(f'{p}_same_dir_open')} صفقات مفتوحة في نفس الاتجاه)")
     note = _undersized_note(sig, p, fsym, ctx)
     if note:
-        _tg(ctx, note)
+        _tg(ctx, note, ref=sig.get('id'))
 
 
 UNDERSIZED_FRAC = 0.5      # info only: a trade whose step-rounded quantity risks less than this fraction of the target risk is announced (nothing is skipped or resized)
@@ -2305,9 +2307,9 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         summary = _record_exit(sig, fsym, ctx)                      # the real exit legs from the exchange's own fills (never raises)
     _persist_state()                                               # marker + closed_at + pnl + exit reason are on disk BEFORE the send
     if summary:
-        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}")
+        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}", ref=sig.get('id'))
     else:
-        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}")
+        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}", ref=sig.get('id'))
 
 
 def _record_exit(sig, fsym, ctx):

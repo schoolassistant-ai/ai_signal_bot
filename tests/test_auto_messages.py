@@ -116,6 +116,17 @@ def test_the_testnet_engine_is_silent_by_default_and_live_is_not(monkeypatch):
     assert sent[-1] == '🧪 Testnet y'
 
 
+def test_the_engine_gate_names_the_trade_in_the_send_log(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(config, 'TELEGRAM_SEND_LOG', True)
+    monkeypatch.setattr(config, 'DRY_RUN', True)
+    monkeypatch.setattr(config, 'TESTNET_NOTIFY', 'off')
+    execution._tg(execution._LIVE_CTX, '🤖 حقيقي ✅ X', ref='ID1')
+    execution._tg(execution._TESTNET_CTX, '🧪 Testnet hidden', ref='ID1')
+    rows = [json.loads(x) for x in open(tmp_path / telegram.SEND_LOG_FILE, encoding='utf-8')]
+    assert [(r['ref'], r['line'], bool(r.get('suppressed'))) for r in rows] == [('ID1', '🤖 حقيقي ✅ X', False), ('ID1', '🧪 Testnet hidden', True)]
+
+
 def test_no_engine_message_bypasses_the_gate():
     src = open(execution.__file__, encoding='utf-8').read()
     assert src.count('telegram.send(') == 1                                # only inside _tg itself
@@ -251,12 +262,16 @@ def test_the_48h_reminder_never_says_close_it_manually_in_auto(monkeypatch):
     sent = []
     monkeypatch.setattr(bot.telegram, 'send', lambda text, reply_markup=None: sent.append(text) or 1)
     monkeypatch.setattr(bot, '_now', lambda: datetime(2026, 11, 22, 5, 30))
-    s = _sig(user_status='taken', last_known_close=3.0)
+    s = _sig(user_status='taken', last_known_close=3.0, live_status='open')
     s['entry_time'] = '2026-11-20T07:00:00'
     monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode='AUTO'))
     bot._check_48h_reminder(s)
     assert len(sent) == 1 and 'هقفلها تلقائي' in sent[0] and 'اقفلها يدوي' not in sent[0]
     sent.clear()
+    s3 = _sig('CCCUSDT', user_status='taken')                              # AUTO but the engine never opened it: no promise to close anything
+    s3['entry_time'] = '2026-11-20T07:00:00'
+    bot._check_48h_reminder(s3)
+    assert sent == [] and s3['reminder_48h_sent'] is True
     s2 = _sig('BBBUSDT', user_status='taken')
     s2['entry_time'] = '2026-11-20T07:00:00'
     monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode='CONFIRM'))

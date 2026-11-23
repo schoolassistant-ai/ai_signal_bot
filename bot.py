@@ -156,7 +156,8 @@ def _queue_event_once(sig, ev, queue):
         return False
     if not _tracker_visible():
         log.info('%s: %s tracker message not sent (AUTO mode, AUTO_TRACKER_MESSAGES off) - marker kept', sig.get('symbol'), ev.get('kind'))
-        telegram.log_suppressed(_tracking_text(sig, ev['text']))
+        with telegram.ref(sig.get('id')):
+            telegram.log_suppressed(_tracking_text(sig, ev['text']))
         return True
     queue.append(_tracking_text(sig, ev['text']))
     return True
@@ -603,7 +604,9 @@ def _check_48h_reminder(sig):
     if price is not None:
         price_txt = f" (السعر دلوقتي {trades.fmt(price, trades.decimals(sig['tick'], sig['entry']))})"
     if STATE.get('mode') == 'AUTO':
-        telegram.send(f"⏰ فاضل ساعتين على الـ48 ساعة في {sym} — هقفلها تلقائي{price_txt}")
+        if sig.get('live_status') == 'open':          # only a REAL open trade is closed automatically; a signal the engine skipped gets no 'I will close it' promise
+            with telegram.ref(sig.get('id')):
+                telegram.send(f"⏰ فاضل ساعتين على الـ48 ساعة في {sym} — هقفلها تلقائي{price_txt}")
     else:
         telegram.send(f"⏰ فاضل ساعتين وتقفل صفقة {sym} — اقفلها يدوي لو لسه مفتوحة{price_txt}")
     sig['reminder_48h_sent'] = True
@@ -684,6 +687,8 @@ def maybe_send_daily_report():
     today = now_local.date()
     _shadow_line = _shadow_daily_line()          # T1.3: read-only file reads, done BEFORE trades.LOCK is taken
     _live_extra = None
+    if STATE.get('last_daily_report_date') == today.isoformat():
+        return                                    # already sent today: no wallet / positions reads (the locked re-check below stays)
     if STATE.get('mode') == 'AUTO':               # AUTO daily report: wallet start/end of day + unrealised $ of open trades (network, so BEFORE trades.LOCK)
         _d0 = datetime.combine(today, datetime.min.time(), tzinfo=trades.TZ).astimezone(timezone.utc).replace(tzinfo=None)
         _live_extra = execution.live_daily_extra(_d0, _d0 + timedelta(days=1))
@@ -1651,7 +1656,8 @@ def run_cycle():
                     log.warning('building signal for %s failed: %s', r.symbol, e)
                     continue
                 try:
-                    mid = telegram.send(text, reply_markup=_entry_keyboard_for_mode(sig))
+                    with telegram.ref(sig['id']):
+                        mid = telegram.send(text, reply_markup=_entry_keyboard_for_mode(sig))
                 except Exception as e:
                     log.warning('sending signal for %s failed: %s', r.symbol, e)
                     continue
