@@ -1,7 +1,8 @@
-"""The LOCAL cheap gate (CI policy 2026-11-24): G1 chunks one at a time + the G2 3 % fingerprint check, then ONE line `LOCAL CHEAP GATE: PASS` / `FAIL`.
+"""The LOCAL gate (CI policy 2026-11-24, amended: the laptop has 8 GB RAM, so G2 is NOT run locally by default): chunk check + G1 chunks one at a time, then ONE line
+`LOCAL CHEAP GATE: PASS` / `FAIL`.
 
-    python tools/cheap_gate.py                 # chunk check, chunks 1-7, fuzz-fast, fuzz-slow, then G2 at 3 % (about 25-30 min on a PC)
-    python tools/cheap_gate.py --no-g2         # G1 only
+    python tools/cheap_gate.py                 # chunk check, chunks 1-7, fuzz-fast, fuzz-slow (G1 only; G2 runs on GitHub: gh workflow run verify --ref <branch> -f tier=cheap)
+    python tools/cheap_gate.py --with-g2       # ... and the G2 3 % fingerprint check locally (needs a machine with the memory; about 10-15 min more)
     python tools/cheap_gate.py --g2-only       # the fingerprint check only
     python tools/cheap_gate.py --chunks 7 fuzz-fast --keep-going --min-free-gb 4
 
@@ -99,7 +100,7 @@ def g2_env(base=None):
 def main(argv=None, runner=run_step, say=print):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--chunks', nargs='*', default=None, help='chunks to run (default: all nine)')
-    ap.add_argument('--no-g2', action='store_true')
+    ap.add_argument('--with-g2', action='store_true', help='also run the G2 3 %% fingerprint check locally (default: G2 runs on GitHub, tier=cheap)')
     ap.add_argument('--g2-only', action='store_true')
     ap.add_argument('--keep-going', action='store_true', help='run the remaining steps after a failure (default: stop at the first one)')
     ap.add_argument('--min-free-gb', type=float, default=3.0)
@@ -109,7 +110,7 @@ def main(argv=None, runner=run_step, say=print):
     if not a.g2_only:
         steps.append(('chunk-check', [sys.executable, CHUNKS_PY, '--check'], 'check'))
         steps += [(f'chunk-{c}', [sys.executable, CHUNKS_PY, c], 'chunk') for c in (a.chunks if a.chunks else DEFAULT_CHUNKS)]
-    if not a.no_g2:
+    if a.with_g2 or a.g2_only:
         steps.append(('g2-3pct', [sys.executable, '-m', 'pytest', '-m', 'replay', '-s', 'tests/test_long_run_simulation.py', '-q'], 'g2'))
     for name, cmd, kind in steps:
         s = time.time()
@@ -132,6 +133,8 @@ def main(argv=None, runner=run_step, say=print):
     allok = bool(results) and all(ok for _, ok in results) and not skipped
     if skipped:
         say('not run: ' + ', '.join(skipped))
+    if allok and not (a.with_g2 or a.g2_only):
+        say('G2 was NOT run here (policy: G2 on GitHub): gh workflow run verify --ref <branch> -f tier=cheap  (HIGH tier: the full matrix instead)')
     say(f"LOCAL CHEAP GATE: {'PASS' if allok else 'FAIL'}  ({time.time() - t0:.0f} s, output in {os.path.relpath(a.out_dir, ROOT)})")
     return 0 if allok else 1
 

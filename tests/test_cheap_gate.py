@@ -80,12 +80,16 @@ def test_main_prints_one_verdict_stops_at_the_first_failure_and_reports_what_was
         return (1, 'RESULT passed=5 failed=2 errors=0 seconds=1 exit=1', '') if name == 'chunk-2' else (0, ok_chunk, '')
     out = []
     assert C.main(['--out-dir', str(tmp_path)], runner=runner, say=out.append) == 1
-    assert seen == ['chunk-check', 'chunk-1', 'chunk-2'] and out[-1].startswith('LOCAL CHEAP GATE: FAIL') and any(l.startswith('not run:') and 'g2-3pct' in l for l in out)
+    assert seen == ['chunk-check', 'chunk-1', 'chunk-2'] and out[-1].startswith('LOCAL CHEAP GATE: FAIL') and any(l.startswith('not run:') and 'chunk-3' in l and 'fuzz-slow' in l and 'g2-3pct' not in l for l in out)
     seen.clear()
     out = []
-    assert C.main(['--out-dir', str(tmp_path), '--keep-going', '--chunks', '1', '2'], runner=runner, say=out.append) == 1 and seen == ['chunk-check', 'chunk-1', 'chunk-2', 'g2-3pct']
+    assert C.main(['--out-dir', str(tmp_path), '--keep-going', '--chunks', '1', '2', '--with-g2'], runner=runner, say=out.append) == 1 and seen == ['chunk-check', 'chunk-1', 'chunk-2', 'g2-3pct']
     seen.clear()
     out = []
     ok_runner = lambda n, c, o, env=None, min_free_gb=3.0: runner(n, c, o, env, min_free_gb) if n != 'chunk-2' else (0, ok_chunk, '')      # noqa: E731
-    assert C.main(['--out-dir', str(tmp_path), '--chunks', '1', '2'], runner=ok_runner, say=out.append) == 0 and out[-1].startswith('LOCAL CHEAP GATE: PASS') and seen[-1] == 'g2-3pct'
+    assert C.main(['--out-dir', str(tmp_path), '--chunks', '1', '2'], runner=ok_runner, say=out.append) == 0 and out[-1].startswith('LOCAL CHEAP GATE: PASS') and 'g2-3pct' not in seen      # G1 only by default
+    assert any('G2 was NOT run here' in l and 'tier=cheap' in l for l in out)
+    seen.clear()
+    out = []
+    assert C.main(['--out-dir', str(tmp_path), '--chunks', '1', '--with-g2'], runner=ok_runner, say=out.append) == 0 and seen[-1] == 'g2-3pct'
     assert C.main(['--out-dir', str(tmp_path), '--g2-only'], runner=ok_runner, say=[].append) == 0
