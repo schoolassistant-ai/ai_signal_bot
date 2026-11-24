@@ -20,7 +20,7 @@ Record every number as you go (you need them for the STOP report and PROGRESS.md
 
 - A push to `rm/**` triggers NO GitHub run. `.github/workflows/verify.yml` is `workflow_dispatch` only.
 - LOW risk (research/trainer/report-only code, docs, tests, tooling; nothing on the order path): LOCAL ONLY. One command: `python tools/cheap_gate.py` (G1 chunks one at a time + the G2 3 % fingerprint
-  d036afa4f5e601be / 456f98fd3620e2e0 n=360; prints `LOCAL CHEAP GATE: PASS|FAIL`; `--no-g2` for trainer-only changes when Ahmed accepts G1 alone). It checks free memory before every step; close other programs first.
+  d036afa4f5e601be / 456f98fd3620e2e0 n=360; prints `LOCAL CHEAP GATE: PASS|FAIL`; `--no-g2` for trainer-only changes when the reviewer accepts it, said explicitly in the report; run a gate only with >= 3 GB free, and tell Ahmed 'gate start' / 'gate done' so the lanes never gate at once). It checks free memory before every step; close other programs first.
 - HIGH risk (order path, flags, state formats, anything the bot simulation exercises): the local cheap gate AND exactly ONE full matrix on GitHub on the final commit: `gh workflow run verify --ref <branch>` (default tier=full; `-f tier=cheap` = G1 + one G2 leg).
 - Once a day Lane A merges every ready branch into `rm/train-YYYYMMDD`, runs the local gate (+ ONE full matrix if a HIGH branch is in it) and sends ONE master push command. Lane B reports ready branches to Lane A and does not push-command master itself.
 
