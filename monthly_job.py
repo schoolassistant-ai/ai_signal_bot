@@ -63,6 +63,7 @@ def make_cfg(env=None, workdir=None):
                 coins=[c for c in e.get('MONTHLY_COINS', '').split(',') if c] or None,
                 ref_mtm_dd_pct=float(e['RECIPE_REF_MTM_DD_PCT']) if e.get('RECIPE_REF_MTM_DD_PCT') else None,
                 stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)),      # report-only run: shifted walk-forward windows (0 = off)
+                attr_dump=(e.get('MONTHLY_ATTR_DUMP') or '').lower() == 'true',      # report-only run: the P2 attribute dump (attr_dump.py), default off
                 stop_slip_r=min(max(float(e.get('MONTHLY_STOP_SLIP_R') or 0.0), 0.0), 0.5))      # report-only run: STRESS extra stop-market slippage in R on every stop-loss exit of the simulated cells (0 = off)
 
 
@@ -296,6 +297,26 @@ def wf_run(D, grid0_ms, cfg, log, guard_fn=None):
     res = W.evaluate(tr, grid0_ms, span_h)
     D['wf_signals'] = tr                                       # the walk-forward signals (for the descriptive live-setup block)
     return res, info, span_h, folds
+
+
+def _attr_dump(D, raw, grid0, info, cfg, workdir, table=None):
+    """P2 (report-only): every walk-forward signal of the tier with its attributes, R under CURRENT and the taken flag; the cuts with day-block SEs; the feature PSI. The CURRENT / cap-5 portfolio is
+    cross-checked against the decision table printed by the same run (n and mean R); on a mismatch NO cuts are printed. Files: out/attr_spot_signals.csv, out/attr_spot_psi.csv, out/attr_spot_report.txt."""
+    import attr_dump as AD
+    coins = D['coins']
+    ref = None
+    cur = ((table or {}).get('plans') or {}).get('CURRENT')
+    if cur:
+        ref = dict(n=cur['n'], mean=cur['mean_R'])
+    text, t, psi_rows, ok = AD.run_dump(D['wf_signals'], D, D['feats'], lambda j: raw[coins[j]], grid0, TIER_USD, info, cfg['warmup_days'] * 24, coins,
+                                        'SPOT xs1-ref walk-forward (tier vol24 >= 5M$, plan CURRENT, cap 5, c2 off)', reference=ref)
+    out_dir = os.path.join(workdir, 'out')
+    os.makedirs(out_dir, exist_ok=True)
+    _atomic(os.path.join(out_dir, 'attr_spot_report.txt'), text + chr(10))
+    if ok:
+        paths = AD.write_outputs(t, psi_rows, out_dir, 'attr_spot')
+        text += chr(10) + 'files on the trainer volume: ' + ', '.join(paths) + ', ' + os.path.join(out_dir, 'attr_spot_report.txt')
+    return text
 
 
 def _stability(D, raw, grid0, cfg, log, guard_fn=None):
@@ -810,6 +831,13 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             except Exception as e:  # noqa: BLE001
                 text_b2 = f'BATCH 2 (rolling starts / SL variants / funding): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
             log(text_b2)
+            text_attr = ''
+            if cfg.get('attr_dump'):
+                try:
+                    text_attr = st.run('attr', _attr_dump, D, raw, grid0, info, cfg, wd, table)
+                except Exception as e:  # noqa: BLE001
+                    text_attr = f'P2 ATTRIBUTE DUMP: NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+                log(text_attr)
             text_stab = ''
             if int(cfg.get('stability_windows', 0)) > 0:
                 try:
@@ -819,7 +847,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + chr(10) + text_b2 + (chr(10) + text_stab if text_stab else ''))
+                      + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
