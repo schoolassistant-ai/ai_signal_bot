@@ -111,8 +111,27 @@ def code_commit():
         return 'unknown'
 
 
+def cgroup_mem(root='/sys/fs/cgroup'):
+    """The CONTAINER's memory (cgroup v2, then v1) in MB, best effort: {'current', 'peak', 'limit'} (None where unreadable). This is the number a hosting dashboard shows; it includes the page
+    cache of the files the job reads, so it can be far above the process RSS (VmHWM) the G5 lines report. Logged next to the RSS so the two can be compared on a real run."""
+    def rd(*paths):
+        for pth in paths:
+            try:
+                with open(os.path.join(root, pth)) as f:
+                    v = f.read().strip()
+                return None if v in ('', 'max') else int(v) / 1048576.0
+            except (OSError, ValueError):
+                continue
+        return None
+    return {'current': rd('memory.current', 'memory/memory.usage_in_bytes'), 'peak': rd('memory.peak', 'memory/memory.max_usage_in_bytes'), 'limit': rd('memory.max', 'memory/memory.limit_in_bytes')}
+
+
+def _mb(x):
+    return 'n/a' if x is None else f'{x:.0f}'
+
+
 class Stages:
-    """Seconds + peak RSS per stage (the G5 numbers)."""
+    """Seconds + peak RSS per stage (the G5 numbers) + the container (cgroup) memory."""
 
     def __init__(self, log):
         self.rows, self.log = [], log
@@ -125,8 +144,9 @@ class Stages:
             return fn(*a, **k)
         finally:
             cur, peak = T.mem_mb()
-            self.rows.append(dict(stage=name, seconds=round(time.time() - t0, 1), peak_rss_mb=round(peak) if peak else None))
-            self.log(f'  [G5] stage {name}: {self.rows[-1]["seconds"]} s, peak RSS {self.rows[-1]["peak_rss_mb"]} MB')
+            cg = cgroup_mem()
+            self.rows.append(dict(stage=name, seconds=round(time.time() - t0, 1), peak_rss_mb=round(peak) if peak else None, cgroup_peak_mb=None if cg['peak'] is None else round(cg['peak'])))
+            self.log(f'  [G5] stage {name}: {self.rows[-1]["seconds"]} s, peak RSS {self.rows[-1]["peak_rss_mb"]} MB, container memory now {_mb(cg["current"])} / peak {_mb(cg["peak"])} / limit {_mb(cg["limit"])} MB')
 
 
 # ------------------------------------------------------------------------------------------------ 1 fetch
@@ -805,7 +825,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         fit = st.run('fit', fit_models, D, idx, feats, cfg['threads'])
         stage = 'gates'
         gates = {'a_recipe_control': st.run('gate_a', gate_a, D, champion) if champion else {'ok': False, 'reason': 'no xs1-ref champion artifact (research/champion/xs1-ref or CHAMPION_DIR)'},
-                 'b_feature_parity': gate_b(D, xs_in, xs, feats, cfg['warmup_days'] * 24, raw), 'c_no_lookahead': gate_c(D, idx, end_ms, folds, cfg['warmup_days'] * 24), 'd_sanity': gate_d(D, fit, champion, end_ms)}
+                 'b_feature_parity': st.run('gate_b', gate_b, D, xs_in, xs, feats, cfg['warmup_days'] * 24, raw), 'c_no_lookahead': st.run('gate_c', gate_c, D, idx, end_ms, folds, cfg['warmup_days'] * 24),
+                 'd_sanity': st.run('gate_d', gate_d, D, fit, champion, end_ms)}
         reference = ({'max_dd_mtm_pct': cfg['ref_mtm_dd_pct'], 'source': 'RECIPE_REF_MTM_DD_PCT'} if cfg.get('ref_mtm_dd_pct') is not None else state.get('reference'))
         stage = 'verdict'
         ok_block = recipe_ok(summary, gates, reference)
@@ -931,6 +952,58 @@ def schedule_check(workdir, env=None, now=None):
     return True, 'in the window'
 
 
+DEADMAN_DAY = 3                                             # the day AFTER the scheduled one (the Railway cron is `20 3 2,3 * *`): this run never trains, it only checks the month's marker
+DEADMAN_FILE = 'deadman.json'
+
+
+def deadman_check(workdir, env=None, now=None):
+    """DEAD-MAN alert (LOW, trainer only): the failures that print nothing - a start after the day-2 window (delayed container / skipped cron), a run killed by the OS (no Python handler runs),
+    a month where nothing finished, or a finished run that did not publish because MONTHLY_PUBLISH is not true - are caught on day 3 by looking at the marker file, and once at the very start
+    of a day-2 process that is already past its window. At most ONE alert per month and kind (deadman.json). Returns (text or None, kind or None); never raises. A forced run is never judged."""
+    try:
+        e = os.environ if env is None else env
+        if (e.get('MONTHLY_FORCE_RUN') or '').lower() == 'true':
+            return None, None
+        t = time.gmtime(time.time() if now is None else now)
+        month = f'{t.tm_year:04d}-{t.tm_mon:02d}'
+        done = _json(os.path.join(workdir, MARKER), {}) or {}
+        sent = _json(os.path.join(workdir, DEADMAN_FILE), {}) or {}
+        last = f"last finished run: {done.get('month')} / {done.get('status')} / {done.get('version')}" if done else 'no finished run is recorded on this volume at all'
+        how = 'Run it by hand: docs/RAILWAY_SETTINGS.md, section "Running the trainer by hand" (MONTHLY_FORCE_RUN=true, MONTHLY_PUBLISH=true, then `railway cron run --yes`, then REMOVE the one-off variables).'
+        kind = text = None
+        if t.tm_mday == SCHEDULE_DAY and t.tm_hour >= SCHEDULE_HOURS[1] and done.get('month') != month:
+            kind, text = 'late_start', (f'monthly retrain DEAD-MAN: this container started on {month}-02 at {time.strftime("%H:%M", t)} UTC, AFTER the {SCHEDULE_HOURS[0]:02d}:00-{SCHEDULE_HOURS[1]:02d}:00 window, and no run is recorded '
+                                        f'for {month}: nothing will train this month unless you run it. {last}. {how}')
+        elif t.tm_mday == DEADMAN_DAY and SCHEDULE_HOURS[0] <= t.tm_hour < SCHEDULE_HOURS[1]:
+            if done.get('month') != month:
+                kind, text = 'no_run', (f'monthly retrain DEAD-MAN: no finished run for {month} on day 3 (the job was killed, never started or crashed without a marker; a failed run is retried only by hand). '
+                                        f'Champion unchanged. {last}. {how}')
+            elif done.get('status') == 'dry_run_ok':
+                kind, text = 'not_published', (f'monthly retrain DEAD-MAN: the {month} run finished as a DRY RUN (MONTHLY_PUBLISH is not true), nothing was uploaded to the bucket. {last}. Set MONTHLY_PUBLISH=true '
+                                               f'for the next scheduled run, or run it by hand. {how}')
+        if text is None or sent.get(kind) == month:
+            return None, None
+        return text, kind
+    except Exception:  # noqa: BLE001  (a watcher must never be the thing that fails)
+        return None, None
+
+
+def deadman_run(workdir, notify, env=None, now=None):
+    """Sends the dead-man alert once (the marker is written BEFORE the send: a crash after it can only lose the alert, never repeat it). Returns the kind sent or None."""
+    text, kind = deadman_check(workdir, env, now)
+    if not text:
+        return None
+    t = time.gmtime(time.time() if now is None else now)
+    try:
+        sent = _json(os.path.join(workdir, DEADMAN_FILE), {}) or {}
+        sent[kind] = f'{t.tm_year:04d}-{t.tm_mon:02d}'
+        _atomic(os.path.join(workdir, DEADMAN_FILE), json.dumps(sent))
+    except OSError:
+        pass
+    notify(text)
+    return kind
+
+
 def startup_summary(cfg, go, why, env=None):
     """One banner group at the very start (no secret value is ever printed: the bucket / chat variables show only whether they are set)."""
     import shutil
@@ -967,6 +1040,9 @@ def main(workdir=None, now=None):
         print(line, flush=True)
     if not go:
         print(f'monthly: not scheduled, exit ({why})', flush=True)
+        kind = deadman_run(cfg['workdir'], telegram_notifier(), now=now)
+        if kind:
+            print(f'monthly: dead-man alert sent ({kind})', flush=True)
         return 0
     r = run_monthly(cfg, notify=telegram_notifier(), log=lambda *a: print(*a, flush=True))
     print(f"monthly job finished: {r.get('status')} {r.get('digest', r.get('error', ''))}", flush=True)

@@ -28,7 +28,7 @@ Checked by Ahmed on screenshots, 2026-11-23 (phase 1 of T0.8).
 | Builder | Dockerfile |
 | Dockerfile path | `Dockerfile` |
 | Custom start command | `python train_futures.py --mode full` (without it the Dockerfile CMD would start the BOT) |
-| Cron schedule | `20 3 2 * *` (UTC: day 2 of every month, 03:20) |
+| Cron schedule | `20 3 2,3 * *` (UTC: day 2 03:20 = the monthly run; day 3 03:20 = the DEAD-MAN check, it never trains) - was `20 3 2 * *` until the dead-man alert (2026-11-24); Ahmed changes it in the dashboard |
 | Restart policy | Never |
 | Replicas | 1 |
 | Region | EU West |
@@ -40,7 +40,7 @@ Checked by Ahmed on screenshots, 2026-11-23 (phase 1 of T0.8).
 Variables are not repeated here (they hold secrets); the trainer must never carry the bot's exchange keys or bot token.
 
 Rules that must not change by accident:
-- Trainer cron stays `20 3 2 * *`, restart policy stays Never. With restart Always a finished job would be restarted in a loop.
+- Trainer cron stays `20 3 2,3 * *`, restart policy stays Never. With restart Always a finished job would be restarted in a loop.
 - Do not deploy the trainer on day 2 between 03:00 and 06:00 UTC (the guard window): a deploy there can start the monthly run.
 - The bot keeps its static IPs and its volume; a new service or a changed region loses both.
 
@@ -49,6 +49,13 @@ Rules that must not change by accident:
 With a cron schedule set, a deploy does NOT run the job: it builds and then waits for the next scheduled time, so the
 deploy log stays empty. To see the start-up guard lines (`monthly: start ...`, `monthly: schedule decision = ...`,
 `monthly: not scheduled, exit (...)`) the job has to actually run.
+
+## Dead-man alert (day 3)
+
+The monthly job cannot tell you it did not run. The cron therefore also fires on day 3 (03:20 UTC): that start never trains (`schedule_check` is day 2 only), it looks at `last_run.json` and sends ONE Telegram message to the research chat when
+(a) no finished run is recorded for the month (killed by the OS / OOM, never started, crashed without a marker; a failed run is NOT retried automatically), or (b) the month's run finished as a DRY RUN (MONTHLY_PUBLISH not true, nothing uploaded).
+A day-2 start AFTER the 06:00 window with no run recorded alerts at once ("late start"). At most one alert per month and kind (`deadman.json` on the trainer volume). It needs JOB_ENABLED=true and the research-chat variables like the monthly run itself.
+Container memory: every `[G5]` line also prints the container (cgroup) memory now / peak / limit next to the process RSS, so the number a dashboard shows can be compared with the job's own.
 
 ## Running the trainer by hand
 
@@ -72,6 +79,6 @@ Fallbacks, if "run now" does not work (the dashboard button has a mixed record i
 - Or clear the cron schedule, deploy (a service without a schedule runs on deploy, restart policy Never), then restore the cron.
   Check the restored value character by character afterwards.
 
-Always finish by re-checking in Settings: cron `20 3 2 * *`, restart Never, start command as above, no leftover `MONTHLY_*` one-off variables.
+Always finish by re-checking in Settings: cron `20 3 2,3 * *`, restart Never, start command as above, no leftover `MONTHLY_*` one-off variables.
 
 Sources: Railway docs, [cron jobs](https://docs.railway.com/cron-jobs) and [`railway cron`](https://docs.railway.com/cli/cron).
