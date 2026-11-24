@@ -306,6 +306,11 @@ Acceptance for each: G1–G7; T2.4 also G2 with SMART on in the simulation.
   proposes (never applies) universe exclusions.
 - T3.4 Execution quality: rejections, SL latency, skipped entries — full `/health`.
 - T3.5 Auto-pause: severe anomalies → force MANUAL + alert with reason; open positions keep SL; reduce only.
+- T3.x Exit model (research; LOW, docs-only entry added 2026-11-24): a second model trained on open-trade states
+  (time in trade, unrealised R, distance to SL/TP, BTC move since entry, model score now vs at entry) predicting
+  whether the trade still reaches its target; compared against holding to TP/SL/48h. Rule-based early exits (T2.1)
+  and SL moves (B1) all failed, so this must beat "hold" in a pre-registered walk-forward before any live use
+  (see research-walkforward skill; relates to T2.2).
 Acceptance: G1–G7; backtest the alerts on past bad periods (e.g. 2026-H1): early enough, few false alarms
 in normal periods (report counts).
 
