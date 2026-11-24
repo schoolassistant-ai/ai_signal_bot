@@ -62,7 +62,8 @@ def make_cfg(env=None, workdir=None):
                 publish=e.get('MONTHLY_PUBLISH', '').lower() == 'true', report_only=e.get('MONTHLY_REPORT_ONLY', '').lower() == 'true', champion_dir=e.get('CHAMPION_DIR') or CHAMPION_DIR_DEFAULT,
                 coins=[c for c in e.get('MONTHLY_COINS', '').split(',') if c] or None,
                 ref_mtm_dd_pct=float(e['RECIPE_REF_MTM_DD_PCT']) if e.get('RECIPE_REF_MTM_DD_PCT') else None,
-                stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)))      # report-only run: shifted walk-forward windows (0 = off)
+                stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)),      # report-only run: shifted walk-forward windows (0 = off)
+                stop_slip_r=min(max(float(e.get('MONTHLY_STOP_SLIP_R') or 0.0), 0.0), 0.5))      # report-only run: STRESS extra stop-market slippage in R on every stop-loss exit of the simulated cells (0 = off)
 
 
 def bundled_meta():
@@ -772,6 +773,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         notify(msg)
         return dict(status='failed', stage='fetch', error='rate limited earlier')
     stage = 'start'
+    slip = cfg.get('stop_slip_r', 0.0) if cfg.get('report_only') else 0.0       # a stress sensitivity of the DESCRIPTIVE cells: never in a run that can publish
+    XR.STOP_SLIP_R = slip
     try:
         symbols = coin_list(cfg)
         champion = load_champion(cfg['champion_dir'])
@@ -815,7 +818,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 except Exception as e:  # noqa: BLE001
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
-            digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published): ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
+            digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
                       + chr(10) + text_b2 + (chr(10) + text_stab if text_stab else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
@@ -896,6 +899,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         if isinstance(e, (KeyboardInterrupt, SystemExit)):
             raise
         return dict(status='failed', stage=stage, error=msg)
+    finally:
+        XR.STOP_SLIP_R = 0.0
 
 
 def split_message(text, limit=3500):
