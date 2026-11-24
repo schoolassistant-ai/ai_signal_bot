@@ -1172,3 +1172,7 @@ Tests: tests/test_auto_messages.py (chunk 7); test_msg_batch (exact /flags text,
   SIM_TRACKER_OFF (AUTO_TRACKER_MESSAGES off = the new default message flow); dispatch-only legs `g2-live-stream` and `g2-tracker-off`. The default legs keep the baseline fingerprints.
 - Tests: tests/test_live_stream_dust.py (chunk 7): the ARB case, a 4800-case property test (legs sum to the quantity exactly for every plan and step), exact message text, marker-before-send, at-most-once with a dead
   Telegram, reconcile-driven single message, sweep guards.
+
+### CI policy - no CI on push, local cheap gate, daily train (2026-11-24, branch rm/B-ci-policy)
+verify.yml is workflow_dispatch only (input tier=full|cheap, default full: the same matrix as before; cheap = G1 + one G2 leg). tools/cheap_gate.py = the local cheap gate (tests/test_cheap_gate.py). Policy text: ROADMAP 0.8a (CI BUDGET replaced, DAILY TRAIN added), verify-change SKILL.md, CLAUDE.md.
+Measured billable minutes (ceil per job): push run 27-31 (wall 4-9 min); full dispatch 109-123 (wall 9-11 min). Last 40 runs: 29 push + 11 dispatch.
