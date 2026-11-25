@@ -65,7 +65,7 @@ def check():
 def run(targets):
     t0 = time.time()
     p = subprocess.run([sys.executable, '-m', 'pytest', '-p', 'no:cacheprovider', *targets],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace')    # pytest prints Arabic: never let the Windows default codec crash the runner
     tail = (p.stdout + p.stderr).strip().splitlines()
     print('\n'.join(tail[-25:]))
     m = re.search(r'(\d+) passed', p.stdout)
