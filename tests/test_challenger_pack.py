@@ -300,9 +300,9 @@ def test_a_duplicate_and_a_fourth_challenger_are_refused_with_a_message(env, tmp
     assert tg.edits[-1].startswith('⛔ التسجيل اتمنع: at most 3 challengers') and len(runner.registry.challengers()) == 3
 
 
-def test_the_command_is_listed_in_help_and_nothing_here_can_promote(env):
+def test_the_command_is_listed_in_more_and_nothing_here_can_promote(env):
     tg, runner = env
-    bot.handle_message(msg('/help', doc=False))
+    bot.handle_message(msg('/more', doc=False))
     assert '/import_model (ردّ على ملف موديل مرشّح) تسجيله في الظل - بتأكيد، من غير تداول' in tg.msgs[-1]
     src = open(os.path.join(os.path.dirname(__file__), '..', 'challenger_pack.py'), encoding='utf-8').read()
     assert "'champion'" not in src and 'set_status' not in src                                            # the package side has no way to promote

@@ -209,7 +209,7 @@ def test_main_startup_message_shows_the_real_balance_not_the_env_placeholder(mon
     startup = next(t for t in sent if 'بوت الإشارات اشتغل' in t)
     assert '267.50' in startup and '260' not in startup
     assert 'Binance' in startup
-    assert 'يدوي' in startup and 'تلقائي حقيقي' in startup and 'testnet' in startup
+    assert 'يدوي' in startup and 'تلقائي حقيقي' in startup and 'testnet' not in startup
     assert '5' in startup and '3' in startup
 
 

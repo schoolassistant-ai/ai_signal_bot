@@ -2055,8 +2055,9 @@ def _announce_tp_fill(sig, fsym, label, probed, wanted, remaining_amt, ctx):
         return
     _persist_state()                                              # the marker is on disk BEFORE the message
     n = int(label[2:])
-    _tg(ctx, f"{ctx.telegram_prefix} 🎯 {fsym}: الهدف {_ORDINALS.get(n, n)} اتحقق — اتقفل {word} ({r:+.1f}R | {pnl:+.2f}$). "
-             f"الباقي مستني {nxt_label.upper()} عند {trades.fmt(nxt_px, d)}، والـ SL عند {trades.fmt(sl_disp, d)}.", ref=sig.get('id'))
+    with telegram.quiet():                                        # a TP leg that filled is good news, not an alert: no sound
+        _tg(ctx, f"{ctx.telegram_prefix} 🎯 {fsym}: الهدف {_ORDINALS.get(n, n)} اتحقق — اتقفل {word} ({r:+.1f}R | {pnl:+.2f}$). "
+                 f"الباقي مستني {nxt_label.upper()} عند {trades.fmt(nxt_px, d)}، والـ SL عند {trades.fmt(sl_disp, d)}.", ref=sig.get('id'))
 
 
 def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None, remaining_amt=None):
@@ -2436,10 +2437,11 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     if ctx is not _TESTNET_CTX or config.TESTNET_NOTIFY == 'on':
         summary = _record_exit(sig, fsym, ctx)                      # the real exit legs from the exchange's own fills (never raises)
     _persist_state()                                               # marker + closed_at + pnl + exit reason are on disk BEFORE the send
-    if summary:
-        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}", ref=sig.get('id'))
-    else:
-        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}", ref=sig.get('id'))
+    with (telegram.quiet() if (real_r is not None and real_r >= 0) else contextlib.nullcontext()):      # a winning close is information (silent); a loss, or an unknown result, rings
+        if summary:
+            _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}", ref=sig.get('id'))
+        else:
+            _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}", ref=sig.get('id'))
 
 
 EXIT_FILLS_ATTEMPTS = 3       # A2/F5: reads of the fills listing before the close message is built (the last leg is sometimes not visible yet)

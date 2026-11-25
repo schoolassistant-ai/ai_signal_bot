@@ -57,6 +57,22 @@ class ref:
         return False
 
 
+_quiet = threading.local()
+
+
+class quiet:
+    """`with telegram.quiet(): telegram.send(...)` - the message arrives WITHOUT a sound/vibration (Telegram's disable_notification): routine information (a TP leg that filled, a winning close,
+    the daily report, a clean restart). Everything not sent inside this block stays loud, so an alert (missing SL, failed close, stop, error) is never muted by accident."""
+
+    def __enter__(self):
+        self.prev = getattr(_quiet, 'v', False)
+        _quiet.v = True
+
+    def __exit__(self, *a):
+        _quiet.v = self.prev
+        return False
+
+
 def _first_line(text):
     for ln in str(text).splitlines():
         ln = re.sub(r'<[^>]+>', '', ln).strip()
@@ -106,6 +122,8 @@ def _send(text, reply_markup=None):
     payload = {'chat_id': config.TELEGRAM_CHAT_ID, 'text': text, 'parse_mode': 'HTML', 'disable_web_page_preview': True}
     if reply_markup:
         payload['reply_markup'] = reply_markup
+    if getattr(_quiet, 'v', False):
+        payload['disable_notification'] = True
     for attempt in range(3):
         try:
             r = requests.post(API.format(config.TELEGRAM_BOT_TOKEN, 'sendMessage'), json=payload, timeout=15)

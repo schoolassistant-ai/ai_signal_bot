@@ -1,6 +1,7 @@
 """AI 1H crypto signal bot -> Telegram.
 Every hour after the candle closes: scan all liquid USDT coins, run the LightGBM long/short models,
 send the strongest signals (entry / SL / TP1-3 / leverage sizing) and follow up on open signals."""
+import contextlib
 import html
 import json
 import logging
@@ -674,7 +675,8 @@ def _cmd_shadow():
     except Exception as e:  # noqa: BLE001
         log.warning('/shadow failed: %s', e)
         text = shadow_report.LABEL + 'مقدرتش أقرا بيانات الظل دلوقتي.'
-    telegram.send_long(text)
+    with telegram.quiet():                                          # the daily report is information, not an alert: no sound
+        telegram.send_long(text)
 
 
 def maybe_send_daily_report():
@@ -2592,6 +2594,73 @@ def _pnl_from_rows(rows, side):
     return sum(mine) if mine else None
 
 
+HELP_SHORT = ('📋 <b>الأوامر الأساسية</b>\n'
+              '/s لوحة سريعة: كل حاجة في شاشة واحدة\n'
+              '/status الصفقات المفتوحة بالتفصيل\n'
+              '/stats النتايج\n'
+              '/close SYMBOL قفل صفقة (الحقيقية بزر تأكيد)\n'
+              '/mode وضع التنفيذ: يدوي / تأكيد / تلقائي\n'
+              '/pause وقف الإشارات الجديدة\n'
+              '/resume رجوع الإشارات الجديدة\n'
+              '/stop_all طوارئ: وقف الدخول وقفل كل صفقات البوت الحقيقية (بتأكيد)\n'
+              '/more باقي الأوامر')
+
+LRM = '‎'     # left-to-right mark: keeps a sign / number from jumping around inside Arabic (right-to-left) text
+
+
+def _n(text):
+    """A number (or any ASCII token) shown the same in every client: <code> + LRM so '+0.4R' never renders as '0.4R+' inside Arabic text."""
+    return f'<code>{LRM}{text}</code>'
+
+
+def _dashboard_text():
+    """/s: ONE screen - mode, risk guards, today's R, every real open position with its P&L and SL state, the last results. Read-only. State is read under the lock, the exchange afterwards."""
+    with trades.LOCK:
+        mode = STATE.get('mode', 'MANUAL')
+        live_open = [(o.get('futures') or o['symbol'], o['side'], o, bool(o.get('live_sl_missing')) or not o.get('live_sl_client_algo_id')) for o in execution._tracked_open(STATE, execution._LIVE_CTX)]
+        recent = sorted((c for c in STATE['closed'] + STATE['open'] if c.get('live_status') == 'closed' and c.get('live_realized_R') is not None),
+                        key=lambda c: c.get('live_closed_at') or '', reverse=True)[:3]
+        paused = _pause_status_text()
+        daily_R = execution.live_daily_realized_R(STATE)
+        baseline = execution.live_equity_baseline(STATE)
+    lines = ['📊 <b>لوحة سريعة</b>', f'⚙️ {MODE_LABELS.get(mode, mode)}']
+    if paused:
+        lines.append(paused)
+    cap = config.MAX_OPEN_LIVE
+    lines.append(f'🤖 صفقات حقيقية: {_n(f"{len(live_open)}/{cap}")}')
+    lines.append(f'📅 النهاردة: {_n(f"{daily_R:+.2f}R")} (الحد {_n(f"-{config.DAILY_LOSS_LIMIT_R:g}R")})')
+    try:
+        bal, _src = account_sync.get_balance_for_sizing()
+        if baseline:
+            floor = baseline * (1 - config.EQUITY_STOP_PCT / 100)
+            lines.append(f'💰 الرصيد: {_n(f"{bal:.2f}$")} | البداية {_n(f"{baseline:.2f}$")} ({_n(f"{(bal / baseline - 1) * 100:+.1f}%")}) | وقف الأمان {_n(f"{floor:.2f}$")}')
+        else:
+            lines.append(f'💰 الرصيد: {_n(f"{bal:.2f}$")}')
+    except Exception as e:  # noqa: BLE001
+        log.warning('/s: balance unavailable: %s', e.__class__.__name__)
+        lines.append('💰 الرصيد: ؟ (مقدرتش أقراه دلوقتي)')
+    rows = []
+    if live_open:
+        try:
+            rows = execution._LIVE_CTX.be.position_risk()
+        except Exception as e:  # noqa: BLE001
+            log.warning('/s: position_risk failed: %s', e.__class__.__name__)
+            rows = None
+        now = trades.utcnow()
+        lines.append('')
+        for fsym, side, o, no_sl in live_open:
+            pnl = None if rows is None else _pnl_from_rows([r for r in rows if r['symbol'] == fsym], side)
+            hrs = (now - datetime.fromisoformat(o.get('live_opened_at') or o['entry_time'])).total_seconds() / 3600
+            sl = '🚨 من غير SL' if no_sl else 'SL ✅'
+            lines.append(f'• {fsym} {side} | {_n(f"{pnl:+.2f}$") if pnl is not None else "؟"} | {_n(f"{hrs:.1f}")} ساعة | {sl}')
+    if recent:
+        lines.append('')
+        lines.append('🏁 آخر النتايج: ' + ' • '.join(f"{c.get('futures') or c['symbol']} {_n(format(c['live_realized_R'], '+.2f') + 'R')}" for c in recent))
+    lines.append('')
+    lines.append('التفاصيل: /status  /stats  /help')
+    return '\n'.join(lines)
+
+
 def _open_positions_section(header, sigs, p, ctx, now):
     """/status's per-engine section (live or testnet): symbol, side, entry, SL, exit plan, qty,
     hours open, unrealized PnL - read-only (position_risk is a GET), built fresh on every call.
@@ -2645,13 +2714,17 @@ def _open_positions_section(header, sigs, p, ctx, now):
 def handle_message(m):
     txt = (m.get('text') or '').strip()
     low = txt.lower()
-    if low.startswith('/status'):
+    words = low.split()
+    if words and words[0].split('@')[0] == '/s':                    # exact '/s' (not /status /stats /shadow /start /stop_all)
+        telegram.send(_dashboard_text())
+    elif low.startswith('/status'):
+        want_testnet = 'testnet' in words[1:]                        # testnet is hidden unless asked for: /status testnet
         with trades.LOCK:
             taken = [o for o in STATE['open'] if trades.status(o) == 'taken']
             pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
             # T0.5b: _tracked_open scans open + closed (a real position is shown whatever the bot layer says)
             live_open = execution._tracked_open(STATE, execution._LIVE_CTX)
-            testnet_open = execution._tracked_open(STATE, execution._TESTNET_CTX)
+            testnet_open = execution._tracked_open(STATE, execution._TESTNET_CTX) if want_testnet else []
             paused_note = _pause_status_text()
             mode = STATE.get('mode', 'MANUAL')
             if mode == 'AUTO':
@@ -2692,6 +2765,8 @@ def handle_message(m):
                                                   execution._TESTNET_CTX, now))
         telegram.send('\n'.join(lines))
     elif low.startswith('/stats'):
+        want_testnet = 'testnet' in words[1:]                        # testnet is hidden unless asked for: /stats testnet
+
         def section(fn, **kw):
             full, d30 = fn(STATE, **kw), fn(STATE, 30, **kw)
             # skip the 30-day block when it's identical to all-time (nothing older than 30 days)
@@ -2715,7 +2790,7 @@ def handle_message(m):
                          section(trades.user_stats_text, exclude_version=cur)]
             has_testnet = execution.enabled() or any(
                 c.get('exec_status') == 'closed' for c in STATE['closed'] + STATE['open'])
-            if has_testnet:
+            if has_testnet and want_testnet:
                 parts.append(section(execution.stats_text))
             has_live = execution.live_enabled() or any(
                 c.get('live_status') == 'closed' for c in STATE['closed'] + STATE['open'])
@@ -2919,6 +2994,8 @@ def handle_message(m):
                           {'text': '✅ قفل الكل', 'callback_data': 'panic_confirm:yes'},
                           {'text': '❌ إلغاء', 'callback_data': 'panic_confirm:no'}]]})
     elif low.startswith('/help') or low.startswith('/start'):
+        telegram.send(HELP_SHORT)
+    elif low.startswith('/more'):
         telegram.send('/status الصفقات المفتوحة (داخلها ومنتظرة قرارك)\n/stats النتايج\n'
                       '/close SYMBOL [price] تقفل صفقة داخلها يدوي\n'
                       '/plan SYMBOL TP1|TP2|TP3|CURRENT تغيير خطة الخروج لصفقة مفتوحة\n'
@@ -2926,6 +3003,9 @@ def handle_message(m):
                       '/model بيانات الموديل الحالي\n/account حساب Binance (رصيد/صفقات مباشرة/يدوية)\n'
                       '/orders صفقات وأوامر Testnet المفتوحة\n/panic قفل كل صفقات Testnet فوراً (بتأكيد)\n'
                       '/stop_all قفل كل صفقات البوت الحقيقية ووقف الدخول (بتأكيد، الاسم القديم /panic_live)\n'
+                      '/s لوحة سريعة (كل حاجة في شاشة)\n/mode وضع التنفيذ يدوي/تأكيد/تلقائي\n'
+                      '/reset_baseline إعادة ضبط نقطة بداية رأس المال لرصيدك الحالي (بتأكيد)\n'
+                      '/status testnet و /stats testnet بيعرضوا صفقات ونتايج Testnet (مخفية افتراضياً)\n'
                       '/exec_debug SYMBOL [testnet|live] فحص قراءة فقط لأوامر العملة الحقيقية مقابل المتوقع\n'
                       '/repair_costs [apply] إعادة حساب عمولات/تمويل الصفقات المقفولة (تجربة بدون تنفيذ، apply بينفذ)\n'
                       '/e2e [SYMBOL] فحص تكامل Testnet كامل (دخول/SL/TP/قفل/تنضيف) - بتأكيد\n'
@@ -3185,9 +3265,11 @@ def main():
         except Exception as e:
             log.exception('sending state.json recovery warning failed: %s', e)
 
+    startup_mode_loud = False
+    startup_mode_note = None          # A2: the resume / "came back MANUAL" notice is folded into the ONE startup message below (it used to be a second message)
     if _STARTUP_MODE_RESET:
         # Same reasoning as LOAD_WARNING above: _pop_startup_mode_reset ran at module-import
-        # time, too early for Telegram - send the "mode silently came back MANUAL" alert now.
+        # time, too early for Telegram - the "mode silently came back MANUAL" notice is built now.
         try:
             if not _marker_persisted:
                 resumed, why = False, ('مقدرناش نحفظ حالة البوت على الديسك.'
@@ -3200,11 +3282,12 @@ def main():
                     log.exception('planned-restart mode resume crashed - staying MANUAL: %s', e)
                     resumed, why = False, f'فشل غير متوقع ({str(e)[:120]}).'
             if resumed:
-                telegram.send(_planned_resume_text(_STARTUP_MODE_RESET[0]))
+                startup_mode_note = _planned_resume_text(_STARTUP_MODE_RESET[0])
             else:
-                telegram.send(_startup_mode_reset_text(*_STARTUP_MODE_RESET, why=why))
+                startup_mode_note = _startup_mode_reset_text(*_STARTUP_MODE_RESET, why=why)
+                startup_mode_loud = True                                  # the mode did NOT come back by itself: that one rings
         except Exception as e:
-            log.exception('sending startup mode-reset warning failed: %s', e)
+            log.exception('building the startup mode notice failed: %s', e)
 
     try:
         paused_note = _pause_status_text()
@@ -3218,15 +3301,24 @@ def main():
             log.warning('startup balance resolution failed (%s) - falling back to env ACCOUNT_BALANCE', e)
             balance, balance_source = config.ACCOUNT_BALANCE, 'env'
         source_txt = {'binance': '(من Binance، مباشر)', 'env': '(ACCOUNT_BALANCE، مش من Binance)'}.get(balance_source, '')
-        telegram.send(f"🤖 <b>بوت الإشارات اشتغل</b>\n"
-                      f"العملات اللي بيفحصها: {len(rows)} (حجم تداول ≥ {config.MIN_VOLUME_USD / 1e6:g}M$"
-                      f"{'، ولها فيوتشرز' if config.FUTURES_ONLY else ''})\n"
-                      f"رصيد {balance:,.2f}$ {source_txt} | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x\n"
-                      f"أقصى صفقات مفتوحة: يدوي/إشارات {config.MAX_OPEN} | تلقائي حقيقي {config.MAX_OPEN_LIVE} | testnet {config.MAX_OPEN_TESTNET}\n"
-                      f"الموديل: {MODEL.model_version} (متدرب لحد {MODEL.meta['trained_at'][:10]})\n/help للأوامر"
-                      + (f"\n\n{paused_note}" if paused_note else ''))
+        startup_text = (f"🤖 <b>بوت الإشارات اشتغل</b>\n"
+                        f"العملات اللي بيفحصها: {len(rows)} (حجم تداول ≥ {config.MIN_VOLUME_USD / 1e6:g}M$"
+                        f"{'، ولها فيوتشرز' if config.FUTURES_ONLY else ''})\n"
+                        f"رصيد {balance:,.2f}$ {source_txt} | مخاطرة {config.RISK_PCT}% | رافعة {config.LEVERAGE:g}x\n"
+                        f"أقصى صفقات مفتوحة: يدوي/إشارات {config.MAX_OPEN} | تلقائي حقيقي {config.MAX_OPEN_LIVE}\n"
+                        f"الموديل: {MODEL.model_version} (متدرب لحد {MODEL.meta['trained_at'][:10]})\n/s لوحة سريعة | /help للأوامر"
+                        + (f"\n\n{paused_note}" if paused_note else '')
+                        + (f"\n\n{startup_mode_note}" if startup_mode_note else ''))
+        with (contextlib.nullcontext() if startup_mode_loud else telegram.quiet()):       # a clean start is information (silent); a mode that came back MANUAL is an alert (rings)
+            telegram.send(startup_text)
+        startup_mode_note = None
     except Exception as e:
         log.exception('startup telegram message failed: %s', e)
+    if startup_mode_note:                                             # the startup message itself failed: the mode notice must still reach the owner
+        try:
+            telegram.send(startup_mode_note)
+        except Exception as e:  # noqa: BLE001
+            log.exception('sending the startup mode notice failed: %s', e)
 
     if os.getenv('RUN_NOW', '').lower() in ('1', 'true'):
         try:
