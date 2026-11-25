@@ -484,7 +484,7 @@ def _fire_on_fill(st, sig, fsym, ctx=_TESTNET_CTX):
         log.warning('on_fill attribution hook failed for %s: %s', fsym, e)
 
 
-def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX, known_flat=False):
+def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX, known_flat=False, strict=False, force_scoped=False):
     """T0.5 INVARIANT: the exchange SL/TPs are NEVER cancelled while the position is non-zero. Unless the caller has
     just proved the position flat (known_flat=True), the position is read here first; non-zero or unreadable = REFUSE
     (nothing touched, order ids and order_gen untouched) and return False. Returns True once the cancel ran.
@@ -517,7 +517,9 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX, known_flat=False):
     of the position all over again, over-committing more reduce-only quantity than the position
     actually still holds (found the hard way: this silently flipped a signal's real position
     short, which reconcile then saw as a permanently non-zero amount with no SL ever able to
-    attach correctly again)."""
+    attach correctly again).
+    A1/F1 (only the _finalize_close flag path passes these): strict=True returns False, cancelling NOTHING, when either open-order listing fails (the default keeps the old
+    'treat a failed listing as nothing to cancel'); force_scoped=True cancels only orders whose client id starts with THIS signal's id, also on the testnet engine."""
     p = ctx.field_prefix
     if not known_flat:
         try:
@@ -533,11 +535,15 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX, known_flat=False):
         still_open_algo_ids = {a.get('clientAlgoId') for a in (ctx.be.open_algo_orders(fsym) or [])}
     except Exception as e:
         log.warning('open_algo_orders failed for %s (cancel pre-check): %s', fsym, e)
+        if strict:
+            return False
         still_open_algo_ids = set()
     try:
         still_open_order_ids = {o.get('clientOrderId') for o in (ctx.be.open_orders(fsym) or [])}
     except Exception as e:
         log.warning('open_orders failed for %s (cancel pre-check): %s', fsym, e)
+        if strict:
+            return False
         still_open_order_ids = set()
     bumped = False
     if sig.get(f'{p}_sl_client_algo_id') in still_open_algo_ids:
@@ -549,7 +555,7 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX, known_flat=False):
             bumped = True
     if bumped:
         sig[f'{p}_order_gen'] = sig.get(f'{p}_order_gen', 0) + 1
-    if not ctx.scope_cancels_to_signal:
+    if not ctx.scope_cancels_to_signal and not force_scoped:
         try:
             ctx.be.cancel_all_algo_open_orders(fsym)
         except Exception as e:
@@ -560,19 +566,23 @@ def _cancel_all_bot_orders(sig, fsym, ctx=_TESTNET_CTX, known_flat=False):
             log.warning('cancel_all_open_orders failed for %s: %s', fsym, e)
         return True
     prefix = sig['id']
+    all_ok = True
     for aid in still_open_algo_ids:
         if (aid or '').startswith(prefix):
             try:
                 ctx.be.cancel_algo_order(aid)
             except Exception as e:
                 log.warning('cancel_algo_order failed for %s/%s: %s', fsym, aid, e)
+                all_ok = False
     for oid in still_open_order_ids:
         if (oid or '').startswith(prefix):
             try:
                 ctx.be.cancel_order(fsym, oid)
             except Exception as e:
                 log.warning('cancel_order failed for %s/%s: %s', fsym, oid, e)
-    return True
+                all_ok = False
+    # strict (A1/F1): a stale closePosition SL left behind on a flat symbol could later close a DIFFERENT position there, so a failed cancel is 'not done' (retried next pass)
+    return all_ok or not strict
 
 
 # ---- entry (2a-2e) ----
@@ -2344,6 +2354,34 @@ def _persist_state():
         log.warning('state persist before the close message failed: %s', e.__class__.__name__)
 
 
+def _double_flat_on(ctx):
+    return config.FINALIZE_DOUBLE_FLAT in ('both', 'testnet' if ctx.field_prefix == 'exec' else 'live')
+
+
+def _confirm_flat(sig, fsym, ctx):
+    """A1/F1: True only when a SECOND read, config.FLAT_CONFIRM_DELAY_S after the caller's, shows the symbol flat in BOTH the per-symbol and the account-wide position list. A position
+    in either, or a failed read, returns False (nothing is touched by the caller; <p>_seen_amt is updated when a position is seen). One ERROR log + health record per episode."""
+    p = ctx.field_prefix
+    time.sleep(config.FLAT_CONFIRM_DELAY_S)
+    try:
+        one = ctx.be.position_risk(fsym)
+        allp = ctx.be.position_risk()
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s [%s]: second flat read failed (%s) - not finalizing this pass', fsym, p, e.__class__.__name__)
+        return False
+    amt = abs(one[0]['position_amt']) if one else 0.0
+    if not amt:
+        amt = max([abs(r.get('position_amt') or 0.0) for r in (allp or []) if r.get('symbol') == fsym] or [0.0])
+    if amt > 0:
+        sig[f'{p}_seen_amt'] = amt
+        if not sig.get(f'{p}_flat_misread'):
+            sig[f'{p}_flat_misread'] = True
+            log.error('%s [%s]: the first flat read was WRONG - the position (%s) still exists; SL/TPs left untouched', fsym, p, amt)
+            health.record('flat_misread', ctx=p, symbol=fsym)
+        return False
+    return True
+
+
 def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     """The position is gone (amt==0): cancel any stragglers, pull real income since the real
     entry, and finalize this signal's execution-layer result. Idempotent AND race-safe: the
@@ -2355,14 +2393,28 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     moment later. The status flip below happens FIRST, under trades.LOCK, before any of the
     slower per-close work (network calls, Telegram) - a plain `if ...: return` with no lock
     (the original code) lets two threads both pass the check before either sets 'closed',
-    exactly what caused a real production duplicate close message."""
+    exactly what caused a real production duplicate close message.
+    A1/F1 (config.FINALIZE_DOUBLE_FLAT names this engine): the caller's single flat read is NOT trusted. A second read >= FLAT_CONFIRM_DELAY_S later (symbol + account-wide) must agree,
+    and the signal's OWN orders (client-id prefix) must be cancelled successfully, BEFORE the status flips; anything else leaves the signal 'open' with its SL/TPs untouched and the
+    next pass retries. The delay is slept with no lock held."""
     p = ctx.field_prefix
+    strict = _double_flat_on(ctx)
+    if strict:
+        if sig.get(f'{p}_status') == 'closed':
+            return
+        if not _confirm_flat(sig, fsym, ctx):
+            return
+        if not _cancel_all_bot_orders(sig, fsym, ctx, known_flat=True, strict=True, force_scoped=True):
+            log.error('%s [%s]: flat confirmed twice but the signal\'s own SL/TP orders could not be cancelled - signal stays open, retried next pass', fsym, p)
+            health.record('finalize_cancel_failed', ctx=p, symbol=fsym)
+            return
     with trades.LOCK:
         if sig.get(f'{p}_status') == 'closed':
             return
         sig[f'{p}_status'] = 'closed'
         first = trades.mark_announced(sig, f'fin:{p}')            # T2.dup: this close is announced once, ever (persisted with the signal)
-    _cancel_all_bot_orders(sig, fsym, ctx, known_flat=True)    # only reached for a position the caller read as flat
+    if not strict:
+        _cancel_all_bot_orders(sig, fsym, ctx, known_flat=True)    # only reached for a position the caller read as flat
     sig[f'{p}_closed_at'] = trades.utcnow().isoformat()
     sig[f'{p}_close_reason'] = sig.get(f'{p}_close_reason') or 'closed'
     # always present, even if the match below is pending/fails
@@ -2410,8 +2462,8 @@ def _record_exit(sig, fsym, ctx):
     except Exception as e:  # noqa: BLE001
         log.warning('%s/%s: exit legs unavailable (%s) - plain close message', fsym, p, e.__class__.__name__)
         cr = sig.get(f'{p}_close_reason')
-        if cr in ('time', 'panic'):
-            sig[f'{p}_exit_reason'] = 'TIME' if cr == 'time' else 'PANIC'
+        if cr in ('time', 'panic', 'manual'):
+            sig[f'{p}_exit_reason'] = {'time': 'TIME', 'panic': 'PANIC', 'manual': 'MANUAL'}[cr]
         return ''
 
 
@@ -2896,7 +2948,114 @@ def live_recover_orphaned_entries(st):
 
 
 def live_panic(st):
+    if config.PANIC_EXTENDED:
+        return panic_extended(st, _LIVE_CTX)
     return panic(st, _LIVE_CTX)
+
+
+class PanicResult(list):
+    """The symbols closed (a plain list for every old caller) + what an extended stop-all found but did NOT close: .failed (close not confirmed - SL/TPs left in place),
+    .no_sl (a bot-prefixed position that had no open stop order - reported loudly), .untouched (a position with no bot client id: never touched)."""
+    def __init__(self, it=()):
+        super().__init__(it)
+        self.failed, self.no_sl, self.untouched = [], [], []
+
+
+# bot client ids are '<SYMBOL>-<10 digit hour stamp>' + optional '-<suffix>' (trades signal ids); anything else on an exchange order is not the bot's
+_BOT_ID_RE = re.compile(r'^([A-Z0-9]+-\d{10})(?:-|$)')
+
+
+def _bot_prefix_of(client_id):
+    m = _BOT_ID_RE.match(client_id or '')
+    return m.group(1) if m else None
+
+
+def panic_extended(st, ctx=_LIVE_CTX):
+    """A1/F3 (config.PANIC_EXTENDED), the stop-all behind /stop_all. The caller has ALREADY set the mode to MANUAL. Handles (1) every tracked 'open' signal exactly like panic(), (2) every
+    'entering' signal: the T0.13 recovery adopts + protects a real position (or settles a flat one) and the adopted position is then closed, (3) positions nobody tracks: closed ONLY when
+    an open order/algo order on that symbol carries the bot's own client-id pattern; a position without one is NEVER touched (listed in .untouched). Every close is the one sanctioned
+    exit (reduceOnly MARKET -> verify flat -> cancel only the bot's own ids). A close that is not confirmed goes to .failed and is NOT reported as closed (its SL/TPs stay). Never raises past
+    the per-position handlers; a failed read of the account positions is itself reported through .failed."""
+    p = ctx.field_prefix
+    res = PanicResult()
+    handled = set()
+    for sig in _tracked_open(st, ctx):
+        fsym = sig.get('futures') or sig['symbol']
+        handled.add(fsym)
+        ok = _close_flat_then_cancel(sig, fsym, f"{sig['id']}-PANIC", ctx)
+        sig[f'{p}_close_reason'] = 'panic'
+        (res if ok else res.failed).append(fsym)
+    for sig in [s for s in st['open'] + st['closed'] if s.get(f'{p}_status') == 'entering']:
+        fsym = sig.get('futures') or sig['symbol']
+        try:
+            _recover_entering_one(st, sig, ctx)
+        except Exception as e:  # noqa: BLE001
+            log.warning('stop-all: recovery of %s failed (%s)', fsym, e.__class__.__name__)
+        handled.add(fsym)
+        if sig.get(f'{p}_status') == 'open':
+            ok = _close_flat_then_cancel(sig, fsym, f"{sig['id']}-PANIC", ctx)
+            sig[f'{p}_close_reason'] = 'panic'
+            (res if ok else res.failed).append(fsym)
+        elif sig.get(f'{p}_status') == 'entering':
+            res.failed.append(f'{fsym} (دخول لسه جاري - هنفحصه تاني)')
+    try:
+        rows = [r for r in ctx.be.position_risk() if abs(r.get('position_amt') or 0.0) > 0]
+    except Exception as e:  # noqa: BLE001
+        log.error('stop-all: could not read the account positions (%s)', e.__class__.__name__)
+        res.failed.append('قراءة المراكز فشلت - راجع Binance يدوي')
+        rows = []
+    known_status = {s.get('id'): s.get(f'{p}_status') for s in st['open'] + st['closed']}
+    for r in rows:
+        fsym = r['symbol']
+        if fsym in handled:
+            continue
+        try:
+            algos = ctx.be.open_algo_orders(fsym) or []
+            orders = ctx.be.open_orders(fsym) or []
+        except Exception as e:  # noqa: BLE001
+            log.error('stop-all: could not list the orders of %s (%s)', fsym, e.__class__.__name__)
+            res.untouched.append(f'{fsym} (مقدرناش نقرا أوامره)')
+            continue
+        ids = [(a.get('clientAlgoId'), a) for a in algos] + [(o.get('clientOrderId'), o) for o in orders]
+        found = sorted({_bot_prefix_of(i) for i, _ in ids if _bot_prefix_of(i)})
+        # an id of a signal the state already shows CLOSED is a stale leftover, not proof that this position is the bot's (it may be a manual one opened later): never closed on that basis
+        prefixes = [x for x in found if known_status.get(x) != 'closed']
+        if found and not prefixes:
+            res.untouched.append(f'{fsym} (فيه أوامر بوت قديمة لصفقة مقفولة - راجعها يدوي)')
+            continue
+        if not prefixes:
+            has_stop = any((a.get('orderType') or a.get('type')) in ('STOP_MARKET', 'STOP') for a in algos)
+            res.untouched.append(f"{fsym} ({'عليه SL' if has_stop else 'من غير SL'}) - مش من أوامر البوت")
+            continue
+        has_bot_sl = any(_bot_prefix_of(a.get('clientAlgoId')) and (a.get('orderType') or a.get('type')) in ('STOP_MARKET', 'STOP') for a in algos)
+        if not has_bot_sl:
+            res.no_sl.append(fsym)
+            log.error('stop-all: %s is a bot-prefixed position with NO open SL - closing it', fsym)
+        pseudo = {'id': prefixes[0], 'symbol': fsym, 'futures': fsym}
+        ok = _close_flat_then_cancel(pseudo, fsym, f'{prefixes[0]}-PANIC', ctx)
+        if ok:
+            for extra in prefixes[1:]:
+                _cancel_all_bot_orders({'id': extra, 'symbol': fsym, 'futures': fsym}, fsym, ctx, known_flat=True)
+            res.append(fsym)
+        else:
+            res.failed.append(fsym)
+    try:
+        reconcile(st, ctx)
+    except Exception as e:  # noqa: BLE001
+        log.warning('post-stop-all reconcile failed: %s', e)
+    return res
+
+
+def panic_report_lines(res):
+    """The Telegram lines for what an extended stop-all did NOT simply close (empty for a plain list). Loud on purpose."""
+    lines = []
+    if getattr(res, 'no_sl', None):
+        lines.append(f"🚨🚨 مركز البوت ده كان من غير SL على Binance: {', '.join(res.no_sl)} - راجعه دلوقتي")
+    if getattr(res, 'failed', None):
+        lines.append(f"🚨 مقفلش (الـ SL والـ TP لسه شغالين): {', '.join(res.failed)}")
+    if getattr(res, 'untouched', None):
+        lines.append(f"ℹ️ مراكز مش بتاعة البوت ومتلمستش: {', '.join(res.untouched)}")
+    return lines
 
 
 def live_orders_text(st):
