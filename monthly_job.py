@@ -62,7 +62,9 @@ def make_cfg(env=None, workdir=None):
                 publish=e.get('MONTHLY_PUBLISH', '').lower() == 'true', report_only=e.get('MONTHLY_REPORT_ONLY', '').lower() == 'true', champion_dir=e.get('CHAMPION_DIR') or CHAMPION_DIR_DEFAULT,
                 coins=[c for c in e.get('MONTHLY_COINS', '').split(',') if c] or None,
                 ref_mtm_dd_pct=float(e['RECIPE_REF_MTM_DD_PCT']) if e.get('RECIPE_REF_MTM_DD_PCT') else None,
-                stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)))      # report-only run: shifted walk-forward windows (0 = off)
+                stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)),      # report-only run: shifted walk-forward windows (0 = off)
+                attr_dump=(e.get('MONTHLY_ATTR_DUMP') or '').lower() == 'true',      # report-only run: the P2 attribute dump (attr_dump.py), default off
+                stop_slip_r=min(max(float(e.get('MONTHLY_STOP_SLIP_R') or 0.0), 0.0), 0.5))      # report-only run: STRESS extra stop-market slippage in R on every stop-loss exit of the simulated cells (0 = off)
 
 
 def bundled_meta():
@@ -111,8 +113,56 @@ def code_commit():
         return 'unknown'
 
 
+def cgroup_mem(root='/sys/fs/cgroup'):
+    """The CONTAINER's memory (cgroup v2, then v1) in MB, best effort: current / peak / limit plus the split of the current value into `anon` (the processes' own memory) and `file` (page cache of the
+    files read: archives, shards - reclaimable, not what an OOM kill is about) and the cumulative `oom_kill` count (v2 memory.events). A dashboard shows current/peak INCLUDING the page cache, so
+    it can be far above the process RSS (VmHWM) of the G5 lines; anon vs file settles which it is. None where unreadable."""
+    def num(pth):
+        try:
+            with open(os.path.join(root, pth)) as f:
+                v = f.read().strip()
+            return None if v in ('', 'max') else int(v)
+        except (OSError, ValueError):
+            return None
+
+    def first(*paths):
+        for pth in paths:
+            v = num(pth)
+            if v is not None:
+                return v
+        return None
+
+    def stat(*paths, keys):
+        for pth in paths:
+            try:
+                with open(os.path.join(root, pth)) as f:
+                    d = {k: int(v) for k, v in (ln.split() for ln in f if len(ln.split()) == 2)}
+            except (OSError, ValueError):
+                continue
+            for k in keys:
+                if k in d:
+                    return d[k]
+        return None
+
+    def mb(x):
+        return None if x is None else x / 1048576.0
+    oom = None
+    try:
+        with open(os.path.join(root, 'memory.events')) as f:
+            oom = next((int(ln.split()[1]) for ln in f if ln.startswith('oom_kill ')), None)
+    except (OSError, ValueError):
+        pass
+    return {'current': mb(first('memory.current', 'memory/memory.usage_in_bytes')), 'peak': mb(first('memory.peak', 'memory/memory.max_usage_in_bytes')),
+            'limit': mb(first('memory.max', 'memory/memory.limit_in_bytes')), 'anon': mb(stat('memory.stat', 'memory/memory.stat', keys=('anon', 'total_rss', 'rss'))),
+            'file': mb(stat('memory.stat', 'memory/memory.stat', keys=('file', 'total_cache', 'cache'))), 'oom_kill': oom}
+
+
+def _mb(x):
+    return 'n/a' if x is None else f'{x:.0f}'
+
+
 class Stages:
-    """Seconds + peak RSS per stage (the G5 numbers)."""
+    """Seconds + peak RSS per stage (the G5 numbers) + the container (cgroup) memory."""
 
     def __init__(self, log):
         self.rows, self.log = [], log
@@ -125,8 +175,9 @@ class Stages:
             return fn(*a, **k)
         finally:
             cur, peak = T.mem_mb()
-            self.rows.append(dict(stage=name, seconds=round(time.time() - t0, 1), peak_rss_mb=round(peak) if peak else None))
-            self.log(f'  [G5] stage {name}: {self.rows[-1]["seconds"]} s, peak RSS {self.rows[-1]["peak_rss_mb"]} MB')
+            cg = cgroup_mem()
+            self.rows.append(dict(stage=name, seconds=round(time.time() - t0, 1), peak_rss_mb=round(peak) if peak else None, cgroup_peak_mb=None if cg['peak'] is None else round(cg['peak'])))
+            self.log(f'  [G5] stage {name}: {self.rows[-1]["seconds"]} s, peak RSS {self.rows[-1]["peak_rss_mb"]} MB, container memory now {_mb(cg["current"])} (anon {_mb(cg["anon"])} + file cache {_mb(cg["file"])}) / peak {_mb(cg["peak"])} / limit {_mb(cg["limit"])} MB, oom kills {cg["oom_kill"]}')
 
 
 # ------------------------------------------------------------------------------------------------ 1 fetch
@@ -275,6 +326,33 @@ def wf_run(D, grid0_ms, cfg, log, guard_fn=None):
     res = W.evaluate(tr, grid0_ms, span_h)
     D['wf_signals'] = tr                                       # the walk-forward signals (for the descriptive live-setup block)
     return res, info, span_h, folds
+
+
+def _attr_dump(D, raw, grid0, info, cfg, workdir, table=None):
+    """P2 (report-only): every walk-forward signal of the tier with its attributes, R under CURRENT and the taken flag; the cuts with day-block SEs; the feature PSI. The CURRENT / cap-5 portfolio is
+    cross-checked against the decision table printed by the same run (n and mean R); on a mismatch NO cuts are printed. Files: out/attr_spot_signals.csv, out/attr_spot_psi.csv, out/attr_spot_report.txt."""
+    import attr_dump as AD
+    coins = D['coins']
+    stress = XR.STOP_SLIP_R                                      # a combined report-only run may carry the stop-slippage STRESS for its cells; the dump itself is always the frozen convention
+    ref = None
+    cur = ((table or {}).get('plans') or {}).get('CURRENT')
+    if cur:
+        ref = dict(n=cur['n'], mean=cur['mean_R'] if not stress else None)      # under a stress the table's mean R differs by construction; the taken SET (n) is identical (a stop slip changes no exit time)
+    XR.STOP_SLIP_R = 0.0
+    try:
+        text, t, psi_rows, ok = AD.run_dump(D['wf_signals'], D, D['feats'], lambda j: raw[coins[j]], grid0, TIER_USD, info, cfg['warmup_days'] * 24, coins,
+                                            'SPOT xs1-ref walk-forward (tier vol24 >= 5M$, plan CURRENT, cap 5, c2 off)', reference=ref)
+    finally:
+        XR.STOP_SLIP_R = stress
+    if stress:
+        text += chr(10) + f'(this run carries a {stress:g} R stop-slippage STRESS in its decision-table cells; the attribute dump above is NOT stressed and was cross-checked on the taken set only)'
+    out_dir = os.path.join(workdir, 'out')
+    os.makedirs(out_dir, exist_ok=True)
+    _atomic(os.path.join(out_dir, 'attr_spot_report.txt'), text + chr(10))
+    if ok:
+        paths = AD.write_outputs(t, psi_rows, out_dir, 'attr_spot')
+        text += chr(10) + 'files on the trainer volume: ' + ', '.join(paths) + ', ' + os.path.join(out_dir, 'attr_spot_report.txt')
+    return text
 
 
 def _stability(D, raw, grid0, cfg, log, guard_fn=None):
@@ -752,6 +830,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         notify(msg)
         return dict(status='failed', stage='fetch', error='rate limited earlier')
     stage = 'start'
+    slip = cfg.get('stop_slip_r', 0.0) if cfg.get('report_only') else 0.0       # a stress sensitivity of the DESCRIPTIVE cells: never in a run that can publish
+    XR.STOP_SLIP_R = slip
     try:
         symbols = coin_list(cfg)
         champion = load_champion(cfg['champion_dir'])
@@ -787,6 +867,13 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             except Exception as e:  # noqa: BLE001
                 text_b2 = f'BATCH 2 (rolling starts / SL variants / funding): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
             log(text_b2)
+            text_attr = ''
+            if cfg.get('attr_dump'):
+                try:
+                    text_attr = st.run('attr', _attr_dump, D, raw, grid0, info, cfg, wd, table)
+                except Exception as e:  # noqa: BLE001
+                    text_attr = f'P2 ATTRIBUTE DUMP: NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+                log(text_attr)
             text_stab = ''
             if int(cfg.get('stability_windows', 0)) > 0:
                 try:
@@ -795,8 +882,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 except Exception as e:  # noqa: BLE001
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
-            digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published): ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + chr(10) + text_b2 + (chr(10) + text_stab if text_stab else ''))
+            digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
+                      + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
@@ -805,7 +892,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         fit = st.run('fit', fit_models, D, idx, feats, cfg['threads'])
         stage = 'gates'
         gates = {'a_recipe_control': st.run('gate_a', gate_a, D, champion) if champion else {'ok': False, 'reason': 'no xs1-ref champion artifact (research/champion/xs1-ref or CHAMPION_DIR)'},
-                 'b_feature_parity': gate_b(D, xs_in, xs, feats, cfg['warmup_days'] * 24, raw), 'c_no_lookahead': gate_c(D, idx, end_ms, folds, cfg['warmup_days'] * 24), 'd_sanity': gate_d(D, fit, champion, end_ms)}
+                 'b_feature_parity': st.run('gate_b', gate_b, D, xs_in, xs, feats, cfg['warmup_days'] * 24, raw), 'c_no_lookahead': st.run('gate_c', gate_c, D, idx, end_ms, folds, cfg['warmup_days'] * 24),
+                 'd_sanity': st.run('gate_d', gate_d, D, fit, champion, end_ms)}
         reference = ({'max_dd_mtm_pct': cfg['ref_mtm_dd_pct'], 'source': 'RECIPE_REF_MTM_DD_PCT'} if cfg.get('ref_mtm_dd_pct') is not None else state.get('reference'))
         stage = 'verdict'
         ok_block = recipe_ok(summary, gates, reference)
@@ -875,6 +963,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         if isinstance(e, (KeyboardInterrupt, SystemExit)):
             raise
         return dict(status='failed', stage=stage, error=msg)
+    finally:
+        XR.STOP_SLIP_R = 0.0
 
 
 def split_message(text, limit=3500):
@@ -931,6 +1021,58 @@ def schedule_check(workdir, env=None, now=None):
     return True, 'in the window'
 
 
+DEADMAN_DAY = 3                                             # the day AFTER the scheduled one (the Railway cron is `20 3 2,3 * *`): this run never trains, it only checks the month's marker
+DEADMAN_FILE = 'deadman.json'
+
+
+def deadman_check(workdir, env=None, now=None):
+    """DEAD-MAN alert (LOW, trainer only): the failures that print nothing - a start after the day-2 window (delayed container / skipped cron), a run killed by the OS (no Python handler runs),
+    a month where nothing finished, or a finished run that did not publish because MONTHLY_PUBLISH is not true - are caught on day 3 by looking at the marker file, and once at the very start
+    of a day-2 process that is already past its window. At most ONE alert per month and kind (deadman.json). Returns (text or None, kind or None); never raises. A forced run is never judged."""
+    try:
+        e = os.environ if env is None else env
+        if (e.get('MONTHLY_FORCE_RUN') or '').lower() == 'true':
+            return None, None
+        t = time.gmtime(time.time() if now is None else now)
+        month = f'{t.tm_year:04d}-{t.tm_mon:02d}'
+        done = _json(os.path.join(workdir, MARKER), {}) or {}
+        sent = _json(os.path.join(workdir, DEADMAN_FILE), {}) or {}
+        last = f"last finished run: {done.get('month')} / {done.get('status')} / {done.get('version')}" if done else 'no finished run is recorded on this volume at all'
+        how = 'Run it by hand: docs/RAILWAY_SETTINGS.md, section "Running the trainer by hand" (MONTHLY_FORCE_RUN=true, MONTHLY_PUBLISH=true, then `railway cron run --yes`, then REMOVE the one-off variables).'
+        kind = text = None
+        if t.tm_mday == SCHEDULE_DAY and t.tm_hour >= SCHEDULE_HOURS[1] and done.get('month') != month:
+            kind, text = 'late_start', (f'monthly retrain DEAD-MAN: this container started on {month}-02 at {time.strftime("%H:%M", t)} UTC, AFTER the {SCHEDULE_HOURS[0]:02d}:00-{SCHEDULE_HOURS[1]:02d}:00 window, and no run is recorded '
+                                        f'for {month}: nothing will train this month unless you run it. {last}. {how}')
+        elif t.tm_mday == DEADMAN_DAY and SCHEDULE_HOURS[0] <= t.tm_hour < SCHEDULE_HOURS[1]:
+            if done.get('month') != month:
+                kind, text = 'no_run', (f'monthly retrain DEAD-MAN: no finished run for {month} on day 3 (the job was killed, never started or crashed without a marker; a failed run is retried only by hand). '
+                                        f'Champion unchanged. {last}. {how}')
+            elif done.get('status') == 'dry_run_ok':
+                kind, text = 'not_published', (f'monthly retrain DEAD-MAN: the {month} run finished as a DRY RUN (MONTHLY_PUBLISH is not true), nothing was uploaded to the bucket. {last}. Set MONTHLY_PUBLISH=true '
+                                               f'for the next scheduled run, or run it by hand. {how}')
+        if text is None or sent.get(kind) == month:
+            return None, None
+        return text, kind
+    except Exception:  # noqa: BLE001  (a watcher must never be the thing that fails)
+        return None, None
+
+
+def deadman_run(workdir, notify, env=None, now=None):
+    """Sends the dead-man alert once (the marker is written BEFORE the send: a crash after it can only lose the alert, never repeat it). Returns the kind sent or None."""
+    text, kind = deadman_check(workdir, env, now)
+    if not text:
+        return None
+    t = time.gmtime(time.time() if now is None else now)
+    try:
+        sent = _json(os.path.join(workdir, DEADMAN_FILE), {}) or {}
+        sent[kind] = f'{t.tm_year:04d}-{t.tm_mon:02d}'
+        _atomic(os.path.join(workdir, DEADMAN_FILE), json.dumps(sent))
+    except OSError:
+        pass
+    notify(text)
+    return kind
+
+
 def startup_summary(cfg, go, why, env=None):
     """One banner group at the very start (no secret value is ever printed: the bucket / chat variables show only whether they are set)."""
     import shutil
@@ -967,6 +1109,9 @@ def main(workdir=None, now=None):
         print(line, flush=True)
     if not go:
         print(f'monthly: not scheduled, exit ({why})', flush=True)
+        kind = deadman_run(cfg['workdir'], telegram_notifier(), now=now)
+        if kind:
+            print(f'monthly: dead-man alert sent ({kind})', flush=True)
         return 0
     r = run_monthly(cfg, notify=telegram_notifier(), log=lambda *a: print(*a, flush=True))
     print(f"monthly job finished: {r.get('status')} {r.get('digest', r.get('error', ''))}", flush=True)

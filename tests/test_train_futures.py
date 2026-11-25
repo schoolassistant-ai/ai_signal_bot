@@ -467,7 +467,7 @@ def test_railway_settings_doc_records_the_trainer_cron_and_restart_policy():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     assert not os.path.exists(os.path.join(root, 'railway.json')) and not os.path.exists(os.path.join(root, 'railway.job.json'))      # config-as-code files are gone (T0.8)
     doc = open(os.path.join(root, 'docs', 'RAILWAY_SETTINGS.md'), encoding='utf-8').read()
-    assert '`20 3 2 * *`' in doc and 'Never' in doc and 'python train_futures.py --mode full' in doc
+    assert '`20 3 2,3 * *`' in doc and 'Never' in doc and 'python train_futures.py --mode full' in doc
 
 
 def test_changed_window_discards_stale_shards_but_keeps_the_archive_cache(job):

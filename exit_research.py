@@ -14,6 +14,7 @@ Conventions (identical to features.labels, the label the walk-forward trades on)
 import numpy as np
 
 SL_ATR, MAXB, COST, EXTRA = 2.0, 48, 0.0008, 0.0004
+STOP_SLIP_R = 0.0                                         # extra stop-market slippage, in R of the ORIGINAL risk, charged on the fraction closed by a stop-loss exit (0 = the frozen research convention; a STRESS sensitivity, set by the report jobs, never a default)
 # plans as (fraction, TP distance in ATR): 1R = 2 ATR. CURRENT = 0.5 at 2R + 0.5 at 3R, TP1 = everything at 1R, LABEL = the walk-forward label (single TP at 2R).
 PLANS = {'CURRENT': ((0.5, 4.0), (0.5, 6.0)), 'TP1': ((1.0, 2.0),), 'LABEL': ((1.0, 4.0),)}
 BASELINES = ('CURRENT', 'TP1')
@@ -28,7 +29,7 @@ BOOT_SEED, BOOT_BLOCK_H, BOOT_N = 20261117, 168, 2000
 
 
 # ------------------------------------------------------------------------------------------------ one trade
-def simulate(o, h, l, c, i, atr_i, side, legs, rule=None, cost=COST, extra=EXTRA, maxb=MAXB):
+def simulate(o, h, l, c, i, atr_i, side, legs, rule=None, cost=COST, extra=EXTRA, maxb=MAXB, stop_slip=None):
     """Simulates ONE trade on bars o,h,l,c (float arrays of one coin), signal bar i, entry at o[i+1].
     legs: ((fraction, tp_atr), ...). rule(m) -> bool, evaluated after bar m (j = i+m) was processed and the trade is still open; it may only use
     information up to the close of bar j.
@@ -40,6 +41,7 @@ def simulate(o, h, l, c, i, atr_i, side, legs, rule=None, cost=COST, extra=EXTRA
       exit_now R if the remaining position were closed at the open of the next bar after each open-bar m = 1..  (the oracle's choices)
       path     net R marked at the close of every bar the trade was open for (banked legs + remaining mark), for the mark-to-market equity."""
     s = 1 if side > 0 else -1
+    slip = STOP_SLIP_R if stop_slip is None else float(stop_slip)
     e = float(o[i + 1])
     atr_i = float(atr_i)
     risk = SL_ATR * atr_i
@@ -60,7 +62,7 @@ def simulate(o, h, l, c, i, atr_i, side, legs, rule=None, cost=COST, extra=EXTRA
         hold = m
         if (l[j] <= sl) if s == 1 else (h[j] >= sl):
             ex = min(o[j], sl) if s == 1 else max(o[j], sl)
-            banked += leg_net(rem, ex)
+            banked += leg_net(rem, ex) - slip * rem
             rem = 0.0
             path.append(banked)
             break

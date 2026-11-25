@@ -36,13 +36,14 @@ R_MIN_DIFF, R_MIN_DD_BETTER = -0.01, 0.02
 
 
 # ------------------------------------------------------------------------------------------------ one trade
-def simulate_sl(o, h, l, c, i, atr_i, side, legs, moves=(), tie='pess', cost=COST, maxb=MAXB):
+def simulate_sl(o, h, l, c, i, atr_i, side, legs, moves=(), tie='pess', cost=COST, maxb=MAXB, stop_slip=None):
     """ONE trade, signal bar i, entry at o[i+1]. legs ((fraction, tp_atr), ...), moves ((trigger_atr, new_sl_atr), ...).
     Returns dict(R, hold, ehold, fired=False, path, moved, by_moved_sl, sl_off, inv_ok). With no moves it is bit-identical to exit_research.simulate (same
     arithmetic in the same order); R/hold/ehold/path have exactly its meaning."""
     if tie not in ('pess', 'opt'):
         raise ValueError(f'tie must be pess or opt, not {tie!r}')
     s = 1 if side > 0 else -1
+    slip = XR.STOP_SLIP_R if stop_slip is None else float(stop_slip)           # stop-market slippage in R on the fraction closed by a stop (original or moved); 0 = the frozen convention
     e = float(o[i + 1])
     atr_i = float(atr_i)
     risk = SL_ATR * atr_i
@@ -81,7 +82,7 @@ def simulate_sl(o, h, l, c, i, atr_i, side, legs, moves=(), tie='pess', cost=COS
             if moved:
                 worst_moved_exit = min(worst_moved_exit, s * (fx - e) / risk)
                 fill_open = fill_open or fx != sl
-            banked += leg_net(rem, fx)
+            banked += leg_net(rem, fx) - slip * rem
             by_moved = by_moved or moved
             rem = 0.0
             path.append(banked)
@@ -113,7 +114,7 @@ def simulate_sl(o, h, l, c, i, atr_i, side, legs, moves=(), tie='pess', cost=COS
                             fx = sl_fill(j, sl)
                             worst_moved_exit = min(worst_moved_exit, s * (fx - e) / risk)
                             fill_open = fill_open or fx != sl
-                            banked += leg_net(rem, fx)
+                            banked += leg_net(rem, fx) - slip * rem
                             by_moved = True
                             rem = 0.0
                             stopped = True
