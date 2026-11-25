@@ -135,6 +135,8 @@ def save(st):
         # AUDIT v3 / Layer 6: explicit close (via `with`) before the renames below.
         with open(tmp, 'w') as f:
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())                      # the bytes are on disk BEFORE the rename: a power loss can no longer leave a renamed-but-empty state.json
         if os.path.exists(PATH):
             try:
                 os.replace(PATH, PATH + '.bak')

@@ -81,8 +81,8 @@ BINANCE_TESTNET_API_SECRET = os.getenv('BINANCE_TESTNET_API_SECRET', '')
 BINANCE_TESTNET_BASE = os.getenv('BINANCE_TESTNET_BASE', 'https://demo-fapi.binance.com')
 BINANCE_TESTNET_WS_BASE = os.getenv('BINANCE_TESTNET_WS_BASE', 'wss://demo-fstream.binance.com')
 MAX_OPEN_TESTNET = _i('MAX_OPEN_TESTNET', 5)                  # testnet positions, counted separately from MAX_OPEN
-MAX_NOTIONAL_PER_TRADE = _f('MAX_NOTIONAL_PER_TRADE', 2000.0) # USDT, testnet order sizing cap
-MAX_TOTAL_MARGIN = _f('MAX_TOTAL_MARGIN', 5000.0)             # USDT, testnet total margin-in-use cap
+MAX_NOTIONAL_PER_TRADE = _f('MAX_NOTIONAL_PER_TRADE', 2000.0) # USDT, entry notional cap - applied to BOTH engines (testnet and live; execution._execute_entry)
+MAX_TOTAL_MARGIN = _f('MAX_TOTAL_MARGIN', 5000.0)             # USDT, total margin-in-use cap per engine - applied to BOTH engines
 ENTRY_PRICE_MOVE_SKIP_R = _f('ENTRY_PRICE_MOVE_SKIP_R', 0.3)  # skip testnet entry if price moved this many R against the signal
 EXECUTION_RECONCILE_INTERVAL_SECONDS = _i('EXECUTION_RECONCILE_INTERVAL_SECONDS', 10)  # debounce for stream-triggered reconcile
 SL_WATCHDOG_INTERVAL_SECONDS = _i('SL_WATCHDOG_INTERVAL_SECONDS', 10)   # dedicated SL-only reconcile tick, independent of the stream/hourly cycle
@@ -227,7 +227,15 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
-FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND')
+FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND',
+                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM')
+
+
+def _same_float(raw, v):
+    try:
+        return float(raw) == v
+    except ValueError:
+        return False
 
 
 def effective_flags():
@@ -239,6 +247,8 @@ def effective_flags():
         raw = os.getenv(name)
         if raw is None or raw.strip() == '':
             src = 'default'
+        elif isinstance(v, float) and _same_float(raw, v):
+            src = 'env'
         elif not isinstance(v, bool) and raw.strip().lower() != shown:
             src = 'default (env value ignored)'
         else:
