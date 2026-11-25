@@ -101,6 +101,11 @@ ANNOUNCE_BLIND_H = _i('ANNOUNCE_BLIND_H', 6)                     # no successful
 ANNOUNCE_REMIND_H = _i('ANNOUNCE_REMIND_H', 6)                   # a position still open on a flagged symbol is re-announced this often
 FLAT_CHECK = _mode('FLAT_CHECK', ('off', 'testnet', 'live', 'both'), 'off')         # T0.7: a light 'is the position flat?' check per engine (default off): a close on the exchange is finalized + announced within ~60 s
 FLAT_CHECK_INTERVAL_SECONDS = _i('FLAT_CHECK_INTERVAL_SECONDS', 60)
+FINALIZE_DOUBLE_FLAT = _mode('FINALIZE_DOUBLE_FLAT', ('off', 'testnet', 'live', 'both'), 'off')   # A1/F1: before SL/TPs are cancelled for a position read as flat, wait FLAT_CONFIRM_DELAY_S and read it again (symbol + account-wide); any position or failed read = nothing cancelled, retry next pass. Cancels only that signal's own client ids. Default off
+FLAT_CONFIRM_DELAY_S = max(2.0, _f('FLAT_CONFIRM_DELAY_S', 2.5))      # >= 2 s between the two flat reads (floor enforced here)
+PANIC_EXTENDED = _b('PANIC_EXTENDED', False)                          # A1/F3: /stop_all also handles 'entering' signals and untracked positions that carry a bot client-id prefix (manual positions are never touched). Default off
+CLOSE_LIVE_COMMAND = _mode('CLOSE_LIVE_COMMAND', ('off', 'refuse', 'confirm'), 'refuse')   # A1/F2: /close on a signal with a real live position: refuse (default: never claim a close that did not happen) | confirm (button, then the standard close path) | off (old behaviour, NOT recommended)
+CLOSE_CONFIRM_TTL_S = _i('CLOSE_CONFIRM_TTL_S', 60)                   # the /close confirm button is valid this long
 LIVE_USER_STREAM = _b('LIVE_USER_STREAM', False)                    # start the LIVE user-data stream (reconcile on every order/account event instead of hourly only) and send one real message per TP leg that fills; default OFF
 LIVE_DUST_SWEEP = _b('LIVE_DUST_SWEEP', False)                      # LIVE: when every planned TP leg has filled and only a sub-step remainder is left, close it reduceOnly MARKET; default OFF
 AUTO_TRACKER_MESSAGES = _b('AUTO_TRACKER_MESSAGES', False)           # AUTO mode only: send the signal-tracker messages ('تتبع الإشارة': TP/SL/48h of the SIGNAL, not of the real trade) and the card outcome edits; default OFF
@@ -222,7 +227,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
-FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP')
+FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND')
 
 
 def effective_flags():

@@ -358,6 +358,8 @@ def classify_exit(sig, closing_fills, entry_px, close_reason=None):
             label = 'PANIC'
         elif close_reason == 'time' and i == len(legs) - 1:
             label = 'TIME'
+        elif close_reason == 'manual' and i == len(legs) - 1:
+            label = 'MANUAL'                                   # A1/F2: the owner closed it from Telegram (the last leg only: earlier legs were TP/SL fills)
         else:
             label, gap = min((('SL', abs(r + 1.0)), ('TP1', abs(r - 1.0)), ('TP2', abs(r - 2.0)), ('TP3', abs(r - 3.0))), key=lambda x: x[1])
             if gap > EXIT_LEG_TOL_R:
@@ -370,10 +372,12 @@ def classify_exit(sig, closing_fills, entry_px, close_reason=None):
         reason = 'PANIC'
     elif all(x == 'SL' for x in labels):
         reason = 'SL'
+    elif 'MANUAL' in labels and not any(x.startswith('TP') for x in labels):
+        reason = 'MANUAL'
     elif 'TIME' in labels and not any(x.startswith('TP') for x in labels):
         reason = 'TIME'
     elif any(x.startswith('TP') for x in labels):
-        reason = max(x for x in labels if x.startswith('TP')) if 'TIME' not in labels else 'TP+TIME'
+        reason = max(x for x in labels if x.startswith('TP')) if 'TIME' not in labels and 'MANUAL' not in labels else ('TP+MANUAL' if 'MANUAL' in labels else 'TP+TIME')
     else:
         reason = 'OTHER'
     return out, reason
@@ -406,9 +410,11 @@ def exit_summary_text(legs, reason):
             parts.append(f"48 ساعة ({_frac_word(l['frac'])}، {l['r']:+.1f}R)")
         elif l['label'] == 'PANIC':
             parts.append(f"قفل طوارئ ({_frac_word(l['frac'])}، {l['r']:+.1f}R)")
+        elif l['label'] == 'MANUAL':
+            parts.append(f"قفل يدوي ({_frac_word(l['frac'])}، {l['r']:+.1f}R)")
         else:
             parts.append(f"خروج ({_frac_word(l['frac'])}، {l['r']:+.1f}R)")
-    icon = {'SL': '🛑', 'TIME': '⌛', 'PANIC': '🚨', 'OTHER': 'ℹ️'}.get(reason, '✅')
+    icon = {'SL': '🛑', 'TIME': '⌛', 'PANIC': '🚨', 'OTHER': 'ℹ️', 'MANUAL': '🚪', 'TP+MANUAL': '🚪'}.get(reason, '✅')
     return f"{icon} " + ' + '.join(parts)
 
 
@@ -673,6 +679,16 @@ def find_taken(st, token):
     return None
 
 
+def find_live_open(st, token):
+    """The signal with a REAL live position (live_status 'open' or 'entering', tracked in open or closed) matching a symbol/base/futures token - for /close, which must never claim a
+    close of such a position (A1/F2). None when there is none."""
+    token = token.strip().upper()
+    for sig in st['open'] + st['closed']:
+        if sig.get('live_status') in ('open', 'entering') and token in _token_candidates(sig):
+            return sig
+    return None
+
+
 def find_open_for_plan(st, token):
     """Find an open signal matching a symbol/base/futures token that is "real" in some sense -
     taken (layer B) OR already has an open testnet/live engine position - for the /plan command.
@@ -855,7 +871,7 @@ def _auto_daily_report(st, all_sigs, day, model_version, extra):
         lines.append(head)
         for s in live[:DAILY_LIVE_LINES_MAX]:
             legs = [{'label': l[0], 'frac': l[1], 'r': l[2]} for l in (s.get('live_exit_legs') or [])]
-            why = exit_summary_text(legs, s.get('live_exit_reason')) if legs else {'TIME': '⌛ 48 ساعة', 'PANIC': '🚨 قفل طوارئ'}.get(s.get('live_exit_reason'), 'السبب غير مسجل')
+            why = exit_summary_text(legs, s.get('live_exit_reason')) if legs else {'TIME': '⌛ 48 ساعة', 'PANIC': '🚨 قفل طوارئ', 'MANUAL': '🚪 قفل يدوي'}.get(s.get('live_exit_reason'), 'السبب غير مسجل')
             usd = f"{s['live_realized_pnl_usdt']:+,.2f}$" if s in real else '$ قيد التأكيد'
             lines.append(f"• {s.get('futures') or s['symbol']} {s['side']} | {why} | {s['live_realized_R']:+.2f}R | {usd}")
         if len(live) > DAILY_LIVE_LINES_MAX:

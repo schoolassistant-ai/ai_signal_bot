@@ -325,6 +325,35 @@ jobs:
           name: g2-flat-check
           path: g2-flat-check.txt
 
+  g2-double-flat:
+    # A1/F1: the long-run simulation with FINALIZE_DOUBLE_FLAT ON for both engines (3 % faults): a signal is only ever finalized while the real position is flat, after a second read.
+    # Full tier only; the default-OFF behaviour is covered by the normal g2 legs (unchanged fingerprints).
+    if: github.event.inputs.tier != 'cheap'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: install
+        run: pip install -r requirements.txt pytest psutil hypothesis
+      - name: G2 SIM_DOUBLE_FLAT=1 SIM_FAULT_RATE=0.03
+        shell: bash
+        env:
+          SIM_DOUBLE_FLAT: '1'
+          SIM_FAULT_RATE: '0.03'
+        run: |
+          set -o pipefail
+          python -m pytest -m replay -s tests/test_long_run_simulation.py -q 2>&1 | tee g2-double-flat.txt
+          grep -E 'G2LINE|A1/F1|[0-9]+ passed|[0-9]+ failed' g2-double-flat.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g2-double-flat
+          path: g2-double-flat.txt
+
   g2-startup-recovery:
     # Orphan recovery at startup: LIVE_STARTUP_ORPHAN_RECOVERY ON, every simulated restart runs live_startup_recovery, with entry-timeout-but-filled faults so signals are really 'entering' at a restart.
     # Full tier only; the default-OFF behaviour is covered by the normal g2 legs.

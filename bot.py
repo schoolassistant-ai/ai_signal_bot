@@ -882,7 +882,28 @@ PANIC_LOCK_WAIT_S = 3.0          # bounded wait for trades.LOCK; after that pani
 PANIC_NO_LOCK_NOTE = '\n⚠️ القفل كان مشغول (دورة بطيئة) فنفذنا من غيره وهنعيد فحص تاني أول ما يتفك.'
 
 
-def _run_panic(panic_fn, set_manual=False):
+PANIC_FOLLOWUP_DELAYS_S = (15, 45)   # A1/F3: extra sweeps after /stop_all (PANIC_EXTENDED) to catch an entry that was still in flight
+
+
+def _after_panic_reconcile(panic_fn):
+    """The reconcile that panic()/panic_extended() skip while bot holds trades.LOCK (deadlock otherwise). Called after the lock is released."""
+    if panic_fn is execution.live_panic:
+        execution.reconcile_after_panic(STATE, True)
+    elif panic_fn is execution.panic:
+        execution.reconcile_after_panic(STATE, False)
+
+
+def _scheduled_followups(panic_fn, delays):
+    def run():
+        waited = 0
+        for d in delays:
+            time.sleep(max(0, d - waited))
+            waited = d
+            _panic_followup(panic_fn, quiet_if_empty=True)
+    threading.Thread(target=run, name='stop-all-followups', daemon=True).start()
+
+
+def _run_panic(panic_fn, set_manual=False, followup_delays=()):
     """Returns (closed_symbols, ran_under_lock). panic_fn(STATE) = execution.panic / execution.live_panic.
     1. set_manual: the mode goes to MANUAL FIRST (needs only _MODE_GEN_LOCK, never trades.LOCK) so no new entry starts.
     2. trades.LOCK with a bounded wait. Acquired -> the old behaviour (close under the lock, save, release).
@@ -892,28 +913,38 @@ def _run_panic(panic_fn, set_manual=False):
        entry that was in flight while we ran, and alerts if it finds anything."""
     if set_manual:
         _set_mode('MANUAL')
+    if followup_delays:
+        _scheduled_followups(panic_fn, followup_delays)
     if trades.LOCK.acquire(timeout=PANIC_LOCK_WAIT_S):
         try:
-            closed = panic_fn(STATE)
+            with execution.deferred_reconcile():          # the post-close reconcile takes trades.LOCK (plain Lock): it runs AFTER the release below
+                closed = panic_fn(STATE)
             _safe_save()
         finally:
             trades.LOCK.release()
+        _after_panic_reconcile(panic_fn)
         return closed, True
     log.warning('panic: trades.LOCK still held after %.1fs - closing WITHOUT it, follow-up sweep scheduled', PANIC_LOCK_WAIT_S)
     try:
-        closed = panic_fn(STATE)
+        with execution.deferred_reconcile():              # the follow-up sweep reconciles once it holds the lock
+            closed = panic_fn(STATE)
     finally:                      # the sweep must run even if the lock-free pass raised half-way
         threading.Thread(target=_panic_followup, args=(panic_fn,), name='panic-followup', daemon=True).start()
     return closed, False
 
 
-def _panic_followup(panic_fn):
+def _panic_followup(panic_fn, quiet_if_empty=False):
     try:
         with trades.LOCK:
-            closed = panic_fn(STATE)
+            with execution.deferred_reconcile():
+                closed = panic_fn(STATE)
             _safe_save()
+        _after_panic_reconcile(panic_fn)
+        extra = execution.panic_report_lines(closed) if panic_fn is execution.live_panic else []
         if closed:
             telegram.send(f"🛑 فحص المتابعة بعد /panic راجع {len(closed)} صفقة تانية: {', '.join(closed)} - راجع /orders للتأكد إنها اتقفلت")
+        if extra and (closed or not quiet_if_empty or any('🚨' in x for x in extra)):
+            telegram.send('\n'.join(extra))
     except Exception as e:  # noqa: BLE001
         log.exception('panic follow-up sweep failed: %s', e)
         telegram.send(f'⚠️ فحص المتابعة بعد /panic فشل: {str(e)[:200]} - راجع /orders فوراً')
@@ -1915,6 +1946,85 @@ def _close_and_report(sig, price, reason):
     return r
 
 
+_CLOSE_CONFIRMS = {}      # signal id -> time.monotonic() deadline of its /close confirm button (memory only: a restart voids every pending button)
+_CLOSE_CONFIRMS_LOCK = threading.Lock()
+CLOSE_LIVE_REFUSE_TEXT = ('🤖 ⛔ الصفقة دي حقيقية على Binance والأمر ده مبيقفلهاش - مفيش حاجة اتغيرت. '
+                          'اقفلها من Binance، أو استخدم /stop_all لقفل كل صفقات البوت.')
+
+
+def _live_close_gate(sig):
+    """A1/F2: /close (or the 'closed it' button) on a signal that has a REAL live position must never claim a close that did not happen. Call WITHOUT trades.LOCK (one network read).
+    refuse: says so and changes nothing. confirm: a button valid CLOSE_CONFIRM_TTL_S that, when the owner taps it, closes the LIVE position through the standard close path."""
+    if config.CLOSE_LIVE_COMMAND == 'confirm' and sig.get('live_status') == 'open':
+        fsym = sig.get('futures') or sig['symbol']
+        try:
+            rows = execution._LIVE_CTX.be.position_risk(fsym)
+        except Exception as e:  # noqa: BLE001
+            log.warning('/close confirm: position read failed for %s: %s', fsym, e.__class__.__name__)
+            telegram.send(f'🤖 ⚠️ مقدرتش أقرا مركز {fsym} من Binance - جرّب تاني بعد شوية. مفيش حاجة اتغيرت.')
+            return
+        if not rows:
+            telegram.send(f'🤖 {fsym}: مفيش مركز مفتوح على Binance دلوقتي - البوت هيحدّث حالته لوحده. مفيش حاجة اتغيرت.')
+            return
+        r = rows[0]
+        side = 'LONG' if r['position_amt'] > 0 else 'SHORT'
+        with _CLOSE_CONFIRMS_LOCK:
+            _CLOSE_CONFIRMS[sig['id']] = time.monotonic() + config.CLOSE_CONFIRM_TTL_S
+        telegram.send(f"🤖 ⚠️ هتقفل صفقة <b>حقيقية</b>: {fsym} {side}\nسعر السوق: <code>{r['mark_price']:g}</code> | "
+                      f"الربح/الخسارة الحالي: <code>{r['unrealized_pnl']:+.2f}$</code>\nالزرار صالح {config.CLOSE_CONFIRM_TTL_S} ثانية. مؤكد؟",
+                      reply_markup={'inline_keyboard': [[
+                          {'text': '✅ قفل', 'callback_data': f"close_live_confirm:{sig['id']}"},
+                          {'text': '❌ إلغاء', 'callback_data': f"close_live_cancel:{sig['id']}"}]]})
+        return
+    telegram.send(CLOSE_LIVE_REFUSE_TEXT if config.CLOSE_LIVE_COMMAND != 'confirm'
+                  else '🤖 الدخول لسه جاري - استنى لما الصفقة تفتح وجرّب /close تاني. مفيش حاجة اتغيرت.')
+
+
+def _close_live_callback(cq, cq_id, mid, action, sid):
+    """The /close confirm button: owner only (sender id AND chat), single use, expires after CLOSE_CONFIRM_TTL_S, and re-validated against the live state before anything is sent."""
+    if not _sender_is_owner(cq):
+        return                                              # anyone else: silence, and the pending confirm is NOT consumed
+    with _CLOSE_CONFIRMS_LOCK:
+        deadline = _CLOSE_CONFIRMS.pop(sid, None)
+    if action == 'close_live_cancel':
+        telegram.answer_callback(cq_id, 'إلغاء')
+        telegram.edit_message(mid, 'تم الإلغاء - الصفقة الحقيقية لسه مفتوحة.', reply_markup=None)
+        return
+    if deadline is None or time.monotonic() > deadline:
+        telegram.answer_callback(cq_id, 'الزرار انتهت صلاحيته')
+        telegram.edit_message(mid, f'⌛ الزرار انتهت صلاحيته ({config.CLOSE_CONFIRM_TTL_S} ثانية) - مفيش حاجة اتقفلت. ابعت /close تاني.', reply_markup=None)
+        return
+    with trades.LOCK:
+        sig = next((s for s in STATE['open'] + STATE['closed'] if s.get('id') == sid), None)
+        live_open = sig is not None and sig.get('live_status') == 'open'
+    if not live_open:
+        telegram.answer_callback(cq_id, 'الصفقة مش مفتوحة')
+        telegram.edit_message(mid, 'الصفقة دي مش مفتوحة دلوقتي - مفيش حاجة اتقفلت.', reply_markup=None)
+        return
+    fsym = sig.get('futures') or sig['symbol']
+    telegram.answer_callback(cq_id, 'جاري القفل...')
+    try:
+        price = _position_price(sig)                         # fetched BEFORE any lock (a network call)
+    except Exception as e:  # noqa: BLE001
+        log.warning('/close: price fetch failed for %s: %s', fsym, e.__class__.__name__)
+        price = None
+    sig['live_close_reason'] = 'manual'                      # set BEFORE the close so a reconcile that finalizes right after it labels the exit correctly
+    ok = execution._close_flat_then_cancel(sig, fsym, f'{sid}-MANUAL', execution._LIVE_CTX, alert=False)      # the standard close: close -> verify flat -> cancel its own orders
+    if not ok:
+        sig.pop('live_close_reason', None)
+        telegram.edit_message(mid, f'🚨 {fsym}: مقدرناش نتأكد إن المركز اتقفل - الـ SL والـ TP لسه شغالين زي ما هم. راجعه على Binance.', reply_markup=None)
+        return
+    with trades.LOCK:                                       # only now the user layer (the signal record) is closed, at the real market price
+        if trades.status(sig) == 'taken' and price is not None:
+            try:
+                _close_and_report(sig, price, 'manual')
+            except Exception as e:  # noqa: BLE001
+                log.warning('/close: user-layer close failed for %s: %s', fsym, e.__class__.__name__)
+        _safe_save()
+    telegram.edit_message(mid, f'✅ {fsym}: اتقفلت على Binance واتأكدت. رسالة النتيجة الحقيقية جاية.', reply_markup=None)
+    threading.Thread(target=lambda: execution.live_reconcile(STATE), name='close-live-reconcile', daemon=True).start()
+
+
 def _already_happened_note(sig, price_now):
     """What to tell the user, when they press 'take', about anything layer A already did to this
     signal before they responded (BUG4: a missed TP1 alert, or the trade already closing)."""
@@ -1994,18 +2104,26 @@ def handle_callback(cq):
             (_promote_step1 if action == 'promote1' else _promote_step2)(cq_id, mid, sid)
         return
 
+    if action in ('close_live_confirm', 'close_live_cancel'):
+        _close_live_callback(cq, cq_id, mid, action, sid)
+        return
+
     if action == 'panic_live_confirm':
         if sid == 'yes':
             telegram.answer_callback(cq_id, 'تم')
             try:
-                closed, locked = _run_panic(execution.live_panic, set_manual=True)
+                closed, locked = _run_panic(execution.live_panic, set_manual=True,
+                                            followup_delays=PANIC_FOLLOWUP_DELAYS_S if config.PANIC_EXTENDED else ())
                 text = (f"🤖 🛑 قفلنا {len(closed)} صفقة حقيقية وألغينا أوامر البوت بس: {', '.join(closed)} - "
                         f"الوضع رجع MANUAL" if closed else '🤖 🛑 مفيش صفقات بوت حقيقية مفتوحة أصلاً - الوضع رجع MANUAL.')
+                extra = execution.panic_report_lines(closed)
+                if extra:
+                    text += '\n' + '\n'.join(extra)
                 if not locked:
                     text += PANIC_NO_LOCK_NOTE
             except Exception as e:
-                log.exception('panic_live failed: %s', e)
-                text = f'⚠️ فشل /panic_live: {str(e)[:200]}'
+                log.exception('stop_all failed: %s', e)
+                text = f'⚠️ فشل /stop_all: {str(e)[:200]}'
             telegram.edit_message(mid, text, reply_markup=None)
         else:
             telegram.answer_callback(cq_id, 'إلغاء')
@@ -2253,6 +2371,10 @@ def handle_callback(cq):
         elif action == 'close':
             if trades.status(sig) != 'taken':
                 telegram.answer_callback(cq_id, 'الإشارة دي خلصت'); return
+            if config.CLOSE_LIVE_COMMAND != 'off' and sig.get('live_status') in ('open', 'entering'):
+                telegram.answer_callback(cq_id, f"الصفقة دي حقيقية: الزرار مبيقفلهاش. استخدم /close {sig.get('futures') or sig['symbol']} أو /stop_all",
+                                         show_alert=True)
+                return                                        # A1/F2: nothing changed
             try:
                 price = _position_price(sig)
             except Exception as e:
@@ -2613,6 +2735,12 @@ def handle_message(m):
             except ValueError:
                 telegram.send('السعر لازم يكون رقم. استخدم: /close SYMBOL [price]')
                 return
+        if config.CLOSE_LIVE_COMMAND != 'off':
+            with trades.LOCK:
+                live_sig = trades.find_live_open(STATE, parts[1])
+            if live_sig is not None:                       # A1/F2: a real live position - never "closed" by editing the signal record
+                _live_close_gate(live_sig)
+                return
         with trades.LOCK:
             sig = trades.find_taken(STATE, parts[1])
             if sig is None:
@@ -2772,12 +2900,13 @@ def handle_message(m):
                       reply_markup={'inline_keyboard': [[
                           {'text': '✅ تأكيد', 'callback_data': 'reset_baseline_confirm:yes'},
                           {'text': '❌ إلغاء', 'callback_data': 'reset_baseline_confirm:no'}]]})
-    elif low.startswith('/panic_live'):
+    elif low.startswith('/stop_all') or low.startswith('/panic_live'):      # /stop_all is the name; /panic_live stays as an alias
         if not execution.live_enabled():
             telegram.send('🤖 التنفيذ الحقيقي متوقف (LIVE_TRADING_ENABLED/المفاتيح) - مفيش حاجة تقفلها.')
             return
+        extra_txt = (' وهنفحص كمان الدخول اللي لسه جاري وأي مركز بكلاينت-آي-دي بتاع البوت.' if config.PANIC_EXTENDED else '')
         telegram.send('🤖 ⚠️ هتقفل كل صفقات البوت الحقيقية المفتوحة وتلغي أوامره بس (مش أي صفقة يدوية)، '
-                      'وهيرجع الوضع MANUAL. مؤكد؟',
+                      f'وهيرجع الوضع MANUAL أول حاجة.{extra_txt} مؤكد؟',
                       reply_markup={'inline_keyboard': [[
                           {'text': '✅ قفل الكل', 'callback_data': 'panic_live_confirm:yes'},
                           {'text': '❌ إلغاء', 'callback_data': 'panic_live_confirm:no'}]]})
@@ -2785,7 +2914,7 @@ def handle_message(m):
         if not execution.enabled():
             telegram.send('🧪 Testnet متوقف (EXECUTION_MODE != testnet) - مفيش حاجة تقفلها.')
             return
-        telegram.send('🧪 Testnet ⚠️ هتقفل كل صفقات التستنت المفتوحة وتلغي كل الأوامر. مؤكد؟',
+        telegram.send('🧪 Testnet ⚠️ ده بيقفل صفقات التستنت بس (للصفقات الحقيقية استخدم /stop_all). هتقفل كل صفقات التستنت المفتوحة وتلغي كل الأوامر. مؤكد؟',
                       reply_markup={'inline_keyboard': [[
                           {'text': '✅ قفل الكل', 'callback_data': 'panic_confirm:yes'},
                           {'text': '❌ إلغاء', 'callback_data': 'panic_confirm:no'}]]})
@@ -2796,6 +2925,7 @@ def handle_message(m):
                       '/pause وقف الإشارات الجديدة فقط (التتبع مستمر)\n/resume رجع الإشارات الجديدة\n'
                       '/model بيانات الموديل الحالي\n/account حساب Binance (رصيد/صفقات مباشرة/يدوية)\n'
                       '/orders صفقات وأوامر Testnet المفتوحة\n/panic قفل كل صفقات Testnet فوراً (بتأكيد)\n'
+                      '/stop_all قفل كل صفقات البوت الحقيقية ووقف الدخول (بتأكيد، الاسم القديم /panic_live)\n'
                       '/exec_debug SYMBOL [testnet|live] فحص قراءة فقط لأوامر العملة الحقيقية مقابل المتوقع\n'
                       '/repair_costs [apply] إعادة حساب عمولات/تمويل الصفقات المقفولة (تجربة بدون تنفيذ، apply بينفذ)\n'
                       '/e2e [SYMBOL] فحص تكامل Testnet كامل (دخول/SL/TP/قفل/تنضيف) - بتأكيد\n'
