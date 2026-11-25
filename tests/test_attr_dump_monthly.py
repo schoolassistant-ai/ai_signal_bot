@@ -42,10 +42,19 @@ def test_a_failing_dump_never_stops_the_report(world, tmp_path, monkeypatch):
     assert r['status'] == 'report_only' and 'P2 ATTRIBUTE DUMP: NOT AVAILABLE (RuntimeError: boom)' in r['digest'] and 'DECISION TABLE' in r['digest']
 
 
-def test_stress_header_and_the_dump_use_the_same_slip(world, tmp_path):
-    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), report_only=True, attr_dump=True, stop_slip_r=0.03)
+def test_a_stress_run_keeps_the_dump_unstressed_and_cross_checks_the_taken_set(world, tmp_path):
+    base_cfg = cfg_for(tmp_path / 'a', champion_dir=str(world['cdir']), report_only=True, attr_dump=True)
+    (tmp_path / 'a').mkdir()
+    r0 = M.run_monthly(base_cfg, loader=loader_for(world['raw']), s3=FakeS3(), notify=lambda t: None, log=lambda *a: None)
+    (tmp_path / 'b').mkdir()
+    cfg = cfg_for(tmp_path / 'b', champion_dir=str(world['cdir']), report_only=True, attr_dump=True, stop_slip_r=0.03)
     r = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=FakeS3(), notify=lambda t: None, log=lambda *a: None)
-    assert 'STRESS: 0.03 R extra stop-market slippage' in r['digest'] and 'STRESS stop slippage 0.03 R' in r['digest'] and '-> OK' in r['digest']
+    d = r['digest']
+    assert 'STRESS: 0.03 R extra stop-market slippage' in d and 'the attribute dump above is NOT stressed' in d and 'STRESS stop slippage' not in d and '-> OK' in d
+    assert r['decision_table']['plans']['CURRENT']['n'] == r0['decision_table']['plans']['CURRENT']['n']
+    import re
+    line = lambda dig: re.search(r"INTEGRITY \(this dump's CURRENT / cap-5 portfolio\): (taken n \d+, mean R [-+0-9.]+)", dig).group(1)       # noqa: E731
+    assert line(d) == line(r0['digest'])                                                              # the dump is the frozen convention in both runs
     assert XR.STOP_SLIP_R == 0.0
 
 

@@ -384,8 +384,9 @@ def run_dump(tr, D, feats, coin_loader, grid0_ms, tier, info, lo_h, coins, title
     extra, ok = [], True
     line = f"INTEGRITY (this dump's CURRENT / cap-5 portfolio): taken n {st['n']}, mean R {st['mean']:+.3f}"
     if reference:
-        ok = bool(st['n'] == reference['n'] and abs(st['mean'] - reference['mean']) < 5e-4)
-        line += f" vs the caller's own simulation n {reference['n']}, mean {reference['mean']:+.3f} -> {'OK' if ok else 'FAILED'}"
+        ref_mean = reference.get('mean')
+        ok = bool(st['n'] == reference['n'] and (ref_mean is None or abs(st['mean'] - ref_mean) < 5e-4))
+        line += f" vs the caller's own simulation n {reference['n']}" + ('' if ref_mean is None else f', mean {ref_mean:+.3f}') + f" -> {'OK' if ok else 'FAILED'}"
     extra.append(line)
     extra.append(f"signals in the tier {len(sig['h'])}, simulated {int(sim['valid'].sum())} ({len(sig['h']) - int(sim['valid'].sum())} without bars / ATR / 48 following bars)")
     if not ok:

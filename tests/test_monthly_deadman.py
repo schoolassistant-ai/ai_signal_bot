@@ -92,18 +92,31 @@ def test_main_not_scheduled_calls_the_deadman(tmp_path, monkeypatch):
     assert M.main(workdir=str(tmp_path), now=ts(2026, 12, 3)) == 0 and len(sent) == 1               # second start the same month: silent
 
 
-def test_cgroup_mem_v2_and_missing(tmp_path):
+def test_cgroup_mem_v2_splits_anon_and_file_cache_and_missing(tmp_path):
     (tmp_path / 'memory.current').write_text(str(3 * 1048576))
     (tmp_path / 'memory.peak').write_text(str(11 * 1048576))
     (tmp_path / 'memory.max').write_text('max')
+    (tmp_path / 'memory.stat').write_text('anon 1048576\nfile 2097152\nkernel_stack 4096\n')
+    (tmp_path / 'memory.events').write_text('low 0\nhigh 0\nmax 0\noom 1\noom_kill 2\n')
     got = M.cgroup_mem(str(tmp_path))
-    assert got == {'current': 3.0, 'peak': 11.0, 'limit': None}
-    assert M.cgroup_mem(str(tmp_path / 'nope')) == {'current': None, 'peak': None, 'limit': None}
+    assert got == {'current': 3.0, 'peak': 11.0, 'limit': None, 'anon': 1.0, 'file': 2.0, 'oom_kill': 2}
+    assert M.cgroup_mem(str(tmp_path / 'nope')) == {'current': None, 'peak': None, 'limit': None, 'anon': None, 'file': None, 'oom_kill': None}
 
 
-def test_stages_logs_the_container_memory(monkeypatch):
+def test_cgroup_mem_v1_layout(tmp_path):
+    (tmp_path / 'memory').mkdir()
+    (tmp_path / 'memory' / 'memory.usage_in_bytes').write_text(str(5 * 1048576))
+    (tmp_path / 'memory' / 'memory.max_usage_in_bytes').write_text(str(9 * 1048576))
+    (tmp_path / 'memory' / 'memory.limit_in_bytes').write_text(str(8192 * 1048576))
+    (tmp_path / 'memory' / 'memory.stat').write_text('cache 4194304\nrss 1048576\ntotal_rss 1048576\n')
+    got = M.cgroup_mem(str(tmp_path))
+    assert got['current'] == 5.0 and got['peak'] == 9.0 and got['limit'] == 8192.0 and got['anon'] == 1.0 and got['file'] == 4.0 and got['oom_kill'] is None
+
+
+def test_stages_logs_the_container_memory_split(monkeypatch):
     lines = []
-    monkeypatch.setattr(M, 'cgroup_mem', lambda root=None: {'current': 100.0, 'peak': 250.0, 'limit': 8192.0})
+    monkeypatch.setattr(M, 'cgroup_mem', lambda root=None: {'current': 100.0, 'peak': 250.0, 'limit': 8192.0, 'anon': 40.0, 'file': 60.0, 'oom_kill': 0})
     st = M.Stages(lines.append)
     assert st.run('x', lambda: 7) == 7
-    assert st.rows[0]['cgroup_peak_mb'] == 250 and 'container memory now 100 / peak 250 / limit 8192 MB' in lines[-1]
+    assert st.rows[0]['cgroup_peak_mb'] == 250
+    assert 'container memory now 100 (anon 40 + file cache 60) / peak 250 / limit 8192 MB, oom kills 0' in lines[-1]

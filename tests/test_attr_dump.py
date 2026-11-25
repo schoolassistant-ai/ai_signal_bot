@@ -131,6 +131,8 @@ def test_run_dump_end_to_end_and_integrity_stop():
     text2, _, _, ok2 = A.run_dump(tr, D, FEATS, lambda j: bars[j], GRID0, 5e6, info, 24, coins, 'synthetic', reference=dict(n=st['n'], mean=st['mean']))
     assert ok2 and 'OK' in text2
     text3, _, _, ok3 = A.run_dump(tr, D, FEATS, lambda j: bars[j], GRID0, 5e6, info, 24, coins, 'synthetic', reference=dict(n=st['n'] + 1, mean=st['mean']))
+    text4, _, _, ok4 = A.run_dump(tr, D, FEATS, lambda j: bars[j], GRID0, 5e6, info, 24, coins, 'synthetic', reference=dict(n=st['n'], mean=None))
+    assert ok4 and 'OK' in text4 and 'mean 0' not in text4.split('INTEGRITY')[1].split(chr(10))[0].split('simulation')[1]       # mean None = compare the taken set only (a stress run)
     assert not ok3 and 'FAILED' in text3 and 'no cuts are printed' in text3 and 'side --' not in text3
 
 

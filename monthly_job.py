@@ -114,18 +114,47 @@ def code_commit():
 
 
 def cgroup_mem(root='/sys/fs/cgroup'):
-    """The CONTAINER's memory (cgroup v2, then v1) in MB, best effort: {'current', 'peak', 'limit'} (None where unreadable). This is the number a hosting dashboard shows; it includes the page
-    cache of the files the job reads, so it can be far above the process RSS (VmHWM) the G5 lines report. Logged next to the RSS so the two can be compared on a real run."""
-    def rd(*paths):
+    """The CONTAINER's memory (cgroup v2, then v1) in MB, best effort: current / peak / limit plus the split of the current value into `anon` (the processes' own memory) and `file` (page cache of the
+    files read: archives, shards - reclaimable, not what an OOM kill is about) and the cumulative `oom_kill` count (v2 memory.events). A dashboard shows current/peak INCLUDING the page cache, so
+    it can be far above the process RSS (VmHWM) of the G5 lines; anon vs file settles which it is. None where unreadable."""
+    def num(pth):
+        try:
+            with open(os.path.join(root, pth)) as f:
+                v = f.read().strip()
+            return None if v in ('', 'max') else int(v)
+        except (OSError, ValueError):
+            return None
+
+    def first(*paths):
+        for pth in paths:
+            v = num(pth)
+            if v is not None:
+                return v
+        return None
+
+    def stat(*paths, keys):
         for pth in paths:
             try:
                 with open(os.path.join(root, pth)) as f:
-                    v = f.read().strip()
-                return None if v in ('', 'max') else int(v) / 1048576.0
+                    d = {k: int(v) for k, v in (ln.split() for ln in f if len(ln.split()) == 2)}
             except (OSError, ValueError):
                 continue
+            for k in keys:
+                if k in d:
+                    return d[k]
         return None
-    return {'current': rd('memory.current', 'memory/memory.usage_in_bytes'), 'peak': rd('memory.peak', 'memory/memory.max_usage_in_bytes'), 'limit': rd('memory.max', 'memory/memory.limit_in_bytes')}
+
+    def mb(x):
+        return None if x is None else x / 1048576.0
+    oom = None
+    try:
+        with open(os.path.join(root, 'memory.events')) as f:
+            oom = next((int(ln.split()[1]) for ln in f if ln.startswith('oom_kill ')), None)
+    except (OSError, ValueError):
+        pass
+    return {'current': mb(first('memory.current', 'memory/memory.usage_in_bytes')), 'peak': mb(first('memory.peak', 'memory/memory.max_usage_in_bytes')),
+            'limit': mb(first('memory.max', 'memory/memory.limit_in_bytes')), 'anon': mb(stat('memory.stat', 'memory/memory.stat', keys=('anon', 'total_rss', 'rss'))),
+            'file': mb(stat('memory.stat', 'memory/memory.stat', keys=('file', 'total_cache', 'cache'))), 'oom_kill': oom}
 
 
 def _mb(x):
@@ -148,7 +177,7 @@ class Stages:
             cur, peak = T.mem_mb()
             cg = cgroup_mem()
             self.rows.append(dict(stage=name, seconds=round(time.time() - t0, 1), peak_rss_mb=round(peak) if peak else None, cgroup_peak_mb=None if cg['peak'] is None else round(cg['peak'])))
-            self.log(f'  [G5] stage {name}: {self.rows[-1]["seconds"]} s, peak RSS {self.rows[-1]["peak_rss_mb"]} MB, container memory now {_mb(cg["current"])} / peak {_mb(cg["peak"])} / limit {_mb(cg["limit"])} MB')
+            self.log(f'  [G5] stage {name}: {self.rows[-1]["seconds"]} s, peak RSS {self.rows[-1]["peak_rss_mb"]} MB, container memory now {_mb(cg["current"])} (anon {_mb(cg["anon"])} + file cache {_mb(cg["file"])}) / peak {_mb(cg["peak"])} / limit {_mb(cg["limit"])} MB, oom kills {cg["oom_kill"]}')
 
 
 # ------------------------------------------------------------------------------------------------ 1 fetch
@@ -304,12 +333,19 @@ def _attr_dump(D, raw, grid0, info, cfg, workdir, table=None):
     cross-checked against the decision table printed by the same run (n and mean R); on a mismatch NO cuts are printed. Files: out/attr_spot_signals.csv, out/attr_spot_psi.csv, out/attr_spot_report.txt."""
     import attr_dump as AD
     coins = D['coins']
+    stress = XR.STOP_SLIP_R                                      # a combined report-only run may carry the stop-slippage STRESS for its cells; the dump itself is always the frozen convention
     ref = None
     cur = ((table or {}).get('plans') or {}).get('CURRENT')
     if cur:
-        ref = dict(n=cur['n'], mean=cur['mean_R'])
-    text, t, psi_rows, ok = AD.run_dump(D['wf_signals'], D, D['feats'], lambda j: raw[coins[j]], grid0, TIER_USD, info, cfg['warmup_days'] * 24, coins,
-                                        'SPOT xs1-ref walk-forward (tier vol24 >= 5M$, plan CURRENT, cap 5, c2 off)', reference=ref)
+        ref = dict(n=cur['n'], mean=cur['mean_R'] if not stress else None)      # under a stress the table's mean R differs by construction; the taken SET (n) is identical (a stop slip changes no exit time)
+    XR.STOP_SLIP_R = 0.0
+    try:
+        text, t, psi_rows, ok = AD.run_dump(D['wf_signals'], D, D['feats'], lambda j: raw[coins[j]], grid0, TIER_USD, info, cfg['warmup_days'] * 24, coins,
+                                            'SPOT xs1-ref walk-forward (tier vol24 >= 5M$, plan CURRENT, cap 5, c2 off)', reference=ref)
+    finally:
+        XR.STOP_SLIP_R = stress
+    if stress:
+        text += chr(10) + f'(this run carries a {stress:g} R stop-slippage STRESS in its decision-table cells; the attribute dump above is NOT stressed and was cross-checked on the taken set only)'
     out_dir = os.path.join(workdir, 'out')
     os.makedirs(out_dir, exist_ok=True)
     _atomic(os.path.join(out_dir, 'attr_spot_report.txt'), text + chr(10))
