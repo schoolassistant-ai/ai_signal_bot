@@ -76,6 +76,9 @@ Status values: TODO · IN PROGRESS · DONE · BLOCKED · NEEDS DECISION
 | 2026-11-10 | T0.3 backup target = Telegram: daily archive (state, models, journal; no secrets) as a document to a separate private group (BACKUP_CHAT_ID); research data weekly in parts if >45MB; /restore = reply to a backup file, two-step confirm, only TELEGRAM_CHAT_ID, refuse while live positions open, keep pre-restore copy; Ahmed needs instructions to get the group chat ID |
 | 2026-11-11 | T0.2 decisions: kill switch RESUME_MODE_AFTER_PLANNED_RESTART default ON (accepted); 600 s marker window OK. T0.1, T0.1b, T0.1c, T0.2 pushed to master and verified on Railway |
 | 2026-11-11 | Ahmed changed RISK_PCT from 0.25% to 1.0% (Railway env). Trades before this date were sized at 0.25%; compare results in R, not $ |
+| 2026-11-19 | RISK_PCT 1.0 % -> 0.35 % and exit plan TP1 -> TP2 (Railway); c2 (SAME_DIR_HALF_SIZE) stays testnet-only (live c2 off); fixed SL kept (no SL-to-entry). Evidence: research/RESULTS_SPOT_DECISIONS.md (spot decision tables, recorded 2026-11-24) |
+| 2026-11-20 | MAX_OPEN back to 5 (cap 5 kept after the cap 5 vs cap 10 study in research/RESULTS_SPOT_DECISIONS.md) |
+| 2026-11-23 | Exit plan TP2 -> CURRENT; /reset_baseline (equity baseline about 308 $). Evidence: the 2026-11-23 spot decision tables and the 8-window stability run (CURRENT best mean R in 16/16 cells) in research/RESULTS_SPOT_DECISIONS.md |
 
 ## Open follow-ups (need Ahmed's choice)
 - AUTO-mode signal-tracking messages (e.g. "reached TP1, hold the full position") are confusing because the live trade uses a different exit plan. Either label them
