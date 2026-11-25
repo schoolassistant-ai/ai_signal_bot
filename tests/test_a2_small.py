@@ -26,3 +26,54 @@ def test_a_float_env_value_is_not_reported_as_ignored(monkeypatch):
     monkeypatch.setattr(config, 'DAILY_LOSS_LIMIT_R', 3.0)
     got = {n: s for n, _, s in config.effective_flags()}
     assert got['DAILY_LOSS_LIMIT_R'] == 'env'
+
+
+# ---- F5: the close message is built only from closing fills that add up to the position ----
+from datetime import datetime, timedelta  # noqa: E402
+
+import execution  # noqa: E402
+from test_execution import _setup, _signal  # noqa: E402,F401
+
+
+def _f5_sig():
+    s = _signal(symbol='AAAUSDT', base='AAA')
+    e, sl, tp = trades._futures_anchor(s)
+    dist = abs(e - sl)
+    s['live_qty'], s['live_entry_price'] = 10.0, e
+    s['live_closed_at'] = datetime(2026, 1, 1, 5, 0, 0).isoformat()
+    return s, e, dist
+
+
+def _fill(price, qty, t):
+    return {'side': 'SELL', 'price': str(price), 'qty': str(qty), 'time': t}
+
+
+def test_f5_a_missing_leg_is_awaited_then_the_summary_is_complete(monkeypatch):
+    s, e, dist = _f5_sig()
+    monkeypatch.setattr(execution.journal, '_start_of', lambda sig, p: datetime(2026, 1, 1, 0, 0, 0))
+    reads, naps = [], []
+    first = [_fill(e + 2 * dist, 5.0, 1_000)]                                       # only the TP2 half is visible at first
+    full = first + [_fill(e + 3 * dist, 5.0, 90_000)]
+    monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: (reads.append(1), first if len(reads) == 1 else full)[1])
+    monkeypatch.setattr(execution.time, 'sleep', lambda x: naps.append(x))
+    txt = execution._record_exit(s, 'AAAUSDT', execution._LIVE_CTX)
+    assert len(reads) == 2 and naps == [execution.EXIT_FILLS_RETRY_S]
+    assert 'TP2' in txt and 'TP3' in txt and s['live_exit_reason'] == 'TP3' and 'live_exit_incomplete' not in s
+
+
+def test_f5_legs_that_never_add_up_give_the_plain_message_not_a_guess(monkeypatch):
+    s, e, dist = _f5_sig()
+    monkeypatch.setattr(execution.journal, '_start_of', lambda sig, p: datetime(2026, 1, 1, 0, 0, 0))
+    reads = []
+    monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: (reads.append(1), [_fill(e + 2 * dist, 5.0, 1_000)])[1])
+    monkeypatch.setattr(execution.time, 'sleep', lambda x: None)
+    assert execution._record_exit(s, 'AAAUSDT', execution._LIVE_CTX) == ''
+    assert len(reads) == execution.EXIT_FILLS_ATTEMPTS and s['live_exit_incomplete'] is True and 'live_exit_reason' not in s
+
+
+def test_f5_a_dust_remainder_and_a_complete_listing_cost_one_read(monkeypatch):
+    s, e, dist = _f5_sig()
+    monkeypatch.setattr(execution.journal, '_start_of', lambda sig, p: datetime(2026, 1, 1, 0, 0, 0))
+    reads = []
+    monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: (reads.append(1), [_fill(e + 2 * dist, 5.0, 1_000), _fill(e + 3 * dist, 4.9, 90_000)])[1])
+    assert 'TP3' in execution._record_exit(s, 'AAAUSDT', execution._LIVE_CTX) and len(reads) == 1      # 9.9 of 10 = within the 3 % tolerance

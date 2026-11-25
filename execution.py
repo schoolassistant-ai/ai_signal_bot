@@ -2442,6 +2442,11 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}", ref=sig.get('id'))
 
 
+EXIT_FILLS_ATTEMPTS = 3       # A2/F5: reads of the fills listing before the close message is built (the last leg is sometimes not visible yet)
+EXIT_FILLS_RETRY_S = 2.0
+EXIT_FILLS_QTY_TOL = 0.03     # closing fills may be this share short of the entry quantity (rounding / a dust remainder) and still count as complete
+
+
 def _record_exit(sig, fsym, ctx):
     """Stores <p>_exit_reason ('TP1'|'TP2'|'TP3'|'SL'|'TIME'|'PANIC'|'OTHER'|'TP+TIME') and <p>_exit_legs from the position-reducing fills of the trade, and returns the
     one-line summary for the close message ('' when the fills cannot be read: the caller then sends the plain message). Never raises."""
@@ -2451,10 +2456,22 @@ def _record_exit(sig, fsym, ctx):
         if not start or not end:
             return ''
         ms = lambda dt: int(dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
-        fills = ctx.be._request('GET', '/fapi/v1/userTrades', {'symbol': fsym, 'startTime': ms(start) - 60_000,
-                                                              'endTime': ms(datetime.fromisoformat(end)) + 120_000, 'limit': 1000})
         opp = 'SELL' if sig['side'] == 'LONG' else 'BUY'
-        legs, reason = trades.classify_exit(sig, [f for f in fills if f.get('side') == opp], sig.get(f'{p}_entry_price'), sig.get(f'{p}_close_reason'))
+        expected = float(sig.get(f'{p}_qty') or 0.0)
+        for attempt in range(EXIT_FILLS_ATTEMPTS):
+            fills = ctx.be._request('GET', '/fapi/v1/userTrades', {'symbol': fsym, 'startTime': ms(start) - 60_000,
+                                                                  'endTime': ms(datetime.fromisoformat(end)) + 120_000, 'limit': 1000})
+            closing = [f for f in fills if f.get('side') == opp]
+            seen = sum(float(f.get('qty') or 0.0) for f in closing)
+            if not expected or seen >= expected * (1 - EXIT_FILLS_QTY_TOL):
+                break                                        # the closing fills add up to the position: every leg is visible
+            if attempt + 1 < EXIT_FILLS_ATTEMPTS:
+                time.sleep(EXIT_FILLS_RETRY_S)               # a leg (e.g. TP2) is not in the fills listing yet: look again
+        else:
+            log.warning('%s/%s: closing fills %.6g of %.6g after %d reads - plain close message (not a guessed leg summary)', fsym, p, seen, expected, EXIT_FILLS_ATTEMPTS)
+            sig[f'{p}_exit_incomplete'] = True
+            return ''
+        legs, reason = trades.classify_exit(sig, closing, sig.get(f'{p}_entry_price'), sig.get(f'{p}_close_reason'))
         if not legs:
             return ''
         sig[f'{p}_exit_reason'] = reason
