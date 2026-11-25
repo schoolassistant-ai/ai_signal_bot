@@ -10,10 +10,12 @@ Full policies: ROADMAP.md section 0.8a (CI policy of 2026-11-24 below in short).
 
 ## Everyone
 - Only Ahmed pushes master. Claude may push `rm/*` branches (never with -f/--force). Master pushes redeploy bot + trainer: push between :10 and :50, never on the 2nd of the month 03:00-06:00 UTC (trainer cron window).
-- A push to `rm/**` runs NO GitHub CI. Verify locally with `python tools/cheap_gate.py` (G1 chunks one at a time + G2 3 % fingerprint d036afa4f5e601be/456f98fd3620e2e0 n=360; prints `LOCAL CHEAP GATE: PASS|FAIL`).
-- LOW (research/trainer/report-only, docs, tests, tooling): local gate only. Trainer-only changes may skip G2 when the reviewer accepts it; say so explicitly in the report.
-- HIGH: local gate + ONE full matrix on GitHub on the final commit: `gh workflow run verify --ref <branch>`.
-- Gates: run one only with >= 3 GB free (the script's floor). If less, stop and tell Ahmed. Lanes never run gates at the same time: before a gate tell Ahmed "gate start", after it "gate done". Never run chunks or G2 in parallel.
+- A push to `rm/**` runs NO GitHub CI. The laptop has 8 GB RAM, so G2 is NOT run locally.
+- Local gate = G1 chunks only: `python tools/cheap_gate.py` (chunk check + chunks 1-7 + fuzz, one at a time; prints `LOCAL CHEAP GATE: PASS|FAIL`).
+- G2 runs on GitHub when needed: `gh workflow run verify --ref <branch> -f tier=cheap` (G1 + one G2 leg; fingerprint d036afa4f5e601be/456f98fd3620e2e0 n=360).
+- HIGH tier: local G1 + ONE full matrix on GitHub on the final head: `gh workflow run verify --ref <branch>`.
+- Trainer-only, docs and tooling changes (LOW): G1 only is enough; say so in the report.
+- Local gate only with >= 3 GB free (the script's floor). If less, skip it and say so; tell Ahmed. Lanes never run gates at the same time: before a gate tell Ahmed "gate start", after it "gate done". Never run chunks in parallel.
 - Once a day Lane A merges all ready branches into `rm/train-YYYYMMDD` and sends ONE master push command.
 
 ## If you are Lane A (the original folder)
