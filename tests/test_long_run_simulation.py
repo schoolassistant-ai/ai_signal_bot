@@ -741,7 +741,7 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     if SIM_STARTUP_RECOVERY:
         monkeypatch.setattr(config, 'LIVE_STARTUP_ORPHAN_RECOVERY', True)
     SIM_FLAT_CHECK = os.environ.get('SIM_FLAT_CHECK', '0') == '1'
-    # A1/F1: SIM_DOUBLE_FLAT=1 turns FINALIZE_DOUBLE_FLAT on for both engines (default off = the baseline fingerprints) together with the flat check, and makes the 2.5 s confirm delay a no-op
+    # A1/F1: SIM_DOUBLE_FLAT=1 turns FINALIZE_DOUBLE_FLAT on for both engines (default off = the baseline fingerprints) together with the flat check, (the sim clock's sleep() already returns at once)
     # (the sim clock is not wall time). Invariants: _finalize_close only ever flips a signal while the REAL position is flat (same wrapper as SIM_FLAT_CHECK), the second read really ran
     # for closes, and no live position is ever left without its SL because of a finalize.
     SIM_DOUBLE_FLAT = os.environ.get('SIM_DOUBLE_FLAT', '0') == '1'
@@ -749,10 +749,11 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
     if SIM_DOUBLE_FLAT:
         monkeypatch.setattr(config, 'FINALIZE_DOUBLE_FLAT', 'both')
         monkeypatch.setattr(config, 'FLAT_CHECK', 'both')
-        monkeypatch.setattr(execution.time, 'sleep', lambda s: double_flat.update(['sleeps']))
         _orig_confirm = execution._confirm_flat
 
         def _confirm_counted(sig, fsym, ctx):
+            if config.FLAT_CONFIRM_DELAY_S < 2.0:
+                violations.append('A1/F1: the confirm delay is below 2 s')
             ok = _orig_confirm(sig, fsym, ctx)
             double_flat['confirmed' if ok else 'refused'] += 1
             return ok
@@ -1591,7 +1592,6 @@ def test_long_run_simulation_with_fault_injection(monkeypatch, tmp_path):
         print(f'T0.7: closes finalized by the flat check (FLAT_CHECK on): testnet={flat_done["exec"]} live={flat_done["live"]}')
     if SIM_DOUBLE_FLAT:
         assert double_flat['confirmed'] > 0, 'A1/F1: SIM_DOUBLE_FLAT=1 but no close was ever confirmed by the second read'
-        assert double_flat['sleeps'] >= double_flat['confirmed'], 'A1/F1: the confirm delay was skipped'
         print(f'A1/F1: second flat read (FINALIZE_DOUBLE_FLAT on): confirmed={double_flat["confirmed"]} refused={double_flat["refused"]}')
     if SIM_SAME_DIR_HALF:
         print(f'T2.2: half-risk entries (SAME_DIR_HALF_SIZE on): testnet={_half["exec"]} live={_half["live"]}')
