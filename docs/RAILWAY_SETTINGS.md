@@ -37,11 +37,62 @@ Checked by Ahmed on screenshots, 2026-11-23 (phase 1 of T0.8).
 | Healthcheck, pre-deploy, watch paths | none |
 | Config-as-code file | none: the service's "Railway Config File" field was always empty, so `railway.job.json` was never used; the file was deleted in T0.8 step 20 |
 
-Variables are not repeated here (they hold secrets); the trainer must never carry the bot's exchange keys or bot token.
+Variable VALUES are never written here (they hold secrets); only the NAMES are listed, in the next section. The trainer must never carry the bot's exchange keys or bot token.
+
+## Variable names (no values; read 2026-11-25; the defaults of everything not listed live in `config.py`)
+
+Rule: a variable that is not listed here is not set, so the code default applies. A name marked **secret** must never be pasted into chat, code, a log or a commit.
+
+### ai_signal_bot (32 set by us + Railway's own)
+| Name | What it controls | |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | the bot's Telegram token | secret |
+| `TELEGRAM_CHAT_ID` | the owner's chat id (the only chat the bot answers) | |
+| `BACKUP_CHAT_ID` | chat that receives the daily backup file | |
+| `BINANCE_API_KEY`, `BINANCE_API_SECRET` | read-only account key (balance, positions, income) | secret |
+| `BINANCE_LIVE_TRADE_API_KEY`, `BINANCE_LIVE_TRADE_API_SECRET` | the key that places live orders (IP-restricted to the static IPs) | secret |
+| `BINANCE_TESTNET_API_KEY`, `BINANCE_TESTNET_API_SECRET` | testnet engine key | secret |
+| `LIVE_TRADING_ENABLED` | master switch of the live engine | |
+| `EXECUTION_MODE` | testnet engine on/off (`testnet`) | |
+| `RISK_PCT` | % of the balance risked per trade (never changed without Ahmed) | risk |
+| `MAX_OPEN`, `MAX_PENDING` | signal-layer caps | |
+| `MAX_OPEN_LIVE` | live positions cap (bot + manual), hard-enforced | risk |
+| `LEVERAGE` | leverage used for sizing/margin | risk |
+| `MAX_NOTIONAL_PER_TRADE`, `MAX_TOTAL_MARGIN` | entry notional / total margin caps (both engines) | risk |
+| `ACCOUNT_BALANCE` | fallback balance when the exchange balance cannot be read | |
+| `ENTRY_WINDOW_HOURS` | how long a signal stays enterable | |
+| `MIN_VOLUME_USD` | universe liquidity floor | |
+| `FUTURES_ONLY` | restrict the universe to futures-listed coins | |
+| `TIMEZONE` | display timezone of messages | |
+| `FLAT_CHECK` | 60 s 'position flat?' check per engine | flag |
+| `SAME_DIR_HALF_SIZE` | half risk when >= 3 same-direction positions are open | flag |
+| `LIVE_STARTUP_ORPHAN_RECOVERY` | adopt/protect an 'entering' signal after a restart | flag |
+| `LIVE_USER_STREAM` | live user-data stream (reconcile on every order event) | flag |
+| `FUTFEED_ENABLED` | futures kline feed | flag |
+| `SHADOW_ENABLED` | shadow (challenger) comparison | flag |
+| `SPOT_FEED` | spot kline WebSocket feed (`off` / `audit` / `on`) | flag |
+| `HEALTHCHECK_URL` | external heartbeat ping URL | secret |
+| `RUN_NOW` | run a cycle at start-up instead of waiting for the hour | |
+| `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | 120 (Railway's own variable that we set) | |
+
+Not set today (code default): `FINALIZE_DOUBLE_FLAT`, `PANIC_EXTENDED`, `CLOSE_LIVE_COMMAND` (default `refuse`), the daily-loss, equity-stop and rolling-average limits, `TESTNET_NOTIFY`, `LIVE_DUST_SWEEP`, `AUTO_TRACKER_MESSAGES`. The effective flags are shown by `/flags`.
+
+### futures-trainer (14)
+| Name | What it controls | |
+|---|---|---|
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | bucket credentials (the bucket `smartbot-models`) | secret |
+| `AWS_ENDPOINT_URL`, `AWS_S3_BUCKET_NAME`, `AWS_DEFAULT_REGION`, `S3_ADDRESSING` | where the bucket is | |
+| `DATA_DIR` | the trainer's own volume (never the bot's) | |
+| `JOB_ENABLED`, `JOB_MODE` | whether the job runs and which job (`full`, ...) | |
+| `MAX_RSS_MB` | the trainer's own memory guard | |
+| `NUM_THREADS` | CPU threads | |
+| `YEARS` | years of history | |
+| `RESEARCH_TG_TOKEN` | the research bot's Telegram token (a different bot from the live one) | secret |
+| `RESEARCH_CHAT_ID` | chat of the research messages | |
 
 Rules that must not change by accident:
 - Trainer cron stays `20 3 2,3 * *`, restart policy stays Never. With restart Always a finished job would be restarted in a loop.
-- Do not deploy the trainer on day 2 between 03:00 and 06:00 UTC (the guard window): a deploy there can start the monthly run.
+- Do not deploy the trainer on day 2 or day 3 between 03:00 and 06:00 UTC (the guard window): a deploy there can start the monthly run.
 - The bot keeps its static IPs and its volume; a new service or a changed region loses both.
 
 ## What a trainer deploy does now that it is a cron service
