@@ -34,6 +34,7 @@ affect the signal loop, the bot-layer SL/TP/48h tracking, or phase-1's live sync
 Each has a live_* counterpart below (live_on_signal_sent, live_reconcile, ...) that simply calls
 the same function with ctx=_LIVE_CTX.
 """
+import contextlib
 import json
 import logging
 import re
@@ -2469,6 +2470,36 @@ def _record_exit(sig, fsym, ctx):
 
 # ---- /panic ----
 
+_panic_tl = threading.local()
+
+
+@contextlib.contextmanager
+def deferred_reconcile():
+    """A1 review (confirmed by test): bot._run_panic holds trades.LOCK (a plain, non-reentrant Lock) while panic runs, and the post-close reconcile reaches _finalize_close, which takes the same
+    lock = the bot hangs. Inside this context panic/panic_extended skip their own reconcile; the CALLER runs reconcile_after_panic() once the lock is released."""
+    _panic_tl.defer = True
+    try:
+        yield
+    finally:
+        _panic_tl.defer = False
+
+
+def _post_panic_reconcile(st, ctx):
+    if getattr(_panic_tl, 'defer', False):
+        return
+    try:
+        reconcile(st, ctx)
+    except Exception as e:  # noqa: BLE001
+        log.warning('post-panic reconcile failed: %s', e)
+
+
+def reconcile_after_panic(st, live):
+    """The deferred post-panic reconcile, for the engine the panic ran on. Call WITHOUT trades.LOCK. Never raises."""
+    try:
+        reconcile(st, _LIVE_CTX if live else _TESTNET_CTX)
+    except Exception as e:  # noqa: BLE001
+        log.warning('post-panic reconcile failed: %s', e)
+
 def panic(st, ctx=_TESTNET_CTX):
     """Closes every bot-opened position (reduceOnly MARKET) and cancels every bot order. Only
     ever touches signals this module itself opened - never a manual position (see
@@ -2482,10 +2513,7 @@ def panic(st, ctx=_TESTNET_CTX):
         _close_flat_then_cancel(sig, fsym, f"{sig['id']}-PANIC", ctx)
         sig[f'{p}_close_reason'] = 'panic'
         closed_syms.append(fsym)
-    try:
-        reconcile(st, ctx)
-    except Exception as e:
-        log.warning('post-panic reconcile failed: %s', e)
+    _post_panic_reconcile(st, ctx)
     return closed_syms
 
 
@@ -3018,18 +3046,22 @@ def panic_extended(st, ctx=_LIVE_CTX):
             continue
         ids = [(a.get('clientAlgoId'), a) for a in algos] + [(o.get('clientOrderId'), o) for o in orders]
         found = sorted({_bot_prefix_of(i) for i, _ in ids if _bot_prefix_of(i)})
-        # an id of a signal the state already shows CLOSED is a stale leftover, not proof that this position is the bot's (it may be a manual one opened later): never closed on that basis
-        prefixes = [x for x in found if known_status.get(x) != 'closed']
+        # PROOF that an untracked position is the bot's (reviewer finding 4): the id belongs to a signal the state knows and does not show CLOSED, OR (state lost / signal pruned) a bot-prefixed
+        # STOP order stands on it. A bare bot-prefixed TP of a signal the state does not know, or any id of a CLOSED signal, is a stale leftover: the position may be a manual one opened later.
+        stop_prefixes = {_bot_prefix_of(a.get('clientAlgoId')) for a in algos if (a.get('orderType') or a.get('type')) in ('STOP_MARKET', 'STOP')}
+        prefixes = [x for x in found if known_status.get(x) != 'closed' and (x in known_status or x in stop_prefixes)]
         if found and not prefixes:
-            res.untouched.append(f'{fsym} (فيه أوامر بوت قديمة لصفقة مقفولة - راجعها يدوي)')
+            if all(known_status.get(x) != 'closed' for x in found) and not any(x in stop_prefixes for x in found):
+                res.no_sl.append(f'{fsym} (متقفلش - مفيش SL ومفيش دليل كفاية إنه بتاع البوت، راجعه يدوي)')
+            res.untouched.append(f'{fsym} (فيه أوامر بوت قديمة/غير مثبتة - راجعها يدوي)')
             continue
         if not prefixes:
             has_stop = any((a.get('orderType') or a.get('type')) in ('STOP_MARKET', 'STOP') for a in algos)
             res.untouched.append(f"{fsym} ({'عليه SL' if has_stop else 'من غير SL'}) - مش من أوامر البوت")
             continue
-        has_bot_sl = any(_bot_prefix_of(a.get('clientAlgoId')) and (a.get('orderType') or a.get('type')) in ('STOP_MARKET', 'STOP') for a in algos)
+        has_bot_sl = any(x in stop_prefixes for x in prefixes)
         if not has_bot_sl:
-            res.no_sl.append(fsym)
+            res.no_sl.append(f'{fsym} (اتقفل)')
             log.error('stop-all: %s is a bot-prefixed position with NO open SL - closing it', fsym)
         pseudo = {'id': prefixes[0], 'symbol': fsym, 'futures': fsym}
         ok = _close_flat_then_cancel(pseudo, fsym, f'{prefixes[0]}-PANIC', ctx)
@@ -3039,10 +3071,7 @@ def panic_extended(st, ctx=_LIVE_CTX):
             res.append(fsym)
         else:
             res.failed.append(fsym)
-    try:
-        reconcile(st, ctx)
-    except Exception as e:  # noqa: BLE001
-        log.warning('post-stop-all reconcile failed: %s', e)
+    _post_panic_reconcile(st, ctx)
     return res
 
 
@@ -3050,7 +3079,7 @@ def panic_report_lines(res):
     """The Telegram lines for what an extended stop-all did NOT simply close (empty for a plain list). Loud on purpose."""
     lines = []
     if getattr(res, 'no_sl', None):
-        lines.append(f"🚨🚨 مركز البوت ده كان من غير SL على Binance: {', '.join(res.no_sl)} - راجعه دلوقتي")
+        lines.append(f"🚨🚨 مركز من غير SL على Binance (شكله بتاع البوت): {', '.join(res.no_sl)} - راجعه دلوقتي")
     if getattr(res, 'failed', None):
         lines.append(f"🚨 مقفلش (الـ SL والـ TP لسه شغالين): {', '.join(res.failed)}")
     if getattr(res, 'untouched', None):

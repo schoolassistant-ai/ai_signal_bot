@@ -267,11 +267,24 @@ def test_f3_untracked_bot_position_is_closed_and_a_missing_sl_is_reported_loudly
     monkeypatch.setattr(execution, 'reconcile', lambda st, ctx=None: None)
     ex = Ex(monkeypatch, execution.live_be)
     ex.add('BBBUSDT', 4.0, orders=[_bot_id(suffix='-TP2')])                        # a bot TP order, but NO stop order at all
-    res = execution.panic_extended({'open': [], 'closed': []}, LIVE)
-    assert list(res) == ['BBBUSDT'] and res.no_sl == ['BBBUSDT'] and ex.pos['BBBUSDT'] == 0.0
+    known = _signal(symbol='BBBUSDT', base='BBB')                                  # the state knows this signal (status error = not closed) -> that IS proof
+    known['id'] = 'BBBUSDT-2026112405'
+    known['live_status'] = 'error'
+    res = execution.panic_extended({'open': [known], 'closed': []}, LIVE)
+    assert list(res) == ['BBBUSDT'] and len(res.no_sl) == 1 and ex.pos['BBBUSDT'] == 0.0
     text = '\n'.join(execution.panic_report_lines(res))
     assert '🚨🚨' in text and 'BBBUSDT' in text and 'من غير SL' in text
     assert [c[2] for c in ex.cancels()] == [_bot_id(suffix='-TP2')]                 # only its own prefix cancelled
+
+
+def test_f3_a_bare_bot_tp_of_a_signal_the_state_does_not_know_is_no_proof(monkeypatch, sent):
+    monkeypatch.setattr(execution, 'reconcile', lambda st, ctx=None: None)
+    ex = Ex(monkeypatch, execution.live_be)
+    ex.add('BBBUSDT', 4.0, orders=[_bot_id(suffix='-TP2')])                        # state lost/pruned + only a TP left: may be a manual position opened later
+    res = execution.panic_extended({'open': [], 'closed': []}, LIVE)
+    assert list(res) == [] and ex.calls == [] and ex.pos['BBBUSDT'] == 4.0        # NOT closed ...
+    text = '\n'.join(execution.panic_report_lines(res))
+    assert '🚨🚨' in text and 'BBBUSDT' in text and 'متقفلش' in text                 # ... but reported loudly
 
 
 def test_f3_untracked_bot_position_with_its_sl_is_closed_quietly(monkeypatch, sent):

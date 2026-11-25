@@ -885,6 +885,14 @@ PANIC_NO_LOCK_NOTE = '\n⚠️ القفل كان مشغول (دورة بطيئة
 PANIC_FOLLOWUP_DELAYS_S = (15, 45)   # A1/F3: extra sweeps after /stop_all (PANIC_EXTENDED) to catch an entry that was still in flight
 
 
+def _after_panic_reconcile(panic_fn):
+    """The reconcile that panic()/panic_extended() skip while bot holds trades.LOCK (deadlock otherwise). Called after the lock is released."""
+    if panic_fn is execution.live_panic:
+        execution.reconcile_after_panic(STATE, True)
+    elif panic_fn is execution.panic:
+        execution.reconcile_after_panic(STATE, False)
+
+
 def _scheduled_followups(panic_fn, delays):
     def run():
         waited = 0
@@ -909,14 +917,17 @@ def _run_panic(panic_fn, set_manual=False, followup_delays=()):
         _scheduled_followups(panic_fn, followup_delays)
     if trades.LOCK.acquire(timeout=PANIC_LOCK_WAIT_S):
         try:
-            closed = panic_fn(STATE)
+            with execution.deferred_reconcile():          # the post-close reconcile takes trades.LOCK (plain Lock): it runs AFTER the release below
+                closed = panic_fn(STATE)
             _safe_save()
         finally:
             trades.LOCK.release()
+        _after_panic_reconcile(panic_fn)
         return closed, True
     log.warning('panic: trades.LOCK still held after %.1fs - closing WITHOUT it, follow-up sweep scheduled', PANIC_LOCK_WAIT_S)
     try:
-        closed = panic_fn(STATE)
+        with execution.deferred_reconcile():              # the follow-up sweep reconciles once it holds the lock
+            closed = panic_fn(STATE)
     finally:                      # the sweep must run even if the lock-free pass raised half-way
         threading.Thread(target=_panic_followup, args=(panic_fn,), name='panic-followup', daemon=True).start()
     return closed, False
@@ -925,8 +936,10 @@ def _run_panic(panic_fn, set_manual=False, followup_delays=()):
 def _panic_followup(panic_fn, quiet_if_empty=False):
     try:
         with trades.LOCK:
-            closed = panic_fn(STATE)
+            with execution.deferred_reconcile():
+                closed = panic_fn(STATE)
             _safe_save()
+        _after_panic_reconcile(panic_fn)
         extra = execution.panic_report_lines(closed) if panic_fn is execution.live_panic else []
         if closed:
             telegram.send(f"🛑 فحص المتابعة بعد /panic راجع {len(closed)} صفقة تانية: {', '.join(closed)} - راجع /orders للتأكد إنها اتقفلت")
@@ -1990,15 +2003,21 @@ def _close_live_callback(cq, cq_id, mid, action, sid):
         return
     fsym = sig.get('futures') or sig['symbol']
     telegram.answer_callback(cq_id, 'جاري القفل...')
+    try:
+        price = _position_price(sig)                         # fetched BEFORE any lock (a network call)
+    except Exception as e:  # noqa: BLE001
+        log.warning('/close: price fetch failed for %s: %s', fsym, e.__class__.__name__)
+        price = None
+    sig['live_close_reason'] = 'manual'                      # set BEFORE the close so a reconcile that finalizes right after it labels the exit correctly
     ok = execution._close_flat_then_cancel(sig, fsym, f'{sid}-MANUAL', execution._LIVE_CTX, alert=False)      # the standard close: close -> verify flat -> cancel its own orders
     if not ok:
+        sig.pop('live_close_reason', None)
         telegram.edit_message(mid, f'🚨 {fsym}: مقدرناش نتأكد إن المركز اتقفل - الـ SL والـ TP لسه شغالين زي ما هم. راجعه على Binance.', reply_markup=None)
         return
-    sig['live_close_reason'] = 'manual'
     with trades.LOCK:                                       # only now the user layer (the signal record) is closed, at the real market price
-        if trades.status(sig) == 'taken':
+        if trades.status(sig) == 'taken' and price is not None:
             try:
-                _close_and_report(sig, _position_price(sig), 'manual')
+                _close_and_report(sig, price, 'manual')
             except Exception as e:  # noqa: BLE001
                 log.warning('/close: user-layer close failed for %s: %s', fsym, e.__class__.__name__)
         _safe_save()
