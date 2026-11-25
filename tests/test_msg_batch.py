@@ -99,7 +99,10 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('TESTNET_NOTIFY', config.TESTNET_NOTIFY, 'default'),
                                         ('TELEGRAM_SEND_LOG', 'true' if config.TELEGRAM_SEND_LOG else 'false', 'default'),
                                         ('LIVE_USER_STREAM', 'true' if config.LIVE_USER_STREAM else 'false', 'default'),
-                                        ('LIVE_DUST_SWEEP', 'true' if config.LIVE_DUST_SWEEP else 'false', 'default')]
+                                        ('LIVE_DUST_SWEEP', 'true' if config.LIVE_DUST_SWEEP else 'false', 'default'),
+                                        ('FINALIZE_DOUBLE_FLAT', config.FINALIZE_DOUBLE_FLAT, 'default'),
+                                        ('PANIC_EXTENDED', 'true' if config.PANIC_EXTENDED else 'false', 'default'),
+                                        ('CLOSE_LIVE_COMMAND', config.CLOSE_LIVE_COMMAND, 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -142,6 +145,9 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• TELEGRAM_SEND_LOG = true (default)\n'
                                          '• LIVE_USER_STREAM = false (default)\n'
                                          '• LIVE_DUST_SWEEP = false (default)\n'
+                                         '• FINALIZE_DOUBLE_FLAT = off (default)\n'
+                                         '• PANIC_EXTENDED = false (default)\n'
+                                         '• CLOSE_LIVE_COMMAND = refuse (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 
