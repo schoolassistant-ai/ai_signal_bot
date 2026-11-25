@@ -126,7 +126,7 @@ service that has a cron schedule; the run shows up in `railway cron list` (it ca
 
 Fallbacks, if "run now" does not work (the dashboard button has a mixed record in community reports, and docs do not describe it):
 - Temporarily set the cron schedule to a time a few minutes ahead (UTC, at least 5 minutes between runs), with `MONTHLY_FORCE_RUN=true`,
-  wait for it to fire, then restore the cron to exactly `20 3 2 * *` and remove the flags.
+  wait for it to fire, then restore the cron to exactly `20 3 2,3 * *` and remove the flags.
 - Or clear the cron schedule, deploy (a service without a schedule runs on deploy, restart policy Never), then restore the cron.
   Check the restored value character by character afterwards.
 
