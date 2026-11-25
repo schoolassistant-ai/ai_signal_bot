@@ -64,8 +64,14 @@ def check():
 
 def run(targets):
     t0 = time.time()
+    for stream in (sys.stdout, sys.stderr):                  # Windows consoles default to cp1252: pytest prints Arabic, and a replacement char must never crash the runner
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:  # noqa: BLE001
+            pass
+    env = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}
     p = subprocess.run([sys.executable, '-m', 'pytest', '-p', 'no:cacheprovider', *targets],
-                       capture_output=True, text=True, encoding='utf-8', errors='replace')    # pytest prints Arabic: never let the Windows default codec crash the runner
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)    # pytest prints Arabic: never let the Windows default codec crash the runner
     tail = (p.stdout + p.stderr).strip().splitlines()
     print('\n'.join(tail[-25:]))
     m = re.search(r'(\d+) passed', p.stdout)
