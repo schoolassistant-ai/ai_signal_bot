@@ -792,9 +792,13 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         sig[f'{p}_skip_reason'] = f"{fsym} flagged by Binance: {flag['title']} ({flag['date']})"
         _tg(ctx, f"{ctx.telegram_prefix} 🚩 {fsym}: عليها تحذير من Binance ({announcements.KINDS.get(flag['kind'], flag['kind'])} - {flag['date']}) - اتخطينا الصفقة")
         return
+    fail_closed = config.LIVE_ENTRY_FAIL_CLOSED and ctx is _LIVE_CTX
     try:
         tradable = be.symbol_tradable(fsym)
     except Exception as e:
+        if fail_closed:
+            _skip_unverifiable(sig, fsym, ctx, 'TRADING', e)
+            return
         log.warning('symbol_tradable check failed for %s (%s) - proceeding cautiously', fsym, e)
         tradable = True
     if not tradable:
@@ -850,6 +854,9 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     try:
         min_notional = be.symbol_filters(fsym).get('min_notional')
     except Exception as e:
+        if fail_closed:
+            _skip_unverifiable(sig, fsym, ctx, 'MIN_NOTIONAL', e)
+            return
         log.warning('min_notional lookup failed for %s (%s) - falling back to the signal value', fsym, e)
         min_notional = None
     min_notional = min_notional if min_notional is not None else (sig.get('min_notional') or 0.0)
@@ -981,6 +988,16 @@ def _record_entry_slippage(sig, p, signal_price, fill_price):
         sig[f'{p}_entry_slippage_bps'] = round(adverse / signal_price * 1e4, 2)
     except Exception as e:  # noqa: BLE001
         log.debug('entry slippage not recorded: %s', e)
+
+
+def _skip_unverifiable(sig, fsym, ctx, what, err):
+    """A4 (config.LIVE_ENTRY_FAIL_CLOSED, live engine only): the exchange's own rules for this symbol (TRADING status / MIN_NOTIONAL) could not be read, so the entry is NOT sent.
+    Nothing is placed, the signal is marked skipped (no retry: its entry window passes), one log ERROR and one Telegram line. The default (flag off) keeps the old fail-open behaviour."""
+    p = ctx.field_prefix
+    sig[f'{p}_status'] = 'skipped_exchange_info'
+    sig[f'{p}_skip_reason'] = f'{what} could not be verified (exchange info unavailable: {err.__class__.__name__})'
+    log.error('%s [%s]: entry skipped, %s could not be verified (%s)', fsym, p, what, err.__class__.__name__)
+    _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym}: مقدرناش نتأكد من شروط العملة على البورصة ({what}) - اتخطينا الدخول للأمان (LIVE_ENTRY_FAIL_CLOSED)", ref=sig.get('id'))
 
 
 def _place_entry_idempotent(symbol, side, qty, client_id, ctx=_TESTNET_CTX):
