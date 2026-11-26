@@ -404,6 +404,14 @@ def sync(st):
 
 # ---- /account command text (feature 1) ----
 
+def side_label(p):
+    """LONG / SHORT for a position row. One-way mode reports position_side BOTH, which says nothing: the sign of the amount does (hedge mode already says LONG / SHORT)."""
+    ps = p.get('position_side')
+    if ps in ('LONG', 'SHORT'):
+        return ps
+    return 'LONG' if (p.get('position_amt') or 0) > 0 else 'SHORT'
+
+
 def account_text(st):
     if not binance_account.enabled():
         return '👤 <b>الحساب</b>\nمفيش مفاتيح Binance متظبطة - الميزة دي متوقفة.'
@@ -421,11 +429,15 @@ def account_text(st):
 
     lines = ['👤 <b>الحساب (Binance Futures)</b>']
     if bal:
-        # bal['unrealized_pnl'] is the REAL, whole-account figure straight from Binance's own
-        # /fapi/v3/balance (crossUnPnl) - not recomputed from the lists below, so it already
-        # includes bot positions' contribution regardless of whether they're listed separately.
+        # A7: /fapi/v3/balance's crossUnPnl covers CROSS-margin positions only - the bot trades ISOLATED, so it read +0.00$ while a position showed +1.22$. The whole-account figure is the sum
+        # over the real position rows (isolated + cross). If those cannot be read, crossUnPnl is shown and labelled as the cross-only figure it is.
+        try:
+            upnl_txt = f"{sum(r['unrealized_pnl'] for r in binance_account.position_risk()):+,.2f}$"
+        except Exception as e:  # noqa: BLE001
+            log.warning('/account: position rows unavailable for the unrealised PnL (%s)', e.__class__.__name__)
+            upnl_txt = f"{bal['unrealized_pnl']:+,.2f}$ (cross فقط - المعزول مش محسوب)"
         lines.append(f"الرصيد: {bal['wallet_balance']:,.2f}$ | المتاح: {bal['available_balance']:,.2f}$ | "
-                     f"PnL غير محقق (الحساب كله): {bal['unrealized_pnl']:+,.2f}$")
+                     f"PnL غير محقق (الحساب كله): {upnl_txt}")
     else:
         lines.append(f'⚠️ فشل جلب الرصيد: {bal_err}')
     if mode is not None:
@@ -435,7 +447,7 @@ def account_text(st):
     if bot_positions:
         lines.append(f'🤖 <b>صفقات البوت</b> ({len(bot_positions)})')
         for p in bot_positions:
-            lines.append(f"• {p['symbol']} {p['position_side']} | qty {trades.plain(abs(p['position_amt']))} | "
+            lines.append(f"• {p['symbol']} {side_label(p)} | qty {trades.plain(abs(p['position_amt']))} | "
                          f"دخول {trades.plain(p['entry_price'])} | PnL {p['unrealized_pnl']:+,.2f}$")
     else:
         lines.append('🤖 مفيش صفقات بوت حقيقية مفتوحة.')
@@ -455,7 +467,7 @@ def account_text(st):
     if manual:
         lines.append(f'🔶 <b>صفقات يدوية (مش من البوت)</b> ({len(manual)})')
         for p in manual:
-            lines.append(f"• {p['symbol']} {p['position_side']} | دخول {trades.plain(p['entry_price'])} | "
+            lines.append(f"• {p['symbol']} {side_label(p)} | دخول {trades.plain(p['entry_price'])} | "
                          f"PnL {p['unrealized_pnl']:+,.2f}$")
     else:
         lines.append('🔶 مفيش صفقات يدوية مفتوحة.')

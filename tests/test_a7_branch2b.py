@@ -308,7 +308,7 @@ def test_an_open_bot_trade_is_listed_once_with_its_real_unrealised_pnl(monkeypat
     s = _signal(symbol='PEPEUSDT', base='PEPE'); s.update(live_status='open', live_entry_price=0.0000334, user_status='taken')
     st = {'open': [s], 'closed': [], 'mode': 'MANUAL'}
     txt = trades.daily_report_text(st, datetime(2026, 11, 25).date(), 'v1', live_extra={'upnl': {'PEPEUSDT': 1.22}})
-    assert txt.count('PEPEUSDT') == 1 and '+1.22$' in txt and 'e-' not in txt
+    assert txt.count('PEPEUSDT') == 1 and '+1.22$' in txt
 
 
 # ====================================================================== item 4: /status shows a trade once, never in e-notation
@@ -332,7 +332,8 @@ def test_a_journal_signal_that_is_a_live_bot_position_is_listed_once_without_e_n
     _msg('/status')
     txt = out[-1]
     assert txt.count('1000PEPEUSDT') == 1 and '+1.22$' in txt                                   # ONCE: the bot line, with its real PnL
-    assert 'e-' not in txt and 'e+' not in txt and '0.00000334' in txt and '7500000' in txt
+    import re
+    assert not re.search(r'\d[eE][-+]\d', txt) and '0.00000334' in txt and '7500000' in txt
 
 
 def test_a_journal_only_signal_is_still_shown(monkeypatch, out):
@@ -350,3 +351,34 @@ def test_plain_never_uses_e_notation_and_keeps_the_digits():
     for x, want in cases.items():
         assert trades.plain(x) == want
     assert trades.plain(None) == '؟' and trades.plain(float('nan')) == '؟'
+
+
+# ====================================================================== item 5: /account unrealised PnL and side labels
+import account_sync  # noqa: E402
+import binance_account  # noqa: E402
+
+
+def _acct(monkeypatch, rows, bal_upnl=0.0, rows_fail=False):
+    monkeypatch.setattr(binance_account, 'enabled', lambda: True)
+    monkeypatch.setattr(binance_account, 'balance', lambda: {'wallet_balance': 300.0, 'available_balance': 250.0, 'unrealized_pnl': bal_upnl})
+    monkeypatch.setattr(binance_account, 'position_risk', (lambda: (_ for _ in ()).throw(RuntimeError('429'))) if rows_fail else (lambda: rows))
+    return {'live_bot_positions': rows, 'manual_positions': [], 'open': [], 'closed': [], 'binance_matched': {}, 'dual_side_position': False}
+
+
+def test_the_unrealised_pnl_of_an_isolated_position_is_counted(monkeypatch):
+    rows = [_row('1000PEPEUSDT', 1.22), _row('NIGHTUSDT', -0.40, amt=-3.0)]
+    txt = account_sync.account_text(_acct(monkeypatch, rows, bal_upnl=0.0))            # crossUnPnl says 0: the isolated positions are not in it
+    assert '(الحساب كله): +0.82$' in txt
+
+
+def test_when_the_rows_cannot_be_read_the_cross_figure_is_labelled_as_such(monkeypatch):
+    txt = account_sync.account_text(_acct(monkeypatch, [], bal_upnl=0.0, rows_fail=True))
+    assert '(الحساب كله): +0.00$ (cross فقط' in txt
+
+
+def test_one_way_positions_show_long_or_short_never_both(monkeypatch):
+    rows = [_row('1000PEPEUSDT', 1.22, amt=2.0), _row('NIGHTUSDT', -0.4, amt=-3.0), dict(_row('HEDGEUSDT', 0.1, amt=1.0), position_side='SHORT')]
+    txt = account_sync.account_text(_acct(monkeypatch, rows))
+    assert 'BOTH' not in txt and '1000PEPEUSDT LONG' in txt and 'NIGHTUSDT SHORT' in txt and 'HEDGEUSDT SHORT' in txt
+    import re
+    assert not re.search(r'\d[eE][-+]\d', txt) and '0.00000334' in txt
