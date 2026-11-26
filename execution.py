@@ -998,7 +998,19 @@ ENTRY_FILL_RETRY_S = 1.5
 
 
 def _record_entry_fill(sig, fsym, order, price_source, ctx):
-    """A5/F6 (config.ENTRY_FILL_RECORD, default off). RECORD-ONLY: stores <p>_entry_price_source ('order_avg' | 'position' | 'planned') and, from the entry order's own fills (userTrades
+    """A5/F6 entry point (config.ENTRY_FILL_RECORD, default off). The entry runs INSIDE bot.run_cycle's trades.LOCK, so the userTrades read (3 tries, back-offs, a retry sleep) must never run here:
+    the source is stored at once (no network) and the read runs on a short-lived daemon thread (safety review 2026-11-26). Never raises."""
+    if not config.ENTRY_FILL_RECORD:
+        return
+    try:
+        sig[f'{ctx.field_prefix}_entry_price_source'] = price_source
+        threading.Thread(target=_record_entry_fill_now, args=(sig, fsym, order, price_source, ctx), name='entry-fill-record', daemon=True).start()
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: entry fill record could not start (%s)', fsym, e.__class__.__name__)
+
+
+def _record_entry_fill_now(sig, fsym, order, price_source, ctx):
+    """The worker of _record_entry_fill (runs on its own thread, holds no lock). RECORD-ONLY: stores <p>_entry_price_source ('order_avg' | 'position' | 'planned') and, from the entry order's own fills (userTrades
     by orderId), the REAL average fill: <p>_entry_avg_fill, <p>_entry_fill_qty, <p>_entry_fills_n, <p>_entry_fill_diff_bps (vs <p>_entry_price). It never changes entry_price, the
     quantity, the SL or the TPs, and it runs after they are placed. One retry if the fills do not yet add up to the filled quantity; any failure is logged and leaves the source only."""
     if not config.ENTRY_FILL_RECORD:

@@ -75,6 +75,7 @@ def test_off_nothing_is_stored_and_no_call_is_made(monkeypatch):
     monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: called.append(1) or [])
     s = _sig_with_entry()
     execution._record_entry_fill(s, 'AAAUSDT', {'orderId': 5}, 'order_avg', LIVE)
+    execution._record_entry_fill_now(s, 'AAAUSDT', {'orderId': 5}, 'order_avg', LIVE) if config.ENTRY_FILL_RECORD else None
     assert called == [] and not [k for k in s if 'entry_price_source' in k or 'avg_fill' in k]
 
 
@@ -83,7 +84,7 @@ def test_on_the_real_weighted_average_is_stored_and_entry_price_is_untouched(mon
     seen = []
     monkeypatch.setattr(execution.live_be, '_request', lambda m, path, params=None: seen.append((m, path, params)) or [_trade(5, 100.0, 4), _trade(5, 101.0, 6), _trade(9, 50.0, 3)])
     s = _sig_with_entry()
-    execution._record_entry_fill(s, 'AAAUSDT', {'orderId': 5}, 'order_avg', LIVE)
+    execution._record_entry_fill_now(s, 'AAAUSDT', {'orderId': 5}, 'order_avg', LIVE)
     assert seen == [('GET', '/fapi/v1/userTrades', {'symbol': 'AAAUSDT', 'orderId': 5, 'limit': 1000})]
     assert s['live_entry_avg_fill'] == pytest.approx(100.6) and s['live_entry_fill_qty'] == 10.0 and s['live_entry_fills_n'] == 2        # the other order's fill is ignored
     assert s['live_entry_fill_source'] == 'trades' and s['live_entry_price_source'] == 'order_avg' and s['live_entry_fill_diff_bps'] == pytest.approx(60.0)
@@ -96,7 +97,7 @@ def test_fills_that_do_not_add_up_are_read_again_once(monkeypatch):
     monkeypatch.setattr(execution.time, 'sleep', lambda x: naps.append(x))
     monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: (reads.append(1), [_trade(5, 100.0, 4)] if len(reads) == 1 else [_trade(5, 100.0, 4), _trade(5, 102.0, 6)])[1])
     s = _sig_with_entry()
-    execution._record_entry_fill(s, 'AAAUSDT', {'orderId': 5}, 'position', LIVE)
+    execution._record_entry_fill_now(s, 'AAAUSDT', {'orderId': 5}, 'position', LIVE)
     assert len(reads) == 2 and naps == [execution.ENTRY_FILL_RETRY_S] and s['live_entry_fill_qty'] == 10.0 and s['live_entry_price_source'] == 'position'
 
 
@@ -105,11 +106,11 @@ def test_a_failing_or_empty_listing_leaves_only_the_source_and_never_raises(monk
     monkeypatch.setattr(execution.time, 'sleep', lambda x: None)
     monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('429')))
     s = _sig_with_entry()
-    execution._record_entry_fill(s, 'AAAUSDT', {'orderId': 5}, 'planned', LIVE)
+    execution._record_entry_fill_now(s, 'AAAUSDT', {'orderId': 5}, 'planned', LIVE)
     assert s['live_entry_price_source'] == 'planned' and 'live_entry_avg_fill' not in s
     monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: [])
     s2 = _sig_with_entry()
-    execution._record_entry_fill(s2, 'AAAUSDT', {'orderId': 5}, 'planned', LIVE)
+    execution._record_entry_fill_now(s2, 'AAAUSDT', {'orderId': 5}, 'planned', LIVE)
     assert s2['live_entry_fill_source'] == 'unavailable'
 
 
@@ -117,7 +118,7 @@ def test_an_order_without_an_id_makes_no_call(monkeypatch):
     monkeypatch.setattr(config, 'ENTRY_FILL_RECORD', True)
     monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: (_ for _ in ()).throw(AssertionError('no call expected')))
     s = _sig_with_entry()
-    execution._record_entry_fill(s, 'AAAUSDT', {}, 'order_avg', LIVE)
+    execution._record_entry_fill_now(s, 'AAAUSDT', {}, 'order_avg', LIVE)
     assert s['live_entry_price_source'] == 'order_avg'
 
 
@@ -137,8 +138,32 @@ def test_the_real_entry_path_with_the_flag_on_changes_only_the_new_fields(monkey
         monkeypatch.setattr(execution.time, 'sleep', lambda x: None)
         sig = _signal(entry=100.0, atr=2.0)
         execution.on_signal_sent({'open': [sig], 'closed': []}, sig)
+        import threading
+        for t in [t for t in threading.enumerate() if t.name == 'entry-fill-record']:
+            t.join(5)
         results[flag] = (sig, orders)
     off, on = results[False][0], results[True][0]
     assert off['exec_status'] == on['exec_status'] == 'open' and off['exec_entry_price'] == on['exec_entry_price'] == 100.5 and off['exec_qty'] == on['exec_qty']
     assert results[False][1] == results[True][1]                                                           # the very same orders were sent
     assert 'exec_entry_avg_fill' not in off and on['exec_entry_price_source'] == 'order_avg' and on['exec_entry_avg_fill'] == pytest.approx(100.5)
+
+
+def test_the_network_read_never_runs_on_the_callers_thread(monkeypatch):
+    """The entry runs inside bot.run_cycle's trades.LOCK: _record_entry_fill must only store the source and hand the read to a daemon thread."""
+    import threading
+    monkeypatch.setattr(config, 'ENTRY_FILL_RECORD', True)
+    reader = []
+    monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: reader.append(threading.current_thread()) or [_trade(5, 100.0, 10)])
+    s = _sig_with_entry()
+    execution._record_entry_fill(s, 'AAAUSDT', {'orderId': 5}, 'order_avg', LIVE)
+    assert s['live_entry_price_source'] == 'order_avg'                                  # stored at once, no network
+    for t in [t for t in threading.enumerate() if t.name == 'entry-fill-record']:
+        t.join(5)
+    assert reader and all(t is not threading.main_thread() and t.name == 'entry-fill-record' and t.daemon for t in reader)
+    assert s['live_entry_avg_fill'] == 100.0
+
+
+def test_a_thread_that_cannot_start_never_raises(monkeypatch):
+    monkeypatch.setattr(config, 'ENTRY_FILL_RECORD', True)
+    monkeypatch.setattr(execution.threading, 'Thread', lambda *a, **k: (_ for _ in ()).throw(RuntimeError("can't start new thread")))
+    execution._record_entry_fill(_sig_with_entry(), 'AAAUSDT', {'orderId': 5}, 'order_avg', LIVE)
