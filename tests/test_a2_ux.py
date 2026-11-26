@@ -176,3 +176,29 @@ def test_main_sends_one_startup_message_not_two():
     assert 'telegram.send' not in block                          # the resume / reset notice is built there, folded into startup_text, never sent on its own
     assert src.count('telegram.send(startup_text)') == 1
     assert 'startup_mode_note' in src[src.index('startup_text = '):src.index('telegram.send(startup_text)')]
+
+
+# ------------------------------------------------------------------ safety-review fixes
+def test_the_dashboard_never_does_network_work_while_holding_the_trades_lock(monkeypatch, out):
+    """live_equity_baseline can page through the income history and updates the baseline cursor: it must run outside trades.LOCK."""
+    bot.STATE['open'], bot.STATE['closed'] = [_live_open()], []
+    held = []
+    monkeypatch.setattr(execution, 'live_equity_baseline', lambda st: held.append(trades.LOCK.locked()) or 308.15)
+    monkeypatch.setattr(execution.live_be, 'position_risk', lambda symbol=None: [_row('AAAUSDT', 1.0)])
+    monkeypatch.setattr(account_sync, 'get_balance_for_sizing', lambda: (310.0, 'binance'))
+    _msg('/s')
+    assert held == [False] and out
+
+
+def test_a_startup_message_that_did_not_arrive_keeps_the_mode_notice_for_a_separate_send():
+    src = inspect.getsource(bot.main)
+    k = src.index('sent_id = telegram.send(startup_text)')
+    tail = src[k:k + 600]
+    assert 'if sent_id:' in tail and tail.index('if sent_id:') < tail.index('startup_mode_note = None')          # the note is cleared ONLY when the send really returned a message id
+    assert 'if startup_mode_note:' in src[k:] and 'telegram.send(startup_mode_note)' in src[k:]
+
+
+def test_the_daily_report_is_quiet_and_the_shadow_command_is_not_wrapped():
+    daily = inspect.getsource(bot.maybe_send_daily_report)
+    assert 'with telegram.quiet()' in daily and daily.index('with telegram.quiet()') < daily.index('send_long(text)')
+    assert 'telegram.quiet' not in inspect.getsource(bot._cmd_shadow)

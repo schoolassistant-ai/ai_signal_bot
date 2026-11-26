@@ -675,8 +675,7 @@ def _cmd_shadow():
     except Exception as e:  # noqa: BLE001
         log.warning('/shadow failed: %s', e)
         text = shadow_report.LABEL + 'مقدرتش أقرا بيانات الظل دلوقتي.'
-    with telegram.quiet():                                          # the daily report is information, not an alert: no sound
-        telegram.send_long(text)
+    telegram.send_long(text)
 
 
 def maybe_send_daily_report():
@@ -708,7 +707,8 @@ def maybe_send_daily_report():
         STATE['last_daily_report_date'] = today.isoformat()
         _safe_save()
     health.prune()
-    telegram.send_long(text)
+    with telegram.quiet():                                          # the daily report is information (its health block is a summary, not an alert): no sound
+        telegram.send_long(text)
 
 
 BACKUP_UNCONFIGURED_TEXT = ('⚠️ النسخ الاحتياطي اليومي مش شغال: BACKUP_CHAT_ID مش متحدد.\n'
@@ -2622,7 +2622,7 @@ def _dashboard_text():
                         key=lambda c: c.get('live_closed_at') or '', reverse=True)[:3]
         paused = _pause_status_text()
         daily_R = execution.live_daily_realized_R(STATE)
-        baseline = execution.live_equity_baseline(STATE)
+    baseline = execution.live_equity_baseline(STATE)           # NOT under trades.LOCK: it can page through the income history (network) and updates the baseline cursor
     lines = ['📊 <b>لوحة سريعة</b>', f'⚙️ {MODE_LABELS.get(mode, mode)}']
     if paused:
         lines.append(paused)
@@ -3310,8 +3310,11 @@ def main():
                         + (f"\n\n{paused_note}" if paused_note else '')
                         + (f"\n\n{startup_mode_note}" if startup_mode_note else ''))
         with (contextlib.nullcontext() if startup_mode_loud else telegram.quiet()):       # a clean start is information (silent); a mode that came back MANUAL is an alert (rings)
-            telegram.send(startup_text)
-        startup_mode_note = None
+            sent_id = telegram.send(startup_text)
+        if sent_id:
+            startup_mode_note = None                              # delivered inside the startup message; otherwise it is sent on its own below
+        else:
+            log.error('the startup message was NOT delivered (send returned None) - the mode notice, if any, is sent separately')
     except Exception as e:
         log.exception('startup telegram message failed: %s', e)
     if startup_mode_note:                                             # the startup message itself failed: the mode notice must still reach the owner
