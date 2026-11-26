@@ -123,3 +123,17 @@ def test_run_hourly_cycle_pings_fail_with_a_reason_when_the_cycle_raises(monkeyp
     bot._run_hourly_cycle()  # must not raise
 
     assert calls == [('fail', 'boom')]
+
+
+def test_the_url_path_alone_never_reaches_the_log(monkeypatch, caplog):
+    """requests prints the host and the url PATH (the secret uuid), not the full URL - replacing the full URL missed exactly that."""
+    monkeypatch.setattr(config, 'HEALTHCHECK_URL', 'https://hc-ping.com/path-only-secret-uuid')
+
+    def boom(*a, **k):
+        raise requests.exceptions.ConnectionError("HTTPSConnectionPool(host='hc-ping.com', port=443): Max retries exceeded with url: /path-only-secret-uuid (timed out)")
+    monkeypatch.setattr(requests, 'get', boom)
+    monkeypatch.setattr(requests, 'post', boom)
+    with caplog.at_level(logging.WARNING):
+        healthcheck.ping_ok()
+        healthcheck.ping_fail('reason')
+    assert 'path-only-secret-uuid' not in caplog.text and 'ConnectionError' in caplog.text

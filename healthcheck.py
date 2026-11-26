@@ -19,10 +19,9 @@ log = logging.getLogger('healthcheck')
 
 
 def _redact(exc):
-    text = str(exc)
-    if config.HEALTHCHECK_URL:
-        text = text.replace(config.HEALTHCHECK_URL, '***')
-    return text
+    """Only the exception CLASS is logged. A requests error text usually carries just the URL PATH (host + '/<uuid>'), which is the secret and which a replace of the full URL would
+    miss (found by the A3 safety review, 2026-11-26)."""
+    return exc.__class__.__name__
 
 
 def ping_ok():
