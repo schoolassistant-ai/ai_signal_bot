@@ -6,11 +6,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import cheap_gate as C  # noqa: E402
 
-G2_OK = f'noise\nG2LINE shadow=0 rate=0.03 cache=abc123def456 SIGNALS={C.EXPECT_SIGNALS} OUTCOMES={C.EXPECT_OUTCOMES} n=360\n1 passed in 600s\n'
+G2_OK = f'noise\nG2LINE shadow=0 rate=0.03 cache=abc123def456 SIGNALS={C.EXPECT_SIGNALS} OUTCOMES={C.EXPECT_OUTCOMES} n={C.EXPECT_N}\n1 passed in 600s\n'
 
 
 def test_the_baseline_fingerprints_are_the_documented_ones():
-    assert (C.EXPECT_SIGNALS, C.EXPECT_OUTCOMES, C.EXPECT_N) == ('d036afa4f5e601be', '456f98fd3620e2e0', 360)
+    assert (C.EXPECT_SIGNALS, C.EXPECT_OUTCOMES, C.EXPECT_N) == ('7e1a19d4d0d358d9', '471b124ea033e2e1', 361)
     assert C.EXPECT_SIGNALS in open(os.path.join(ROOT, '.github', 'workflows', 'verify.yml'), encoding='utf-8').read()      # the CI spotfeed leg checks the same values
 
 
@@ -25,7 +25,7 @@ def test_g2_verdict_needs_the_exact_fingerprints_a_clean_exit_and_the_cheap_leg(
     assert C.g2_verdict(G2_OK, 0)[0] is True
     assert C.g2_verdict(G2_OK, 1) == (False, 'pytest exit code 1')
     assert 'fingerprint differs' in C.g2_verdict(G2_OK.replace(C.EXPECT_SIGNALS, 'deadbeefdeadbeef'), 0)[1]
-    assert 'fingerprint differs' in C.g2_verdict(G2_OK.replace('n=360', 'n=361'), 0)[1]
+    assert 'fingerprint differs' in C.g2_verdict(G2_OK.replace('n=361', 'n=360'), 0)[1]
     assert 'unexpected leg' in C.g2_verdict(G2_OK.replace('shadow=0', 'shadow=1'), 0)[1] and 'unexpected leg' in C.g2_verdict(G2_OK.replace('rate=0.03', 'rate=0.10'), 0)[1]
     assert 'no G2LINE' in C.g2_verdict('killed', -9)[1]
 
