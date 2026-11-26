@@ -88,6 +88,46 @@ def test_the_table_has_every_cell_and_internally_consistent_numbers(world, tmp_p
     assert 'error' in M.decision_table({'coins': []}, {}, 0, 100) and 'no walk-forward signals' in M.format_decision_table(M.decision_table({'coins': []}, {}, 0, 100))
 
 
+def test_exit_plan_stats_come_from_the_same_trades_and_cannot_break_anything(world, tmp_path):
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']))
+    D = dict(world['D'])
+    res, info, span_h, folds = M.wf_run(D, world['grid0'], cfg, lambda *a: None)
+    r = M.decision_table(D, world['raw'], world['grid0'], span_h)
+    for p, pl in r['plans'].items():
+        s = pl['stats']
+        assert s['n'] == pl['n'] and s['mean_R'] == pl['mean_R'] and 0 <= s['win_pct'] <= 100 and 'error' not in s
+        assert s['median_R'] == s['median_R'] and s['mean_R_c2_weighted'] == s['mean_R_c2_weighted']
+        if pl['c2_half_size_trades'] == 0:
+            assert s['mean_R_c2_weighted'] == pytest.approx(s['mean_R'], abs=1e-4)
+    txt = M.format_decision_table(r)
+    assert 'EXIT_PLAN_STATS' in txt and 'do NOT include the c2 halving' in txt and txt.count('c2 off risk 0.35%') >= 4 + 4 and 'median R' in txt
+    # exact numbers on a known sample: R = [-1, -1, 2, 0.5], weights [1, 1, 0.5, 1]
+    s = M.plan_stats_safe([-1, -1, 2, 0.5], [1, 1, 0.5, 1])
+    assert s == {'n': 4, 'win_pct': 50.0, 'mean_R': 0.125, 'median_R': -0.25, 'mean_R_c2_weighted': -0.1429}
+    # nothing can raise: bad input, a missing / failed stats entry, a broken result
+    assert 'error' in M.plan_stats_safe(['x'], [1]) and 'error' in M.plan_stats_safe([], []) and 'error' in M.plan_stats_safe([1.0, 2.0], [1.0])
+    for p in r['plans']:
+        r['plans'][p]['stats'] = {'error': 'boom'} if p == 'TP2' else None
+    txt = M.format_decision_table(r)
+    assert 'stats unavailable: boom' in txt and 'stats unavailable: missing' in txt and 'plan CURRENT' in txt
+    assert M.format_exit_plan_stats(None).startswith('EXIT_PLAN_STATS unavailable') and M.format_exit_plan_stats({'plans': {'TP1': {}}}).startswith('EXIT_PLAN_STATS unavailable')
+
+
+def test_a_failing_stats_block_does_not_change_the_report_only_run(world, tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError('stats exploded')
+    monkeypatch.setattr(M, 'plan_stats_safe', lambda R, w: {'error': 'x'})
+    monkeypatch.setattr(M, 'format_exit_plan_stats', boom)
+    # the formatter raising inside format_decision_table is the one path NOT wrapped by the caller: it must be caught inside the formatter itself
+    said, s3 = [], FakeS3()
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), publish=True, report_only=True)
+    try:
+        r = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=s3, notify=said.append, log=lambda *a: None)
+    except RuntimeError:
+        pytest.fail('a failing EXIT_PLAN_STATS block reached the run')
+    assert r['status'] == 'report_only' and s3.puts == []
+
+
 def test_report_only_carries_the_decision_table_and_nothing_is_published(world, tmp_path):
     said, s3 = [], FakeS3()
     cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), publish=True, report_only=True)
