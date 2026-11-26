@@ -3241,12 +3241,26 @@ def live_rolling_avg_R(st, window=None):
     return sum(c['live_realized_R'] for c in recent) / len(recent)
 
 
+def live_daily_trade_count(st, as_of=None):
+    """How many live trades closed on as_of's UTC date (the trades behind live_daily_realized_R)."""
+    today = (as_of or trades.utcnow()).date()
+    n = 0
+    for c in _live_closed_trades(st):
+        try:
+            if datetime.fromisoformat(c['live_closed_at']).date() == today:
+                n += 1
+        except Exception:
+            continue
+    return n
+
+
 def live_daily_loss_blocked(st):
     """(blocked: bool, reason: str|None) - no network call (sums existing sig fields only), so
-    this is cheap enough to check before every single new live entry, not just once per cycle."""
+    this is cheap enough to check before every single new live entry, not just once per cycle.
+    The reason says exactly what was summed: the UTC-day total of the trades closed so far (A7: it used to say only the R)."""
     daily_R = live_daily_realized_R(st)
     if daily_R <= -config.DAILY_LOSS_LIMIT_R:
-        return True, (f'خسارة اليوم {daily_R:+.2f}R تجاوزت الحد ({config.DAILY_LOSS_LIMIT_R:.1f}R) - '
+        return True, (f'خسارة اليوم (يوم UTC، {live_daily_trade_count(st)} صفقة اتقفلت لحد دلوقتي) {daily_R:+.2f}R تجاوزت الحد ({config.DAILY_LOSS_LIMIT_R:.1f}R) - '
                       f'هيرجع يسمح بدخول جديد بعد 00:00 UTC')
     return False, None
 

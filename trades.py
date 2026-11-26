@@ -910,10 +910,40 @@ def _auto_daily_report(st, all_sigs, day, model_version, extra):
     else:
         lines.append('🏁 مفيش صفقات اتقفلت النهاردة.')
     lines.append('')
+    lines += _utc_limit_lines(all_sigs)
+    lines += _open_live_lines(all_sigs, extra)
+    return '\n'.join(lines)
+
+
+def is_bot_owned(sig):
+    """The bot itself holds (or held) a REAL position for this signal (live_status entering / open / closed): its real result is shown ONCE, from the live record."""
+    return sig.get('live_status') in ('entering', 'open', 'closed')
+
+
+def _utc_limit_lines(all_sigs, as_of=None):
+    """The figure the DAILY LOSS LIMIT uses, shown next to the report: the sum of live_realized_R of live trades closed on the CURRENT UTC date (the limit's own window - the report itself covers
+    the local day, which can differ by the timezone offset). Same arithmetic as execution.live_daily_realized_R (pinned by a test)."""
+    as_of = as_of or utcnow()
+    rows = []
+    for s in all_sigs:
+        if s.get('live_status') == 'closed' and s.get('live_realized_R') is not None and s.get('live_closed_at'):
+            try:
+                if datetime.fromisoformat(s['live_closed_at']).date() == as_of.date():
+                    rows.append(s['live_realized_R'])
+            except ValueError:
+                continue
+    if not rows:
+        return []
+    return [f"📏 حد الخسارة اليومي (يوم UTC {as_of.date().isoformat()}): {sum(rows):+.2f}R من {len(rows)} صفقة | الحد {config.DAILY_LOSS_LIMIT_R:g}R", '']
+
+
+def _open_live_lines(all_sigs, extra):
+    """The open REAL trades: real entry, legs done 'k/N' of the trade's own plan, next target, SL and unrealised $ (shared by the AUTO and the non-AUTO report)."""
+    lines = []
     open_live = [s for s in all_sigs if s.get('live_status') == 'open']
     if open_live:
         lines.append(f"📂 <b>صفقات مفتوحة دلوقتي</b> ({len(open_live)})")
-        upnl = extra.get('upnl') or {}
+        upnl = (extra or {}).get('upnl') or {}
         for s in open_live:
             fsym = s.get('futures') or s['symbol']
             done, n_legs = _legs_done(s)
@@ -928,7 +958,7 @@ def _auto_daily_report(st, all_sigs, day, model_version, extra):
             lines.append(f"• {fsym} {s['side']} | دخول {fmt(entry, d)} | أهداف {done}/{n_legs} | {nxt_txt} | SL {fmt(sl_disp, d)} | غير محقق {u_txt}")
     else:
         lines.append('📂 مفيش صفقات مفتوحة دلوقتي.')
-    return '\n'.join(lines)
+    return lines
 
 
 def daily_report_text(st, day, model_version, live_extra=None):
@@ -954,16 +984,19 @@ def daily_report_text(st, day, model_version, live_extra=None):
     # every signal is in exactly one of these 5 buckets) - shown explicitly so the numbers in the
     # report visibly add up, instead of 'pending' silently vanishing from the displayed line.
 
-    closed_today = [c for c in st['closed'] if status(c) == 'closed' and c.get('user_R') is not None
+    # A7: a trade the BOT holds (or held) is reported ONCE, in the live block above, with its real Binance numbers - never a second time here with the signal-layer estimate
+    closed_today = [c for c in st['closed'] if status(c) == 'closed' and c.get('user_R') is not None and not is_bot_owned(c)
                     and local_dt(c.get('user_closed_at') or c['last_checked']).date() == day]
 
-    open_taken = [o for o in st['open'] if status(o) == 'taken']
+    open_taken = [o for o in st['open'] if status(o) == 'taken' and not is_bot_owned(o)]
 
     lines = [f"📅 <b>تقرير يومي</b> ({day.strftime('%a %d-%m-%Y')})",
              f"الموديل: {model_version}",
              '']
     try:
         lines += _live_and_tracker_lines(all_sigs, day)
+        if any(s.get('live_status') for s in all_sigs):
+            lines += _utc_limit_lines(all_sigs)
     except Exception as e:  # noqa: BLE001  (a malformed stored field must never cost the whole daily report)
         log.warning('daily report: live/tracker block skipped (%s)', e.__class__.__name__)
         lines.append('⚠️ تعذر عرض نتيجة اللايف في التقرير - التفاصيل في اللوج')
@@ -996,6 +1029,9 @@ def daily_report_text(st, day, model_version, live_extra=None):
                          f"أهداف اتحققت {o['hits']}/3 | {hrs:.1f} ساعة")
     else:
         lines.append('📂 مفيش صفقات داخلها دلوقتي.')
+    if any(s.get('live_status') == 'open' for s in all_sigs):
+        lines.append('')
+        lines += _open_live_lines(all_sigs, live_extra)                   # the bot's real open trades, with real entry / SL / unrealised $
 
     return '\n'.join(lines)
 

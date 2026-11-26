@@ -252,3 +252,60 @@ def test_the_outcome_edits_of_the_signal_card_are_off_for_a_bot_owned_signal(mon
     if mode != 'AUTO':
         bot._report_plan_auto_close(sig2, 2)
         assert len(edits) == 1
+
+
+# ====================================================================== item 3: one daily report, real numbers, the limit's figure explained
+def _live_closed(sym, closed_at, r, usd, user_r=None):
+    s = _signal(symbol=sym, base=sym[:-4])
+    s.update(live_status='closed', live_closed_at=closed_at, live_realized_R=r, live_realized_pnl_usdt=usd, live_pnl_source='binance', user_status='taken', remaining=0.0,
+             exit='SL', last_checked=closed_at, user_closed_at=closed_at, user_R=user_r if user_r is not None else r + 0.05, exit_plan='CURRENT')
+    return s
+
+
+REAL_DAY = [('ARBUSDT', '2026-11-25T00:03:00', -0.77, -0.84), ('UNIUSDT', '2026-11-25T09:22:00', -0.95, -1.03), ('ADAUSDT', '2026-11-25T10:05:00', -0.76, -0.82),
+            ('ONDOUSDT', '2026-11-25T11:30:00', -1.08, -1.17), ('LINKUSDT', '2026-11-25T13:31:00', -1.07, -1.15), ('NIGHTUSDT', '2026-11-25T15:01:00', 1.58, 1.72)]
+
+
+def _st(mode):
+    closed = [_live_closed(*r) for r in REAL_DAY]
+    return {'open': [], 'closed': closed, 'mode': mode}
+
+
+@pytest.mark.parametrize('mode', ['MANUAL', 'CONFIRM', 'AUTO'])
+def test_a_live_bot_trade_is_in_the_report_once_with_the_real_numbers(monkeypatch, mode):
+    monkeypatch.setattr(config, 'TIMEZONE', 'Asia/Dubai')
+    st = _st(mode)
+    txt = trades.daily_report_text(st, datetime(2026, 11, 25).date(), 'v1')
+    assert txt.count('ARBUSDT') == 1 and txt.count('NIGHTUSDT') == 1                       # each trade appears ONCE
+    assert '-3.05R' in txt and '-3.29$' in txt                                               # the real live total
+    assert '-2.95R' not in txt and '-2.69$' not in txt                                       # the signal-layer estimate is gone for bot trades
+    assert 'صفقات قفلتها النهاردة</b>' not in txt                                           # no second 'my closed trades' section for bot trades
+
+
+def test_the_limit_line_uses_the_utc_day_and_the_same_arithmetic_as_the_limit(monkeypatch):
+    st = _st('MANUAL')
+    as_of = datetime(2026, 11, 25, 19, 0)
+    line = trades._utc_limit_lines(st['closed'], as_of)[0]
+    assert '-3.05R' in line and '6 صفقة' in line and f"{config.DAILY_LOSS_LIMIT_R:g}R" in line and '2026-11-25' in line
+    assert round(execution.live_daily_realized_R(st, as_of=as_of), 2) == -3.05                # identical to what the limit sums
+    assert trades._utc_limit_lines([], as_of) == []
+
+
+def test_the_limit_message_says_what_it_summed_and_matches_the_running_total():
+    """11-25 15:37 Dubai: 4 trades had closed (-3.56R) - the number in the message was right AT THAT MOMENT; it now says so, with the count."""
+    four = [_live_closed(*r) for r in REAL_DAY[:4]]
+    now_before = datetime(2026, 11, 25, 11, 37)
+    st = {'open': [], 'closed': four}
+    assert round(execution.live_daily_realized_R(st, as_of=now_before), 2) == -3.56 and execution.live_daily_trade_count(st, as_of=now_before) == 4
+    import unittest.mock as um
+    with um.patch.object(trades, 'utcnow', lambda: now_before):
+        blocked, reason = execution.live_daily_loss_blocked(st)
+    assert blocked and '-3.56R' in reason and '4 صفقة' in reason and 'يوم UTC' in reason
+
+
+def test_an_open_bot_trade_is_listed_once_with_its_real_unrealised_pnl(monkeypatch):
+    monkeypatch.setattr(config, 'TIMEZONE', 'Asia/Dubai')
+    s = _signal(symbol='PEPEUSDT', base='PEPE'); s.update(live_status='open', live_entry_price=0.0000334, user_status='taken')
+    st = {'open': [s], 'closed': [], 'mode': 'MANUAL'}
+    txt = trades.daily_report_text(st, datetime(2026, 11, 25).date(), 'v1', live_extra={'upnl': {'PEPEUSDT': 1.22}})
+    assert txt.count('PEPEUSDT') == 1 and '+1.22$' in txt and 'e-' not in txt

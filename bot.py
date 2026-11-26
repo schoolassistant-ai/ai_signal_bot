@@ -701,7 +701,7 @@ def maybe_send_daily_report():
     _live_extra = None
     if STATE.get('last_daily_report_date') == today.isoformat():
         return                                    # already sent today: no wallet / positions reads (the locked re-check below stays)
-    if STATE.get('mode') == 'AUTO':               # AUTO daily report: wallet start/end of day + unrealised $ of open trades (network, so BEFORE trades.LOCK)
+    if STATE.get('mode') == 'AUTO' or execution.live_enabled():      # wallet start/end of day (AUTO) + unrealised $ of the bot's open trades (any mode): network, so BEFORE trades.LOCK
         _d0 = datetime.combine(today, datetime.min.time(), tzinfo=trades.TZ).astimezone(timezone.utc).replace(tzinfo=None)
         _live_extra = execution.live_daily_extra(_d0, _d0 + timedelta(days=1))
     with trades.LOCK:
