@@ -59,7 +59,8 @@ def test_with_the_flag_off_the_old_behaviour_stays(monkeypatch, out):
 
 
 def _pend(mode='AUTO', days=0, attempts=0):
-    bot.STATE['pending_daily_resume'] = {'mode': mode, 'reset_date': (trades.utcnow().date() + timedelta(days=days)).isoformat(), 'attempts': attempts, 'set_at': 'x'}
+    bot.STATE['pending_daily_resume'] = {'mode': mode, 'reset_date': (trades.utcnow().date() + timedelta(days=days)).isoformat(), 'attempts': attempts,
+                                         'set_at': (trades.utcnow() - timedelta(hours=1)).isoformat()}
     bot.STATE['mode'] = 'MANUAL'
 
 
@@ -382,3 +383,74 @@ def test_one_way_positions_show_long_or_short_never_both(monkeypatch):
     assert 'BOTH' not in txt and '1000PEPEUSDT LONG' in txt and 'NIGHTUSDT SHORT' in txt and 'HEDGEUSDT SHORT' in txt
     import re
     assert not re.search(r'\d[eE][-+]\d', txt) and '0.00000334' in txt
+
+
+# ---- safety review of A7 item 1 (two HIGH findings): each test below failed on the first version ----
+def test_a_mode_change_during_the_slow_gate_checks_cancels_the_pending_return(monkeypatch, out):
+    """/mode MANUAL or /stop_all while the restart's gate checks run: the pending record must NOT be written afterwards (the operator's veto wins)."""
+    gen0 = bot._MODE_GEN['v']
+
+    def slow_gates():
+        bot._set_mode('MANUAL')                                   # the operator acts while the network checks run
+        return False, 'حد الخسارة اليومي متفعّل: z', True
+    monkeypatch.setattr(bot, '_resume_safety_gates', slow_gates)
+    resumed, why = bot._try_resume_mode('AUTO', 'deploy', _fresh(), gen0=gen0)
+    assert resumed is False and 'اتغير يدوي' in why and 'pending_daily_resume' not in bot.STATE
+
+
+def test_the_pending_return_is_still_written_when_nothing_changed_meanwhile(monkeypatch, out):
+    _gates(monkeypatch, False, 'حد الخسارة اليومي متفعّل: z', True)
+    assert bot._try_resume_mode('AUTO', 'deploy', _fresh(), gen0=bot._MODE_GEN['v'])[0] is False and 'pending_daily_resume' in bot.STATE
+
+
+@pytest.mark.parametrize('reason,kept', [('deploy', True), ('crash', False), (None, False), ('weird', False)])
+def test_only_a_planned_deploy_restart_keeps_the_pending_return(reason, kept):
+    state = {'mode': 'MANUAL', 'pending_daily_resume': {'mode': 'AUTO', 'reset_date': '2026-11-26', 'attempts': 0, 'set_at': '2026-11-25T12:00:00'}}
+    if reason is not None:
+        state['_last_shutdown_reason'] = reason
+    bot._pop_startup_mode_reset(state)
+    assert ('pending_daily_resume' in state) is kept
+
+
+@pytest.mark.parametrize('bad', [
+    {'mode': 'AUTO', 'attempts': 0},                                                                                         # no dates at all (hand-edited)
+    {'mode': 'AUTO', 'reset_date': '', 'set_at': '', 'attempts': 0},
+    {'mode': 'AUTO', 'reset_date': 'garbage', 'set_at': 'garbage', 'attempts': 0},
+])
+def test_a_malformed_record_never_resumes(monkeypatch, out, bad):
+    _gates(monkeypatch)
+    bot.STATE['mode'] = 'MANUAL'
+    bot.STATE['pending_daily_resume'] = dict(bad)
+    bot.maybe_resume_after_daily_limit()
+    assert bot.STATE['mode'] == 'MANUAL' and 'pending_daily_resume' not in bot.STATE and len(out) == 1 and 'اتلغى' in out[0]
+
+
+def test_a_record_older_than_36_hours_has_lapsed(monkeypatch, out):
+    _gates(monkeypatch)
+    _pend()
+    bot.STATE['pending_daily_resume']['set_at'] = (trades.utcnow() - timedelta(hours=40)).isoformat()
+    bot.maybe_resume_after_daily_limit()
+    assert bot.STATE['mode'] == 'MANUAL' and 'pending_daily_resume' not in bot.STATE and len(out) == 1 and 'اتلغى' in out[0]
+
+
+def test_a_reset_date_more_than_a_day_in_the_past_has_lapsed(monkeypatch, out):
+    _gates(monkeypatch)
+    _pend(days=-3)
+    bot.maybe_resume_after_daily_limit()
+    assert bot.STATE['mode'] == 'MANUAL' and 'pending_daily_resume' not in bot.STATE
+
+
+def test_a_record_dated_in_the_future_is_refused(monkeypatch, out):
+    _gates(monkeypatch)
+    _pend()
+    bot.STATE['pending_daily_resume']['set_at'] = (trades.utcnow() + timedelta(hours=5)).isoformat()
+    bot.maybe_resume_after_daily_limit()
+    assert bot.STATE['mode'] == 'MANUAL' and 'pending_daily_resume' not in bot.STATE
+
+
+def test_the_normal_window_still_resumes(monkeypatch, out):
+    _gates(monkeypatch)
+    _pend()
+    bot.STATE['pending_daily_resume']['set_at'] = (trades.utcnow() - timedelta(hours=24)).isoformat()
+    bot.maybe_resume_after_daily_limit()
+    assert bot.STATE['mode'] == 'AUTO'

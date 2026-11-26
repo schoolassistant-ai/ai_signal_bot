@@ -57,6 +57,8 @@ def _pop_startup_mode_reset(state):
     or AUTO - the only cases worth alerting on - else None."""
     prev_mode = state.get('mode', 'MANUAL')
     reason = state.pop('_last_shutdown_reason', None)
+    if reason != 'deploy':
+        state.pop('pending_daily_resume', None)         # A7: a crash / OOM / unknown restart means 'stay MANUAL until the operator decides': a remembered auto-return never survives it
     if prev_mode in ('CONFIRM', 'AUTO'):
         return (prev_mode, reason)
     return None
@@ -2492,6 +2494,7 @@ def _resume_safety_gates():
 
 
 RESUME_DAILY_MAX_ATTEMPTS = 3
+PENDING_RESUME_MAX_AGE = timedelta(hours=36)       # a remembered auto-return older than this has lapsed (set at a restart, due at the next 00:00 UTC)
 
 
 def maybe_resume_after_daily_limit():
@@ -2510,7 +2513,19 @@ def maybe_resume_after_daily_limit():
                 STATE.pop('pending_daily_resume', None)
                 _safe_save()
             return
-        if trades.utcnow().date().isoformat() < pend.get('reset_date', ''):
+        try:
+            set_at = datetime.fromisoformat(pend['set_at'])
+            reset_day = datetime.fromisoformat(pend['reset_date']).date()
+        except Exception:  # noqa: BLE001
+            set_at = reset_day = None
+        now = trades.utcnow()
+        if set_at is None or now - set_at > PENDING_RESUME_MAX_AGE or now.date() > reset_day + timedelta(days=1) or now < set_at - timedelta(minutes=5):
+            with trades.LOCK:                                   # malformed, hand-edited, or older than ~36 h (the bot was down, the state restored...): the promise has lapsed
+                STATE.pop('pending_daily_resume', None)
+                _safe_save()
+            telegram.send('ℹ️ الرجوع التلقائي بعد حد الخسارة اليومي اتلغى (الطلب قديم أو مش سليم) - الوضع فاضل MANUAL، استخدم /mode.')
+            return
+        if now.date().isoformat() < pend.get('reset_date', ''):
             return                                              # the UTC day has not rolled over yet
         gen0 = _MODE_GEN['v']
         ok, why, _ = _resume_safety_gates()                     # network: no lock held
@@ -2575,7 +2590,10 @@ def _try_resume_mode(prev_mode, reason, stamp_iso, gen0=None):
             # so remember the previous mode and put it back at the reset (maybe_resume_after_daily_limit re-runs ALL gates first).
             reset = (trades.utcnow().date() + timedelta(days=1)).isoformat()
             with trades.LOCK:
-                STATE['pending_daily_resume'] = {'mode': prev_mode, 'reset_date': reset, 'attempts': 0, 'set_at': trades.utcnow().isoformat()}
+                with _MODE_GEN_LOCK:
+                    if gen0 is not None and _MODE_GEN['v'] != gen0:          # the same compare-and-set the normal resume has: an operator /mode or /stop_all during the slow checks wins
+                        return False, 'الوضع اتغير يدوي (أو بحد أمان) أثناء التحقق - مش هنرجّعه تلقائي.'
+                    STATE['pending_daily_resume'] = {'mode': prev_mode, 'reset_date': reset, 'attempts': 0, 'set_at': trades.utcnow().isoformat()}
                 _safe_save()
             return False, (why + f"\nهيرجع {MODE_LABELS.get(prev_mode, prev_mode)} تلقائي بعد 00:00 UTC ({reset}) بعد ما كل شروط الأمان تتفحص من جديد "
                                  f"(لو مش عايز ده ابعت /mode وخليه MANUAL).")
