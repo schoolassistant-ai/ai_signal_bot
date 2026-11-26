@@ -15,7 +15,7 @@ Full policies: ROADMAP.md section 0.8a (CI policy of 2026-11-24 below in short).
 - G2 runs on GitHub when needed: `gh workflow run verify --ref <branch> -f tier=cheap` (G1 + one G2 leg; fingerprint d036afa4f5e601be/456f98fd3620e2e0 n=360).
 - HIGH tier: local G1 + ONE full matrix on GitHub on the final head: `gh workflow run verify --ref <branch>`.
 - Trainer-only, docs and tooling changes (LOW): G1 only is enough; say so in the report.
-- Local gate only with >= 3 GB free (the script's floor). If less, skip it and say so; tell Ahmed. Lanes never run gates at the same time: before a gate tell Ahmed "gate start", after it "gate done". Never run chunks in parallel.
+- Local gate only with >= 2.5 GB free (the script's floor; Ahmed lowered it from 3 GB on 2026-11-26 because the gate is lighter now - if the machine still struggles, report it and go back to 3). If less, skip it and say so; tell Ahmed. Lanes never run gates at the same time: before a gate tell Ahmed "gate start", after it "gate done". Never run chunks in parallel.
 - Once a day Lane A merges all ready branches into `rm/train-YYYYMMDD` and sends ONE master push command.
 
 ## If you are Lane A (the original folder)
