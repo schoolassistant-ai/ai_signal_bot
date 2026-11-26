@@ -1999,7 +1999,7 @@ def _live_close_gate(sig):
         side = 'LONG' if r['position_amt'] > 0 else 'SHORT'
         with _CLOSE_CONFIRMS_LOCK:
             _CLOSE_CONFIRMS[sig['id']] = time.monotonic() + config.CLOSE_CONFIRM_TTL_S
-        telegram.send(f"🤖 ⚠️ هتقفل صفقة <b>حقيقية</b>: {fsym} {side}\nسعر السوق: <code>{r['mark_price']:g}</code> | "
+        telegram.send(f"🤖 ⚠️ هتقفل صفقة <b>حقيقية</b>: {fsym} {side}\nسعر السوق: <code>{trades.plain(r['mark_price'])}</code> | "
                       f"الربح/الخسارة الحالي: <code>{r['unrealized_pnl']:+.2f}$</code>\nالزرار صالح {config.CLOSE_CONFIRM_TTL_S} ثانية. مؤكد؟",
                       reply_markup={'inline_keyboard': [[
                           {'text': '✅ قفل', 'callback_data': f"close_live_confirm:{sig['id']}"},
@@ -2057,7 +2057,7 @@ def _close_live_callback(cq, cq_id, mid, action, sid):
 def _already_happened_note(sig, price_now):
     """What to tell the user, when they press 'take', about anything layer A already did to this
     signal before they responded (BUG4: a missed TP1 alert, or the trade already closing)."""
-    price_txt = f' (السعر دلوقتي {price_now:g})' if price_now is not None else ''
+    price_txt = f' (السعر دلوقتي {trades.plain(price_now)})' if price_now is not None else ''
     if sig['remaining'] <= 0:
         outcome = {'SL': 'ضربت الـ SL', 'TP3': 'وصلت TP3', 'TIME': 'عدّت 48 ساعة', 'NODATA': 'اتقفلت (مفيش بيانات)'}
         return f"⚠️ الصفقة {outcome.get(sig.get('exit'), 'اتقفلت')} بالفعل{price_txt} — متدخلش"
@@ -2332,8 +2332,8 @@ def handle_callback(cq):
             telegram.answer_callback(cq_id, 'تم التنفيذ ✅')
             # Plain take/skip only - the "✅ نفّذ" button is gone now that this signal is already
             # live-executed (sig['live_status'] above guards against a stale re-click anyway).
-            telegram.edit_message(mid, base + f"\n\n🤖 نُفذت عند {sig.get('live_entry_price', 0):g} "
-                                  f"(qty {sig.get('live_qty', 0):g})",
+            telegram.edit_message(mid, base + f"\n\n🤖 نُفذت عند {trades.plain(sig.get('live_entry_price', 0))} "
+                                  f"(qty {trades.plain(sig.get('live_qty', 0))})",
                                   reply_markup=trades.entry_keyboard(sid, plan=trades.exit_plan(sig)))
         else:
             # Covers the ENTRY_PRICE_MOVE_SKIP_R check (and every other skip/error reason
@@ -2799,12 +2799,12 @@ def _open_positions_section(header, sigs, p, ctx, now):
                                 fsym, p, 'n/a' if acct_rows is None else len(acct_rows))
             except Exception as e:
                 log.warning('/status: per-symbol position_risk failed for %s (%s): %s', fsym, p, e)
-        qty_txt = f"{qty:g}" if qty is not None else '؟'
+        qty_txt = trades.plain(qty) if qty is not None else '؟'
         try:
             sl_shown = trades._futures_anchor(o)[1]     # T0.5: the SL that really rests on the exchange (futures-anchored), not the spot SL
         except Exception:  # noqa: BLE001
             sl_shown = o['sl']
-        lines.append(f"• {fsym} {o['side']} | دخول {entry:.6g} | SL {sl_shown:.6g} | {plan} | "
+        lines.append(f"• {fsym} {o['side']} | دخول {trades.plain(entry)} | SL {trades.plain(sl_shown)} | {plan} | "
                      f"qty {qty_txt} | {hrs:.1f} ساعة | PnL {pnl_txt}")
     return '\n'.join(lines)
 
@@ -2818,8 +2818,8 @@ def handle_message(m):
     elif low.startswith('/status'):
         want_testnet = 'testnet' in words[1:]                        # testnet is hidden unless asked for: /status testnet
         with trades.LOCK:
-            taken = [o for o in STATE['open'] if trades.status(o) == 'taken']
-            pending = [o for o in STATE['open'] if trades.status(o) == 'pending']
+            taken = [o for o in STATE['open'] if trades.status(o) == 'taken' and not trades.is_bot_owned(o)]        # A7: a journal signal that IS a live bot position is shown once, as the bot line below
+            pending = [o for o in STATE['open'] if trades.status(o) == 'pending' and not trades.is_bot_owned(o)]
             # T0.5b: _tracked_open scans open + closed (a real position is shown whatever the bot layer says)
             live_open = execution._tracked_open(STATE, execution._LIVE_CTX)
             testnet_open = execution._tracked_open(STATE, execution._TESTNET_CTX) if want_testnet else []
@@ -2842,7 +2842,7 @@ def handle_message(m):
             lines.append('✅ <b>صفقات داخلها</b>')
             for o in taken:
                 hrs = (now - datetime.fromisoformat(o['entry_time'])).total_seconds() / 3600
-                lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {o['entry']:.6g} | SL {o['sl']:.6g} | "
+                lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {trades.plain(o['entry'])} | SL {trades.plain(o['sl'])} | "
                              f"أهداف اتحققت {o['hits']}/3 | {hrs:.1f} ساعة")
         if pending:
             if lines:

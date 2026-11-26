@@ -167,6 +167,19 @@ def fmt(p, d):
     return f'{p:,.{d}f}'
 
 
+def plain(x, sig=5):
+    """A price or quantity as a plain decimal with ~`sig` significant digits - NEVER e-notation (3.34e-06 -> 0.00000334, 1e+06 -> 1000000). Trailing zeros are dropped."""
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return '؟'
+    if x == 0 or not math.isfinite(x):
+        return '0' if x == 0 else '؟'
+    d = max(0, sig - 1 - int(math.floor(math.log10(abs(x)))))
+    s = f'{x:.{d}f}'
+    return s.rstrip('0').rstrip('.') if '.' in s else s
+
+
 def local(ts):
     return ts.replace(tzinfo=timezone.utc).astimezone(TZ).strftime('%a %d-%m %H:%M')
 
@@ -1025,7 +1038,7 @@ def daily_report_text(st, day, model_version, live_extra=None):
         lines.append(f"📂 <b>صفقات داخلها دلوقتي</b> ({len(open_taken)})")
         for o in open_taken:
             hrs = (now - datetime.fromisoformat(o['entry_time'])).total_seconds() / 3600
-            lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {o['entry']:.6g} | "
+            lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {plain(o['entry'])} | "
                          f"أهداف اتحققت {o['hits']}/3 | {hrs:.1f} ساعة")
     else:
         lines.append('📂 مفيش صفقات داخلها دلوقتي.')

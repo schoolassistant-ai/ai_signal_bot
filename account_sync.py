@@ -435,8 +435,8 @@ def account_text(st):
     if bot_positions:
         lines.append(f'🤖 <b>صفقات البوت</b> ({len(bot_positions)})')
         for p in bot_positions:
-            lines.append(f"• {p['symbol']} {p['position_side']} | qty {abs(p['position_amt']):g} | "
-                         f"دخول {p['entry_price']:.6g} | PnL {p['unrealized_pnl']:+,.2f}$")
+            lines.append(f"• {p['symbol']} {p['position_side']} | qty {trades.plain(abs(p['position_amt']))} | "
+                         f"دخول {trades.plain(p['entry_price'])} | PnL {p['unrealized_pnl']:+,.2f}$")
     else:
         lines.append('🤖 مفيش صفقات بوت حقيقية مفتوحة.')
 
@@ -447,7 +447,7 @@ def account_text(st):
             fsym = key.split('|', 1)[0]  # key is 'SYMBOL|POSITION_SIDE' (or a bare symbol, pre-migration)
             sig = open_by_id.get(sig_id)
             if sig:
-                lines.append(f"• {fsym} {sig['side']} | دخول {sig.get('real_entry_price', sig['entry']):.6g}")
+                lines.append(f"• {fsym} {sig['side']} | دخول {trades.plain(sig.get('real_entry_price', sig['entry']))}")
     else:
         lines.append('✅ مفيش صفقات متوافقة دلوقتي.')
 
@@ -455,7 +455,7 @@ def account_text(st):
     if manual:
         lines.append(f'🔶 <b>صفقات يدوية (مش من البوت)</b> ({len(manual)})')
         for p in manual:
-            lines.append(f"• {p['symbol']} {p['position_side']} | دخول {p['entry_price']:.6g} | "
+            lines.append(f"• {p['symbol']} {p['position_side']} | دخول {trades.plain(p['entry_price'])} | "
                          f"PnL {p['unrealized_pnl']:+,.2f}$")
     else:
         lines.append('🔶 مفيش صفقات يدوية مفتوحة.')

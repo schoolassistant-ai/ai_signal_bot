@@ -309,3 +309,44 @@ def test_an_open_bot_trade_is_listed_once_with_its_real_unrealised_pnl(monkeypat
     st = {'open': [s], 'closed': [], 'mode': 'MANUAL'}
     txt = trades.daily_report_text(st, datetime(2026, 11, 25).date(), 'v1', live_extra={'upnl': {'PEPEUSDT': 1.22}})
     assert txt.count('PEPEUSDT') == 1 and '+1.22$' in txt and 'e-' not in txt
+
+
+# ====================================================================== item 4: /status shows a trade once, never in e-notation
+def _row(sym, pnl, amt=2.0, side='BOTH'):
+    return {'symbol': sym, 'position_side': side, 'position_amt': amt, 'entry_price': 3.34e-06, 'mark_price': 3.4e-06, 'liquidation_price': 0.0, 'leverage': 5,
+            'margin_type': 'ISOLATED', 'unrealized_pnl': pnl, 'update_time': 1}
+
+
+def _msg(txt):
+    bot.handle_message({'text': txt, 'from': {'id': 555}, 'chat': {'id': 555}})
+
+
+@pytest.mark.parametrize('mode', ['MANUAL', 'CONFIRM', 'AUTO'])
+def test_a_journal_signal_that_is_a_live_bot_position_is_listed_once_without_e_notation(monkeypatch, out, mode):
+    bot.STATE['mode'] = mode
+    s = _signal(symbol='1000PEPEUSDT', base='1000PEPE', futures='1000PEPEUSDT')
+    s.update(user_status='taken', live_status='open', live_entry_price=3.34e-06, live_qty=7500000.0, entry=3.34e-06, sl=3.1e-06, entry_time=trades.utcnow().isoformat())
+    bot.STATE['open'], bot.STATE['closed'] = [s], []
+    monkeypatch.setattr(bot, '_liq_status_line', lambda: 'liq')
+    monkeypatch.setattr(execution.live_be, 'position_risk', lambda symbol=None: [_row('1000PEPEUSDT', 1.22)])
+    _msg('/status')
+    txt = out[-1]
+    assert txt.count('1000PEPEUSDT') == 1 and '+1.22$' in txt                                   # ONCE: the bot line, with its real PnL
+    assert 'e-' not in txt and 'e+' not in txt and '0.00000334' in txt and '7500000' in txt
+
+
+def test_a_journal_only_signal_is_still_shown(monkeypatch, out):
+    bot.STATE['mode'] = 'MANUAL'
+    s = _signal(symbol='AAAUSDT', base='AAA')
+    s.update(user_status='taken', entry=0.5, sl=0.45, entry_time=trades.utcnow().isoformat())
+    bot.STATE['open'], bot.STATE['closed'] = [s], []
+    monkeypatch.setattr(bot, '_liq_status_line', lambda: 'liq')
+    _msg('/status')
+    assert out[-1].count('AAAUSDT') == 1 and 'دخول 0.5' in out[-1]
+
+
+def test_plain_never_uses_e_notation_and_keeps_the_digits():
+    cases = {3.34e-06: '0.00000334', 1e6: '1000000', 100.25: '100.25', 0.5: '0.5', 1234.5678: '1234.6', 0.0000334: '0.0000334', 7.5e6: '7500000', 0: '0'}
+    for x, want in cases.items():
+        assert trades.plain(x) == want
+    assert trades.plain(None) == '؟' and trades.plain(float('nan')) == '؟'
