@@ -101,6 +101,7 @@ def _set_mode(mode):
     with _MODE_GEN_LOCK:
         STATE['mode'] = mode
         _MODE_GEN['v'] += 1
+        STATE.pop('pending_daily_resume', None)       # A7: any operator / risk mode change cancels a pending auto-resume after the daily limit
 
 
 _SIGTERM_RECEIVED = {'v': False}  # read by __main__'s finally block to tag the shutdown reason
@@ -2457,6 +2458,83 @@ def _live_gate_check():
     return True, None
 
 
+def _resume_safety_gates():
+    """(ok, reason, daily_only): every gate a restart-resume (and the A7 resume at the daily reset) needs, re-run RIGHT NOW. daily_only=True means ONLY the daily loss limit refused (all other gates
+    passed). Never raises: a failure to verify is a refusal (fail closed)."""
+    try:
+        gate_ok, gate_reason = _live_gate_check()
+        if not gate_ok:
+            return False, gate_reason, False
+        execution.live_startup_check()
+        if execution._LIVE_CTX.blocked.get('hedge'):
+            return False, 'حساب Binance الحقيقي مش في One-way Mode (أو معرفناش نتحقق).', False
+        live_be.balance()  # must succeed: live_risk_check swallows a failed balance fetch and would skip the equity stop
+        if execution.live_equity_baseline(STATE) is None:
+            return False, 'نقطة بداية رأس المال مش متحددة.', False
+        risk = execution.live_risk_check(STATE)
+        if risk.get('force_manual'):
+            return False, f"حد أمان متفعّل: {risk.get('force_manual_reason')}", False
+        if risk.get('daily_loss_blocked'):
+            return False, f"حد الخسارة اليومي متفعّل: {risk.get('daily_loss_reason')}", True
+    except Exception as e:
+        log.exception('mode resume safety check failed - staying MANUAL: %s', e)
+        return False, f'فشل التحقق من شروط الأمان ({str(e)[:120]}).', False
+    return True, None, False
+
+
+RESUME_DAILY_MAX_ATTEMPTS = 3
+
+
+def maybe_resume_after_daily_limit():
+    """A7 (config.DAILY_LIMIT_AUTO_RESUME, default ON). Called at the start of every hourly cycle. When a planned restart left the mode MANUAL ONLY because the daily loss limit was hit
+    (STATE['pending_daily_resume']), then once the UTC day has rolled over: re-run EVERY safety gate (live key, one-way mode, balance, baseline, equity stop, rolling average, and the daily
+    limit itself) and put the previous mode back, with ONE message. Any operator/risk mode change in the meantime (_set_mode) cancels it; a refused gate keeps MANUAL and says why
+    (retried for up to RESUME_DAILY_MAX_ATTEMPTS cycles, then dropped). Never raises."""
+    try:
+        with trades.LOCK:
+            pend = dict(STATE.get('pending_daily_resume') or {})
+            mode = STATE.get('mode')
+        if not pend:
+            return
+        if mode != 'MANUAL' or not config.DAILY_LIMIT_AUTO_RESUME:
+            with trades.LOCK:
+                STATE.pop('pending_daily_resume', None)
+                _safe_save()
+            return
+        if trades.utcnow().date().isoformat() < pend.get('reset_date', ''):
+            return                                              # the UTC day has not rolled over yet
+        gen0 = _MODE_GEN['v']
+        ok, why, _ = _resume_safety_gates()                     # network: no lock held
+        target = pend.get('mode')
+        if ok and target in ('CONFIRM', 'AUTO'):
+            with trades.LOCK:
+                with _MODE_GEN_LOCK:
+                    if _MODE_GEN['v'] != gen0 or STATE.get('mode') != 'MANUAL' or not STATE.get('pending_daily_resume'):
+                        return                                  # someone changed the mode meanwhile: leave it
+                    STATE['mode'] = target
+                    _MODE_GEN['v'] += 1
+                STATE.pop('pending_daily_resume', None)
+                _safe_save()
+            telegram.send(f"✅ حد الخسارة اليومي اتصفّر (00:00 UTC) والوضع رجع {MODE_LABELS.get(target, target)} تلقائي - "
+                          f"كل شروط الأمان اتفحصت من جديد وعدّت.")
+            return
+        attempts = int(pend.get('attempts') or 0) + 1
+        with trades.LOCK:
+            cur = STATE.get('pending_daily_resume')
+            if cur is None:
+                return
+            if attempts >= RESUME_DAILY_MAX_ATTEMPTS:
+                STATE.pop('pending_daily_resume', None)
+            else:
+                cur['attempts'] = attempts
+            _safe_save()
+        if attempts == 1 or attempts >= RESUME_DAILY_MAX_ATTEMPTS:
+            telegram.send('⚠️ مقدرناش نرجّع الوضع تلقائي بعد ريسيت الحد اليومي: ' + str(why or 'سبب غير معروف')
+                          + ('\nوقفنا المحاولة - الوضع فاضل MANUAL، استخدم /mode.' if attempts >= RESUME_DAILY_MAX_ATTEMPTS else '\nهنحاول تاني في الدورة الجاية.'))
+    except Exception as e:  # noqa: BLE001
+        log.exception('resume after the daily limit failed: %s', e)
+
+
 def _try_resume_mode(prev_mode, reason, stamp_iso, gen0=None):
     """T0.2: after a PLANNED restart (graceful SIGTERM), put CONFIRM/AUTO back - but only if every
     safety gate re-passes RIGHT NOW. Returns (resumed: bool, why_not: str|None). why_not is None when
@@ -2481,24 +2559,18 @@ def _try_resume_mode(prev_mode, reason, stamp_iso, gen0=None):
         return False, None  # no usable timestamp = unknown restart
     if age > config.SHUTDOWN_MARKER_MAX_AGE_SECONDS or age < -60:
         return False, None  # stale (or from the future): not THIS restart's marker
-    try:
-        gate_ok, gate_reason = _live_gate_check()
-        if not gate_ok:
-            return False, gate_reason
-        execution.live_startup_check()
-        if execution._LIVE_CTX.blocked.get('hedge'):
-            return False, 'حساب Binance الحقيقي مش في One-way Mode (أو معرفناش نتحقق).'
-        live_be.balance()  # must succeed: live_risk_check swallows a failed balance fetch and would skip the equity stop
-        if execution.live_equity_baseline(STATE) is None:
-            return False, 'نقطة بداية رأس المال مش متحددة.'
-        risk = execution.live_risk_check(STATE)
-        if risk.get('force_manual'):
-            return False, f"حد أمان متفعّل: {risk.get('force_manual_reason')}"
-        if risk.get('daily_loss_blocked'):
-            return False, f"حد الخسارة اليومي متفعّل: {risk.get('daily_loss_reason')}"
-    except Exception as e:
-        log.exception('planned-restart mode resume check failed - staying MANUAL: %s', e)
-        return False, f'فشل التحقق من شروط الأمان ({str(e)[:120]}).'
+    ok, why, daily_only = _resume_safety_gates()
+    if not ok:
+        if daily_only and config.DAILY_LIMIT_AUTO_RESUME:
+            # A7: every OTHER gate passed; only today's loss limit holds the mode back. Without a restart the mode would simply have stayed and entries resumed after 00:00 UTC by themselves -
+            # so remember the previous mode and put it back at the reset (maybe_resume_after_daily_limit re-runs ALL gates first).
+            reset = (trades.utcnow().date() + timedelta(days=1)).isoformat()
+            with trades.LOCK:
+                STATE['pending_daily_resume'] = {'mode': prev_mode, 'reset_date': reset, 'attempts': 0, 'set_at': trades.utcnow().isoformat()}
+                _safe_save()
+            return False, (why + f"\nهيرجع {MODE_LABELS.get(prev_mode, prev_mode)} تلقائي بعد 00:00 UTC ({reset}) بعد ما كل شروط الأمان تتفحص من جديد "
+                                 f"(لو مش عايز ده ابعت /mode وخليه MANUAL).")
+        return False, why
     with trades.LOCK:
         with _MODE_GEN_LOCK:
             if gen0 is not None and _MODE_GEN['v'] != gen0:
@@ -3171,6 +3243,7 @@ def _run_hourly_cycle():
     try:
         _CYCLE_RUNNING['v'] = True
         _HOURLY['on'] = True
+        maybe_resume_after_daily_limit()                              # A7: BEFORE the cycle, so the 00:00 UTC candle can already be traded; never raises
         degraded = run_cycle()
         watchdog.beat('cycle')                                        # A3: the hourly cycle finished (one dict write, never raises)
         if degraded:       # T0.4f: signals were skipped this cycle - healthchecks must show it, not a green ping

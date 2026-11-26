@@ -392,7 +392,13 @@ def test_refusal_texts_exact(gates, monkeypatch):
 
     monkeypatch.setattr(execution, 'live_risk_check', lambda st: {
         'daily_loss_blocked': True, 'daily_loss_reason': 'R2', 'force_manual': False, 'force_manual_reason': None})
+    monkeypatch.setattr(config, 'DAILY_LIMIT_AUTO_RESUME', False)                       # flag off = the old text exactly, nothing remembered
     assert bot._try_resume_mode('AUTO', 'deploy', fresh_stamp())[1] == 'حد الخسارة اليومي متفعّل: R2'
+    assert 'pending_daily_resume' not in bot.STATE
+    monkeypatch.setattr(config, 'DAILY_LIMIT_AUTO_RESUME', True)                        # default ON: the same reason, plus the promise to come back at 00:00 UTC
+    why = bot._try_resume_mode('AUTO', 'deploy', fresh_stamp())[1]
+    assert why.startswith('حد الخسارة اليومي متفعّل: R2\n') and 'تلقائي بعد 00:00 UTC' in why and bot.STATE['pending_daily_resume']['mode'] == 'AUTO'
+    bot.STATE.pop('pending_daily_resume', None)
 
     def boom(st):
         raise RuntimeError('boom')
