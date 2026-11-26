@@ -157,8 +157,8 @@ def _queue_event_once(sig, ev, queue):
     if not trades.mark_announced(sig, f"ev:{ev['kind']}"):
         log.info('%s: %s already announced - not sending a second message', sig.get('symbol'), ev.get('kind'))
         return False
-    if not _tracker_visible():
-        log.info('%s: %s tracker message not sent (AUTO mode, AUTO_TRACKER_MESSAGES off) - marker kept', sig.get('symbol'), ev.get('kind'))
+    if not _tracker_visible(sig):
+        log.info('%s: %s tracker message not sent (bot-owned position, or AUTO mode with AUTO_TRACKER_MESSAGES off) - marker kept', sig.get('symbol'), ev.get('kind'))
         with telegram.ref(sig.get('id')):
             telegram.log_suppressed(_tracking_text(sig, ev['text']))
         return True
@@ -166,9 +166,17 @@ def _queue_event_once(sig, ev, queue):
     return True
 
 
-def _tracker_visible():
-    """AUTO mode shows the REAL trade only: the signal-tracker messages (and the outcome edits of the signal card) are off unless AUTO_TRACKER_MESSAGES is on.
-    MANUAL / CONFIRM are unchanged (there the tracker IS the user's trade)."""
+def _bot_owned(sig):
+    """A7: the bot itself holds (or held) a REAL position for this signal: live_status entering / open / closed. OWNERSHIP, not the current mode, decides whether the signal tracker may talk:
+    a tracker line like 'close 50% now' for a position the bot already closed (or will close by itself) is a wrong instruction, in MANUAL as much as in AUTO."""
+    return bool(sig) and sig.get('live_status') in ('entering', 'open', 'closed')
+
+
+def _tracker_visible(sig=None):
+    """The signal-tracker messages (and the outcome edits of the signal card) are shown only for a signal the bot does NOT own (_bot_owned) and, in AUTO mode, only if AUTO_TRACKER_MESSAGES
+    is on. MANUAL / CONFIRM for a signal without a live bot position are unchanged (there the tracker IS the user's trade)."""
+    if sig is not None and _bot_owned(sig):
+        return False
     return STATE.get('mode') != 'AUTO' or config.AUTO_TRACKER_MESSAGES
 
 
@@ -573,7 +581,7 @@ def _report_bot_auto_close(sig, ev, reason):
     base = sig.get('message_text') or ''
     outcome = BOT_CLOSE_OUTCOME_TEXT.get(ev['kind'], 'الصفقة اتقفلت')
     text = base + f"\n\n{outcome} عند {trades.fmt(ev['price'], d)} | النتيجة {sig['user_R']:+.2f}R"
-    if _tracker_visible():
+    if _tracker_visible(sig):
         _edit_or_retry_later(sig, text, None)
 
 
@@ -588,7 +596,7 @@ def _report_plan_auto_close(sig, tp_n):
     label = trades.EXIT_PLAN_LABELS[trades.exit_plan(sig)]
     text = base + (f"\n\n✅ خطتك ({label}) قفلت الصفقة هنا عند {trades.fmt(sig['user_exit_price'], d)} | "
                    f"النتيجة {sig['user_R']:+.2f}R")
-    if _tracker_visible():
+    if _tracker_visible(sig):
         _edit_or_retry_later(sig, text, None)
 
 
@@ -606,7 +614,8 @@ def _check_48h_reminder(sig):
     price_txt = ''
     if price is not None:
         price_txt = f" (السعر دلوقتي {trades.fmt(price, trades.decimals(sig['tick'], sig['entry']))})"
-    if STATE.get('mode') == 'AUTO':
+    if STATE.get('mode') == 'AUTO' or _bot_owned(sig):
+        # A7: a position the bot owns is closed BY THE BOT at 48 h in every mode - never a "close it by hand" instruction, never for a position it already closed
         if sig.get('live_status') == 'open':          # only a REAL open trade is closed automatically; a signal the engine skipped gets no 'I will close it' promise
             with telegram.ref(sig.get('id')):
                 telegram.send(f"⏰ فاضل ساعتين على الـ48 ساعة في {sym} — هقفلها تلقائي{price_txt}")

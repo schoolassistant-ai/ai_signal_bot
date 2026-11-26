@@ -162,3 +162,93 @@ def test_no_restart_path_today_the_mode_stays_and_entries_resume_after_utc_midni
     s = _signal(); s.update(live_status='closed', live_closed_at=(now - timedelta(hours=1)).isoformat(), live_realized_R=-3.56)
     st = {'open': [], 'closed': [s]}
     assert execution.live_daily_realized_R(st, as_of=now) == -3.56 and execution.live_daily_realized_R(st, as_of=datetime(2026, 11, 26, 0, 1)) == 0.0
+
+
+# ====================================================================== item 2: ownership decides the tracker / manual-close messages
+OWNED = ['entering', 'open', 'closed']
+NOT_OWNED = [None, 'skipped_limit', 'skipped_daily_loss_limit', 'error']
+
+
+def _tp2_event():
+    return {'kind': 'tp2', 'price': 1.0, 'text': '✅✅ <b>LINKUSDT</b> وصل TP2 +2R\n<b>اقفل 50% دلوقتي</b>، وسيب الباقي لـ TP3.'}
+
+
+@pytest.mark.parametrize('mode', ['MANUAL', 'CONFIRM', 'AUTO'])
+@pytest.mark.parametrize('live_status', OWNED)
+def test_a_bot_owned_signal_never_gets_a_tracker_instruction_in_any_mode(monkeypatch, out, mode, live_status):
+    bot.STATE['mode'] = mode
+    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', True)             # even with the AUTO tracker flag ON
+    sig = _signal(); sig['live_status'] = live_status
+    queue = []
+    assert bot._queue_event_once(sig, _tp2_event(), queue) is True         # the announce-once marker is still kept
+    assert queue == [] and 'ev:tp2' in sig['announced']
+
+
+@pytest.mark.parametrize('live_status', NOT_OWNED)
+def test_manual_and_confirm_still_show_the_tracker_for_a_signal_the_bot_does_not_own(monkeypatch, out, live_status):
+    for mode in ('MANUAL', 'CONFIRM'):
+        bot.STATE['mode'] = mode
+        sig = _signal(); sig['live_status'] = live_status
+        queue = []
+        bot._queue_event_once(sig, _tp2_event(), queue)
+        assert len(queue) == 1 and 'اقفل 50% دلوقتي' in queue[0]
+
+
+def test_auto_without_the_tracker_flag_is_unchanged_for_a_not_owned_signal(monkeypatch, out):
+    bot.STATE['mode'] = 'AUTO'
+    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', False)
+    sig = _signal(); sig['live_status'] = 'skipped_limit'
+    q = []
+    bot._queue_event_once(sig, _tp2_event(), q)
+    assert q == []
+    monkeypatch.setattr(config, 'AUTO_TRACKER_MESSAGES', True)
+    sig2 = _signal(); sig2['live_status'] = 'skipped_limit'
+    bot._queue_event_once(sig2, _tp2_event(), q)
+    assert len(q) == 1
+
+
+def _reminder_sig(live_status):
+    s = _signal()
+    s['user_status'] = 'taken'
+    s['live_status'] = live_status
+    s['last_known_close'] = 1.0
+    return s
+
+
+@pytest.mark.parametrize('mode', ['MANUAL', 'CONFIRM', 'AUTO'])
+def test_the_48h_reminder_never_tells_you_to_close_a_bot_position_by_hand(monkeypatch, out, mode):
+    bot.STATE['mode'] = mode
+    for live_status, expect in (('open', 'هقفلها تلقائي'), ('entering', None), ('closed', None)):
+        out.clear()
+        s = _reminder_sig(live_status)
+        bot._check_48h_reminder(s)
+        assert not any('اقفلها يدوي' in m for m in out)
+        assert (len(out) == 1 and expect in out[0]) if expect else out == []
+
+
+def test_the_48h_reminder_for_a_signal_without_a_bot_position_is_unchanged_in_manual(monkeypatch, out):
+    bot.STATE['mode'] = 'MANUAL'
+    s = _reminder_sig(None)
+    bot._check_48h_reminder(s)
+    assert len(out) == 1 and 'اقفلها يدوي' in out[0]
+    out.clear()
+    s2 = _reminder_sig('skipped_limit')
+    bot._check_48h_reminder(s2)
+    assert len(out) == 1 and 'اقفلها يدوي' in out[0]
+
+
+@pytest.mark.parametrize('mode', ['MANUAL', 'CONFIRM', 'AUTO'])
+def test_the_outcome_edits_of_the_signal_card_are_off_for_a_bot_owned_signal(monkeypatch, out, mode):
+    bot.STATE['mode'] = mode
+    edits = []
+    monkeypatch.setattr(bot, '_edit_or_retry_later', lambda *a, **k: edits.append(a))
+    monkeypatch.setattr(bot, '_resolve_journal_pnl', lambda sig: None)
+    sig = _signal(); sig['live_status'] = 'closed'; sig['user_status'] = 'taken'
+    sig['user_exit_price'] = 1.0; sig['user_R'] = 0.5
+    bot._report_plan_auto_close(sig, 2)
+    assert edits == []
+    sig2 = _signal(); sig2['live_status'] = None; sig2['user_status'] = 'taken'
+    sig2['user_exit_price'] = 1.0; sig2['user_R'] = 0.5
+    if mode != 'AUTO':
+        bot._report_plan_auto_close(sig2, 2)
+        assert len(edits) == 1
