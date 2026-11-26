@@ -71,7 +71,11 @@ Rule: a variable that is not listed here is not set, so the code default applies
 | `FUTFEED_ENABLED` | futures kline feed | flag |
 | `SHADOW_ENABLED` | shadow (challenger) comparison | flag |
 | `SPOT_FEED` | spot kline WebSocket feed (`off` / `audit` / `on`) | flag |
-| `HEALTHCHECK_URL` | external heartbeat ping URL | secret |
+| `HEALTHCHECK_URL` | external heartbeat ping URL (the hourly check) | secret |
+| `WATCHDOG_ENABLED` | the 5-minute read-only verifier (default off) | flag |
+| `WATCHDOG_URL` | ping URL of the SECOND healthchecks.io check (period 5 min, grace 5 min, e-mail alert only) | secret |
+| `WATCHDOG_INTERVAL_S` | seconds between verifier passes (default 300, minimum 60) | |
+| `WATCHDOG_IGNORE_SYMBOLS` | comma-separated symbols whose positions may have no stop (default: empty) | |
 | `RUN_NOW` | run a cycle at start-up instead of waiting for the hour | |
 | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | 120 (Railway's own variable that we set) | |
 
