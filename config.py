@@ -101,6 +101,10 @@ ANNOUNCE_BLIND_H = _i('ANNOUNCE_BLIND_H', 6)                     # no successful
 ANNOUNCE_REMIND_H = _i('ANNOUNCE_REMIND_H', 6)                   # a position still open on a flagged symbol is re-announced this often
 FLAT_CHECK = _mode('FLAT_CHECK', ('off', 'testnet', 'live', 'both'), 'off')         # T0.7: a light 'is the position flat?' check per engine (default off): a close on the exchange is finalized + announced within ~60 s
 FLAT_CHECK_INTERVAL_SECONDS = _i('FLAT_CHECK_INTERVAL_SECONDS', 60)
+WATCHDOG_ENABLED = _b('WATCHDOG_ENABLED', False)                         # A3: 5-minute READ-ONLY verifier (every position has a closing stop; the bot's loops are alive) that pings a second healthchecks.io check. Default off
+WATCHDOG_URL = os.getenv('WATCHDOG_URL', '')                             # the second check's ping URL: a SECRET (anyone with it can spoof the heartbeat); Railway variable only, never logged
+WATCHDOG_INTERVAL_S = max(60, _i('WATCHDOG_INTERVAL_S', 300))
+WATCHDOG_IGNORE_SYMBOLS = tuple(x.strip().upper() for x in os.getenv('WATCHDOG_IGNORE_SYMBOLS', '').split(',') if x.strip())   # symbols whose positions may legitimately have no stop (default: none)
 FINALIZE_DOUBLE_FLAT = _mode('FINALIZE_DOUBLE_FLAT', ('off', 'testnet', 'live', 'both'), 'off')   # A1/F1: before SL/TPs are cancelled for a position read as flat, wait FLAT_CONFIRM_DELAY_S and read it again (symbol + account-wide); any position or failed read = nothing cancelled, retry next pass. Cancels only that signal's own client ids. Default off
 FLAT_CONFIRM_DELAY_S = max(2.0, _f('FLAT_CONFIRM_DELAY_S', 2.5))      # >= 2 s between the two flat reads (floor enforced here)
 PANIC_EXTENDED = _b('PANIC_EXTENDED', False)                          # A1/F3: /stop_all also handles 'entering' signals and untracked positions that carry a bot client-id prefix (manual positions are never touched). Default off
@@ -228,7 +232,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
 FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND',
-                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM')
+                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED')
 
 
 def _same_float(raw, v):

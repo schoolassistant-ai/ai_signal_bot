@@ -38,6 +38,7 @@ import journal
 import research
 import telegram
 import trades
+import watchdog
 from model import Model
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'tools'))
@@ -3155,6 +3156,7 @@ def _run_hourly_cycle():
         _CYCLE_RUNNING['v'] = True
         _HOURLY['on'] = True
         degraded = run_cycle()
+        watchdog.beat('cycle')                                        # A3: the hourly cycle finished (one dict write, never raises)
         if degraded:       # T0.4f: signals were skipped this cycle - healthchecks must show it, not a green ping
             log.warning('degraded cycle: %s', degraded)
             healthcheck.ping_fail(f'degraded: {degraded}'[:200])
@@ -3221,6 +3223,7 @@ def main():
         execution.live_start_sl_watchdog(STATE)
     except Exception as e:
         log.exception('starting live SL watchdog failed: %s', e)
+    watchdog.start()                                  # A3: a no-op unless WATCHDOG_ENABLED + WATCHDOG_URL + the read-only key; never raises, never touches trades.LOCK
     if config.LIVE_USER_STREAM:                       # default OFF: with it the live reconcile also runs on every order/account event (TP fills seen in seconds, not at the next hourly cycle)
         try:
             execution.live_start_user_stream(STATE)

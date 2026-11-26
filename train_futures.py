@@ -40,7 +40,7 @@ WARMUP_DAYS = 90
 RESEARCH_AUTH_VAR = 'RESEARCH_TG_' + 'TOKEN'        # the JOB's own research bot (never the live bot's TELEGRAM_BOT_* variables)
 EXIT_MEMORY = 3                                  # clean abort by the memory guard (state stays resumable)
 FORBIDDEN_ENV = ('BINANCE_API_KEY', 'BINANCE_API_SECRET', 'BINANCE_TESTNET_API_KEY', 'BINANCE_TESTNET_API_SECRET',
-                 'BINANCE_LIVE_TRADE_API_KEY', 'BINANCE_LIVE_TRADE_API_SECRET', 'TELEGRAM_BOT_TOKEN', 'HEALTHCHECK_URL',
+                 'BINANCE_LIVE_TRADE_API_KEY', 'BINANCE_LIVE_TRADE_API_SECRET', 'TELEGRAM_BOT_TOKEN', 'HEALTHCHECK_URL', 'WATCHDOG_URL',
                  'BACKUP_CHAT_ID', 'RESTORE_VIA_TELEGRAM')
 STAGES = ('A', 'B', 'C', 'D', 'E', 'F')
 STAGE_NAMES = {'A': 'fetch', 'B': 'features', 'C': 'cross', 'D': 'assemble', 'E': 'train', 'F': 'walkfwd', 'G': 'exits', 'H': 'slmgmt', 'I': 'macro', 'J': 'sigdump', 'K': 'conc', 'L': 'rel', 'M': 'attr'}

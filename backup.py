@@ -56,7 +56,7 @@ def secret_values():
             vals.add(v.strip())
     for name in ('TELEGRAM_BOT_TOKEN', 'BINANCE_API_KEY', 'BINANCE_API_SECRET', 'BINANCE_TESTNET_API_KEY',
                  'BINANCE_TESTNET_API_SECRET', 'BINANCE_LIVE_TRADE_API_KEY', 'BINANCE_LIVE_TRADE_API_SECRET',
-                 'HEALTHCHECK_URL'):
+                 'HEALTHCHECK_URL', 'WATCHDOG_URL'):
         v = getattr(config, name, '')
         if v:
             vals.add(str(v).strip())

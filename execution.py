@@ -52,6 +52,7 @@ import health
 import journal
 import telegram
 import trades
+import watchdog
 
 log = logging.getLogger('execution')
 
@@ -2915,6 +2916,8 @@ def _sl_watchdog_loop(st, ctx=_TESTNET_CTX):
             sl_watchdog_tick(st, ctx)
         except Exception as e:
             log.warning('%s SL watchdog tick failed: %s', ctx.field_prefix, e)
+        if ctx is _LIVE_CTX:
+            watchdog.beat('live')                                     # A3: the external verifier sees this loop is alive (one dict write, never raises)
         time.sleep(config.SL_WATCHDOG_INTERVAL_SECONDS)
 
 
