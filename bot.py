@@ -1642,6 +1642,14 @@ def run_cycle():
     cand = X[(X.edge > 0) & np.isfinite(X.atr) & (X.atr > 0) &
              (~X.symbol.isin({o['symbol'] for o in STATE['open']}))].sort_values('edge', ascending=False)
 
+    vol24_fut = {}
+    if config.JOURNAL_P1 and len(cand):       # A5: one bulk read per cycle with candidates, BEFORE trades.LOCK; journal-only, a failure is just an empty map
+        try:
+            vol24_fut = binance.futures_vol24()
+        except Exception as e:  # noqa: BLE001
+            log.warning('P1 journal: futures 24h volume unavailable (%s)', e.__class__.__name__)
+    cand_edges = [float(x) for x in cand.edge] if len(cand) else []
+
     # 3) new signals: MAX_OPEN counts only taken-and-open signals, MAX_PENDING caps unanswered ones.
     # Never send for a symbol that already has ANY open layer-A signal (pending/taken/skipped/
     # expired) - re-checked here against the live STATE, not just the pre-computed `cand` filter,
@@ -1665,7 +1673,7 @@ def run_cycle():
             # not pending+taken together, letting taken_open end up over MAX_OPEN across more
             # than one cycle once some pendings get taken while others are still outstanding).
             slots = max(0, min(config.MAX_OPEN - taken_open - pending_open, config.MAX_PENDING - pending_open))
-            for r in cand.itertuples():
+            for rank_i, r in enumerate(cand.itertuples()):
                 if sent >= slots:
                     break
                 open_syms_now = {o['symbol'] for o in STATE['open']}
@@ -1679,6 +1687,14 @@ def run_cycle():
                                             price_scale.get(r.symbol, 1), MODEL.model_version,
                                             entry_fut=fut_price.get(r.symbol),
                                             exit_plan=STATE.get('default_exit_plan', config.DEFAULT_EXIT_PLAN))
+                    if config.JOURNAL_P1:             # A5: record-only snapshot of the market/book at signal time; a failure here never touches the signal
+                        try:
+                            sig['p1'] = trades.p1_context(
+                                r, r.side, float(r.close), float(r.atr), price_scale.get(r.symbol, 1), fut_price.get(r.symbol), i.get('qv'),
+                                vol24_fut.get(i.get('futures') or r.symbol), MODEL.thrL if r.side == 'LONG' else MODEL.thrS, rank_i + 1,
+                                (cand_edges[rank_i] - cand_edges[rank_i + 1]) if rank_i + 1 < len(cand_edges) else None, STATE['open'] + STATE['closed'])
+                        except Exception as e:  # noqa: BLE001
+                            log.warning('P1 journal fields for %s failed: %s', r.symbol, e.__class__.__name__)
                     text = trades.signal_message(sig, balance=bal, balance_source=bal_source, auto=(STATE.get('mode') == 'AUTO'))
                     # AUDIT v3: MAX_OPEN isn't hard-enforced (the user trades manually on Binance
                     # too, and phase-1 sync auto-detects those positions) - just a clear warning

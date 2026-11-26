@@ -218,6 +218,35 @@ def risk_pct(sig):
     return config.RISK_PCT
 
 
+P1_ROW_FIELDS = ('btc_ret24', 'btc_ret168', 'btc_d_ema200', 'xs_breadth_ema200', 'xs_mkt_ret24')    # the market-state columns of the candidate row (BTC trend, breadth)
+
+
+def _num(x, nd=6):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return round(v, nd) if math.isfinite(v) else None
+
+
+def p1_context(row, side, close, atr, price_scale, entry_fut, vol24_spot, vol24_fut, thr, rank, edge_gap, open_signals):
+    """A5 / P1 journal (config.JOURNAL_P1, default off): what the market and the book looked like at the moment a signal was created - ATR %, the model's probability and margin over its
+    threshold, the edge rank and its gap to the next candidate, same-direction exposure, BTC trend and breadth, futures/spot 24 h volume, futures-vs-spot basis. RECORD-ONLY: stored as
+    sig['p1'], never read by any trading decision. Pure (no network, no state); every missing / non-finite input becomes None."""
+    edge = _num(getattr(row, 'edge', None))
+    same = [o for o in open_signals if o.get('side') == side]
+    basis = (entry_fut / (close * (price_scale or 1)) - 1) * 100 if entry_fut and close else None
+    out = {'atr_pct': _num(atr / close * 100, 4) if close else None,
+           'p_side': _num(getattr(row, 'pL' if side == 'LONG' else 'pS', None)), 'thr_side': _num(thr), 'edge': edge,
+           'edge_rank': rank, 'edge_gap_next': _num(edge_gap),
+           'same_dir_live': sum(1 for o in same if o.get('live_status') in ('entering', 'open')),
+           'same_dir_signals': sum(1 for o in same if status(o) in ('pending', 'taken')),
+           'basis_pct': _num(basis, 4), 'vol24_spot_usd': _num(vol24_spot, 0), 'vol24_fut_usd': _num(vol24_fut, 0)}
+    for f in P1_ROW_FIELDS:
+        out[f] = _num(getattr(row, f, None))
+    return out
+
+
 def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_notional=None, step_size=None,
                price_scale=1, model_version=None, entry_fut=None, exit_plan=None):
     """t_open: open time (UTC, naive) of the signal candle. Entry = its close (= next candle open).

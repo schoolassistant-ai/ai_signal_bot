@@ -101,6 +101,8 @@ ANNOUNCE_BLIND_H = _i('ANNOUNCE_BLIND_H', 6)                     # no successful
 ANNOUNCE_REMIND_H = _i('ANNOUNCE_REMIND_H', 6)                   # a position still open on a flagged symbol is re-announced this often
 FLAT_CHECK = _mode('FLAT_CHECK', ('off', 'testnet', 'live', 'both'), 'off')         # T0.7: a light 'is the position flat?' check per engine (default off): a close on the exchange is finalized + announced within ~60 s
 FLAT_CHECK_INTERVAL_SECONDS = _i('FLAT_CHECK_INTERVAL_SECONDS', 60)
+JOURNAL_P1 = _b('JOURNAL_P1', False)                                     # A5 (record-only): store sig['p1'] at signal time (ATR %, score margin, same-direction count, BTC trend/breadth, futures + spot 24h volume, basis); one bulk futures 24h ticker read per cycle with candidates. Default off
+ENTRY_FILL_RECORD = _b('ENTRY_FILL_RECORD', False)                       # A5/F6 (record-only): after the entry's SL/TPs are placed, store the REAL average fill (userTrades of the entry order) and where entry_price came from. Never changes entry_price, sizing, SL or TPs. Default off
 LIVE_ENTRY_FAIL_CLOSED = _b('LIVE_ENTRY_FAIL_CLOSED', False)           # A4 (HIGH, live only): when the exchange info for a symbol (TRADING status, MIN_NOTIONAL) cannot be read, SKIP the entry instead of proceeding. Default off = the old fail-open behaviour
 WATCHDOG_ENABLED = _b('WATCHDOG_ENABLED', False)                         # A3: 5-minute READ-ONLY verifier (every position has a closing stop; the bot's loops are alive) that pings a second healthchecks.io check. Default off
 WATCHDOG_URL = os.getenv('WATCHDOG_URL', '')                             # the second check's ping URL: a SECRET (anyone with it can spoof the heartbeat); Railway variable only, never logged
@@ -233,7 +235,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
 FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND',
-                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED')
+                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD')
 
 
 def _same_float(raw, v):

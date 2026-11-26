@@ -238,6 +238,12 @@ def futures_prices():
     return {d['symbol']: float(d['price']) for d in info}
 
 
+def futures_vol24():
+    """24 h quote volume (USDT) of every USDT-M futures symbol, one bulk call. {symbol: volume}. Journal-only (JOURNAL_P1): never used for signals or sizing; callers treat a failure as {}."""
+    info = _get('/fapi/v1/ticker/24hr', bases=[config.FUTURES_BASE], tries=1)
+    return {d['symbol']: float(d['quoteVolume']) for d in info}
+
+
 # ---- research-only market data (never used for signals/sizing) ----
 
 def funding_rates():

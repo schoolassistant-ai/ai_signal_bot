@@ -916,6 +916,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         _mark_entry_unconfirmed(sig, fsym, ctx, save_fn)
         return
     fill_price = float(order.get('avgPrice') or 0) or e_disp
+    price_source = 'order_avg' if float(order.get('avgPrice') or 0) else 'planned'         # A5/F6: where entry_price below really comes from (stored only under ENTRY_FILL_RECORD)
     filled_qty = float(order.get('executedQty') or 0)
     if filled_qty <= 0:
         # An e2e testnet run caught this: the default ACK response always reports
@@ -930,6 +931,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         if pos_amt > 0:
             filled_qty = pos_amt
             fill_price = positions[0].get('entry_price') or fill_price
+            price_source = 'position' if positions[0].get('entry_price') else price_source
             log.warning('%s: entry response reported zero fill - using positionRisk as the '
                         'source of truth (qty=%.6g)', fsym, filled_qty)
         else:
@@ -958,6 +960,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
 
     _place_protective_orders(sig, fsym, opp_side, filled_qty, sl_disp, tp_disp, ctx)
     _tg(ctx, f"{ctx.telegram_prefix} ✅ {fsym} {sig['side']} دخلت عند {fill_price:g} (qty {filled_qty:g}, رافعة {lev}x)", ref=sig.get('id'))
+    _record_entry_fill(sig, fsym, order, price_source, ctx)         # A5/F6: record-only, AFTER the protection and the message; never raises
     if sig.get(f'{p}_risk_scale'):
         _tg(ctx, f"{ctx.telegram_prefix} ⚖️ {fsym}: نص المخاطرة (فيه {sig.get(f'{p}_same_dir_open')} صفقات مفتوحة في نفس الاتجاه)")
     note = _undersized_note(sig, p, fsym, ctx)
@@ -988,6 +991,44 @@ def _record_entry_slippage(sig, p, signal_price, fill_price):
         sig[f'{p}_entry_slippage_bps'] = round(adverse / signal_price * 1e4, 2)
     except Exception as e:  # noqa: BLE001
         log.debug('entry slippage not recorded: %s', e)
+
+
+EXIT_ENTRY_FILL_ATTEMPTS = 2
+ENTRY_FILL_RETRY_S = 1.5
+
+
+def _record_entry_fill(sig, fsym, order, price_source, ctx):
+    """A5/F6 (config.ENTRY_FILL_RECORD, default off). RECORD-ONLY: stores <p>_entry_price_source ('order_avg' | 'position' | 'planned') and, from the entry order's own fills (userTrades
+    by orderId), the REAL average fill: <p>_entry_avg_fill, <p>_entry_fill_qty, <p>_entry_fills_n, <p>_entry_fill_diff_bps (vs <p>_entry_price). It never changes entry_price, the
+    quantity, the SL or the TPs, and it runs after they are placed. One retry if the fills do not yet add up to the filled quantity; any failure is logged and leaves the source only."""
+    if not config.ENTRY_FILL_RECORD:
+        return
+    p = ctx.field_prefix
+    try:
+        sig[f'{p}_entry_price_source'] = price_source
+        oid = (order or {}).get('orderId')
+        if not oid:
+            return
+        want = float(sig.get(f'{p}_qty') or 0.0)
+        for attempt in range(EXIT_ENTRY_FILL_ATTEMPTS):
+            fills = [f for f in ctx.be._request('GET', '/fapi/v1/userTrades', {'symbol': fsym, 'orderId': oid, 'limit': 1000}) if str(f.get('orderId')) == str(oid)]
+            qty = sum(float(f['qty']) for f in fills)
+            if fills and (not want or qty >= want * 0.99):
+                break
+            if attempt + 1 < EXIT_ENTRY_FILL_ATTEMPTS:
+                time.sleep(ENTRY_FILL_RETRY_S)
+        if not fills or qty <= 0:
+            sig[f'{p}_entry_fill_source'] = 'unavailable'
+            return
+        avg = sum(float(f['price']) * float(f['qty']) for f in fills) / qty
+        sig[f'{p}_entry_avg_fill'] = avg
+        sig[f'{p}_entry_fill_qty'] = qty
+        sig[f'{p}_entry_fills_n'] = len(fills)
+        sig[f'{p}_entry_fill_source'] = 'trades'
+        ep = float(sig.get(f'{p}_entry_price') or 0.0)
+        sig[f'{p}_entry_fill_diff_bps'] = round((avg - ep) / ep * 1e4, 2) if ep else None
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s [%s]: entry fill record failed (%s)', fsym, p, e.__class__.__name__)
 
 
 def _skip_unverifiable(sig, fsym, ctx, what, err):
