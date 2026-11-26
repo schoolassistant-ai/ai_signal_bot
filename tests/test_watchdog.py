@@ -180,12 +180,15 @@ def test_the_url_never_reaches_a_log_line(monkeypatch, caplog):
 
     def boom(*a, **k):
         raise RuntimeError(f'connection to {url} failed')
-    monkeypatch.setattr(W.requests, 'get', boom)
-    monkeypatch.setattr(W.requests, 'post', boom)
+    def path_only(*a, **k):                                            # what requests really prints: the host and the url PATH, not the full URL
+        raise RuntimeError("HTTPSConnectionPool(host='hc-ping.com', port=443): Max retries exceeded with url: /secret-uuid-123 (timed out)")
     with caplog.at_level(logging.DEBUG):
-        W.ping_ok()
-        W.ping_fail('x')
-    assert 'secret-uuid-123' not in caplog.text and '***' in caplog.text
+        for fn in (boom, path_only):
+            monkeypatch.setattr(W.requests, 'get', fn)
+            monkeypatch.setattr(W.requests, 'post', fn)
+            W.ping_ok()
+            W.ping_fail('x')
+    assert 'secret-uuid-123' not in caplog.text and 'RuntimeError' in caplog.text          # only the exception class is logged
 
 
 def test_no_url_means_no_ping(monkeypatch):
@@ -249,3 +252,23 @@ def test_the_hooks_are_in_place_and_cheap():
     assert "watchdog.beat('cycle')" in hourly
     main = inspect.getsource(bot.main)
     assert main.index('live_start_sl_watchdog') < main.index('watchdog.start()')
+
+
+def test_a_configured_live_engine_that_never_beat_is_stale_not_green():
+    r = Rig([], {}, beats={'cycle': NOW})
+    r.v.live_expected = True
+    r.t = NOW + W.SL_TICK_STALE_S + 30
+    r.v.beats['cycle'] = r.t
+    p = r.v.run_once()
+    assert p and 'live SL watchdog stale' in p[0] and r.oks == 0
+
+
+def test_hedge_mode_rows_of_one_symbol_do_not_mask_each_other():
+    long_row = dict(pos('AAAUSDT', 2.0), position_side='LONG')
+    short_row = dict(pos('AAAUSDT', -2.0), position_side='SHORT')
+    r = Rig([long_row, short_row], {'AAAUSDT': [stop('BUY')]})          # only the SHORT is protected
+    r.tick()
+    p = r.tick()
+    assert p and 'AAAUSDT' in p[0] and set(r.v.missing) == {'AAAUSDT/LONG'}
+    r.stops['AAAUSDT'] = [stop('BUY'), stop('SELL')]
+    assert r.tick() == [] and r.v.missing == {}

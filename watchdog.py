@@ -37,10 +37,8 @@ def beat(name):
 
 
 def _redact(exc):
-    text = str(exc)
-    if config.WATCHDOG_URL:
-        text = text.replace(config.WATCHDOG_URL, '***')
-    return text
+    """Only the exception CLASS is ever logged: a requests error text carries the URL path (= the secret uuid) even when it does not contain the full URL."""
+    return exc.__class__.__name__
 
 
 def ping_ok():
@@ -71,11 +69,13 @@ class Verifier:
     """positions_fn() -> [{'symbol','position_amt','update_time'(ms)}] (non-zero only); algos_fn(symbol) -> [open algo order dicts]; ok_fn()/fail_fn(reason) ping the check.
     run_once() returns the list of problems it reported ([] = all good, or None when the pass was inconclusive and nothing was sent)."""
 
-    def __init__(self, positions_fn, algos_fn, ok_fn=ping_ok, fail_fn=ping_fail, clock=time.time, ignore=(), beats=None, started=None):
+    def __init__(self, positions_fn, algos_fn, ok_fn=ping_ok, fail_fn=ping_fail, clock=time.time, ignore=(), beats=None, started=None, live_expected=None):
         self.positions_fn, self.algos_fn, self.ok_fn, self.fail_fn, self.clock = positions_fn, algos_fn, ok_fn, fail_fn, clock
         self.ignore = {s.strip().upper() for s in ignore if s.strip()}
         self.beats = _beats if beats is None else beats
         self.started = _STARTED if started is None else started
+        # a live engine that is configured MUST be ticking its SL loop: a missing beat then counts as stale (age since start), never as green
+        self.live_expected = bool(config.LIVE_TRADING_ENABLED and config.BINANCE_LIVE_TRADE_API_KEY) if live_expected is None else live_expected
         self.missing = {}
         self.unreadable = 0
 
@@ -95,7 +95,8 @@ class Verifier:
             sym = r['symbol']
             if sym in self.ignore:
                 continue
-            seen.add(sym)
+            key = f"{sym}/{r.get('position_side', 'BOTH')}"             # a hedge-mode LONG and SHORT row of one symbol are two positions
+            seen.add(key)
             if self.clock() * 1000 - (r.get('update_time') or 0) < YOUNG_S * 1000:
                 continue                                                  # opened / changed moments ago: its SL is still being placed
             try:
@@ -105,21 +106,21 @@ class Verifier:
                 log.warning('watchdog: cannot read the orders of %s (%s)', sym, e.__class__.__name__)
                 continue
             if has_stop:
-                self.missing.pop(sym, None)
+                self.missing.pop(key, None)
             else:
-                self.missing[sym] = self.missing.get(sym, 0) + 1
+                self.missing[key] = self.missing.get(key, 0) + 1
         if readable:
             self.unreadable = 0
             for sym in [s for s in self.missing if s not in seen]:
                 self.missing.pop(sym, None)                               # the position is gone
         else:
             self.unreadable += 1
-        problems += [f'no closing stop order on {s} ({n} passes)' for s, n in sorted(self.missing.items()) if n >= 2]
+        problems += [f'no closing stop order on {k.split("/")[0]} ({n} passes)' for k, n in sorted(self.missing.items()) if n >= 2]
         if self.unreadable >= 2:
             problems.append('cannot read the account or its orders')
         if self._age('cycle') > HOURLY_STALE_S:
             problems.append(f"hourly cycle stale: {self._age('cycle') / 60:.0f} min")
-        if 'live' in self.beats and self._age('live') > SL_TICK_STALE_S:             # only when the live engine runs its SL watchdog thread at all
+        if (self.live_expected or 'live' in self.beats) and self._age('live') > SL_TICK_STALE_S:
             problems.append(f"live SL watchdog stale: {self._age('live'):.0f} s")
         if problems:
             self.fail_fn('; '.join(problems))
