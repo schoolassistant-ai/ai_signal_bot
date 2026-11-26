@@ -19,7 +19,7 @@ Record every number as you go (you need them for the STOP report and PROGRESS.md
 ## Where the gate runs (policy 2026-11-24, amended: 8 GB laptop - G2 is not run locally; see ROADMAP 0.8a)
 
 - A push to `rm/**` triggers NO GitHub run. `.github/workflows/verify.yml` is `workflow_dispatch` only.
-- LOCAL = G1 chunks only: `python tools/cheap_gate.py` (chunk check, chunks 1-7, fuzz-fast, fuzz-slow, one at a time; prints `LOCAL CHEAP GATE: PASS|FAIL`). Run it only with >= 3 GB free (the script's floor); otherwise skip it, say so and tell Ahmed.
+- LOCAL = G1 chunks only: `python tools/cheap_gate.py` (chunk check, chunks 1-7, fuzz-fast, fuzz-slow, one at a time; prints `LOCAL CHEAP GATE: PASS|FAIL`). Run it only with >= 2.5 GB free (the script's floor, lowered from 3 on 2026-11-26); otherwise skip it, say so and tell Ahmed.
   Tell Ahmed "gate start" / "gate done" so the lanes never gate at the same time. `--with-g2` exists for a machine with the memory; do not use it on the laptop.
 - G2 (the 3 % fingerprint d036afa4f5e601be / 456f98fd3620e2e0 n=360) runs on GitHub when needed: `gh workflow run verify --ref <branch> -f tier=cheap` (G1 + one G2 leg as separate jobs).
 - LOW risk (research/trainer/report-only code, docs, tests, tooling): local G1 is enough; say so in the report.

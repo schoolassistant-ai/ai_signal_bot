@@ -2055,8 +2055,9 @@ def _announce_tp_fill(sig, fsym, label, probed, wanted, remaining_amt, ctx):
         return
     _persist_state()                                              # the marker is on disk BEFORE the message
     n = int(label[2:])
-    _tg(ctx, f"{ctx.telegram_prefix} 🎯 {fsym}: الهدف {_ORDINALS.get(n, n)} اتحقق — اتقفل {word} ({r:+.1f}R | {pnl:+.2f}$). "
-             f"الباقي مستني {nxt_label.upper()} عند {trades.fmt(nxt_px, d)}، والـ SL عند {trades.fmt(sl_disp, d)}.", ref=sig.get('id'))
+    with telegram.quiet():                                        # a TP leg that filled is good news, not an alert: no sound
+        _tg(ctx, f"{ctx.telegram_prefix} 🎯 {fsym}: الهدف {_ORDINALS.get(n, n)} اتحقق — اتقفل {word} ({r:+.1f}R | {pnl:+.2f}$). "
+                 f"الباقي مستني {nxt_label.upper()} عند {trades.fmt(nxt_px, d)}، والـ SL عند {trades.fmt(sl_disp, d)}.", ref=sig.get('id'))
 
 
 def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None, remaining_amt=None):
@@ -2436,10 +2437,16 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     if ctx is not _TESTNET_CTX or config.TESTNET_NOTIFY == 'on':
         summary = _record_exit(sig, fsym, ctx)                      # the real exit legs from the exchange's own fills (never raises)
     _persist_state()                                               # marker + closed_at + pnl + exit reason are on disk BEFORE the send
-    if summary:
-        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}", ref=sig.get('id'))
-    else:
-        _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}", ref=sig.get('id'))
+    with (telegram.quiet() if (real_r is not None and real_r >= 0) else contextlib.nullcontext()):      # a winning close is information (silent); a loss, or an unknown result, rings
+        if summary:
+            _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}", ref=sig.get('id'))
+        else:
+            _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}", ref=sig.get('id'))
+
+
+EXIT_FILLS_ATTEMPTS = 3       # A2/F5: reads of the fills listing before the close message is built (the last leg is sometimes not visible yet)
+EXIT_FILLS_RETRY_S = 2.0
+EXIT_FILLS_QTY_TOL = 0.03     # closing fills may be this share short of the entry quantity (rounding / a dust remainder) and still count as complete
 
 
 def _record_exit(sig, fsym, ctx):
@@ -2451,10 +2458,22 @@ def _record_exit(sig, fsym, ctx):
         if not start or not end:
             return ''
         ms = lambda dt: int(dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
-        fills = ctx.be._request('GET', '/fapi/v1/userTrades', {'symbol': fsym, 'startTime': ms(start) - 60_000,
-                                                              'endTime': ms(datetime.fromisoformat(end)) + 120_000, 'limit': 1000})
         opp = 'SELL' if sig['side'] == 'LONG' else 'BUY'
-        legs, reason = trades.classify_exit(sig, [f for f in fills if f.get('side') == opp], sig.get(f'{p}_entry_price'), sig.get(f'{p}_close_reason'))
+        expected = float(sig.get(f'{p}_qty') or 0.0)
+        for attempt in range(EXIT_FILLS_ATTEMPTS):
+            fills = ctx.be._request('GET', '/fapi/v1/userTrades', {'symbol': fsym, 'startTime': ms(start) - 60_000,
+                                                                  'endTime': ms(datetime.fromisoformat(end)) + 120_000, 'limit': 1000})
+            closing = [f for f in fills if f.get('side') == opp]
+            seen = sum(float(f.get('qty') or 0.0) for f in closing)
+            if not expected or seen >= expected * (1 - EXIT_FILLS_QTY_TOL):
+                break                                        # the closing fills add up to the position: every leg is visible
+            if attempt + 1 < EXIT_FILLS_ATTEMPTS:
+                time.sleep(EXIT_FILLS_RETRY_S)               # a leg (e.g. TP2) is not in the fills listing yet: look again
+        else:
+            log.warning('%s/%s: closing fills %.6g of %.6g after %d reads - plain close message (not a guessed leg summary)', fsym, p, seen, expected, EXIT_FILLS_ATTEMPTS)
+            sig[f'{p}_exit_incomplete'] = True
+            return ''
+        legs, reason = trades.classify_exit(sig, closing, sig.get(f'{p}_entry_price'), sig.get(f'{p}_close_reason'))
         if not legs:
             return ''
         sig[f'{p}_exit_reason'] = reason

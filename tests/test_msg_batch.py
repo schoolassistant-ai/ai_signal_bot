@@ -102,7 +102,11 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('LIVE_DUST_SWEEP', 'true' if config.LIVE_DUST_SWEEP else 'false', 'default'),
                                         ('FINALIZE_DOUBLE_FLAT', config.FINALIZE_DOUBLE_FLAT, 'default'),
                                         ('PANIC_EXTENDED', 'true' if config.PANIC_EXTENDED else 'false', 'default'),
-                                        ('CLOSE_LIVE_COMMAND', config.CLOSE_LIVE_COMMAND, 'default')]
+                                        ('CLOSE_LIVE_COMMAND', config.CLOSE_LIVE_COMMAND, 'default'),
+                                        ('RESUME_MODE_AFTER_PLANNED_RESTART', 'true' if config.RESUME_MODE_AFTER_PLANNED_RESTART else 'false', 'default'),
+                                        ('DAILY_LOSS_LIMIT_R', str(config.DAILY_LOSS_LIMIT_R), 'default'),
+                                        ('EQUITY_STOP_PCT', str(config.EQUITY_STOP_PCT), 'default'),
+                                        ('RESTORE_VIA_TELEGRAM', 'true' if config.RESTORE_VIA_TELEGRAM else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -148,6 +152,10 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• FINALIZE_DOUBLE_FLAT = off (default)\n'
                                          '• PANIC_EXTENDED = false (default)\n'
                                          '• CLOSE_LIVE_COMMAND = refuse (default)\n'
+                                         '• RESUME_MODE_AFTER_PLANNED_RESTART = true (default)\n'
+                                         '• DAILY_LOSS_LIMIT_R = 3.0 (default)\n'
+                                         '• EQUITY_STOP_PCT = 15.0 (default)\n'
+                                         '• RESTORE_VIA_TELEGRAM = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 

@@ -65,7 +65,7 @@ def free_gb():
         return None
 
 
-def run_step(name, cmd, out_dir, env=None, min_free_gb=3.0, stop_free_gb=0.6, free=free_gb, popen=subprocess.Popen, poll_s=3.0, sleep=time.sleep):
+def run_step(name, cmd, out_dir, env=None, min_free_gb=2.5, stop_free_gb=0.6, free=free_gb, popen=subprocess.Popen, poll_s=3.0, sleep=time.sleep):
     """Runs one command to completion, output to out_dir/<name>.txt. Returns (rc, text, note); note != '' when it was not started or was stopped for memory."""
     stop_free_gb = min(stop_free_gb, min_free_gb / 2)                  # a lowered start floor lowers the stop floor too
     f = free()
@@ -103,7 +103,7 @@ def main(argv=None, runner=run_step, say=print):
     ap.add_argument('--with-g2', action='store_true', help='also run the G2 3 %% fingerprint check locally (default: G2 runs on GitHub, tier=cheap)')
     ap.add_argument('--g2-only', action='store_true')
     ap.add_argument('--keep-going', action='store_true', help='run the remaining steps after a failure (default: stop at the first one)')
-    ap.add_argument('--min-free-gb', type=float, default=3.0)
+    ap.add_argument('--min-free-gb', type=float, default=2.5)
     ap.add_argument('--out-dir', default=os.path.join(ROOT, 'state', 'local_gate'))
     a = ap.parse_args(argv)
     steps, results, t0 = [], [], time.time()
