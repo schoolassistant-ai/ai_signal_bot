@@ -155,7 +155,7 @@ def test_status_shows_a_dedicated_section_for_open_live_and_testnet_bot_position
     monkeypatch.setattr(bot.execution._TESTNET_CTX.be, 'position_risk',
                         lambda: [{'symbol': 'ETHUSDT', 'unrealized_pnl': -1.5}])
     monkeypatch.setattr(bot.trades, 'utcnow', lambda: datetime(2026, 11, 10, 7, 1))
-    bot.handle_message({'text': '/status'})
+    bot.handle_message({'text': '/status testnet'})
 
     assert len(sent) == 1
     text = sent[0]
