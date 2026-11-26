@@ -226,7 +226,8 @@ def test_main_resumes_auto_after_a_planned_restart_and_says_so(gates, monkeypatc
     bot.main()
     texts = [t for t, _ in sent]
     assert bot.STATE['mode'] == 'AUTO'
-    assert bot._planned_resume_text('AUTO') in texts
+    assert any(bot._planned_resume_text('AUTO') in t for t in texts)                        # A2: folded into the ONE startup message
+    assert [t for t in texts if 'بوت الإشارات اشتغل' in t] == [t for t in texts if bot._planned_resume_text('AUTO') in t] and len([t for t in texts if 'بوت الإشارات اشتغل' in t]) == 1    # the same single message
     assert not any('رجع يدوي' in t for t in texts)
 
 
@@ -323,7 +324,7 @@ def test_failed_early_save_skips_the_resume_and_says_so(gates, monkeypatch):
     bot.SHUTDOWN.set()
     bot.main()
     assert bot.STATE['mode'] == 'MANUAL' and calls == []
-    assert bot._startup_mode_reset_text('AUTO', 'deploy', why='مقدرناش نحفظ حالة البوت على الديسك.') in [t for t, _ in sent]
+    assert any(bot._startup_mode_reset_text('AUTO', 'deploy', why='مقدرناش نحفظ حالة البوت على الديسك.') in t for t, _ in sent)
 
 
 def test_main_persists_the_consumed_marker_even_when_there_is_nothing_to_resume(gates, monkeypatch):
@@ -410,7 +411,7 @@ def test_unexpected_crash_of_the_resume_in_main_is_reported_exactly(gates, monke
     bot.SHUTDOWN.set()
     bot.main()
     assert bot.STATE['mode'] == 'MANUAL'
-    assert bot._startup_mode_reset_text('AUTO', 'deploy', why='فشل غير متوقع (kaboom).') in [t for t, _ in sent]
+    assert any(bot._startup_mode_reset_text('AUTO', 'deploy', why='فشل غير متوقع (kaboom).') in t for t, _ in sent)
 
 
 def test_explicit_manual_tap_while_already_manual_vetoes_a_resume_still_checking(gates, monkeypatch):
@@ -432,5 +433,5 @@ def test_failed_early_save_on_a_crash_restart_does_not_blame_the_disk_in_the_ale
     bot.SHUTDOWN.set()
     bot.main()
     texts = [t for t, _ in sent]
-    assert bot._startup_mode_reset_text('AUTO', 'crash') in texts
+    assert any(bot._startup_mode_reset_text('AUTO', 'crash') in t for t in texts)
     assert not any('مقدرناش نحفظ' in t for t in texts)
