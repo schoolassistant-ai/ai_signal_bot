@@ -521,6 +521,41 @@ def stop_events(t0, eq, grid0_ms, floor=STOP_FRACTION, dd=0.15):
     return dict(min_equity_vs_start_pct=round(float(eq.min() - 1.0) * 100, 1), stop_first=when(below[0]) if len(below) else None, dd15_first=when(deep[0]) if len(deep) else None)
 
 
+def plan_stats_safe(R, w):
+    """REPORT ONLY (EXIT_PLAN_STATS): n, win % (R > 0), mean R, median R of the TAKEN trades of one plan, plus the c2-size-weighted mean R (sum(w*R)/sum(w)). Same trades as the table's n and mean R. Can never raise:
+    on any failure it returns {'error': ...} so the decision table and the publish path are untouched."""
+    try:
+        R = np.asarray(R, dtype=np.float64)
+        w = np.asarray(w, dtype=np.float64)
+        if not len(R) or len(w) != len(R):
+            return {'error': 'no trades' if not len(R) else 'weights do not match the trades'}
+        return {'n': int(len(R)), 'win_pct': round(float((R > 0).mean()) * 100, 1), 'mean_R': round(float(R.mean()), 4), 'median_R': round(float(np.median(R)), 4),
+                'mean_R_c2_weighted': round(float((w * R).sum() / w.sum()), 4)}
+    except Exception as e:  # noqa: BLE001
+        return {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
+
+
+def format_exit_plan_stats(r):
+    """The EXIT_PLAN_STATS block (report only). Never raises: a failure prints one line and nothing else changes."""
+    try:
+        L = ["EXIT_PLAN_STATS (report only; the SAME taken trades as the decision table above: cap 5, one position per coin, label cost, no maker rebate). n | win % (R > 0) | mean R | median R are PER TRADE and do NOT include the c2 halving "
+             "(c2 only scales the size of the 4th/5th same-direction trade; it cannot change a trade's R) and do not depend on the risk per trade; 'mean R c2-weighted' = sum(w*R)/sum(w) with the c2 sizes (c2 on). "
+             "The table's 'c2 off' rows are the live setup (c2 off); every c2-off row has these n / win / mean / median."]
+        for p, pl in r['plans'].items():
+            s = pl.get('stats') or {'error': 'missing'}
+            if 'error' in s:
+                L.append(f"  {p:<7} stats unavailable: {s['error']}")
+                continue
+            L.append(f"  {p:<7} n={s['n']} | win {s['win_pct']:.1f} % | mean R {s['mean_R']:+.3f} | median R {s['median_R']:+.3f} | mean R c2-weighted {s['mean_R_c2_weighted']:+.3f}")
+        L.append("c2 OFF at risk 0.35 % (the live setting; rows repeated from the table above):")
+        for p, pl in r['plans'].items():
+            c = pl['cells']['c2_off|0.35%']
+            L.append(f"  {p:<7} c2 off risk 0.35%: return {c['return_pct']:+.1f} % | MTM maxDD {c['maxdd_mtm_pct']:.1f} % | worst vs start {c['min_equity_vs_start_pct']:+.1f} % | STOP first {c['stop_first'] or 'never'} | DD>15 % from peak first {c['dd15_first'] or 'never'}")
+        return chr(10).join(L)
+    except Exception as e:  # noqa: BLE001
+        return f"EXIT_PLAN_STATS unavailable: {e.__class__.__name__}: {str(e)[:120]}"
+
+
 def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
     """DESCRIPTIVE, never part of a verdict: ONE table for the live spot setup (the walk-forward signals of the xs1 recipe, tier vol24 >= 5M$, cap 5, one position per coin), for each exit plan
     (TP1, TP2, TP3, CURRENT), c2 on and off, and each risk per trade: compounded return, MTM maxDD in EQUITY %, the worst equity against the START (the bot measures its 15 % stop from the baseline,
@@ -558,6 +593,7 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
         wc2 = XR.same_direction_weights(h[tk], hold[p][tk], side[tk], cid=cid[tk], score=score[tk])
         st = XR._stats(R[p][tk])
         pl = {'n': int(len(tk)), 'trades_per_month': round(len(tk) / months, 1), 'mean_R': round(st['mean'], 4), 'c2_half_size_trades': int((wc2 < 1).sum()), 'cells': {}}
+        pl['stats'] = plan_stats_safe(R[p][tk], wc2)
         for c2name, w in (('c2_on', wc2), ('c2_off', None)):
             for risk in risks:
                 ret, dd = XR.equity(h[tk], hold[p][tk], R[p][tk], risk, weight=w)
@@ -583,6 +619,10 @@ def format_decision_table(r):
             dd15 = c['dd15_first'] if c['dd15_first'] else 'never'
             L.append(f"  {p:<7} {c2name.replace('_', ' '):<6} risk {risk:>5}: return {c['return_pct']:+8.1f} % | MTM maxDD {c['maxdd_mtm_pct']:6.1f} % | worst vs start {c['min_equity_vs_start_pct']:+6.1f} % | STOP first {stop} | DD>15 % from peak first {dd15}"
                      + ('  <-- crosses the 15 % stop' if c['stop_first'] else ''))
+    try:
+        L.append(format_exit_plan_stats(r))
+    except Exception as e:  # noqa: BLE001      # belt and braces: the block is report-only and must never reach the publish path
+        L.append(f"EXIT_PLAN_STATS unavailable: {e.__class__.__name__}")
     return chr(10).join(L)
 
 
