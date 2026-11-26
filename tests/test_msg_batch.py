@@ -31,7 +31,7 @@ def test_the_tracking_message_is_labelled_in_auto_and_for_a_signal_with_a_live_t
     monkeypatch.setattr(bot, 'STATE', dict(bot.STATE, mode='CONFIRM'))
     q2 = []
     bot._queue_event_once(_sig('BBBUSDT', live_status='open'), EV, q2)
-    assert q2 == [LABEL + EV['text']]
+    assert q2 == []                                                      # A7 item 2: a live bot position is tracked by its own messages, so the signal tracker is suppressed
 
 
 def test_the_tracking_message_is_unchanged_in_manual_and_confirm_without_a_live_trade(monkeypatch):
@@ -110,7 +110,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('WATCHDOG_ENABLED', 'true' if config.WATCHDOG_ENABLED else 'false', 'default'),
                                         ('LIVE_ENTRY_FAIL_CLOSED', 'true' if config.LIVE_ENTRY_FAIL_CLOSED else 'false', 'default'),
                                         ('JOURNAL_P1', 'true' if config.JOURNAL_P1 else 'false', 'default'),
-                                        ('ENTRY_FILL_RECORD', 'true' if config.ENTRY_FILL_RECORD else 'false', 'default')]
+                                        ('ENTRY_FILL_RECORD', 'true' if config.ENTRY_FILL_RECORD else 'false', 'default'),
+                                        ('DAILY_LIMIT_AUTO_RESUME', 'true' if config.DAILY_LIMIT_AUTO_RESUME else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -164,6 +165,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• LIVE_ENTRY_FAIL_CLOSED = false (default)\n'
                                          '• JOURNAL_P1 = false (default)\n'
                                          '• ENTRY_FILL_RECORD = false (default)\n'
+                                         '• DAILY_LIMIT_AUTO_RESUME = true (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 
