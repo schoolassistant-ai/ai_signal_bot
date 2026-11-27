@@ -987,9 +987,9 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             _atomic(os.path.join(wd, 'state.json'), json.dumps(state, indent=1))
         except OSError as e:
             notify(f'monthly retrain PUBLISHED {version} but state.json could not be written ({e.__class__.__name__}): the next run will lack the previous/reference numbers')
-            return dict(status='published', version=version, digest=digest, g5=st.rows, warning='state not saved')
+            return dict(status='published', version=version, digest=digest, g5=st.rows, warning='state not saved', package_path=os.path.join(out_dir, 'package.tar.gz'), package_sha256=SP.sha(package))
         notify('monthly retrain PUBLISHED as a challenger for shadow. ' + digest)
-        return dict(status='published', version=version, digest=digest, g5=st.rows)
+        return dict(status='published', version=version, digest=digest, g5=st.rows, package_path=os.path.join(out_dir, 'package.tar.gz'), package_sha256=SP.sha(package))
     except FD.RateLimited as e:
         wait = getattr(e, 'retry_after', None) or (86400 if getattr(e, 'status', None) == 418 else 3600)
         state['rate_limited_until'] = time.time() + min(max(int(wait), 3600), 7 * 86400)         # honour Retry-After (at least an hour, at most a week)
@@ -1037,6 +1037,47 @@ def telegram_notifier():
         except Exception:  # noqa: BLE001
             print('research chat send failed (not retried): ' + text[:200], flush=True)
     return send
+
+
+SEND_MAX_BYTES = 20 * 1024 * 1024                            # Telegram bot sendDocument limit (the package is ~0.5 MB)
+
+
+def send_published_package(r, cfg, send=None, log=print):
+    """After a SUCCESSFUL publish (and after the marker): the verified package.tar.gz to Ahmed's chat, caption = version + sha256, so /import_model works without a bucket key on
+    the bot. Best effort: any problem is logged and swallowed; it never changes the publish, the marker or the exit code. Returns True only if sent."""
+    try:
+        if r.get('status') != 'published' or not cfg.get('publish') or cfg.get('report_only'):
+            return False
+        path, want = r.get('package_path'), r.get('package_sha256')
+        if not (path and want and os.path.isfile(path)):
+            log('package send skipped: no package file / hash in the result')
+            return False
+        size = os.path.getsize(path)
+        if size > SEND_MAX_BYTES:
+            log(f'package send skipped: {size} bytes > {SEND_MAX_BYTES}')
+            return False
+        with open(path, 'rb') as f:
+            got = SP.sha(f.read())
+        if got != want:
+            log('package send skipped: the file on disk does not match the published sha256')
+            return False
+        if send is None:
+            import train_futures as T
+            import challenger_pack as CP
+            auth, chat = os.getenv(T.RESEARCH_AUTH_VAR, ''), os.getenv('RESEARCH_CHAT_ID', '')
+            if not (auth and chat):
+                log('package send skipped: research chat not configured')
+                return False
+            send = lambda pth, cap: CP.send_document(pth, auth, chat, cap)    # noqa: E731
+        send(path, f"{r.get('version')}\nsha256 {want}")
+        log(f'package sent to the research chat ({size} bytes)')
+        return True
+    except Exception as e:  # noqa: BLE001
+        try:
+            log(f'package send failed (ignored): {e.__class__.__name__}')   # class only: a request error text can carry the bot credential in its URL
+        except Exception:  # noqa: BLE001
+            pass
+        return False
 
 
 SCHEDULE_DAY, SCHEDULE_HOURS = 2, (3, 6)                    # day 2 of the month, 03:00 <= hour < 06:00 UTC (the cron is 03:20)
@@ -1159,6 +1200,7 @@ def main(workdir=None, now=None):
     if finished:                                               # the marker only after a finished run: a failed run may be retried inside the window
         t = time.gmtime(time.time() if now is None else now)
         _atomic(os.path.join(cfg['workdir'], MARKER), json.dumps({'month': f'{t.tm_year:04d}-{t.tm_mon:02d}', 'status': r.get('status'), 'version': r.get('version'), 'at': time.time()}))
+        send_published_package(r, cfg, log=lambda *a: print(*a, flush=True))
     return 0 if finished or r.get('status') == 'report_only' else 1
 
 
