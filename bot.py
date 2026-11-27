@@ -1086,8 +1086,9 @@ IMPORT_EXPIRED_TEXT = 'انتهت مهلة التأكيد - ابعت /import_mod
 def _sendlog_text(args):
     """/sendlog [text] [N] (owner only, read-only): the last N (default 15, max 60) rows of what the bot SENT to Telegram, optionally only rows mentioning `text` (a symbol or a trade id).
     Shows whether Telegram accepted each message (ok) - the evidence when a message seems to be missing."""
-    num = next((a for a in args if a.isdigit()), None)
-    needle = next((a for a in args if not a.isdigit()), None)
+    is_num = lambda a: a.isascii() and a.isdigit()  # noqa: E731
+    num = next((a for a in args if is_num(a)), None)
+    needle = next((a for a in args if not is_num(a)), None)
     n = min(60, int(num)) if num and int(num) > 0 else 15
     rows = telegram.recent_sent(n, needle)
     if not rows:

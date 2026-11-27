@@ -160,3 +160,62 @@ def test_sendlog_is_owner_only(monkeypatch):
     monkeypatch.setattr(telegram, 'send_long', lambda text, *a, **k: seen.append(text) or [1])
     bot.handle_message({'text': '/sendlog', 'from': {'id': 999}, 'chat': {'id': 999}})
     assert seen == []
+
+
+# ---- review fixes (safety review of A10) ----
+def _closed_sig(sym, text='🏁 x'):
+    s = _open_sig(LIVE, sym)
+    s['live_status'] = 'closed'
+    s['live_close_msg_pending'] = {'text': text, 'silent': False, 'tries': 0}
+    return s
+
+
+def test_a_refusal_stops_the_pass_after_one_try_and_the_cap_is_per_pass(monkeypatch):
+    monkeypatch.setattr(execution, '_persist_state', lambda: None)
+    sigs = [_closed_sig(f'S{i}USDT') for i in range(4)]
+    calls = []
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: calls.append(text) and None)
+    execution._resend_pending_close_messages({'open': [], 'closed': sigs}, LIVE)
+    assert len(calls) == 1                                                   # Telegram refused: the pass stopped, it did not grind through every pending message
+    calls.clear()
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: calls.append(text) or 5)
+    execution._resend_pending_close_messages({'open': [], 'closed': sigs}, LIVE)
+    assert len(calls) == execution.CLOSE_MSG_PER_PASS == 2                   # accepted sends are capped per pass too; the rest wait for the next pass
+
+
+def test_a_malformed_pending_record_is_dropped_without_a_send(monkeypatch):
+    monkeypatch.setattr(execution, '_persist_state', lambda: None)
+    calls = []
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: calls.append(text) or 1)
+    bad = [_closed_sig('B1USDT', text=''), _closed_sig('B2USDT', text=None)]
+    bad[0]['live_close_msg_pending']['text'] = '   '
+    execution._resend_pending_close_messages({'open': [], 'closed': bad}, LIVE)
+    assert calls == [] and all('live_close_msg_pending' not in s for s in bad)
+
+
+def test_a_second_thread_never_re_sends_at_the_same_time(monkeypatch):
+    monkeypatch.setattr(execution, '_persist_state', lambda: None)
+    s = _closed_sig('C1USDT')
+    calls = []
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: calls.append(text) or 1)
+    assert execution._RESEND_LOCK.acquire(blocking=False)                    # "another thread" is in the middle of a resend
+    try:
+        execution._resend_pending_close_messages({'open': [], 'closed': [s]}, LIVE)
+    finally:
+        execution._RESEND_LOCK.release()
+    assert calls == [] and 'live_close_msg_pending' in s
+    execution._resend_pending_close_messages({'open': [], 'closed': [s]}, LIVE)
+    assert len(calls) == 1 and 'live_close_msg_pending' not in s
+
+
+def test_the_resend_runs_after_the_position_checks_in_reconcile(monkeypatch):
+    order = []
+    monkeypatch.setattr(execution, 'check_hidden_positions', lambda *a, **k: order.append('hidden') or [])
+    monkeypatch.setattr(execution, '_resend_pending_close_messages', lambda *a, **k: order.append('resend'))
+    execution.reconcile({'open': [], 'closed': []}, LIVE)
+    assert order == ['hidden', 'resend']
+
+
+def test_sendlog_non_ascii_digits_do_not_crash():
+    import bot
+    assert bot._sendlog_text(['²']) .startswith('📜')
