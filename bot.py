@@ -581,10 +581,10 @@ def _report_bot_auto_close(sig, ev, reason):
     buttons - instead of leaving a stale '🚪 قفلت الصفقة' button on a trade that already closed."""
     trades.auto_close_from_bot(sig, ev['price'], reason)
     _resolve_journal_pnl(sig)
-    d = trades.decimals(sig['tick'], sig['entry'])
+    d = trades.display_decimals(sig)
     base = sig.get('message_text') or ''
     outcome = BOT_CLOSE_OUTCOME_TEXT.get(ev['kind'], 'الصفقة اتقفلت')
-    text = base + f"\n\n{outcome} عند {trades.fmt(ev['price'], d)} | النتيجة {sig['user_R']:+.2f}R"
+    text = base + f"\n\n{outcome} عند {trades.fmt(trades.display_price(sig, ev['price']), d)} | النتيجة {sig['user_R']:+.2f}R"
     if _tracker_visible(sig):
         _edit_or_retry_later(sig, text, None)
 
@@ -595,10 +595,10 @@ def _report_plan_auto_close(sig, tp_n):
     clearing its buttons - same pattern as _report_bot_auto_close, triggered by the user's chosen
     plan instead of the bot layer's own (always-CURRENT-shaped) terminal exit."""
     _resolve_journal_pnl(sig)
-    d = trades.decimals(sig['tick'], sig['entry'])
+    d = trades.display_decimals(sig)
     base = sig.get('message_text') or ''
     label = trades.EXIT_PLAN_LABELS[trades.exit_plan(sig)]
-    text = base + (f"\n\n✅ خطتك ({label}) قفلت الصفقة هنا عند {trades.fmt(sig['user_exit_price'], d)} | "
+    text = base + (f"\n\n✅ خطتك ({label}) قفلت الصفقة هنا عند {trades.fmt(trades.display_price(sig, sig['user_exit_price']), d)} | "
                    f"النتيجة {sig['user_R']:+.2f}R")
     if _tracker_visible(sig):
         _edit_or_retry_later(sig, text, None)
@@ -617,7 +617,7 @@ def _check_48h_reminder(sig):
     price = sig.get('last_known_close')
     price_txt = ''
     if price is not None:
-        price_txt = f" (السعر دلوقتي {trades.fmt(price, trades.decimals(sig['tick'], sig['entry']))})"
+        price_txt = f" (السعر دلوقتي {trades.fmt(trades.display_price(sig, price), trades.display_decimals(sig))})"
     if STATE.get('mode') == 'AUTO' or _bot_owned(sig):
         # A7: a position the bot owns is closed BY THE BOT at 48 h in every mode - never a "close it by hand" instruction, never for a position it already closed
         if sig.get('live_status') == 'open':          # only a REAL open trade is closed automatically; a signal the engine skipped gets no 'I will close it' promise
@@ -1587,22 +1587,22 @@ def run_cycle():
                                 sig['symbol'], sig['no_data_count'], price, r)
                     if trades.status(sig) == 'taken':
                         trades.auto_close_from_bot(sig, price, 'nodata')
-                        d = trades.decimals(sig['tick'], sig['entry'])
+                        d = trades.display_decimals(sig)
                         base = sig.get('message_text') or ''
                         text = base + (f"\n\n⚠️ مفيش بيانات لـ {sig.get('futures') or sig['symbol']} من "
                                        f"{sig['no_data_count']} ساعات (ممكن العملة شيلت). قفلنا الصفقة تلقائي عند "
-                                       f"{trades.fmt(price, d)} | النتيجة {r:+.2f}R")
+                                       f"{trades.fmt(trades.display_price(sig, price), d)} | النتيجة {r:+.2f}R")
                         _edit_or_retry_later(sig, text, None)
             if sig['remaining'] <= 0 and trades.status(sig) == 'pending':
                 # Finding A-2: layer A closed this signal (SL/TP3/48h/no-data) before the user
                 # ever answered take/skip - there's no decision left to make, so resolve it to
                 # 'expired' instead of leaving user_status stuck at 'pending' forever.
                 trades.expire_unanswered(sig)
-                d = trades.decimals(sig['tick'], sig['entry'])
+                d = trades.display_decimals(sig)
                 base = sig.get('message_text') or ''
                 outcome = BOT_CLOSE_OUTCOME_TEXT.get((sig.get('exit') or '').lower(), 'الصفقة اتقفلت')
                 price = sig.get('last_known_close', sig['entry'])
-                text = base + (f"\n\n{outcome} عند {trades.fmt(price, d)} | النتيجة {sig['realized_R']:+.2f}R "
+                text = base + (f"\n\n{outcome} عند {trades.fmt(trades.display_price(sig, price), d)} | النتيجة {sig['realized_R']:+.2f}R "
                                f"(خلصت قبل ما ترد)")
                 _edit_or_retry_later(sig, text, None)
             if sig['remaining'] > 0 or _exchange_active(sig):
@@ -2031,7 +2031,7 @@ def _close_and_report(sig, price, reason):
     original signal message, saves state. Caller must hold trades.LOCK. Returns the R result."""
     r = trades.manual_close(sig, price, reason)
     _resolve_journal_pnl(sig)
-    d = trades.decimals(sig['tick'], sig['entry'])
+    d = trades.display_decimals(sig)
     base = sig.get('message_text') or ''
     text = base + f"\n\n🚪 قفلت يدوي عند {trades.fmt(price, d)} | النتيجة {r:+.2f}R"
     _edit_or_retry_later(sig, text, None)
@@ -2921,7 +2921,7 @@ def handle_message(m):
             lines.append('✅ <b>صفقات داخلها</b>')
             for o in taken:
                 hrs = (now - datetime.fromisoformat(o['entry_time'])).total_seconds() / 3600
-                lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {trades.plain(o['entry'])} | SL {trades.plain(o['sl'])} | "
+                lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {trades.plain(trades.display_price(o, o['entry']))} | SL {trades.plain(trades.display_price(o, o['sl']))} | "
                              f"أهداف اتحققت {o['hits']}/3 | {hrs:.1f} ساعة")
         if pending:
             if lines:
@@ -3006,7 +3006,7 @@ def handle_message(m):
                 return
             r = _close_and_report(sig, price, 'manual')
             _safe_save()
-            d = trades.decimals(sig['tick'], sig['entry'])
+            d = trades.display_decimals(sig)
             telegram.send(f"✅ قفلت {sig.get('futures') or sig['symbol']} عند {trades.fmt(price, d)} | النتيجة {r:+.2f}R")
     elif low.startswith('/plan'):
         parts = txt.split()

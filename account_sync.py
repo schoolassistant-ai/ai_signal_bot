@@ -175,7 +175,7 @@ def _try_auto_take(st, pos):
     sig['real_qty'] = abs(pos['position_amt'])
     sig['real_leverage'] = pos.get('leverage')  # already in position_risk()'s own response - no extra API call
     capture_entry_context(sig)
-    d = trades.decimals(sig['tick'], sig['entry'])
+    d = trades.display_decimals(sig)
     base_text = sig.get('message_text') or ''
     text = base_text + f"\n\n✅ اتسجلت تلقائياً من Binance — دخلت على {trades.fmt(pos['entry_price'], d)}"
     if telegram.edit_message(sig.get('message_id'), text, trades.close_keyboard(sig['id'])):

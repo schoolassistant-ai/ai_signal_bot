@@ -314,6 +314,25 @@ def _futures_anchor(sig):
     return e * scale, sig['sl'] * scale, [tp * scale for tp in sig['tp']]
 
 
+def display_price(sig, p):
+    """A11: a SPOT-scale price (sig['entry'], sl, tp, last_known_close, a candle price) as the price of the FUTURES contract the message names. Only 1000x / 1,000,000x contracts
+    (sig['price_scale'] != 1, e.g. 1000PEPEUSDT) are converted - anchored to the live futures price captured at signal time (entry_fut) like the signal card, else spot x price_scale.
+    An ordinary symbol (scale 1) is returned unchanged, so its messages stay byte-identical. None stays None."""
+    scale = sig.get('price_scale') or 1
+    if p is None or scale == 1:
+        return p
+    e, fut = sig.get('entry'), sig.get('entry_fut')
+    return fut * (p / e) if (fut and e) else p * scale
+
+
+def display_decimals(sig):
+    """Decimals for display_price() values (scale 1: exactly decimals(tick, entry), as before)."""
+    scale = sig.get('price_scale') or 1
+    if scale == 1:
+        return decimals(sig['tick'], sig['entry'])
+    return decimals(sig['tick'] * scale if sig.get('tick') else sig.get('tick'), display_price(sig, sig['entry']))
+
+
 def sizing(sig, balance=None, risk_scale=1.0):
     """qty is returned in FUTURES-CONTRACT units, sized against the futures-anchored entry/SL
     distance (see _futures_anchor - falls back to spot x price_scale with no live futures price),
@@ -549,7 +568,7 @@ def update(sig, df):
     attach buttons to tp1/tp2 messages."""
     ev = []
     s = 1 if sig['side'] == 'LONG' else -1
-    d = decimals(sig['tick'], sig['entry'])
+    d = display_decimals(sig)
     last = datetime.fromisoformat(sig['last_checked'])
     sym = sig.get('futures') or sig['symbol']
     for row in df[df.time > last].itertuples():
@@ -564,7 +583,7 @@ def update(sig, df):
             sig['remaining'] = 0
             sig['exit'] = 'SL'
             ev.append({'kind': 'sl', 'price': px,
-                       'text': f"❌ <b>{sym}</b> ضرب الـ Stop Loss عند {fmt(px, d)}\nنتيجة الصفقة: <b>{sig['realized_R']:+.2f}R</b>"})
+                       'text': f"❌ <b>{sym}</b> ضرب الـ Stop Loss عند {fmt(display_price(sig, px), d)}\nنتيجة الصفقة: <b>{sig['realized_R']:+.2f}R</b>"})
             break
         while sig['hits'] < 3:
             tp = sig['tp'][sig['hits']]
@@ -573,18 +592,18 @@ def update(sig, df):
                 k = sig['hits']
                 if k == 1:
                     ev.append({'kind': 'tp1', 'price': tp,
-                               'text': f"✅ <b>{sym}</b> وصل TP1 ({fmt(tp, d)}) +1R\nخليك ماسك الصفقة كاملة، والـ SL زي ما هو."})
+                               'text': f"✅ <b>{sym}</b> وصل TP1 ({fmt(display_price(sig, tp), d)}) +1R\nخليك ماسك الصفقة كاملة، والـ SL زي ما هو."})
                 elif k == 2:
                     sig['realized_R'] += 0.5 * 2
                     sig['remaining'] = 0.5
                     ev.append({'kind': 'tp2', 'price': tp,
-                               'text': f"✅✅ <b>{sym}</b> وصل TP2 ({fmt(tp, d)}) +2R\n<b>اقفل 50% دلوقتي</b>، وسيب الباقي لـ TP3."})
+                               'text': f"✅✅ <b>{sym}</b> وصل TP2 ({fmt(display_price(sig, tp), d)}) +2R\n<b>اقفل 50% دلوقتي</b>، وسيب الباقي لـ TP3."})
                 else:
                     sig['realized_R'] += 0.5 * 3
                     sig['remaining'] = 0
                     sig['exit'] = 'TP3'
                     ev.append({'kind': 'tp3', 'price': tp,
-                               'text': f"🏆 <b>{sym}</b> وصل TP3 ({fmt(tp, d)}) +3R\nالصفقة اتقفلت. النتيجة: <b>{sig['realized_R']:+.2f}R</b>"})
+                               'text': f"🏆 <b>{sym}</b> وصل TP3 ({fmt(display_price(sig, tp), d)}) +3R\nالصفقة اتقفلت. النتيجة: <b>{sig['realized_R']:+.2f}R</b>"})
             else:
                 break
         if sig['remaining'] <= 0:
@@ -596,7 +615,7 @@ def update(sig, df):
             sig['remaining'] = 0
             sig['exit'] = 'TIME'
             ev.append({'kind': 'time', 'price': px,
-                       'text': f"⌛ <b>{sym}</b> عدّت 48 ساعة. <b>اقفل اللي فاضل دلوقتي</b> (حوالي {fmt(px, d)})\nالنتيجة: <b>{sig['realized_R']:+.2f}R</b>"})
+                       'text': f"⌛ <b>{sym}</b> عدّت 48 ساعة. <b>اقفل اللي فاضل دلوقتي</b> (حوالي {fmt(display_price(sig, px), d)})\nالنتيجة: <b>{sig['realized_R']:+.2f}R</b>"})
             break
     return ev
 
@@ -1038,7 +1057,7 @@ def daily_report_text(st, day, model_version, live_extra=None):
         lines.append(f"📂 <b>صفقات داخلها دلوقتي</b> ({len(open_taken)})")
         for o in open_taken:
             hrs = (now - datetime.fromisoformat(o['entry_time'])).total_seconds() / 3600
-            lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {plain(o['entry'])} | "
+            lines.append(f"• {o.get('futures') or o['symbol']} {o['side']} | دخول {plain(display_price(o, o['entry']))} | "
                          f"أهداف اتحققت {o['hits']}/3 | {hrs:.1f} ساعة")
     else:
         lines.append('📂 مفيش صفقات داخلها دلوقتي.')

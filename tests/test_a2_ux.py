@@ -146,12 +146,13 @@ def _close_env(monkeypatch, r):
     return flags
 
 
-@pytest.mark.parametrize('r,quiet', [(1.5, True), (0.0, True), (-1.05, False)])
-def test_a_winning_close_is_silent_and_a_loss_rings(monkeypatch, r, quiet):
+@pytest.mark.parametrize('r', [1.5, 0.0, -1.05, None])
+def test_every_live_close_message_rings_win_or_loss(monkeypatch, r):
+    """Ahmed's decision 2026-11-27 (it replaces 'a winning close is silent'): the 🏁 close message is never inside telegram.quiet(); only partial TP-leg messages stay quiet."""
     flags = _close_env(monkeypatch, r)
     s = _open_sig(LIVE)
     execution._finalize_close(s, 'AAAUSDT', LIVE)
-    assert [q for t, q in flags if '🏁' in t] == [quiet]
+    assert [q for t, q in flags if '🏁' in t] == [False]
 
 
 def test_an_unknown_result_still_rings(monkeypatch):
