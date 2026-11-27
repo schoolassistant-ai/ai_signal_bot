@@ -3302,7 +3302,7 @@ def live_snapshot_equity_baseline(st, source='auto'):
     live_equity_baseline_set_at_ms is the cursor live_adjust_baseline_for_transfers advances from
     - set to NOW so no transfer before this snapshot is ever folded in twice."""
     bal = live_be.balance()
-    equity = bal['wallet_balance'] + bal['unrealized_pnl']
+    equity = _stop_equity(bal)          # A8: the SAME measure the stop compares against it (with EQUITY_STOP_ISOLATED off this is wallet + crossUnPnl, exactly as before)
     st['live_equity_baseline'] = equity
     st['live_equity_baseline_set_at_ms'] = _to_ms(trades.utcnow())
     st['live_equity_baseline_source'] = source
@@ -3352,6 +3352,15 @@ def live_equity_baseline(st):
     return st.get('live_equity_baseline')
 
 
+def _stop_equity(bal):
+    """The ONE equity measure of the equity stop AND of the baseline it is measured against (A8): wallet + crossUnPnl, or - with EQUITY_STOP_ISOLATED log|on - the figure that also sees the
+    isolated positions (see _equity_with_isolated). `bal` is live_be.balance()."""
+    equity = bal['wallet_balance'] + bal['unrealized_pnl']
+    if config.EQUITY_STOP_ISOLATED != 'off':
+        equity = _equity_with_isolated(bal, equity)
+    return equity
+
+
 def _equity_with_isolated(bal, equity_cross):
     """A8 (EQUITY_STOP_ISOLATED log|on): /fapi/v3/balance's crossUnPnl covers CROSS positions only and the bot trades ISOLATED, so wallet + crossUnPnl misses the unrealised PnL of the bot's own positions.
     The whole-account figure is wallet + the unrealised PnL summed over the real position rows. Both are logged every cycle. 'log' returns the OLD figure (the stop is unchanged); 'on' returns the
@@ -3385,9 +3394,7 @@ def live_risk_check(st):
 
     try:
         bal = live_be.balance()
-        equity = bal['wallet_balance'] + bal['unrealized_pnl']
-        if config.EQUITY_STOP_ISOLATED != 'off':
-            equity = _equity_with_isolated(bal, equity)
+        equity = _stop_equity(bal)
     except Exception as e:
         equity = None
         log.warning('live_risk_check: balance fetch failed: %s', e)

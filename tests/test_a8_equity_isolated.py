@@ -113,3 +113,37 @@ def test_a_non_finite_row_falls_back_to_the_old_figure(risk, monkeypatch, caplog
     with caplog.at_level(logging.WARNING):
         out = _check()
     assert out['force_manual'] is True and any('non-finite' in r.getMessage() for r in caplog.records)
+
+
+# ---- the baseline is stored with the SAME measure the stop uses ----
+def test_snapshot_off_is_wallet_plus_cross_with_no_position_read(risk, monkeypatch):
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 2.0})
+    st = {}
+    assert execution.live_snapshot_equity_baseline(st) == 302.0 and st['live_equity_baseline'] == 302.0 and risk['pos'] == 0
+
+
+def test_snapshot_on_uses_the_same_measure_as_the_stop(risk, monkeypatch):
+    monkeypatch.setattr(config, 'EQUITY_STOP_ISOLATED', 'on')
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    monkeypatch.setattr(live_be, 'position_risk', lambda symbol=None: [{'unrealized_pnl': -5.0}])
+    st = {}
+    snap = execution.live_snapshot_equity_baseline(st)
+    assert snap == 295.0                                                      # the lower of 300 (cross) and 295 (all rows): exactly what the stop would read right now
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', snap)
+    assert execution.live_risk_check({'open': [], 'closed': []})['force_manual'] is False      # stop and baseline agree: no offset
+
+
+def test_snapshot_log_mode_keeps_the_old_figure(risk, monkeypatch):
+    monkeypatch.setattr(config, 'EQUITY_STOP_ISOLATED', 'log')
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    monkeypatch.setattr(live_be, 'position_risk', lambda symbol=None: [{'unrealized_pnl': -5.0}])
+    assert execution.live_snapshot_equity_baseline({}) == 300.0
+
+
+@pytest.mark.parametrize('mode', ['off', 'log', 'on'])
+def test_an_already_stored_baseline_is_never_rewritten_by_the_flag(monkeypatch, mode):
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', None)
+    monkeypatch.setattr(config, 'EQUITY_STOP_ISOLATED', mode)
+    monkeypatch.setattr(execution, 'live_adjust_baseline_for_transfers', lambda st: 0.0)
+    st = {'live_equity_baseline': 308.15}
+    assert execution.live_equity_baseline(st) == 308.15 and st['live_equity_baseline'] == 308.15
