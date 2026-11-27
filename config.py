@@ -112,6 +112,7 @@ FINALIZE_DOUBLE_FLAT = _mode('FINALIZE_DOUBLE_FLAT', ('off', 'testnet', 'live', 
 FLAT_CONFIRM_DELAY_S = max(2.0, _f('FLAT_CONFIRM_DELAY_S', 2.5))      # >= 2 s between the two flat reads (floor enforced here)
 PANIC_EXTENDED = _b('PANIC_EXTENDED', False)                          # A1/F3: /stop_all also handles 'entering' signals and untracked positions that carry a bot client-id prefix (manual positions are never touched). Default off
 CLOSE_LIVE_COMMAND = _mode('CLOSE_LIVE_COMMAND', ('off', 'refuse', 'confirm'), 'refuse')   # A1/F2: /close on a signal with a real live position: refuse (default: never claim a close that did not happen) | confirm (button, then the standard close path) | off (old behaviour, NOT recommended)
+EQUITY_STOP_ISOLATED = _mode('EQUITY_STOP_ISOLATED', ('off', 'log', 'on'), 'off')   # A8: the equity stop reads wallet + /fapi/v3/balance crossUnPnl, which MISSES isolated positions (the bot trades isolated). off = unchanged | log = one extra position read per hourly cycle, both equity figures logged, the stop still uses the old one | on = the stop uses wallet + the unrealised PnL summed over the real position rows (isolated + cross)
 CLOSE_CONFIRM_TTL_S = _i('CLOSE_CONFIRM_TTL_S', 60)                   # the /close confirm button is valid this long
 LIVE_USER_STREAM = _b('LIVE_USER_STREAM', False)                    # start the LIVE user-data stream (reconcile on every order/account event instead of hourly only) and send one real message per TP leg that fills; default OFF
 LIVE_DUST_SWEEP = _b('LIVE_DUST_SWEEP', False)                      # LIVE: when every planned TP leg has filled and only a sub-step remainder is left, close it reduceOnly MARKET; default OFF
@@ -236,7 +237,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
 FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND',
-                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME')
+                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED')
 
 
 def _same_float(raw, v):

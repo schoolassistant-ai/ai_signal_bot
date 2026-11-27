@@ -3351,6 +3351,21 @@ def live_equity_baseline(st):
     return st.get('live_equity_baseline')
 
 
+def _equity_with_isolated(bal, equity_cross):
+    """A8 (EQUITY_STOP_ISOLATED log|on): /fapi/v3/balance's crossUnPnl covers CROSS positions only and the bot trades ISOLATED, so wallet + crossUnPnl misses the unrealised PnL of the bot's own positions.
+    The whole-account figure is wallet + the unrealised PnL summed over the real position rows. Both are logged every cycle. 'log' returns the OLD figure (the stop is unchanged); 'on' returns the
+    new one. If the position rows cannot be read the OLD figure is used (never weaker than before) and a warning says so. Never raises."""
+    try:
+        upnl_all = sum(r['unrealized_pnl'] for r in live_be.position_risk())
+    except Exception as e:  # noqa: BLE001
+        log.warning('equity stop: position rows unavailable (%s) - using wallet + crossUnPnl %.2f$', e.__class__.__name__, equity_cross)
+        return equity_cross
+    equity_all = bal['wallet_balance'] + upnl_all
+    log.info('equity stop [%s]: wallet %.2f$ | crossUnPnl %+.2f$ -> equity %.2f$ | all-positions unrealised %+.2f$ -> equity %.2f$ | difference %+.2f$',
+             config.EQUITY_STOP_ISOLATED, bal['wallet_balance'], bal['unrealized_pnl'], equity_cross, upnl_all, equity_all, equity_all - equity_cross)
+    return equity_all if config.EQUITY_STOP_ISOLATED == 'on' else equity_cross
+
+
 def live_risk_check(st):
     """Called once per hourly cycle. Never raises. This module has no access to bot.py's
     STATE['mode'], so APPLYING force_manual (actually setting the mode, and alerting on the
@@ -3366,6 +3381,8 @@ def live_risk_check(st):
     try:
         bal = live_be.balance()
         equity = bal['wallet_balance'] + bal['unrealized_pnl']
+        if config.EQUITY_STOP_ISOLATED != 'off':
+            equity = _equity_with_isolated(bal, equity)
     except Exception as e:
         equity = None
         log.warning('live_risk_check: balance fetch failed: %s', e)

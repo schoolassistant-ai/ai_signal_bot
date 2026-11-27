@@ -111,7 +111,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('LIVE_ENTRY_FAIL_CLOSED', 'true' if config.LIVE_ENTRY_FAIL_CLOSED else 'false', 'default'),
                                         ('JOURNAL_P1', 'true' if config.JOURNAL_P1 else 'false', 'default'),
                                         ('ENTRY_FILL_RECORD', 'true' if config.ENTRY_FILL_RECORD else 'false', 'default'),
-                                        ('DAILY_LIMIT_AUTO_RESUME', 'true' if config.DAILY_LIMIT_AUTO_RESUME else 'false', 'default')]
+                                        ('DAILY_LIMIT_AUTO_RESUME', 'true' if config.DAILY_LIMIT_AUTO_RESUME else 'false', 'default'),
+                                        ('EQUITY_STOP_ISOLATED', config.EQUITY_STOP_ISOLATED, 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -166,6 +167,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• JOURNAL_P1 = false (default)\n'
                                          '• ENTRY_FILL_RECORD = false (default)\n'
                                          '• DAILY_LIMIT_AUTO_RESUME = true (default)\n'
+                                         '• EQUITY_STOP_ISOLATED = off (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 
