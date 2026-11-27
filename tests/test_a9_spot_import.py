@@ -96,3 +96,61 @@ def test_the_sniff_never_raises_and_only_accepts_the_spot_kind():
     assert bot._is_spot_package(b'') is False and bot._is_spot_package(b'x' * 50) is False
     data, _, _ = SP.build_package(_blobs(), VERSION)
     assert bot._is_spot_package(data) is True
+
+
+# ---- a FORWARDED document: the trainer posts to the RESEARCH chat, the owner forwards it to the trading bot and replies /import_model ----
+def _forwarded(env, caption=None):
+    """The reply_to_message the trading bot sees for a forwarded document: its OWN file_id (file ids are per bot), the forward markers, and the trainer's caption."""
+    tg, runner = env
+    sha = SP.sha(tg.blob)
+    m = msg()
+    m['reply_to_message'] = {'document': {'file_id': 'TRADING-BOT-FILE-ID', 'file_name': 'package.tar.gz', 'file_size': len(tg.blob)},
+                             'forward_origin': {'type': 'user', 'date': 1795000000, 'sender_user': {'id': 111, 'is_bot': True}},
+                             'forward_date': 1795000000, 'forward_from': {'id': 111, 'is_bot': True},
+                             'caption': caption if caption is not None else f'{VERSION}\nsha256 {sha}'}
+    return m, sha
+
+
+def test_a_forwarded_document_is_downloaded_with_the_trading_bots_own_file_id_and_accepted(env, monkeypatch):
+    tg, runner = env
+    seen = []
+    monkeypatch.setattr(bot.telegram, 'download_file', lambda fid, mx: seen.append((fid, mx)) or tg.blob)
+    m, _ = _forwarded(env)
+    bot.handle_message(m)
+    assert seen == [('TRADING-BOT-FILE-ID', CP.MAX_PACKAGE_BYTES)]
+    assert tg.msgs[-1].startswith('🧪 <b>موديل مرشّح (Challenger) جديد</b> (سبوت') and VERSION in tg.msgs[-1]
+    tap(tg, 'yes')
+    (e,) = runner.registry.challengers()
+    assert e['id'] == VERSION and e['feed'] == 'spot' and runner.registry.champion() is None
+
+
+def test_the_caption_sha256_must_match_the_downloaded_bytes(env):
+    tg, runner = env
+    m, sha = _forwarded(env, caption=f'{VERSION}\nsha256 ' + ('0' * 64))
+    bot.handle_message(m)
+    assert tg.msgs[-1] == '⛔ الملف اللي نزلته مش مطابق للـ sha256 اللي في تعليق الرسالة (اتبدّل أو اتقطع) - مش هسجّله.'
+    assert all(k is None for k in tg.kb) and runner.registry.challengers() == []
+
+
+def test_a_forward_without_a_caption_still_works_the_strict_package_check_is_the_gate(env):
+    tg, runner = env
+    m, _ = _forwarded(env, caption='')
+    bot.handle_message(m)
+    assert tg.msgs[-1].startswith('🧪') and len(tg.kb) >= 1 and tg.kb[-1] is not None
+
+
+def test_the_caption_parser(env):
+    tg, _ = env
+    sha = SP.sha(tg.blob)
+    assert bot._caption_sha256({'reply_to_message': {'caption': f'v\nsha256 {sha.upper()}'}}) == sha
+    assert bot._caption_sha256({'reply_to_message': {'caption': 'no hash here'}}) is None
+    assert bot._caption_sha256({}) is None and bot._caption_sha256({'reply_to_message': {}}) is None
+
+
+def test_a_forwarded_non_owner_is_ignored(env):
+    tg, runner = env
+    m, _ = _forwarded(env)
+    m['from'] = {'id': 999}
+    m['chat'] = {'id': 999}
+    bot.handle_message(m)
+    assert tg.msgs == [] and runner.registry.challengers() == []

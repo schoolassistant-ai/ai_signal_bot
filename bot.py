@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import random
+import re
 import signal
 import subprocess
 import secrets as _secrets
@@ -1113,6 +1114,16 @@ def _is_spot_package(data):
         return False
 
 
+_CAPTION_SHA = re.compile(r'sha256\s+([0-9a-f]{64})\b', re.I)
+
+
+def _caption_sha256(m):
+    """The sha256 the trainer put in the document's caption (None when there is none). Works on a forwarded document: a forward keeps the caption."""
+    cap = ((m.get('reply_to_message') or {}).get('caption')) or ''
+    hit = _CAPTION_SHA.search(str(cap))
+    return hit.group(1).lower() if hit else None
+
+
 def _cmd_import_model(m):
     """/import_model as a REPLY to a futures-challenger package. Step 1 only validates and asks for confirmation; nothing is registered until
     the owner taps the button. The model is registered as a CHALLENGER only (shadow: never trades, never sends a signal, never champion)."""
@@ -1133,6 +1144,10 @@ def _cmd_import_model(m):
         # No bucket credential on the bot. The same two-step confirm, the same shadow-only registration.
         if not _is_spot_package(data):                  # not a spot package either: the futures reason, exactly as before
             telegram.send(f'⛔ الملف ده مش حزمة موديل سليمة: {html.escape(str(e_fut))}')
+            return
+        want = _caption_sha256(m)                       # the trainer's caption ("<version>\nsha256 <hex>") survives a FORWARD: the downloaded bytes must match it
+        if want and SP.sha(data) != want:
+            telegram.send('⛔ الملف اللي نزلته مش مطابق للـ sha256 اللي في تعليق الرسالة (اتبدّل أو اتقطع) - مش هسجّله.')
             return
         try:
             pkg = SP.verify_package(data)
