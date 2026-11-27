@@ -1083,6 +1083,22 @@ IMPORT_CANCEL_TEXT = 'تم الإلغاء - مفيش حاجة اتغيرت.'
 IMPORT_EXPIRED_TEXT = 'انتهت مهلة التأكيد - ابعت /import_model تاني.'
 
 
+def _sendlog_text(args):
+    """/sendlog [text] [N] (owner only, read-only): the last N (default 15, max 60) rows of what the bot SENT to Telegram, optionally only rows mentioning `text` (a symbol or a trade id).
+    Shows whether Telegram accepted each message (ok) - the evidence when a message seems to be missing."""
+    num = next((a for a in args if a.isdigit()), None)
+    needle = next((a for a in args if not a.isdigit()), None)
+    n = min(60, int(num)) if num and int(num) > 0 else 15
+    rows = telegram.recent_sent(n, needle)
+    if not rows:
+        return '📜 سجل الإرسال فاضي' + (f' لـ «{html.escape(needle)}»' if needle else '') + ' (أو TELEGRAM_SEND_LOG مقفول).'
+    out = [f'📜 <b>آخر {len(rows)} رسالة</b>' + (f' عن «{html.escape(needle)}»' if needle else '')]
+    for r in rows:
+        mark = 'مكتوم-بقرار' if r.get('suppressed') else ('✅' if r.get('ok') else '❌ Telegram رفضها')
+        out.append(f"{html.escape(str(r.get('t', '?')))} {mark} {html.escape(str(r.get('line', '')))[:120]}")
+    return '\n'.join(out)
+
+
 def _import_describe(pkg):
     meta, wf = pkg['meta'], pkg['wf']
     s = wf.get('summary') or {}
@@ -3128,6 +3144,7 @@ def handle_message(m):
                       '/trades [testnet] [week|month|all|N] سجل الصفقات المقفولة (حقيقي)\n'
                       '/export_trades تحميل كل الصفقات الحقيقية كـ CSV\n'
                       '/research حجم بيانات البحث المجمعة\n/export_research تحميل ملفات البحث\n'
+                      '/sendlog [رمز] [عدد] آخر الرسائل اللي البوت بعتها وهل Telegram قبلها\n'
                       '/flags العملات اللي عليها تحذير من Binance (حذف / وسم مراقبة) - البوت مش بيفتح عليها\n'
                       '/health [N] متوقع مقابل فعلي لآخر N صفقة لايف (تأخير الدخول/عمولات)\n'
                       '/backup نسخة احتياطية دلوقتي لجروب BACKUP_CHAT_ID\n'
@@ -3173,6 +3190,9 @@ def handle_message(m):
     elif low.startswith('/backup'):
         if _sender_is_owner(m):
             _cmd_backup()
+    elif low.startswith('/sendlog'):
+        if _sender_is_owner(m):
+            telegram.send_long(_sendlog_text(low.split()[1:]))
     elif low.startswith('/flags'):
         telegram.send_long(_feature_flags_text() + '\n\n' + announcements.flags_text())
     elif low.startswith('/shadow'):

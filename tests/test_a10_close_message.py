@@ -135,3 +135,28 @@ def test_the_testnet_engine_is_unchanged_its_messages_stay_suppressed(monkeypatc
     st = {'open': [s], 'closed': []}
     execution._finalize_close(s, SYM, execution._TESTNET_CTX)
     assert 'exec_close_msg_pending' not in s and _closes(sent) == []
+
+
+# ---- /sendlog: the evidence for "was it sent?" ----
+def test_sendlog_lists_rows_filters_by_text_and_shows_refused_sends(monkeypatch, tmp_path):
+    import json
+    import bot
+    monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
+    rows = [{'t': '2026-11-26T16:00:05', 'ok': True, 'ref': 'PEPEUSDT-2026112415', 'line': '[LIVE] 🏁 1000PEPEUSDT: الصفقة اتقفلت'},
+            {'t': '2026-11-26T16:00:06', 'ok': False, 'ref': 'ABCUSDT-1', 'line': '[LIVE] 🏁 ABCUSDT'},
+            {'t': '2026-11-26T16:00:07', 'ok': False, 'ref': None, 'line': 'x', 'suppressed': True}]
+    (tmp_path / telegram.SEND_LOG_FILE).write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in rows) + '\nnot json\n', encoding='utf-8')
+    allr = bot._sendlog_text([])
+    assert '2026-11-26T16:00:05 ✅' in allr and '❌ Telegram رفضها' in allr and 'مكتوم-بقرار' in allr
+    only = bot._sendlog_text(['pepe'])
+    assert '1000PEPEUSDT' in only and 'ABCUSDT' not in only
+    assert 'فاضي' in bot._sendlog_text(['nothing-here'])
+
+
+def test_sendlog_is_owner_only(monkeypatch):
+    import bot
+    seen = []
+    monkeypatch.setattr(config, 'TELEGRAM_CHAT_ID', '555')
+    monkeypatch.setattr(telegram, 'send_long', lambda text, *a, **k: seen.append(text) or [1])
+    bot.handle_message({'text': '/sendlog', 'from': {'id': 999}, 'chat': {'id': 999}})
+    assert seen == []
