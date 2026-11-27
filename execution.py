@@ -37,6 +37,7 @@ the same function with ctx=_LIVE_CTX.
 import contextlib
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -3354,16 +3355,20 @@ def live_equity_baseline(st):
 def _equity_with_isolated(bal, equity_cross):
     """A8 (EQUITY_STOP_ISOLATED log|on): /fapi/v3/balance's crossUnPnl covers CROSS positions only and the bot trades ISOLATED, so wallet + crossUnPnl misses the unrealised PnL of the bot's own positions.
     The whole-account figure is wallet + the unrealised PnL summed over the real position rows. Both are logged every cycle. 'log' returns the OLD figure (the stop is unchanged); 'on' returns the
-    new one. If the position rows cannot be read the OLD figure is used (never weaker than before) and a warning says so. Never raises."""
+    LOWER of the two (so 'on' can only trip earlier than before; open isolated winners never relax the stop). If the position rows cannot be read, or give a non-finite number, the OLD figure is used
+    (never weaker than before) and a warning says so. Never raises."""
     try:
         upnl_all = sum(r['unrealized_pnl'] for r in live_be.position_risk())
     except Exception as e:  # noqa: BLE001
         log.warning('equity stop: position rows unavailable (%s) - using wallet + crossUnPnl %.2f$', e.__class__.__name__, equity_cross)
         return equity_cross
     equity_all = bal['wallet_balance'] + upnl_all
+    if not math.isfinite(equity_all):        # a NaN would make `equity < floor` False for ever
+        log.warning('equity stop: the position rows gave a non-finite figure - using wallet + crossUnPnl %.2f$', equity_cross)
+        return equity_cross
     log.info('equity stop [%s]: wallet %.2f$ | crossUnPnl %+.2f$ -> equity %.2f$ | all-positions unrealised %+.2f$ -> equity %.2f$ | difference %+.2f$',
              config.EQUITY_STOP_ISOLATED, bal['wallet_balance'], bal['unrealized_pnl'], equity_cross, upnl_all, equity_all, equity_all - equity_cross)
-    return equity_all if config.EQUITY_STOP_ISOLATED == 'on' else equity_cross
+    return min(equity_all, equity_cross) if config.EQUITY_STOP_ISOLATED == 'on' else equity_cross     # min: 'on' can only trip EARLIER than today, never later (open isolated winners never relax the stop)
 
 
 def live_risk_check(st):

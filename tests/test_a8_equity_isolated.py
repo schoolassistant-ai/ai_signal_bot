@@ -96,3 +96,20 @@ def test_a_balance_failure_still_skips_the_equity_stop(risk, monkeypatch):
 def test_the_flag_is_strict_and_listed():
     assert 'EQUITY_STOP_ISOLATED' in config.FEATURE_FLAGS
     assert config.EQUITY_STOP_ISOLATED in ('off', 'log', 'on')
+
+
+def test_on_never_relaxes_the_stop_when_the_isolated_positions_are_winning(risk, monkeypatch):
+    monkeypatch.setattr(config, 'EQUITY_STOP_ISOLATED', 'on')
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 200.0, 'unrealized_pnl': 0.0})    # old figure 200 < 226.95: trips today
+    monkeypatch.setattr(live_be, 'position_risk', lambda symbol=None: [{'unrealized_pnl': +40.0}])        # 240 would NOT trip; min() keeps the old trip
+    assert _check()['force_manual'] is True
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf'), float('-inf')])
+def test_a_non_finite_row_falls_back_to_the_old_figure(risk, monkeypatch, caplog, bad):
+    monkeypatch.setattr(config, 'EQUITY_STOP_ISOLATED', 'on')
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 200.0, 'unrealized_pnl': 0.0})
+    monkeypatch.setattr(live_be, 'position_risk', lambda symbol=None: [{'unrealized_pnl': bad}])
+    with caplog.at_level(logging.WARNING):
+        out = _check()
+    assert out['force_manual'] is True and any('non-finite' in r.getMessage() for r in caplog.records)
