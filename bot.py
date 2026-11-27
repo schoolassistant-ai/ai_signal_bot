@@ -28,6 +28,7 @@ import binance
 import binance_execution as be
 import binance_live_execution as live_be
 import challenger_pack as CP
+import spot_pack as SP
 import config
 import execution
 import health
@@ -1083,7 +1084,7 @@ IMPORT_CANCEL_TEXT = 'تم الإلغاء - مفيش حاجة اتغيرت.'
 IMPORT_EXPIRED_TEXT = 'انتهت مهلة التأكيد - ابعت /import_model تاني.'
 
 
-def _import_describe(pkg):
+def _import_describe(pkg, name=None):
     meta, wf = pkg['meta'], pkg['wf']
     s = wf.get('summary') or {}
     def q(v, f):
@@ -1092,10 +1093,24 @@ def _import_describe(pkg):
         except (TypeError, ValueError):
             return '؟'
     esc = lambda v: html.escape(str(v))  # noqa: E731  (package-controlled text goes into an HTML-mode message)
-    return (f"الاسم: {esc(CP.model_id(meta))}\nاتدرّب: {esc(meta.get('trained_at'))}\nفترة البيانات: {esc(meta.get('data_window'))}\n"
+    return (f"الاسم: {esc(name or CP.model_id(meta))}\nاتدرّب: {esc(meta.get('trained_at'))}\nفترة البيانات: {esc(meta.get('data_window'))}\n"
             f"Walk-forward (سيولة +10M$): n={q(s.get('n'), '{}')} | متوسط R {q(s.get('mean_R'), '{:+.3f}')} (SE {q(s.get('se_R'), '{:.3f}')}) | "
             f"أقصى سحب {q(s.get('max_dd_realised_pct'), '{:+.1f}')}% (MTM {q(s.get('max_dd_mtm_pct'), '{:+.1f}')}%)\n"
             f"العتبات: L {q(meta.get('thr_L'), '{:.4f}')} / S {q(meta.get('thr_S'), '{:.4f}')} | عدد المميزات: {len(meta.get('features') or [])}")
+
+
+def _is_spot_package(data):
+    """True when `data` is a gzip tar whose manifest.json says kind = spot-challenger (a cheap sniff: verify_package does the real, strict check). Never raises."""
+    import io
+    import tarfile
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tf:
+            m = tf.getmember('manifest.json')
+            if not m.isreg() or m.size > 1024 * 1024:
+                return False
+            return json.loads(tf.extractfile(m).read()).get('kind') == SP.KIND
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _cmd_import_model(m):
@@ -1109,16 +1124,30 @@ def _cmd_import_model(m):
     if data is None:
         telegram.send(IMPORT_DOWNLOAD_FAILED_TEXT)
         return
+    kind = 'futures'
     try:
         pkg = CP.read_package(data)
         entry = CP.entry_from_package(pkg)
-    except CP.PackageError as e:
-        telegram.send(f'⛔ الملف ده مش حزمة موديل سليمة: {html.escape(str(e))}')
-        return
+    except CP.PackageError as e_fut:
+        # T1.5b (option B): the MONTHLY SPOT retrain package (spot_pack, kind spot-challenger) arrives the same way - the trainer posts it to the owner's chat, the owner replies /import_model.
+        # No bucket credential on the bot. The same two-step confirm, the same shadow-only registration.
+        if not _is_spot_package(data):                  # not a spot package either: the futures reason, exactly as before
+            telegram.send(f'⛔ الملف ده مش حزمة موديل سليمة: {html.escape(str(e_fut))}')
+            return
+        try:
+            pkg = SP.verify_package(data)
+            entry = SP.entry_fields(pkg)
+            kind = 'spot'
+        except SP.PackError as e_spot:
+            telegram.send(f'⛔ حزمة السبوت مش سليمة: {html.escape(str(e_spot))}')
+            return
+        if list(pkg['meta']['features']) != list(MODEL.features):
+            telegram.send('⛔ قائمة المميزات في الحزمة مختلفة عن الموديل الحالي (train/serve skew) - مش هسجّلها.')
+            return
     _IMPORT_PENDING.clear()  # only the latest /import_model can be confirmed
     token = _secrets.token_hex(4)
     _IMPORT_PENDING[token] = {'pkg': pkg, 'entry': entry, 'at': trades.utcnow()}
-    telegram.send('🧪 <b>موديل مرشّح (Challenger) جديد</b>\n' + _import_describe(pkg) +
+    telegram.send('🧪 <b>موديل مرشّح (Challenger) جديد</b>' + (' (سبوت - إعادة التدريب الشهرية)' if kind == 'spot' else '') + '\n' + _import_describe(pkg, entry['id'] if kind == 'spot' else None) +
                   '\nهيتسجل في الظل بس: مش بيتداول ولا بيبعت إشارات ومش بيبقى الموديل الأساسي. التأكيد؟',
                   reply_markup={'inline_keyboard': [[
                       {'text': '✅ سجّل', 'callback_data': f'import_confirm:yes|{token}'},
