@@ -102,6 +102,27 @@ def _log_sent(text, ok, suppressed=False):
         pass
 
 
+def recent_sent(n=15, needle=None):
+    """A10: the last `n` rows of the send log (newest last), optionally only rows whose first line / trade id contains `needle` (case-insensitive). Read-only, never raises, [] when there is no log."""
+    rows = []
+    path = os.path.join(config.DATA_DIR, SEND_LOG_FILE)
+    try:
+        for p in (path + '.1', path):
+            if os.path.exists(p):
+                with open(p, encoding='utf-8') as f:
+                    for line in f:
+                        try:
+                            rows.append(json.loads(line))
+                        except ValueError:
+                            continue
+        if needle:
+            nd = str(needle).lower()
+            rows = [r for r in rows if nd in str(r.get('line', '')).lower() or nd in str(r.get('ref') or '').lower()]
+        return rows[-max(1, int(n)):]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def log_suppressed(text):
     """A message the bot decided NOT to send (e.g. testnet notifications off) - still in the log, marked."""
     _log_sent(text, False, suppressed=True)

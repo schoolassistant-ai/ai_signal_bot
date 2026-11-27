@@ -1742,6 +1742,7 @@ def reconcile(st, ctx=_TESTNET_CTX):
         check_hidden_positions(st, ctx)
     except Exception as e:
         log.warning('check_hidden_positions failed: %s', e)
+    _resend_pending_close_messages(st, ctx)    # A10: a live close message Telegram refused is retried here, last, so a Telegram outage never delays a position check
 
 
 # ---- T0.5b: a real position the bot owns must never be invisible ----
@@ -2509,11 +2510,64 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     if ctx is not _TESTNET_CTX or config.TESTNET_NOTIFY == 'on':
         summary = _record_exit(sig, fsym, ctx)                      # the real exit legs from the exchange's own fills (never raises)
     _persist_state()                                               # marker + closed_at + pnl + exit reason are on disk BEFORE the send
-    with (telegram.quiet() if (real_r is not None and real_r >= 0) else contextlib.nullcontext()):      # a winning close is information (silent); a loss, or an unknown result, rings
-        if summary:
-            _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}", ref=sig.get('id'))
-        else:
-            _tg(ctx, f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}", ref=sig.get('id'))
+    silent = real_r is not None and real_r >= 0
+    if summary:
+        text = f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}"
+    else:
+        text = f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}"
+    mid = _send_close_message(ctx, text, sig, silent)
+    if mid is None and ctx is _LIVE_CTX:
+        # A10: the marker above is at-most-once; a REFUSED send (Telegram down / 429) must not lose the LIVE close message for ever. The text is kept on the signal and re-sent by a later
+        # reconcile pass (_resend_pending_close_messages) until Telegram accepts it. Not covered: a process crash between the marker's persist and this line (a much narrower hole than before).
+        sig[f'{p}_close_msg_pending'] = {'text': text, 'silent': silent, 'tries': 0}
+        _persist_state()
+
+
+def _send_close_message(ctx, text, sig, silent):
+    """The ONE place a close message is sent (first send and re-send). A winning close is information (silent: no sound), a loss or an unknown result rings. Returns the message id or None."""
+    with (telegram.quiet() if silent else contextlib.nullcontext()):
+        return _tg(ctx, text, ref=sig.get('id'))
+
+
+CLOSE_MSG_MAX_TRIES = 12
+CLOSE_MSG_PER_PASS = 2                     # a Telegram outage costs ~50 s per refused send: at most this many tries per reconcile pass
+_RESEND_LOCK = threading.Lock()            # the hourly loop and the stream thread both reconcile: only one of them re-sends at a time (a second one just skips)
+
+
+def _resend_pending_close_messages(st, ctx):
+    """A10: re-sends a LIVE close message that Telegram did not accept the first time. Idempotent (the pending text is removed once sent), bounded per message and per pass, stops at the
+    first refusal (Telegram is down: do not stall the pass), never raises. Runs AFTER the position checks of reconcile, outside trades.LOCK."""
+    if ctx is not _LIVE_CTX or not _RESEND_LOCK.acquire(blocking=False):
+        return
+    p = ctx.field_prefix
+    try:
+        sent_tries = 0
+        for sig in list(st.get('closed', [])) + list(st.get('open', [])):
+            pend = sig.get(f'{p}_close_msg_pending')
+            if not isinstance(pend, dict) or sig.get(f'{p}_status') != 'closed':
+                continue
+            if not (isinstance(pend.get('text'), str) and pend['text'].strip()):       # malformed: nothing to send, never burn tries on it
+                sig.pop(f'{p}_close_msg_pending', None)
+                _persist_state()
+                continue
+            if sent_tries >= CLOSE_MSG_PER_PASS:
+                break
+            sent_tries += 1
+            pend['tries'] = int(pend.get('tries') or 0) + 1
+            mid = _send_close_message(ctx, pend['text'], sig, bool(pend.get('silent')))
+            if mid is not None or pend['tries'] >= CLOSE_MSG_MAX_TRIES:
+                sig.pop(f'{p}_close_msg_pending', None)
+                if mid is None:
+                    log.error('%s: the close message could not be sent after %d tries - giving up (the close itself is recorded)', sig.get('symbol'), pend['tries'])
+                else:
+                    log.info('%s: the close message was re-sent', sig.get('symbol'))
+            _persist_state()
+            if mid is None:
+                break
+    except Exception as e:  # noqa: BLE001
+        log.warning('pending close messages: %s', e.__class__.__name__)
+    finally:
+        _RESEND_LOCK.release()
 
 
 EXIT_FILLS_ATTEMPTS = 3       # A2/F5: reads of the fills listing before the close message is built (the last leg is sometimes not visible yet)
