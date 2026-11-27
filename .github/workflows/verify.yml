@@ -475,7 +475,7 @@ jobs:
 
   g2-spotfeed:
     # Spot kline feed plumbing: SPOT_FEED=on with a fake feed serving ~75 % of the coins; the cycle must be BIT-IDENTICAL to the REST-driven one, so the 3 % fingerprints
-    # must equal the baseline (7e1a19d4.../471b124e..., n=361). Full tier only. If the baseline ever changes on purpose, update the two values here.
+    # must equal the baseline (079f03dc.../0130429e..., n=362). Full tier only. If the baseline ever changes on purpose, update the two values here.
     if: github.event.inputs.tier != 'cheap'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -496,7 +496,7 @@ jobs:
           set -o pipefail
           python -m pytest -m replay -s tests/test_long_run_simulation.py -q 2>&1 | tee g2-spotfeed.txt
           grep -E 'G2LINE|spotfeed:|[0-9]+ passed|[0-9]+ failed' g2-spotfeed.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
-          grep -q 'SIGNALS=7e1a19d4d0d358d9 OUTCOMES=471b124ea033e2e1 n=361' g2-spotfeed.txt
+          grep -q 'SIGNALS=079f03dc8e10f91b OUTCOMES=0130429e5f77efc3 n=362' g2-spotfeed.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

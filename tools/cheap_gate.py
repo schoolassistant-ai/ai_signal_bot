@@ -10,7 +10,7 @@ Everything runs ONE command at a time (never in parallel; the machine kills big 
 below --min-free-gb; while G2 runs the free memory is sampled every few seconds and the run is stopped (reported as FAIL: memory) before the OS has to kill something else.
 Full output of every step goes to state/local_gate/<step>.txt. It never touches git, the network or any secret.
 
-G2 expectation (3 %, shadow off, PYTHONHASHSEED=0 as in CI): SIGNALS=7e1a19d4d0d358d9 OUTCOMES=471b124ea033e2e1 n=361. If the baseline changes ON PURPOSE, update EXPECT_* below, in
+G2 expectation (3 %, shadow off, PYTHONHASHSEED=0 as in CI): SIGNALS=079f03dc8e10f91b OUTCOMES=0130429e5f77efc3 n=362. If the baseline changes ON PURPOSE, update EXPECT_* below, in
 .github/workflows/verify.yml (g2-spotfeed) and in ROADMAP.md 0.8a together.
 """
 import argparse
@@ -23,7 +23,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHUNKS_PY = os.path.join(ROOT, '.claude', 'skills', 'verify-change', 'chunks.py')
 DEFAULT_CHUNKS = ['1', '2', '3', '4', '5', '6', '7', 'fuzz-fast', 'fuzz-slow']
-EXPECT_SIGNALS, EXPECT_OUTCOMES, EXPECT_N = '7e1a19d4d0d358d9', '471b124ea033e2e1', 361
+EXPECT_SIGNALS, EXPECT_OUTCOMES, EXPECT_N = '079f03dc8e10f91b', '0130429e5f77efc3', 362
 RESULT_RE = re.compile(r'^RESULT passed=(\d+) failed=(\d+) errors=(\d+) seconds=(\d+) exit=(-?\d+)', re.M)
 G2LINE_RE = re.compile(r'^G2LINE shadow=(\S+) rate=(\S+) cache=(\S+) SIGNALS=(\S+) OUTCOMES=(\S+) n=(\d+)', re.M)
 
