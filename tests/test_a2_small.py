@@ -58,7 +58,7 @@ def test_f5_a_missing_leg_is_awaited_then_the_summary_is_complete(monkeypatch):
     monkeypatch.setattr(execution.time, 'sleep', lambda x: naps.append(x))
     txt = execution._record_exit(s, 'AAAUSDT', execution._LIVE_CTX)
     assert len(reads) == 2 and naps == [execution.EXIT_FILLS_RETRY_S]
-    assert 'TP2' in txt and 'TP3' in txt and s['live_exit_reason'] == 'TP3' and 'live_exit_incomplete' not in s
+    assert 'هدف 1 (نص، +2R)' in txt and 'هدف 2 (نص، +3R)' in txt and s['live_exit_reason'] == 'TP3' and 'live_exit_incomplete' not in s
 
 
 def test_f5_legs_that_never_add_up_give_the_plain_message_not_a_guess(monkeypatch):
@@ -76,4 +76,4 @@ def test_f5_a_dust_remainder_and_a_complete_listing_cost_one_read(monkeypatch):
     monkeypatch.setattr(execution.journal, '_start_of', lambda sig, p: datetime(2026, 1, 1, 0, 0, 0))
     reads = []
     monkeypatch.setattr(execution.live_be, '_request', lambda *a, **k: (reads.append(1), [_fill(e + 2 * dist, 5.0, 1_000), _fill(e + 3 * dist, 4.9, 90_000)])[1])
-    assert 'TP3' in execution._record_exit(s, 'AAAUSDT', execution._LIVE_CTX) and len(reads) == 1      # 9.9 of 10 = within the 3 % tolerance
+    assert '+3R' in execution._record_exit(s, 'AAAUSDT', execution._LIVE_CTX) and len(reads) == 1      # 9.9 of 10 = within the 3 % tolerance
