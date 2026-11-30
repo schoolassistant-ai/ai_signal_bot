@@ -40,7 +40,8 @@ RETRY_AFTER_CAP_S = 30.0
 _VIEW_KEYS = ('id', 'symbol', 'futures', 'side', 'entry', 'sl', 'tick', 'price_scale', 'entry_fut', 'entry_time', 'exit_plan')
 
 _q = queue.Queue(maxsize=QUEUE_MAX)
-_lock = threading.Lock()          # the state file + the thread start
+_lock = threading.RLock()         # the in-memory state + the thread start (never held across IO or network)
+_io_lock = threading.Lock()       # the state file write
 _thread = None
 _state = None
 
@@ -70,12 +71,17 @@ def _load():
 
 
 def _save():
+    """Snapshot under _lock (a dict dump, no IO), the write itself under _io_lock only: a slow disk can never hold _lock, which the trading cycle's hooks take."""
+    global _state
     try:
-        os.makedirs(config.DATA_DIR, exist_ok=True)
-        tmp = _path() + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(_state, f)
-        os.replace(tmp, _path())
+        with _lock:
+            blob = json.dumps(_state)
+        with _io_lock:
+            os.makedirs(config.DATA_DIR, exist_ok=True)
+            tmp = _path() + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                f.write(blob)
+            os.replace(tmp, _path())
     except Exception as e:  # noqa: BLE001
         log.warning('broadcast: state not saved (%s)', e.__class__.__name__)
 
@@ -250,7 +256,7 @@ def send_one(text, sleep=time.sleep):
             return False
         with _lock:
             st['disclaimer_ok'] = True
-            _save()
+        _save()
         if text == DISCLAIMER:
             return True
         sleep(MIN_GAP_S)
@@ -262,8 +268,7 @@ def send_one(text, sleep=time.sleep):
 def _loop():
     while True:
         text = _q.get()
-        with _lock:
-            _save()                                          # the state is written HERE (the sender thread), never inside the trading cycle's lock
+        _save()                                              # written HERE (the sender thread); the trading cycle's hooks never write the file
         try:
             if enabled():
                 send_one(text)
@@ -289,7 +294,7 @@ def start():
                 log.warning('broadcast: BROADCAST_ENABLED is on but the bot token or the chat id is missing - off')
             return False
         with _lock:
-            need = not _load()['disclaimer_ok']
+            need = not _load()['disclaimer_ok']                 # the state file is read once, here at startup
         if need:
             _enqueue(DISCLAIMER)
         log.info('broadcast: friends channel enabled')
