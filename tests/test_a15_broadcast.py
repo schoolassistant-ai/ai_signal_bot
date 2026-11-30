@@ -229,3 +229,17 @@ def test_the_hooks_sit_after_the_card_is_sent_and_next_to_the_tracker_events():
 def test_the_flag_is_listed_the_credential_and_chat_id_never_are():
     assert 'BROADCAST_ENABLED' in config.FEATURE_FLAGS and 'BROADCAST_BOT_TOKEN' not in config.FEATURE_FLAGS and 'BROADCAST_CHAT_ID' not in config.FEATURE_FLAGS
     assert 'BROADCAST_ENABLED' in config.flags_text() if hasattr(config, 'flags_text') else True
+
+
+def test_a16_a_refusal_logs_telegrams_reason_without_the_credential(monkeypatch, caplog):
+    body = {'ok': False, 'description': f'Bad Request: chat not found {SECRET}'}
+    monkeypatch.setattr(B.requests, 'post', lambda url, json=None, timeout=0: Resp(400, body))
+    with caplog.at_level(logging.INFO):
+        assert B.send_one('card', sleep=lambda s: None) is False
+    assert 'HTTP 400' in caplog.text and 'chat not found' in caplog.text and SECRET not in caplog.text
+    monkeypatch.setattr(B.requests, 'post', lambda url, json=None, timeout=0: Resp(200))
+    B._state = None
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        assert B.send_one('card', sleep=lambda s: None) is True
+    assert 'disclaimer delivered' in caplog.text
