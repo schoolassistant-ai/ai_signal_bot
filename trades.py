@@ -325,6 +325,16 @@ def display_price(sig, p):
     return fut * (p / e) if (fut and e) else p * scale
 
 
+def spot_price(sig, p):
+    """A12: the inverse of display_price - a FUTURES-contract price (what Binance and the messages show for a 1000x / 1,000,000x symbol) as the SPOT-scale price that sig['entry'], sl and
+    tp use. Scale 1 (an ordinary symbol) and None are returned unchanged."""
+    scale = sig.get('price_scale') or 1
+    if p is None or scale == 1:
+        return p
+    e, fut = sig.get('entry'), sig.get('entry_fut')
+    return e * (p / fut) if (fut and e) else p / scale
+
+
 def display_decimals(sig):
     """Decimals for display_price() values (scale 1: exactly decimals(tick, entry), as before)."""
     scale = sig.get('price_scale') or 1
@@ -676,7 +686,11 @@ def apply_plan_leg(sig, tp_n):
 def manual_close(sig, exit_price, reason='manual'):
     """Closes the user layer right now at exit_price, crediting whatever the chosen plan has
     already banked (see user_close_r) against the remaining fraction. `reason` is just a label
-    stored on the signal ('manual' for /close and the standing close button)."""
+    stored on the signal ('manual' for /close and the standing close button).
+    exit_price is the FUTURES-contract price (bot._position_price / what the user typed); for a 1000x symbol it is converted to the spot scale of sig['entry'] first
+    (A12, MANUAL_CLOSE_SPOT_SCALE) - without it a 0.0036 spot entry against a 3.6 futures price read as ~+1000x the real R."""
+    if config.MANUAL_CLOSE_SPOT_SCALE:
+        exit_price = spot_price(sig, exit_price)
     r = user_close_r(sig, exit_price)
     sig['user_status'] = 'closed'
     sig['user_exit_price'] = exit_price

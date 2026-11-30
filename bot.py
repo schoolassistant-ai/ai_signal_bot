@@ -3124,6 +3124,18 @@ def handle_message(m):
                 telegram.send('⚠️ /repair_costs فشل - التفاصيل في اللوج')
         telegram.send('🧾 بفحص العمولات الحقيقية... ' + ('(تنفيذ فعلي)' if apply_now else '(تجربة بدون تنفيذ)'))
         threading.Thread(target=_repair_job, name='repair_costs', daemon=True).start()
+    elif low.startswith('/repair_user_r'):
+        # A12: dry-run by default; only the word 'apply' writes. Pure arithmetic on the stored records (no network).
+        apply_now = 'apply' in low.split()[1:]
+        try:
+            rep = journal.repair_user_r(STATE, apply=apply_now)
+            if apply_now:
+                with trades.LOCK:
+                    _safe_save()
+            telegram.send_long(journal.repair_user_r_text(rep))
+        except Exception as e:  # noqa: BLE001
+            log.warning('repair_user_r failed: %s', e)
+            telegram.send('⚠️ /repair_user_r فشل - التفاصيل في اللوج')
     elif low.startswith('/e2e'):
         if config.EXECUTION_MODE != 'testnet':
             telegram.send(f"🧪 EXECUTION_MODE={config.EXECUTION_MODE!r} - /e2e بيشتغل بس لما يكون testnet. اتخطينا.")
@@ -3185,6 +3197,7 @@ def handle_message(m):
                       '/status testnet و /stats testnet بيعرضوا صفقات ونتايج Testnet (مخفية افتراضياً)\n'
                       '/exec_debug SYMBOL [testnet|live] فحص قراءة فقط لأوامر العملة الحقيقية مقابل المتوقع\n'
                       '/repair_costs [apply] إعادة حساب عمولات/تمويل الصفقات المقفولة (تجربة بدون تنفيذ، apply بينفذ)\n'
+                      '/repair_user_r [apply] تصحيح R لإغلاق يدوي لعملة 1000x (تجربة بدون تنفيذ، apply بينفذ)\n'
                       '/e2e [SYMBOL] فحص تكامل Testnet كامل (دخول/SL/TP/قفل/تنضيف) - بتأكيد\n'
                       '/trades [testnet] [week|month|all|N] سجل الصفقات المقفولة (حقيقي)\n'
                       '/export_trades تحميل كل الصفقات الحقيقية كـ CSV\n'
