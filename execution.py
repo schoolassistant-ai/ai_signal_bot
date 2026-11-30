@@ -1542,7 +1542,7 @@ def _ensure_tp(sig, fsym, opp_side, label, qty, px, ctx=_TESTNET_CTX, _regen=Fal
             # 2e: a TP limit would execute immediately (price already beyond it) - report it
             # instead of silently failing or retrying as a market order.
             log.warning('%s %s would trigger immediately (price past level): %s', fsym, label, e)
-            _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym} {label.upper()}: السعر فات المستوى بالفعل - "
+            _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym} {trades.target_name(trades.exit_plan(sig), int(label[2:]))}: السعر فات المستوى بالفعل - "
                           f"الأمر مش هيتنفذ كـ limit عادي، راجعها يدوي")
             return True
         if e.code == be.ERR_DUPLICATE_ORDER:
@@ -2128,9 +2128,10 @@ def _announce_tp_fill(sig, fsym, label, probed, wanted, remaining_amt, ctx):
         return
     _persist_state()                                              # the marker is on disk BEFORE the message
     n = int(label[2:])
+    plan_name = trades.exit_plan(sig)
     with telegram.quiet():                                        # a TP leg that filled is good news, not an alert: no sound
-        _tg(ctx, f"{ctx.telegram_prefix} 🎯 {fsym}: الهدف {_ORDINALS.get(n, n)} اتحقق — اتقفل {word} ({r:+.1f}R | {pnl:+.2f}$). "
-                 f"الباقي مستني {nxt_label.upper()} عند {trades.fmt(nxt_px, d)}، والـ SL عند {trades.fmt(sl_disp, d)}.", ref=sig.get('id'))
+        _tg(ctx, f"{ctx.telegram_prefix} 🎯 {fsym}: {trades.target_name(plan_name, n)} اتحقق — اتقفل {word} ({r:+.1f}R | {pnl:+.2f}$). "
+                 f"الباقي مستني {trades.target_name(plan_name, int(nxt_label[2:]))} عند {trades.fmt(nxt_px, d)}، والـ SL عند {trades.fmt(sl_disp, d)}.", ref=sig.get('id'))
 
 
 def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None, remaining_amt=None):
@@ -2243,7 +2244,7 @@ def rebalance_tp_legs(sig, fsym, ctx=_TESTNET_CTX, opp_side=None, tp_disp=None, 
         if sig[fail_key] >= MAX_TP_RESTORE_ATTEMPTS:
             log.error('%s: giving up restoring %s after %d failed attempts - SL stays untouched, '
                       'manual follow-up needed', fsym, label.upper(), MAX_TP_RESTORE_ATTEMPTS)
-            _tg(ctx, f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع {label.upper()} بعد {MAX_TP_RESTORE_ATTEMPTS} "
+            _tg(ctx, f"{ctx.telegram_prefix} 🚨 {fsym}: فشلنا نرجع {trades.target_name(trades.exit_plan(sig), int(label[2:]))} بعد {MAX_TP_RESTORE_ATTEMPTS} "
                           f"محاولات - وقفنا المحاولة. الـ SL لسه شغال، لازم تتابعها يدوي.")
 
 
@@ -2604,7 +2605,7 @@ def _record_exit(sig, fsym, ctx):
             return ''
         sig[f'{p}_exit_reason'] = reason
         sig[f'{p}_exit_legs'] = [[l['label'], round(l['frac'], 3), round(l['r'], 2)] for l in legs]
-        return trades.exit_summary_text(legs, reason)
+        return trades.exit_summary_text(legs, reason, trades.exit_plan(sig))
     except Exception as e:  # noqa: BLE001
         log.warning('%s/%s: exit legs unavailable (%s) - plain close message', fsym, p, e.__class__.__name__)
         cr = sig.get(f'{p}_close_reason')

@@ -381,6 +381,17 @@ def _plan_leg_fraction(plan, tp_n):
     return next((frac for n, frac in EXIT_PLAN_LEGS[plan] if n == tp_n), 0.0)
 
 
+def target_name(plan, tp_n):
+    """A14 (display text only): the name of TP`tp_n` in the order the bot actually CLOSES the plan's legs - 'هدف 1', 'هدف 2' (only legs that close something are numbered;
+    CURRENT = TP2 -> 'هدف 1', TP3 -> 'هدف 2'). A plan with a single leg calls it 'الهدف'. A level the plan does not close at keeps its plain name (TPn). Internal
+    names (plan keys, order ids, log lines) are never touched."""
+    legs = EXIT_PLAN_LEGS.get(plan) or []
+    ns = [n for n, _ in legs]
+    if tp_n not in ns:
+        return f'TP{tp_n}'
+    return 'الهدف' if len(ns) == 1 else f'هدف {ns.index(tp_n) + 1}'
+
+
 def _plan_tp_clause(plan, tp_n, hit_pct):
     """The trailing clause for TP`tp_n`'s line, driven by the signal's chosen plan: what
     fraction closes here (or 'nothing, keep holding') plus the historical hit-rate."""
@@ -469,14 +480,15 @@ def _frac_word(frac):
 _LEG_NOMINAL_R = {'TP1': 1, 'TP2': 2, 'TP3': 3}
 
 
-def exit_summary_text(legs, reason):
-    """'✅ TP1 (نص، +1R) + TP2 (نص، +2R)' / '🛑 SL (كل الصفقة، -1.1R)' / '⌛ 48 ساعة' - the REAL exit legs of a closed trade, '' when unknown."""
+def exit_summary_text(legs, reason, plan=None):
+    """'✅ هدف 1 (نص، +2R) + هدف 2 (نص، +3R)' (plan given: A14 names by closing order; without a plan the old 'TP2 (نص، +2R)') / '🛑 SL (كل الصفقة، -1.1R)' / '⌛ 48 ساعة' - the REAL exit legs of a closed trade, '' when unknown."""
     if not legs:
         return ''
     parts = []
     for l in legs:
         if l['label'] in _LEG_NOMINAL_R:
-            parts.append(f"{l['label']} ({_frac_word(l['frac'])}، +{_LEG_NOMINAL_R[l['label']]}R)")
+            name = target_name(plan, int(l['label'][2:])) if plan else l['label']
+            parts.append(f"{name} ({_frac_word(l['frac'])}، +{_LEG_NOMINAL_R[l['label']]}R)")
         elif l['label'] == 'SL':
             parts.append(f"SL ({_frac_word(l['frac'])}، {l['r']:+.1f}R)")
         elif l['label'] == 'TIME':
@@ -503,7 +515,7 @@ def _auto_signal_message(sig, head, fut, t_entry, expire, disp, pct, z, bal_disp
              f"💵 <b>الدخول:</b> <code>{disp(e_disp)}</code>  (سعر السوق دلوقتي)",
              f"🛑 <b>Stop Loss:</b> <code>{disp(sl_disp)}</code>  ({pct(sig['sl'])})"]
     for (n, _frac), word in zip(legs, words):
-        lines.append(f"🎯 <b>TP{n}:</b> <code>{disp(tp_disp[n - 1])}</code>  ({pct(sig['tp'][n - 1])}، +{n}R)  ← {word}")
+        lines.append(f"🎯 <b>{target_name(plan, n)}:</b> <code>{disp(tp_disp[n - 1])}</code>  ({pct(sig['tp'][n - 1])}، +{n}R)  ← {word}")
     lines += [f"⌛ لو موصلتش لحد {local(expire)} هقفلها تلقائي (48 ساعة)",
               '',
               f"⚙️ <b>الحجم</b> (رصيد {bal_disp:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",
@@ -948,7 +960,7 @@ def _auto_daily_report(st, all_sigs, day, model_version, extra):
         lines.append(head)
         for s in live[:DAILY_LIVE_LINES_MAX]:
             legs = [{'label': l[0], 'frac': l[1], 'r': l[2]} for l in (s.get('live_exit_legs') or [])]
-            why = exit_summary_text(legs, s.get('live_exit_reason')) if legs else {'TIME': '⌛ 48 ساعة', 'PANIC': '🚨 قفل طوارئ', 'MANUAL': '🚪 قفل يدوي'}.get(s.get('live_exit_reason'), 'السبب غير مسجل')
+            why = exit_summary_text(legs, s.get('live_exit_reason'), exit_plan(s)) if legs else {'TIME': '⌛ 48 ساعة', 'PANIC': '🚨 قفل طوارئ', 'MANUAL': '🚪 قفل يدوي'}.get(s.get('live_exit_reason'), 'السبب غير مسجل')
             usd = f"{s['live_realized_pnl_usdt']:+,.2f}$" if s in real else '$ قيد التأكيد'
             lines.append(f"• {s.get('futures') or s['symbol']} {s['side']} | {why} | {s['live_realized_R']:+.2f}R | {usd}")
         if len(live) > DAILY_LIVE_LINES_MAX:
@@ -997,7 +1009,7 @@ def _open_live_lines(all_sigs, extra):
             d = decimals(s['tick'] * (s.get('price_scale') or 1) if s.get('tick') else s.get('tick'), _e)
             plan_legs = EXIT_PLAN_LEGS[exit_plan(s)]
             nxt = next((n for n, _ in plan_legs if not s.get(f'live_tp{n}_filled_at')), None)
-            nxt_txt = f"الهدف الجاي TP{nxt} {fmt(tp_disp[nxt - 1], d)}" if nxt else 'مفيش أهداف تانية'
+            nxt_txt = f"الهدف الجاي: {target_name(exit_plan(s), nxt)} {fmt(tp_disp[nxt - 1], d)} (+{nxt}R)" if nxt else 'مفيش أهداف تانية'
             u = upnl.get(fsym)
             u_txt = f"{u:+,.2f}$" if u is not None else '؟'
             entry = s.get('live_entry_price') or s['entry']
