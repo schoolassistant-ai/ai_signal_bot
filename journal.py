@@ -25,6 +25,7 @@ Four kinds of closed trade, unified by `prefix` below:
 """
 import csv
 import logging
+import math
 import os
 import threading
 from datetime import datetime, timedelta, timezone
@@ -666,6 +667,61 @@ def repair_text(rep, limit=30):
         lines.append(f"... و {len(rep['rows']) - limit} كمان")
     if not rep['applied'] and rep['changed']:
         lines.append('للتنفيذ الفعلي ابعت: /repair_costs apply')
+    return '\n'.join(lines)
+
+
+# ---- A12: user_R of a manual close on a 1000x symbol (price-scale bug) ----
+
+USER_R_SUSPECT = 20.0           # |user_R| above this on a 1000x / 1,000,000x symbol is a scale error, never a real result (the stop is 1R)
+
+
+def repair_user_r(st, apply=False):
+    """A12 one-off, DRY-RUN by default: lists the closed user-layer records of 1000x / 1,000,000x symbols (price_scale != 1) whose |user_R| > USER_R_SUSPECT, i.e. a manual close
+    whose FUTURES-scale exit price was compared with the SPOT-scale entry/SL. For each one the correct R is re-computed from the stored exit price converted to the spot scale
+    (trades.spot_price + trades.user_close_r). Only a record whose re-computed |R| is plausible (<= USER_R_SUSPECT) and whose R is price-based (not taken from Binance income)
+    is changed, and only with apply=True: user_R, user_exit_price are replaced, the old values are kept in user_R_before_repair / user_exit_price_before_repair and
+    user_R_repaired_at is set (a second run is a no-op). Pure arithmetic, no network. Call WITHOUT holding trades.LOCK."""
+    rows, skipped = [], []
+    with trades.LOCK:
+        for sig in st['open'] + st['closed']:
+            r = sig.get('user_R')
+            if (sig.get('price_scale') or 1) == 1 or trades.status(sig) != 'closed' or r is None or abs(r) <= USER_R_SUSPECT or sig.get('user_R_repaired_at'):
+                continue
+            px = sig.get('user_exit_price')
+            sym = sig.get('futures') or sig['symbol']
+            if px is None or sig.get('real_pnl_source') == 'binance' or sig.get('journal_pnl_source') == 'binance':
+                skipped.append(dict(id=sig['id'], symbol=sym, old=r, why='R from Binance income or no exit price'))
+                continue
+            try:
+                new_px = trades.spot_price(sig, px)
+                new_r = trades.user_close_r(sig, new_px)
+            except Exception:  # noqa: BLE001
+                skipped.append(dict(id=sig['id'], symbol=sym, old=r, why='cannot recompute'))
+                continue
+            if not math.isfinite(new_r) or abs(new_r) > USER_R_SUSPECT:
+                skipped.append(dict(id=sig['id'], symbol=sym, old=r, why=f'recomputed R still implausible ({new_r})'))
+                continue
+            rows.append(dict(id=sig['id'], symbol=sym, old=r, new=new_r, old_px=px, new_px=new_px, closed_at=sig.get('user_closed_at')))
+            if apply:
+                sig['user_R_before_repair'] = r
+                sig['user_exit_price_before_repair'] = px
+                sig['user_R'] = new_r
+                sig['user_exit_price'] = new_px
+                sig['user_R_repaired_at'] = trades.utcnow().isoformat()
+    return dict(applied=bool(apply), rows=rows, skipped=skipped)
+
+
+def repair_user_r_text(rep, limit=30):
+    head = '🧾 إصلاح R للإغلاق اليدوي (اتنفذ)' if rep['applied'] else '🧾 إصلاح R للإغلاق اليدوي (تجربة بدون تنفيذ - ولا حاجة اتغيرت)'
+    lines = [head, f"هتتصلح: {len(rep['rows'])} | مش هتتصلح: {len(rep['skipped'])}"]
+    for r in rep['rows'][:limit]:
+        lines.append(f"{r['symbol']} {r['id']}: {r['old']:+.2f}R → {r['new']:+.2f}R | {r.get('closed_at')}")
+    for r in rep['skipped'][:limit]:
+        lines.append(f"{r['symbol']} {r['id']}: {r['old']:+.2f}R | اتخطت: {r['why']}")
+    if not rep['rows'] and not rep['skipped']:
+        lines.append('مفيش أي صفقة 1000x بنتيجة غير منطقية (|R| > 20).')
+    if not rep['applied'] and rep['rows']:
+        lines.append('للتنفيذ الفعلي ابعت: /repair_user_r apply')
     return '\n'.join(lines)
 
 

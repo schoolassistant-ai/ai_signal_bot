@@ -84,7 +84,7 @@ def test_close_button_uses_the_real_futures_price_for_a_1000x_coin(monkeypatch):
                           'message': {'chat': {'id': config.TELEGRAM_CHAT_ID}, 'message_id': 1}})
 
     assert trades.status(sig) == 'closed'
-    assert sig['user_exit_price'] == 20.0
+    assert sig['user_exit_price'] == pytest.approx(0.02)             # A12: stored on the SPOT scale (20.0 futures / 1000), like every other exit path
 
 
 def test_close_button_falls_back_to_spot_times_scale_when_futures_lookup_fails(monkeypatch):
@@ -110,7 +110,7 @@ def test_close_button_falls_back_to_spot_times_scale_when_futures_lookup_fails(m
 
     assert trades.status(sig) == 'closed', \
         f'the close must succeed via the spot x scale fallback, not stay stuck (toasts: {toasts})'
-    assert sig['user_exit_price'] == pytest.approx(18.0)  # 0.018 spot x 1000 scale
+    assert sig['user_exit_price'] == pytest.approx(0.018)  # 0.018 spot x 1000 scale = 18.0 futures, stored back on the spot scale (A12)
 
 
 # ---------------- Finding J-2: a total bulk price-fetch failure now blocks new signals ---------
