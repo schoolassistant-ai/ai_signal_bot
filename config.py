@@ -168,6 +168,9 @@ RESUME_MODE_AFTER_PLANNED_RESTART = _b('RESUME_MODE_AFTER_PLANNED_RESTART', True
 DAILY_LIMIT_AUTO_RESUME = _b('DAILY_LIMIT_AUTO_RESUME', True)           # A7: when a planned restart left MANUAL ONLY because the daily loss limit was hit, go back to CONFIRM/AUTO at the 00:00 UTC reset (all other safety gates re-run first). Default ON: without a restart AUTO would have resumed by itself
 SHUTDOWN_MARKER_MAX_AGE_SECONDS = _i('SHUTDOWN_MARKER_MAX_AGE_SECONDS', 600)  # a planned-restart marker older than this is ignored
 MANUAL_CLOSE_SPOT_SCALE = _b('MANUAL_CLOSE_SPOT_SCALE', True)          # A12: a manual close of a 1000x/1,000,000x contract is priced on the FUTURES ticker; R is computed against the SPOT-scale entry/SL, so the price is converted first. Default ON (it corrects a wrong R); false = the old behaviour (rollback)
+BROADCAST_ENABLED = _b('BROADCAST_ENABLED', False)                    # A15: the friends' channel (a SEPARATE bot, see broadcast.py): new-signal cards, target hits and SL hits of the SIGNAL tracker only. Default OFF
+BROADCAST_BOT_TOKEN = os.getenv('BROADCAST_BOT_TOKEN', '')            # the broadcast bot's own credential (Railway Variable only; never printed, never logged)
+BROADCAST_CHAT_ID = os.getenv('BROADCAST_CHAT_ID', '').strip()        # the private channel's id (-100...)
 EQUITY_STOP_PCT = _f('EQUITY_STOP_PCT', 15.0)                  # force MANUAL if equity drops this % from the baseline
 # LIVE_START_EQUITY: a manual override/fallback for the equity-stop baseline. None (unset) is the
 # normal case - the baseline is then snapshotted automatically from the real account balance on
@@ -238,7 +241,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
 FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND',
-                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE')
+                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE', 'BROADCAST_ENABLED')
 
 
 def _same_float(raw, v):
