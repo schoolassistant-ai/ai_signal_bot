@@ -306,7 +306,7 @@ class SpotFeed:
         return self.days.setdefault(key, dict(cycles=0, compared=0, diff=0, cov_sum=0.0, cov_min=1.0, uni_checks=0, uni_diff=0, uni_boundary=0, ban_gaps=0,
                                               rest_ban_cycles=0, served=0))
 
-    def _count_cov(self, d, cov, n_symbols):
+    def _count_cov(self, d, cov, n_symbols, missing=None):
         """Adds one cycle's coverage to the day record. After a process start the cycles below SPOTFEED_MIN_COVERAGE are warm-up (the cache is still being seeded): counted in
         warm_cycles / warm_min, NOT in cov_sum / cov_min, until the first cycle at or above the line or WARMUP_MAX_S after the start. Every later dip counts."""
         with self._audit_lock:                                  # _save_audit dumps the day dicts under this lock: no key may appear mid-dump
@@ -315,10 +315,36 @@ class SpotFeed:
                     self._warm = True
                 elif self._clock() - self._t0 < WARMUP_MAX_S:
                     d['warm_cycles'] = d.get('warm_cycles', 0) + 1
-                    d['warm_min'] = min(d.get('warm_min', 1.0), cov)
+                    if cov < d.get('warm_min', 1.0):
+                        self._mark_min(d, 'warm_min', cov, n_symbols, missing)
                     return
             d['cov_sum'] += cov
-            d['cov_min'] = min(d['cov_min'], cov)
+            if cov < d['cov_min']:
+                self._mark_min(d, 'cov_min', cov, n_symbols, missing)
+
+    def _mark_min(self, d, key, cov, n_symbols, missing):
+        """A13 (diagnostic only, never read by the checks): a new daily minimum remembers WHEN it happened and WHICH coins the feed could not serve. Caller holds _audit_lock."""
+        d[key] = cov
+        d[key + '_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._clock()))
+        d[key + '_pop'] = n_symbols
+        d[key + '_missing'] = sorted(str(s) for s in (missing or []))[:DIFF_SYMS_KEEP]
+
+    def note_effective(self, got, n_symbols):
+        """A13 (diagnostic only): the cycle's coverage AFTER the REST fallback - symbols that ended up with a frame, from the feed or from REST. Never raises."""
+        try:
+            if not n_symbols:
+                return
+            eff = min(1.0, got / n_symbols)
+            d = self._day()
+            with self._audit_lock:
+                d['eff_cycles'] = d.get('eff_cycles', 0) + 1
+                d.setdefault('eff_min', 1.0)
+                if eff < d.get('eff_min', 1.0):
+                    d['eff_min'] = eff
+                    d['eff_min_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._clock()))
+            self._save_audit()
+        except Exception as e:  # noqa: BLE001
+            log.warning('spotfeed: effective coverage not noted (%s)', e.__class__.__name__)
 
     def _keep_syms(self, d, key, syms):
         """Remembers (per UTC day, capped) which symbols differed, so a failed check can be explained from audit.json."""
@@ -669,7 +695,7 @@ class SpotFeed:
         d['cycles'] += 1
         d['served'] += len(out)
         cov = len(out) / len(symbols) if symbols else 1.0
-        self._count_cov(d, cov, len(symbols))
+        self._count_cov(d, cov, len(symbols), missing)
         self._save_audit()
         return out, missing
 
@@ -679,10 +705,13 @@ class SpotFeed:
         target = int(data['BTCUSDT'].open_time.iloc[-1]) if 'BTCUSDT' in data and len(data['BTCUSDT']) else self.target_t(now)
         d = self._day()
         d['cycles'] += 1
-        ready, compared, diffs = 0, 0, []
+        ready, compared, diffs, not_ready, got = 0, 0, [], [], 0
         for s in symbols:
             fr = self._feed_frame(s, target)
+            if s in data and len(data[s]):
+                got += 1                                  # A13: REST (which drives in audit) has a frame for it, whatever the feed has
             if fr is None:
+                not_ready.append(s)
                 continue
             ready += 1
             df = data.get(s)
@@ -697,7 +726,8 @@ class SpotFeed:
         d['diff'] += len(diffs)
         if diffs:
             self._keep_syms(d, 'diff_syms', diffs)
-        self._count_cov(d, cov, len(symbols))
+        self._count_cov(d, cov, len(symbols), not_ready)
+        self.note_effective(got, len(symbols))
         if rest_failed:
             d['rest_ban_cycles'] += 1
         self.last_audit = dict(t=target, symbols=len(symbols), ready=ready, compared=compared, diffs=diffs[:10], coverage=cov)
@@ -750,7 +780,10 @@ class SpotFeed:
         c4 = ban_gaps == 0
         counted = sum(v['cycles'] - v.get('warm_cycles', 0) for _, v in days)
         c2 = c2 and counted > 0 and warm <= PROMO_MAX_WARM_PER_DAY * len(days)            # a feed that keeps restarting / never warms up is not 'ready'
-        return dict(days=len(days), compared=compared, diff=diff, cov_min=cov_min, cov_mean=cov_mean, warm_cycles=warm, warm_min=warm_min, uni_checks=uni_checks, uni_bad=uni_bad, ban_gaps=ban_gaps,
+        worst = min(days, key=lambda kv: kv[1]['cov_min'])[1] if days else {}
+        effs = [v['eff_min'] for _, v in days if 'eff_min' in v]
+        return dict(min_at=worst.get('cov_min_at'), min_pop=worst.get('cov_min_pop'), min_missing=worst.get('cov_min_missing') or [], eff_min=min(effs) if effs else None,
+                    days=len(days), compared=compared, diff=diff, cov_min=cov_min, cov_mean=cov_mean, warm_cycles=warm, warm_min=warm_min, uni_checks=uni_checks, uni_bad=uni_bad, ban_gaps=ban_gaps,
                     checks=(c1, c2, c3, c4), ready=len(days) >= PROMO_DAYS and c1 and c2 and c3 and c4)
 
     def status_text(self):
@@ -771,6 +804,10 @@ class SpotFeed:
                  f"{mk(pr['checks'][2])} 3. اختيار العملات مطابق (24h quote volume مقابل ticker/24hr): فحوصات {pr['uni_checks']} | اختلافات حقيقية {pr['uni_bad']}",
                  f"{mk(pr['checks'][3])} 4. مفيش فجوات بسبب حظر: {pr['ban_gaps']}",
                  '✅ جاهز للتحويل من audit إلى on' if pr['ready'] else '⏳ لسه مش جاهز للتحويل إلى on']
+        if pr.get('min_at'):                                         # A13: shown only once a minimum has been recorded
+            lines.append(f"   أقل تغطية حصلت: {pr['min_at']} من {pr['min_pop']} عملة | ناقص: {', '.join(pr['min_missing']) or '؟'}")
+        if pr.get('eff_min') is not None:
+            lines.append(f"   أقل تغطية فعلية بعد REST: {pr['eff_min'] * 100:.1f}% (للمعلومة فقط - مش داخلة في الفحص 2)")
         return '\n'.join(lines)
 
     # ---------------------------------------------------------------- loop
