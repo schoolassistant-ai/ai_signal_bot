@@ -2510,7 +2510,7 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     if ctx is not _TESTNET_CTX or config.TESTNET_NOTIFY == 'on':
         summary = _record_exit(sig, fsym, ctx)                      # the real exit legs from the exchange's own fills (never raises)
     _persist_state()                                               # marker + closed_at + pnl + exit reason are on disk BEFORE the send
-    silent = real_r is not None and real_r >= 0
+    silent = False        # Ahmed's decision 2026-11-27: EVERY live close message rings, win or loss (the partial TP-leg messages stay quiet)
     if summary:
         text = f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}"
     else:
