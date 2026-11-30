@@ -26,15 +26,15 @@ def _card(plan, auto=True, **kw):
 
 def test_the_auto_card_shows_only_the_legs_of_the_real_plan():
     out = _card('TP2')
-    assert '🎯 <b>TP1:</b>' in out and '← نص الصفقة' in out and '🎯 <b>TP2:</b>' in out and '← النص التاني' in out
+    assert '🎯 <b>هدف 1:</b>' in out and '← نص الصفقة' in out and '🎯 <b>هدف 2:</b>' in out and '← النص التاني' in out
     assert 'TP3' not in out and 'اقفل 50%' not in out and 'هولد كامل' not in out and '📋 الخطط' not in out and 'اقفل اللي فاضل' not in out
     assert 'هقفلها تلقائي (48 ساعة)' in out and '• الخسارة لو ضرب الـ SL:' in out and '• الكمية:' in out
     cur = _card('CURRENT')
-    assert 'TP1:' not in cur and '🎯 <b>TP2:</b>' in cur and '🎯 <b>TP3:</b>' in cur and '← نص الصفقة' in cur and '← النص التاني' in cur
+    assert 'TP1' not in cur and 'TP2' not in cur and 'TP3' not in cur and '🎯 <b>هدف 1:</b>' in cur and '🎯 <b>هدف 2:</b>' in cur and '+2R) ' in cur and '+3R) ' in cur and '← نص الصفقة' in cur and '← النص التاني' in cur
     one = _card('TP1')
-    assert '← كل الصفقة' in one and 'TP2' not in one and 'TP3' not in one
+    assert '🎯 <b>الهدف:</b>' in one and '+1R)  ← كل الصفقة' in one and 'TP' not in one and 'هدف 1' not in one
     three = _card('TP3')
-    assert '← تلت الصفقة' in three and '← التلت التاني' in three and '← التلت الأخير' in three
+    assert '🎯 <b>هدف 1:</b>' in three and '🎯 <b>هدف 2:</b>' in three and '🎯 <b>هدف 3:</b>' in three and '← تلت الصفقة' in three and '← التلت التاني' in three and '← التلت الأخير' in three
 
 
 def test_the_card_outside_auto_is_the_old_text_byte_for_byte():
@@ -49,7 +49,7 @@ def test_the_auto_card_exact_text_for_tp2():
     lines = out.split('\n')
     assert lines[0] == '🔴 <b>SHORT</b>  <b>NEARUSDT</b>'
     assert lines[3].startswith('💵 <b>الدخول:</b> <code>3.049') and lines[4].startswith('🛑 <b>Stop Loss:</b>')
-    assert lines[5].startswith('🎯 <b>TP1:</b>') and lines[5].endswith('، +1R)  ← نص الصفقة') and lines[6].endswith('، +2R)  ← النص التاني')
+    assert lines[5].startswith('🎯 <b>هدف 1:</b>') and lines[5].endswith('، +1R)  ← نص الصفقة') and lines[6].endswith('، +2R)  ← النص التاني')
     assert lines[7].startswith('⌛ لو موصلتش لحد ') and lines[7].endswith('هقفلها تلقائي (48 ساعة)')
 
 
@@ -196,7 +196,7 @@ def test_record_exit_stores_reason_and_legs_and_returns_the_summary(monkeypatch)
     monkeypatch.setattr(execution._LIVE_CTX, 'be', FakeBe(fills), raising=False)
     s = _closed_live()
     text = execution._record_exit(s, 'NEARUSDT', execution._LIVE_CTX)
-    assert text.startswith('✅ TP1 (') and s['live_exit_reason'] == 'TP2' and [l[0] for l in s['live_exit_legs']] == ['TP1', 'TP2']
+    assert text.startswith('✅ هدف 1 (') and s['live_exit_reason'] == 'TP2' and [l[0] for l in s['live_exit_legs']] == ['TP1', 'TP2']
 
 
 def test_record_exit_never_raises_and_falls_back(monkeypatch):
@@ -246,9 +246,9 @@ def test_the_auto_daily_report_is_one_real_section():
     assert out.split('\n')[0].startswith('📅 <b>تقرير يومي</b> (Fri 20-11-2026)')
     assert '💰 الرصيد: بداية اليوم 303.22$ ← نهاية اليوم 306.47$ (+3.25$)' in out
     assert '🏁 <b>اتقفل النهاردة</b> (2 صفقة): +0.46R | +0.50$' in out
-    assert '• NEARUSDT SHORT | ✅ TP1 (نص، +1R) + TP2 (نص، +2R) | +1.54R | +1.65$' in out
+    assert '• NEARUSDT SHORT | ✅ هدف 1 (نص، +1R) + هدف 2 (نص، +2R) | +1.54R | +1.65$' in out
     assert '• STRKUSDT LONG | 🛑 SL (كل الصفقة، -1.1R) | -1.08R | -1.15$' in out
-    assert '📂 <b>صفقات مفتوحة دلوقتي</b> (1)' in out and 'أهداف 1/2' in out and 'الهدف الجاي TP2' in out and 'غير محقق +0.51$' in out
+    assert '📂 <b>صفقات مفتوحة دلوقتي</b> (1)' in out and 'أهداف 1/2' in out and 'الهدف الجاي: هدف 2' in out and 'غير محقق +0.51$' in out
     assert 'تتبع' not in out and 'افتراضي' not in out and 'لسه منتظر' not in out
 
 

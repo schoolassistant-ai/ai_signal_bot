@@ -83,8 +83,8 @@ def test_one_message_per_leg_exact_text_and_the_marker_is_persisted_before_the_s
     probed = {'avgPrice': '0.93920', 'executedQty': '25.1'}
     execution._announce_tp_fill(s, 'XRPUSDT', 'tp1', probed, wanted, 25.2, LIVE)
     assert len(sent['msgs']) == 1 and sent['persisted'] == [0]                       # persisted while nothing had been sent yet
-    assert sent['msgs'][0] == ('🤖 حقيقي 🎯 XRPUSDT: الهدف الأول اتحقق — اتقفل نص الصفقة (+0.5R | +0.53$). '
-                               'الباقي مستني TP2 عند 0.95290، والـ SL عند 0.90070.')
+    assert sent['msgs'][0] == ('🤖 حقيقي 🎯 XRPUSDT: هدف 1 اتحقق — اتقفل نص الصفقة (+0.5R | +0.53$). '
+                               'الباقي مستني هدف 2 عند 0.95290، والـ SL عند 0.90070.')
     execution._announce_tp_fill(s, 'XRPUSDT', 'tp1', probed, wanted, 25.2, LIVE)       # a second recording of the same leg: nothing
     assert len(sent['msgs']) == 1 and 'tpmsg:live:tp1' in s['announced']
 
@@ -138,7 +138,7 @@ def test_the_message_is_driven_by_the_reconcile_exactly_once(monkeypatch, sent):
     for _ in range(3):
         execution.rebalance_tp_legs(s, 'ARBUSDT', LIVE, opp_side='BUY' if s['side'] == 'SHORT' else 'SELL',
                                     tp_disp=trades._futures_anchor(s)[2], remaining_amt=127.4)
-    assert s['live_tp1_filled_at'] and len(sent['msgs']) == 1 and sent['msgs'][0].startswith('🤖 حقيقي 🎯 ARBUSDT: الهدف الأول اتحقق')
+    assert s['live_tp1_filled_at'] and len(sent['msgs']) == 1 and sent['msgs'][0].startswith('🤖 حقيقي 🎯 ARBUSDT: هدف 1 اتحقق')
 
 
 def test_the_stream_is_started_only_behind_its_flag():
