@@ -112,3 +112,16 @@ def test_repair_command_is_dry_run_by_default(monkeypatch):
     assert bad['user_R'] == before and 'للتنفيذ' in sent[-1]
     bot.handle_message({'text': '/repair_user_r apply', 'from': {'id': 555}, 'chat': {'id': 555}})
     assert bad['user_R'] == pytest.approx(0.5, abs=1e-6)
+
+
+def test_a_stored_exit_price_that_is_not_futures_scale_is_not_repaired():
+    s = _sig(user_status='closed', user_exit_reason='manual', user_exit_price=0.0033764, user_R=-30.0)       # already a spot-scale price: converting it again would be wrong
+    rep = journal.repair_user_r({'open': [], 'closed': [s]}, apply=True)
+    assert rep['rows'] == [] and rep['skipped'][0]['why'].startswith('stored exit price') and s['user_R'] == -30.0
+
+
+def test_a_real_matched_manual_row_shows_entry_and_exit_on_the_same_scale():
+    s = _sig(user_status='closed', user_exit_reason='manual', user_exit_price=0.0033764, user_R=0.5, user_closed_at='2026-11-20T10:00:00', user_taken_at='2026-11-20T09:00:00')
+    s['real_entry_price'] = 3.33
+    row = journal._manual_row(s)
+    assert row['entry'] == 3.33 and row['avg_exit'] == pytest.approx(3.3764)

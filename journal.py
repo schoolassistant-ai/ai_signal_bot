@@ -692,6 +692,10 @@ def repair_user_r(st, apply=False):
             if px is None or sig.get('real_pnl_source') == 'binance' or sig.get('journal_pnl_source') == 'binance':
                 skipped.append(dict(id=sig['id'], symbol=sym, old=r, why='R from Binance income or no exit price'))
                 continue
+            ref = sig.get('entry_fut') or (sig.get('entry') or 0) * (sig.get('price_scale') or 1)
+            if not ref or not (0.5 * ref <= abs(px) <= 2 * ref * 20):
+                skipped.append(dict(id=sig['id'], symbol=sym, old=r, why='stored exit price is not futures scale'))
+                continue
             try:
                 new_px = trades.spot_price(sig, px)
                 new_r = trades.user_close_r(sig, new_px)
@@ -827,7 +831,7 @@ def _manual_row(sig):
     prefix = 'real' if sig.get('real_entry_price') is not None else 'journal'
     return dict(section='manual', date=sig.get('user_closed_at'), symbol=sig.get('futures') or sig['symbol'],
                side=sig['side'], entry=sig.get('real_entry_price', sig['entry']),
-               avg_exit=sig.get('user_exit_price'), plan=trades.exit_plan(sig),
+               avg_exit=(trades.display_price(sig, sig.get('user_exit_price')) if sig.get('real_entry_price') is not None else sig.get('user_exit_price')), plan=trades.exit_plan(sig),      # A12: a real-matched row's entry is the futures fill, so its exit is shown futures-scale too
                pnl=pnl, source=source, roi=roi_pct(sig, prefix, pnl), acct=account_pct(sig, pnl),
                r=sig.get('user_R'), duration=_duration_hours(sig, 'user_taken_at', 'user_closed_at'),
                signal_id=sig['id'], order_ids='')
