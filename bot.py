@@ -455,6 +455,10 @@ def _fetch_market(symbols):
     if missing and FETCH_STATE['aborted'] and 'BTCUSDT' in merged and len(merged) >= config.SPOTFEED_MIN_COVERAGE * len(symbols) and _must_have_frames() <= set(merged):
         log.warning('spotfeed: REST for %d missing coin(s) was cut short (%s) - continuing with %d/%d coins', len(missing), FETCH_STATE['reason'], len(merged), len(symbols))
         FETCH_STATE.update(aborted=False, reason=None)
+    try:
+        feed.note_effective(len(merged), len(symbols))      # A13: diagnostic only
+    except Exception:  # noqa: BLE001
+        pass
     return merged
 
 
