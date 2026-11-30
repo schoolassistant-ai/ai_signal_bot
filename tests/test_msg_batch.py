@@ -113,7 +113,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('ENTRY_FILL_RECORD', 'true' if config.ENTRY_FILL_RECORD else 'false', 'default'),
                                         ('DAILY_LIMIT_AUTO_RESUME', 'true' if config.DAILY_LIMIT_AUTO_RESUME else 'false', 'default'),
                                         ('EQUITY_STOP_ISOLATED', config.EQUITY_STOP_ISOLATED, 'default'),
-                                        ('MANUAL_CLOSE_SPOT_SCALE', 'true' if config.MANUAL_CLOSE_SPOT_SCALE else 'false', 'default')]
+                                        ('MANUAL_CLOSE_SPOT_SCALE', 'true' if config.MANUAL_CLOSE_SPOT_SCALE else 'false', 'default'),
+                                        ('BROADCAST_ENABLED', 'true' if config.BROADCAST_ENABLED else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -170,6 +171,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• DAILY_LIMIT_AUTO_RESUME = true (default)\n'
                                          '• EQUITY_STOP_ISOLATED = off (default)\n'
                                          '• MANUAL_CLOSE_SPOT_SCALE = true (default)\n'
+                                         '• BROADCAST_ENABLED = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 

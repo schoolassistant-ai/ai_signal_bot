@@ -170,6 +170,27 @@ def _queue_event_once(sig, ev, queue):
     return True
 
 
+def _broadcast_signal(sig):
+    """A15: hand the signal to the friends' channel. broadcast only builds a text from the signal's own market fields and queues it; it never raises and never touches the network here."""
+    if not config.BROADCAST_ENABLED:
+        return
+    try:
+        import broadcast
+        broadcast.on_signal(sig)
+    except Exception as e:  # noqa: BLE001
+        log.warning('broadcast hook failed (%s)', e.__class__.__name__)
+
+
+def _broadcast_event(sig, ev):
+    if not config.BROADCAST_ENABLED:
+        return
+    try:
+        import broadcast
+        broadcast.on_event(sig, ev)
+    except Exception as e:  # noqa: BLE001
+        log.warning('broadcast hook failed (%s)', e.__class__.__name__)
+
+
 def _bot_owned(sig):
     """A7: the bot itself holds (or held) a REAL position for this signal: live_status entering / open / closed. OWNERSHIP, not the current mode, decides whether the signal tracker may talk:
     a tracker line like 'close 50% now' for a position the bot already closed (or will close by itself) is a wrong instruction, in MANUAL as much as in AUTO."""
@@ -1576,6 +1597,7 @@ def run_cycle():
                         if ev['kind'] in BOT_EXIT_REASON and trades.status(sig) == 'taken':
                             _report_bot_auto_close(sig, ev, BOT_EXIT_REASON[ev['kind']])
                     bot_events.append((sig, ev))
+                    _broadcast_event(sig, ev)                         # A15: the friends' channel (a queue put, never raises)
                     if ev['kind'] in ('sl', 'tp3', 'time') and (sig.get('live_status') == 'open' or sig.get('exec_status') == 'open'):
                         sig['bot_event_pending'] = ev['kind']       # persisted by the save below: a crash before the close is re-dispatched
                 _check_48h_reminder(sig)
@@ -1792,6 +1814,7 @@ def run_cycle():
                     sig['message_id'] = mid
                     sig['message_text'] = text
                     STATE['open'].append(sig)
+                    _broadcast_signal(sig)                            # A15: the friends' channel (a queue put, never raises)
                     # AUDIT v3: save BEFORE execution.on_signal_sent, not just after - that call
                     # makes several of its own network requests (sizing, margin type, leverage,
                     # the entry itself), so without this the already-sent Telegram message could
@@ -3445,6 +3468,13 @@ def main():
             _sf.wait_ready(10.0)            # the first mini-ticker snapshot, so the startup universe needs no REST when the exchangeInfo copy is cached
     except Exception as e:
         log.warning('spotfeed start failed: %s', e)
+
+    if config.BROADCAST_ENABLED:
+        try:
+            import broadcast                # A15: the friends' channel (a separate bot; queue + one sender thread; never reads updates)
+            broadcast.start()
+        except Exception as e:  # noqa: BLE001
+            log.warning('broadcast start failed (%s)', e.__class__.__name__)
 
     rows = []
     try:
