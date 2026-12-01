@@ -1,7 +1,11 @@
 # DESIGN NOTE (no code): futures data recorder (record-only, hourly)
 Phase 0, 2026-12-01. Purpose: start collecting derivatives and execution-quality data that cannot be rebuilt later, so Lane B's research has history. It changes nothing in trading and feeds no model until a separate pre-registered research step says so.
 
-## 1. What is recorded (universe = the ~160 liquid futures coins the futfeed/shadow already use, `SHADOW_MIN_VOL`; every row is joinable to a model frame by (symbol, hour))
+## 1. What is recorded
+**Universe (decided by Ahmed 2026-12-01):** every USDT-M perpetual that passes the live tier filter (24 h quote volume >= 5 M$, `MIN_VOLUME_USD`) AT THAT HOUR, plus BTCUSDT and ETHUSDT always. The membership is evaluated every hour from the recorder's own `/fapi/v1/ticker/24hr` read (one call, weight 40 for all symbols), so a coin enters and leaves the recorded set as its volume does; a symbol that leaves is simply not recorded for the hours it is out (explicit, not a gap).
+**The universe itself is recorded daily, point-in-time** (fixes survivorship bias going forward): once per day at 00:05 UTC, and again at every hourly change (cheap), `universe/dt=YYYY-MM-DD/universe-HH.parquet` with: `ts`, every USDT-M perpetual symbol with its `status` (TRADING / SETTLING / delisted flags from exchangeInfo), `onboardDate`, 24 h quote volume, 24 h close price, `in_recorded_set` (bool), and the reason it was excluded (volume / BTC-ETH rule / not TRADING). Delisted and renamed contracts are therefore preserved with the day they disappeared, so later research can rebuild the exact tradable set of any past day instead of today's survivors.
+Every other row is joinable to a model frame by (symbol, hour).
+
 | Series | Source (public, no key) | Cadence | Row content |
 |---|---|---|---|
 | Funding | `/fapi/v1/premiumIndex` (ONE call returns all symbols: mark, index, lastFundingRate, nextFundingTime) + settled history `/fapi/v1/fundingRate` | hourly (+ 8 h settlements) | rate, next time, mark-index premium |
@@ -14,20 +18,21 @@ Phase 0, 2026-12-01. Purpose: start collecting derivatives and execution-quality
 | **Spread/depth at signal time and at order time** | NO hook in the bot. The recorder reads the signal times and order times from a read-only export of the bot's state (the daily backup archive, or a status export) and, after the fact, tags each signal/entry with the nearest 1-minute book sample and the hourly series above | joined offline, daily | `signal_id`, `signal_ts`, `entry_sent_ts` -> spread_bps, depth_0.25%, imbalance, OI, funding, ratios at those times, plus the real fill vs the planned entry (slippage) from the journal |
 Each row stores `ts_exchange` and `ts_received` (the time WE could first have known it) so look-ahead is checkable. Gaps are explicit gap rows, never interpolated.
 
-## 2. Size per month (160 symbols; my estimates, to be replaced by measurements after week 1)
+## 2. Size per month - my estimates for N = 160 symbols; EVERYTHING SCALES LINEARLY with N. The >= 5 M$ filter is looser than the 10 M$ shadow universe, so N is probably larger (say 200-300: to be MEASURED from the first universe snapshot, I have not counted it). Replace these numbers with measurements after week 1
 | Series | Rows / month | Raw | Compressed (parquet, zstd) |
 |---|---|---|---|
 | Funding + OI + 3 ratios + taker + basis (hourly) | 160 x 24 x 30 = 115k rows x ~12 fields | ~11 MB | ~3 MB |
 | Liquidations: raw events (30-day window) | ~100-200k/day (varies with volatility) x ~60 B | ~180-360 MB | ~40-80 MB; hourly aggregate only after 30 days: < 1 MB |
 | Depth/spread 1-min samples | 160 x 1,440 x 30 = 6.9M rows x ~100 B (summarised, not the full 20 levels) | ~690 MB | ~150-200 MB |
 | Signal/order-time join (small) | a few hundred rows | < 1 MB | < 1 MB |
-**Total about 200-300 MB per month compressed, ~3 GB per year.** If the full 20-level book were kept it would be ~10x larger: not planned.
+**Total about 200-300 MB per month compressed at N = 160, i.e. roughly 1.3-2 MB per symbol per month (about 1.0-1.7 MB of it the 1-minute depth/spread); at N = 300 expect 400-560 MB/month, 5-7 GB/year.** The daily universe file is tiny (~600 rows). If the full 20-level book were kept it would be ~10x larger: not planned.
 
-## 3. Rate-limit weight (Binance USD-M futures: 2,400 request weight/min per IP; the recorder budgets 5 %)
+## 3. Rate-limit weight (Binance USD-M futures: 2,400 request weight/min per IP; the recorder budgets 5 %; N = 160 below, linear in N)
 - premiumIndex (all symbols): weight 10, once per hour. Funding history: 1 call per 8 h.
 - openInterest: 160 calls x weight 1 per hour. `/futures/data/*` endpoints (ratios, taker, basis): ~4 x 160 = 640 calls per hour with their OWN limit (1,000 requests per 5 min per IP) - spread over the hour, about 11/min.
 - Depth/book/liquidations: WebSocket streams only, **zero REST weight** (160 depth streams + 1 forceOrder stream fit in one or two connections; limit is 1,024 streams per connection and 5 incoming messages/s per connection - split depth@500ms over 2 connections if needed).
-- Total REST: about 800 calls per hour = ~13/min, well under 1 % of the weight limit. Backfill on first start (OI/ratios only exist for ~30 days): paced, at most 100 weight/min, runs once.
+- ticker/24hr (universe filter): weight 40, once per hour; exchangeInfo (universe snapshot): weight 1, a few times per day.
+- Total REST at N = 160: about 800 calls per hour = ~13/min (at N = 300 about 1,500/hour = 25/min, still under 2 % of the weight limit, and the `/futures/data/*` limit of 1,000 requests per 5 minutes is not approached), well under 1 % of the weight limit. Backfill on first start (OI/ratios only exist for ~30 days): paced, at most 100 weight/min, runs once.
 - The recorder reuses the futfeed weight tracker (pause at 50 % of the limit, 0.5 s gap, honours Retry-After / 418) and runs as its OWN process on its own service, so a ban never touches the bot's IP budget unless they share an IP (they do on Railway: keep the 5 % budget and stop on the first 418).
 
 ## 4. Where it is stored
@@ -45,6 +50,7 @@ Each row stores `ts_exchange` and `ts_received` (the time WE could first have kn
 LOW tier: new standalone file/service, no key at all (public endpoints only), imports no bot/execution/trades/telegram module, writes nowhere but its data dir, default off, its own healthchecks.io check; deleting its data changes nothing in the bot. Tests (each pinned): no trading-module import; no authenticated endpoint; atomic file writes; gap rows on a missed poll; the as-of join never uses a sample AFTER the order time.
 
 ## 7. Build order
+0. The hourly universe filter + the daily point-in-time universe file (this is the part that cannot be recovered later, so it goes first).
 1. Funding + OI + premium/basis + the upload and manifest (cheapest, most useful).
 2. Ratios + taker.
 3. Liquidation stream with coverage.
@@ -52,7 +58,5 @@ LOW tier: new standalone file/service, no key at all (public endpoints only), im
 5. The signal/order-time join + `futrec_read.py`.
 6. Backfill of the ~30 days Binance still offers.
 
-## 8. Open questions for Ahmed
-- Universe: the ~160 liquid coins (recommended) or all ~500 perps (about 3x everything above)?
-- Is depth at 1-minute resolution enough, or do you want 10 s for the coins with an open signal only (more rows, same weight since it is WS)?
+## 8. Open questions for Ahmed (universe and 1-minute depth: decided 2026-12-01)
 - OK that the ratio/OI history before the start date is limited to Binance's ~30 days?
