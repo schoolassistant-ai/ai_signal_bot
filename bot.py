@@ -1517,7 +1517,9 @@ def run_exchange_maintenance():
     if execution.live_enabled():
         try:
             execution.live_reconcile(STATE)
-            risk = execution.live_risk_check(STATE)
+            risk = execution.live_risk_check_cycle(STATE)
+            if risk.get('balance_alert'):
+                telegram.send(f"🚨 مقدرناش نقرا رصيد الحساب الحقيقي {risk['balance_fail_streak']} دورات ورا بعض - حد التوقف (equity stop) مش بيتفحص دلوقتي. راجع الاتصال بـ Binance")
             if risk['force_manual'] and STATE.get('mode') != 'MANUAL':
                 _set_mode('MANUAL')
                 telegram.send(f"🚨 اضطرينا نرجع وضع التنفيذ الحقيقي لـ MANUAL: {risk['force_manual_reason']}")

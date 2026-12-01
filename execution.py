@@ -81,6 +81,9 @@ MAX_SL_RESTORE_ATTEMPTS = 3  # unlike a TP, "give up" on the SL means closing th
 # wrong guess here is a redundant query, never a missed one. Covers both of Binance's real
 # spellings for the algo-order case ('CANCELLED' vs the order-level 'CANCELED').
 _ORDER_DEAD_STATUSES = {'CANCELED', 'CANCELLED', 'EXPIRED', 'REJECTED'}
+# B1: Binance's other algo statuses (ALGO_UPDATE docs): TRIGGERING = condition met, forwarded to the matching engine; TRIGGERED = placed in the engine;
+# FINISHED = the triggered order was filled OR cancelled there. An SL in one of these has FIRED: if the position is still open it protects nothing.
+_ALGO_FIRED_STATUSES = {'TRIGGERING', 'TRIGGERED', 'FINISHED'}
 
 
 class _Ctx:
@@ -711,9 +714,13 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     # previous attempt's entry filled but the process died before protective orders were placed,
     # or on_signal_sent is somehow invoked twice) - adopt the existing position instead of
     # placing another one. positionRisk, not our own bookkeeping, is the check here on purpose.
+    fail_closed = config.LIVE_ENTRY_FAIL_CLOSED and ctx is _LIVE_CTX
     try:
         existing_positions = be.position_risk(fsym)
     except Exception as e:
+        if fail_closed:                     # B2: an unreadable position could be a real one we would add to (double size / merge with a manual one)
+            _skip_unverifiable(sig, fsym, ctx, 'position', e)
+            return
         existing_positions = []
         log.warning('pre-entry position check failed for %s (%s) - proceeding cautiously', fsym, e)
     existing_amt = abs(existing_positions[0]['position_amt']) if existing_positions else 0.0
@@ -770,6 +777,9 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     try:
         existing_orders = be.open_orders(fsym)
     except Exception as e:
+        if fail_closed:                     # B2: cannot rule out an entry already in flight
+            _skip_unverifiable(sig, fsym, ctx, 'open orders', e)
+            return
         existing_orders = []
         log.warning('pre-entry open-orders check failed for %s (%s) - proceeding cautiously', fsym, e)
     in_flight_entries = [o for o in existing_orders if str(o.get('clientOrderId', '')).endswith('-E')]
@@ -793,7 +803,6 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         sig[f'{p}_skip_reason'] = f"{fsym} flagged by Binance: {flag['title']} ({flag['date']})"
         _tg(ctx, f"{ctx.telegram_prefix} 🚩 {fsym}: عليها تحذير من Binance ({announcements.KINDS.get(flag['kind'], flag['kind'])} - {flag['date']}) - اتخطينا الصفقة")
         return
-    fail_closed = config.LIVE_ENTRY_FAIL_CLOSED and ctx is _LIVE_CTX
     try:
         tradable = be.symbol_tradable(fsym)
     except Exception as e:
@@ -874,6 +883,9 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     try:
         in_use = _current_total_margin(st, ctx)
     except Exception as e:
+        if fail_closed:                     # B5: the total-margin cap cannot be checked
+            _skip_unverifiable(sig, fsym, ctx, 'margin in use', e)
+            return
         log.warning('margin-in-use check failed (%s) - proceeding without the cap this time', e)
         in_use = 0.0
     margin_needed = notional / config.LEVERAGE
@@ -1177,6 +1189,18 @@ def _regen_allowed(fsym, opp_side, ctx):
     return ok
 
 
+def _exit_side_position_open(fsym, opp_side, ctx):
+    """B1: True if the REAL position is open on the side this exit closes (opp_side SELL -> long, BUY -> short), False if flat / other side,
+    None if it could not be read (never guessed)."""
+    try:
+        positions = ctx.be.position_risk(fsym)
+        amt = positions[0]['position_amt'] if positions else 0.0
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: position read failed (%s)', fsym, e.__class__.__name__)
+        return None
+    return (amt > 0 and opp_side == 'SELL') or (amt < 0 and opp_side == 'BUY')
+
+
 def _dead_leg_action(sig, fsym, opp_side, ctx, id_key, prefix, lister, id_field):
     """What to do with a leg whose stored id is held by a dead order -> 'adopted' | 'regen' | 'no'.
     FIRST scan the real open listing for a live order of the same leg (prefix = the signal id + leg): a crash between
@@ -1320,7 +1344,17 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False, pla
             adopted = None
         if adopted is not None:
             existing = adopted
-    if existing is not None and existing.get('algoStatus') not in _ORDER_DEAD_STATUSES:
+    fired_open = False
+    if existing is not None and config.SL_ALGO_STATUS_STRICT and existing.get('algoStatus') in _ALGO_FIRED_STATUSES:
+        held = _exit_side_position_open(fsym, opp_side, ctx)
+        if held is None:                    # cannot tell whether it still protects anything: not confirmed, retried next pass (watchdog keeps looking)
+            log.warning('%s [%s]: SL %s is %s and the position could not be read - SL not confirmed', fsym, p, sl_client_id, existing.get('algoStatus'))
+            sig[f'{p}_sl_missing'] = True
+            return 'unknown'
+        fired_open = held
+        if held:
+            log.error('%s [%s]: SL %s is %s but the position is STILL OPEN - the SL did not close it, treating it as missing', fsym, p, sl_client_id, existing.get('algoStatus'))
+    if existing is not None and existing.get('algoStatus') not in _ORDER_DEAD_STATUSES and not fired_open:
         _mark_sl_confirmed(sig, ctx)
         return 'exists'
     if existing is not None and not _regen:
@@ -3435,6 +3469,9 @@ def _equity_with_isolated(bal, equity_cross):
     return min(equity_all, equity_cross) if config.EQUITY_STOP_ISOLATED == 'on' else equity_cross     # min: 'on' can only trip EARLIER than today, never later (open isolated winners never relax the stop)
 
 
+_BAL_FAIL = {'streak': 0, 'counting': False}      # B3: consecutive hourly cycles whose live balance fetch failed (only cycle calls count)
+
+
 def live_risk_check(st):
     """Called once per hourly cycle. Never raises. This module has no access to bot.py's
     STATE['mode'], so APPLYING force_manual (actually setting the mode, and alerting on the
@@ -3442,17 +3479,24 @@ def live_risk_check(st):
     holds no state of its own, so bot.py deciding to only alert on the MANUAL transition edge is
     what keeps this from spamming every single cycle while the underlying condition persists.
     Returns {'daily_loss_blocked': bool, 'daily_loss_reason': str|None,
-             'force_manual': bool, 'force_manual_reason': str|None}."""
+             'force_manual': bool, 'force_manual_reason': str|None, 'balance_fail_streak': int, 'balance_alert': bool}.
+    B3: inside live_risk_check_cycle (the hourly call only) a failed balance fetch is counted; 'balance_alert' is True exactly once, when the streak reaches config.BALANCE_FAIL_ALERT_N."""
     daily_loss_blocked, daily_loss_reason = live_daily_loss_blocked(st)
     out = {'daily_loss_blocked': daily_loss_blocked, 'daily_loss_reason': daily_loss_reason,
-           'force_manual': False, 'force_manual_reason': None}
+           'force_manual': False, 'force_manual_reason': None, 'balance_fail_streak': _BAL_FAIL['streak'], 'balance_alert': False}
 
     try:
         bal = live_be.balance()
         equity = _stop_equity(bal)
+        if _BAL_FAIL['counting']:
+            _BAL_FAIL['streak'] = 0
     except Exception as e:
         equity = None
         log.warning('live_risk_check: balance fetch failed: %s', e)
+        if _BAL_FAIL['counting']:
+            _BAL_FAIL['streak'] += 1
+            out['balance_alert'] = _BAL_FAIL['streak'] == config.BALANCE_FAIL_ALERT_N
+    out['balance_fail_streak'] = _BAL_FAIL['streak']
     baseline = live_equity_baseline(st)
     if equity is not None and baseline is not None:
         floor = baseline * (1 - config.EQUITY_STOP_PCT / 100)
@@ -3470,3 +3514,12 @@ def live_risk_check(st):
         out['force_manual_reason'] = f"{out['force_manual_reason']} | {extra}" if out['force_manual_reason'] else extra
 
     return out
+
+
+def live_risk_check_cycle(st):
+    """B3: the hourly-cycle call. Same as live_risk_check, but a failed balance fetch counts toward the consecutive-failure alert."""
+    _BAL_FAIL['counting'] = True
+    try:
+        return live_risk_check(st)
+    finally:
+        _BAL_FAIL['counting'] = False

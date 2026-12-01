@@ -18,6 +18,8 @@ def live(monkeypatch):
     monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: sent.append(text) or 1)
     monkeypatch.setattr(m, 'enabled', lambda: True)
     monkeypatch.setattr(m, 'symbol_tradable', lambda symbol: True)
+    monkeypatch.setattr(m, 'position_risk', lambda symbol=None: [])      # B2: these two reads are fail-closed too under the flag, so the fixture must serve them
+    monkeypatch.setattr(m, 'open_orders', lambda symbol=None: [])
     monkeypatch.setattr(m, 'symbol_filters', lambda symbol: {'tick_size': None, 'min_price': None, 'max_price': None, 'step_size': 0.001, 'min_qty': None, 'max_qty': None,
                                                               'min_notional': 5.0, 'multiplier_up': None, 'multiplier_down': None})
     monkeypatch.setattr(m, 'ticker_price', lambda symbol: calls.__setitem__('ticker', calls['ticker'] + 1) or (_ for _ in ()).throw(RuntimeError('stop here: the entry went on')))
