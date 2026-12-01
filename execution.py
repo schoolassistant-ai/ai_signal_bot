@@ -332,25 +332,55 @@ def _enqueue_alert(text, ref, kw, on_fail):
             t = threading.Thread(target=_alert_worker, name='live-alerts', daemon=True)
             _ALERT_THREAD['t'] = t
             t.start()
-    item = (text, ref, kw, bool(getattr(telegram._quiet, 'v', False)), on_fail)
+    quiet = bool(getattr(telegram._quiet, 'v', False))
+    item = (text, ref, kw, quiet, on_fail)
     try:
         _ALERT_Q.put_nowait(item)
+        return
     except queue.Full:
-        try:                                    # full = Telegram has been down for ~200 messages: the OLDEST goes (the newest alert is the one that matters)
-            old = _ALERT_Q.get_nowait()
-            _ALERT_Q.task_done()
-            log.error('live alert queue full - dropped the oldest alert: %s', str(old[0])[:80])
-            if old[4] is not None:                  # a dropped CLOSE message must still become the A10 pending re-send
-                try:
-                    old[4]()
-                except Exception as e:  # noqa: BLE001
-                    log.warning('dropped alert on_fail failed: %s', e.__class__.__name__)
-        except queue.Empty:
-            pass
+        pass
+    # Full = Telegram has been down for ~200 messages. A LOUD message (missing SL, failed close, force-MANUAL, ...) is never dropped: quiet/routine ones go first (oldest quiet first).
+    q = _ALERT_Q
+    dropped = None
+    with q.mutex:
+        for it in list(q.queue):
+            if it[3]:
+                q.queue.remove(it)
+                dropped = it
+                break
+    if dropped is not None:
+        q.task_done()                               # the removed item will never reach the worker's own task_done
+        log.error('live alert queue full - dropped a quiet message: %s', str(dropped[0])[:80])
+        if dropped[4] is not None:
+            try:
+                dropped[4]()
+            except Exception as e:  # noqa: BLE001
+                log.warning('dropped alert on_fail failed: %s', e.__class__.__name__)
         try:
-            _ALERT_Q.put_nowait(item)
+            q.put_nowait(item)
+            return
         except queue.Full:
-            log.error('live alert queue full - alert dropped: %s', text[:80])
+            pass
+    if quiet:
+        log.error('live alert queue full of loud messages - the new quiet message was dropped: %s', text[:80])
+        if on_fail is not None:
+            try:
+                on_fail()
+            except Exception as e:  # noqa: BLE001
+                log.warning('dropped alert on_fail failed: %s', e.__class__.__name__)
+        return
+    log.error('live alert queue full of loud messages - sending this loud one synchronously: %s', text[:80])
+    mid = None
+    try:
+        with telegram.ref(ref):
+            mid = telegram.send(text, **kw)
+    except Exception as e:  # noqa: BLE001
+        log.warning('synchronous fallback send failed: %s', e.__class__.__name__)
+    if mid is None and on_fail is not None:
+        try:
+            on_fail()
+        except Exception as e:  # noqa: BLE001
+            log.warning('on_fail failed: %s', e.__class__.__name__)
 
 
 def round_qty_for_order(fsym, qty, fallback_step=None, ctx=_TESTNET_CTX):

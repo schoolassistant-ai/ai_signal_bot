@@ -250,15 +250,51 @@ def test_item8_the_testnet_engine_is_never_queued(monkeypatch, asyncq):
     assert execution._tg(T, 'x') == 5
 
 
-def test_item8_a_full_queue_drops_the_oldest_not_the_newest(monkeypatch):
+def _tiny_queue(monkeypatch, n):
     stub = threading.Thread(target=lambda: threading.Event().wait(5), daemon=True)
     stub.start()
-    monkeypatch.setattr(execution, '_ALERT_THREAD', {'t': stub})              # "a worker exists": nothing drains the tiny queue below
-    q = queue.Queue(maxsize=2)
+    monkeypatch.setattr(execution, '_ALERT_THREAD', {'t': stub})              # "a worker exists": nothing drains the tiny queue
+    q = queue.Queue(maxsize=n)
     monkeypatch.setattr(execution, '_ALERT_Q', q)
-    for i in range(3):
-        execution._enqueue_alert(f'm{i}', None, {}, None)
-    assert [q.get_nowait()[0] for _ in range(2)] == ['m1', 'm2']
+    return q
+
+
+def _put(text, quiet, on_fail=None):
+    if quiet:
+        with telegram.quiet():
+            execution._enqueue_alert(text, None, {}, on_fail)
+    else:
+        execution._enqueue_alert(text, None, {}, on_fail)
+
+
+def test_item8_a_full_queue_drops_quiet_messages_first_never_a_loud_one(monkeypatch):
+    q = _tiny_queue(monkeypatch, 3)
+    _put('loud1', False); _put('quiet1', True); _put('loud2', False)
+    _put('loud3', False)                                                       # full: the quiet one goes, all loud stay
+    assert [x[0] for x in list(q.queue)] == ['loud1', 'loud2', 'loud3']
+    assert q.unfinished_tasks == 3
+
+
+def test_item8_a_full_queue_drops_the_oldest_quiet_first(monkeypatch):
+    q = _tiny_queue(monkeypatch, 2)
+    _put('q0', True); _put('q1', True); _put('q2', True)
+    assert [x[0] for x in list(q.queue)] == ['q1', 'q2']
+
+
+def test_item8_all_loud_and_full_a_new_loud_message_is_sent_synchronously(monkeypatch):
+    q = _tiny_queue(monkeypatch, 2)
+    got = []
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: got.append(text) or 1)
+    _put('L1', False); _put('L2', False); _put('URGENT: SL missing', False)
+    assert got == ['URGENT: SL missing'] and [x[0] for x in list(q.queue)] == ['L1', 'L2']
+
+
+def test_item8_all_loud_and_full_a_new_quiet_message_is_the_one_dropped(monkeypatch):
+    q = _tiny_queue(monkeypatch, 2)
+    got = []
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: got.append(text) or 1)
+    _put('L1', False); _put('L2', False); _put('routine', True)
+    assert got == [] and [x[0] for x in list(q.queue)] == ['L1', 'L2']
 
 
 def test_item8_the_a10_resend_is_synchronous_even_with_the_flag_on(monkeypatch, asyncq):
@@ -267,14 +303,11 @@ def test_item8_the_a10_resend_is_synchronous_even_with_the_flag_on(monkeypatch, 
     assert execution._send_close_message(L, 'again', {'id': 'X2'}, False, sync=True) == 9 and got == ['again']
 
 
-def test_item8_a_dropped_close_message_still_becomes_pending(monkeypatch):
-    stub = threading.Thread(target=lambda: threading.Event().wait(5), daemon=True)
-    stub.start()
-    monkeypatch.setattr(execution, '_ALERT_THREAD', {'t': stub})
-    monkeypatch.setattr(execution, '_ALERT_Q', queue.Queue(maxsize=1))
+def test_item8_a_dropped_quiet_message_runs_its_on_fail(monkeypatch):
+    _tiny_queue(monkeypatch, 1)
     hit = []
-    execution._enqueue_alert('old close', None, {}, lambda: hit.append('pending'))
-    execution._enqueue_alert('newer', None, {}, None)
+    _put('old routine', True, lambda: hit.append('pending'))
+    _put('newer', False)
     assert hit == ['pending']
 
 
