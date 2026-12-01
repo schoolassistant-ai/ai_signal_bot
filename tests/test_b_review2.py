@@ -259,3 +259,27 @@ def test_item8_a_full_queue_drops_the_oldest_not_the_newest(monkeypatch):
     for i in range(3):
         execution._enqueue_alert(f'm{i}', None, {}, None)
     assert [q.get_nowait()[0] for _ in range(2)] == ['m1', 'm2']
+
+
+def test_item8_the_a10_resend_is_synchronous_even_with_the_flag_on(monkeypatch, asyncq):
+    got = []
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: got.append(text) or 9)
+    assert execution._send_close_message(L, 'again', {'id': 'X2'}, False, sync=True) == 9 and got == ['again']
+
+
+def test_item8_a_dropped_close_message_still_becomes_pending(monkeypatch):
+    stub = threading.Thread(target=lambda: threading.Event().wait(5), daemon=True)
+    stub.start()
+    monkeypatch.setattr(execution, '_ALERT_THREAD', {'t': stub})
+    monkeypatch.setattr(execution, '_ALERT_Q', queue.Queue(maxsize=1))
+    hit = []
+    execution._enqueue_alert('old close', None, {}, lambda: hit.append('pending'))
+    execution._enqueue_alert('newer', None, {}, None)
+    assert hit == ['pending']
+
+
+def test_item8_flush_alerts_waits_for_the_queue(monkeypatch, asyncq):
+    got = []
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: got.append(text) or 1)
+    execution._tg(L, 'last words')
+    assert execution.flush_alerts(5.0) is True and got == ['last words']

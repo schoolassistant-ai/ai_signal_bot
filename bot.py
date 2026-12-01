@@ -3623,6 +3623,10 @@ def _shutdown_cleanup(lock_handle, clean_exit=True):
     skips this function entirely, so the marker is correctly absent on the next startup -
     _startup_mode_reset_text treats a missing reason the same as 'crash'."""
     try:
+        execution.flush_alerts(8.0)            # item 8: give queued live alerts (if TELEGRAM_ASYNC_LIVE is on) a few seconds to leave before the process exits
+    except Exception as e:
+        log.warning('alert flush on shutdown failed: %s', e.__class__.__name__)
+    try:
         with trades.LOCK:
             # T0.2: 'deploy' (= a PLANNED restart the next startup may resume the mode after) only if
             # SIGTERM arrived AND main() left normally; an exception out of main() after a SIGTERM is a crash.

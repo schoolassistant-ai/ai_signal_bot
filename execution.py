@@ -273,7 +273,7 @@ def round_price_for_order(fsym, price, entry, fallback_tick=None, ctx=_TESTNET_C
     return clamped
 
 
-def _tg(ctx, text, ref=None, **kw):
+def _tg(ctx, text, ref=None, sync=False, **kw):
     """Every Telegram message of an execution engine goes through here. The TESTNET engine is silent unless TESTNET_NOTIFY=on (it stays visible in /status, /stats
     and the daily health block, and every suppressed message is still written to the send log); the LIVE engine always sends."""
     if ctx is _TESTNET_CTX and config.TESTNET_NOTIFY != 'on':
@@ -281,7 +281,7 @@ def _tg(ctx, text, ref=None, **kw):
             telegram.log_suppressed(text)
         return None
     on_fail = kw.pop('on_fail', None)
-    if ctx is _LIVE_CTX and config.TELEGRAM_ASYNC_LIVE:
+    if ctx is _LIVE_CTX and config.TELEGRAM_ASYNC_LIVE and not sync:
         _enqueue_alert(text, ref, kw, on_fail)             # item 8: never block a safety thread on Telegram I/O
         return _QUEUED
     with telegram.ref(ref):
@@ -315,6 +315,16 @@ def _alert_worker():
             _ALERT_Q.task_done()
 
 
+def flush_alerts(timeout=8.0):
+    """Waits up to `timeout` seconds for the queued live alerts to be sent (called once at shutdown). Never raises; True when the queue is empty."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if _ALERT_Q.unfinished_tasks == 0:
+            return True
+        time.sleep(0.1)
+    return _ALERT_Q.unfinished_tasks == 0
+
+
 def _enqueue_alert(text, ref, kw, on_fail):
     with _ALERT_LOCK:
         t = _ALERT_THREAD['t']
@@ -330,6 +340,11 @@ def _enqueue_alert(text, ref, kw, on_fail):
             old = _ALERT_Q.get_nowait()
             _ALERT_Q.task_done()
             log.error('live alert queue full - dropped the oldest alert: %s', str(old[0])[:80])
+            if old[4] is not None:                  # a dropped CLOSE message must still become the A10 pending re-send
+                try:
+                    old[4]()
+                except Exception as e:  # noqa: BLE001
+                    log.warning('dropped alert on_fail failed: %s', e.__class__.__name__)
         except queue.Empty:
             pass
         try:
@@ -2631,10 +2646,10 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         _persist_state()
 
 
-def _send_close_message(ctx, text, sig, silent, on_fail=None):
+def _send_close_message(ctx, text, sig, silent, on_fail=None, sync=False):
     """The ONE place a close message is sent (first send and re-send). A winning close is information (silent: no sound), a loss or an unknown result rings. Returns the message id or None."""
     with (telegram.quiet() if silent else contextlib.nullcontext()):
-        return _tg(ctx, text, ref=sig.get('id'), on_fail=on_fail)
+        return _tg(ctx, text, ref=sig.get('id'), on_fail=on_fail, sync=sync)
 
 
 CLOSE_MSG_MAX_TRIES = 12
@@ -2662,7 +2677,7 @@ def _resend_pending_close_messages(st, ctx):
                 break
             sent_tries += 1
             pend['tries'] = int(pend.get('tries') or 0) + 1
-            mid = _send_close_message(ctx, pend['text'], sig, bool(pend.get('silent')))
+            mid = _send_close_message(ctx, pend['text'], sig, bool(pend.get('silent')), sync=True)      # the re-send is synchronous (it runs last, bounded): a queued one could be lost without any marker left
             if mid is not None or pend['tries'] >= CLOSE_MSG_MAX_TRIES:
                 sig.pop(f'{p}_close_msg_pending', None)
                 if mid is None:
