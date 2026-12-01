@@ -20,6 +20,7 @@ position also happens to close, the bot layer's price-based close (already appli
 run_cycle, before sync() runs) wins - sync() never overwrites a signal that isn't still 'taken'.
 This only affects the rare case of both finishing within the same hourly window."""
 import json
+import html
 import logging
 import threading
 import time
@@ -59,7 +60,7 @@ def warn_if_live_key_is_not_read_only():
         risky = check_key_permissions()
     except Exception as e:
         log.warning('could not verify the live key is read-only: %s', e)
-        telegram.send(f'⚠️ مقدرناش نتأكد إن مفتاح Binance الحقيقي read-only بس: {str(e)[:200]}')
+        telegram.send(f'⚠️ مقدرناش نتأكد إن مفتاح Binance الحقيقي read-only بس: {html.escape(str(e)[:200])}')
         return
     if risky:
         log.error('LIVE Binance key has non-read-only permissions enabled: %s', risky)

@@ -1,3 +1,4 @@
+import html
 import itertools
 import json
 import logging
@@ -151,12 +152,25 @@ def _send(text, reply_markup=None):
             if r.status_code == 200:
                 return r.json()['result']['message_id']
             log.warning('telegram send %s %s', r.status_code, r.text[:200])
+            if r.status_code == 400 and payload.get('parse_mode') and "parse entities" in r.text.lower():
+                # item 7: dynamic text (an exception, an HTML error page) broke the HTML entities. Never lose the alert: resend once as plain text (our own tags stripped).
+                payload = dict(payload, text=_plain(text))
+                payload.pop('parse_mode', None)
+                continue
             if r.status_code == 429:
                 time.sleep(int(r.json().get('parameters', {}).get('retry_after', 5)))
         except Exception as e:
             log.warning('telegram send error %s', _redact(e))
             time.sleep(2)
     return None
+
+
+_TAGS = re.compile(r'</?(?:b|strong|i|em|u|s|code|pre|a)(?:\s[^>]*)?>', re.I)
+
+
+def _plain(text):
+    """HTML text -> plain text for the parse-error fallback: only OUR formatting tags are removed; any other '<...>' was dynamic text and stays visible."""
+    return html.unescape(_TAGS.sub('', text))
 
 
 def send_long(text, reply_markup=None, chunk_size=3500):

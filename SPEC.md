@@ -3,7 +3,7 @@
 Single written source of truth for every live behaviour. Each rule has an ID (used by SPEC_TRACE.md), the code home, and the decision: date + who, taken from PROGRESS.md "Decisions log" where one exists. **"No log entry"** means PROGRESS.md has no dated decision for it; the rule is taken from the code/docstring and Ahmed must confirm or correct it (that is a review item, not a guess at a date).
 Status of this file: first draft 2026-12-01, written from the code at branch rm/A16-broadcast-log + the part-1 fixes. Rules marked [FLAG] only apply with their flag ON (default OFF); B-items below are flags added by the independent review.
 
-**Effective values.** Defaults in config.py differ from the values Ahmed set on Railway. Railway wins and is NOT visible to the repo. To be confirmed by Ahmed and written here: RISK_PCT (log: 0.35 % since 2026-11-19; config default 0.25), LEVERAGE (log: 10x since 2026-11-09; default 5), MAX_OPEN_LIVE (log: 5 since 2026-11-09; default 3), MAX_OPEN 5 (2026-11-20), DEFAULT_EXIT_PLAN CURRENT (2026-11-23), EQUITY_STOP_PCT 15, DAILY_LOSS_LIMIT_R 3.
+**Effective values (Railway; Ahmed confirmed 2026-12-01):** RISK_PCT 0.35, LEVERAGE 10, MAX_OPEN_LIVE 5; also MAX_OPEN 5 (2026-11-20), DEFAULT_EXIT_PLAN CURRENT (2026-11-23), EQUITY_STOP_PCT 15 and DAILY_LOSS_LIMIT_R 3 (config defaults, no Railway override known). config.py defaults differ (0.25 / 5 / 3): Railway wins.
 
 ## 1. Sizing and risk caps (execution._execute_entry, trades.sizing)
 - S1 qty = balance x RISK_PCT/100 x risk_scale / |anchored entry - anchored SL|, rounded DOWN to the symbol step (never up, so real risk <= target). Anchor = the futures price when known, else spot x price_scale. Decision: RISK_PCT 0.25->1.0 % 2026-11-11, ->0.35 % 2026-11-19 (Ahmed).
@@ -14,7 +14,7 @@ Status of this file: first draft 2026-12-01, written from the code at branch rm/
 - S6 margin ISOLATED always; leverage = min(LEVERAGE, SL-safe cap from sizing, exchange bracket cap), >=1. Failure to set either = error, no entry. Decision: leverage 10x 2026-11-09 (Ahmed).
 - S7 same-direction half size (T2.2c): live OFF, testnet ON. Decision 2026-11-19 (Ahmed): live c2 stays off.
 - S8 MAX_OPEN_LIVE counts bot + manual positions, hard. MAX_OPEN (signal-tracker cap) 5, 2026-11-20 (Ahmed).
-- S9 Known property (review B4, LOW, open): sizing uses the signal's anchored entry, not price_now. Adverse move > ENTRY_PRICE_MOVE_SKIP_R (0.3R) is skipped (E1); a FAVOURABLE move before entry is unbounded, so the real risk can exceed RISK_PCT (stop is farther from the actual fill). Proposal in SPEC_TRACE (symmetric bound or re-size at price_now, HIGH, flag).
+- S9 [FLAG SIZE_AT_PRICE_NOW, B4, Ahmed 2026-12-01 option B] Sizing uses the signal's anchored entry. Without the flag a FAVOURABLE move before entry is unbounded (only an adverse move > 0.3R is skipped), so the real risk can exceed RISK_PCT. With the flag the qty is re-sized on |price_now - SL|: only ever DOWN (never above the normal sizing), the SL price unchanged; a qty that rounds to 0 is skipped as min-notional. `<p>_resized_from_qty` records the original; `<p>_real_risk_usd` uses the larger of the two stop distances.
 
 ## 2. Entry checks, in order (live and testnet unless stated)
 - E2 symbol has a manual position -> skip `skipped_manual_position` (live).
@@ -25,13 +25,14 @@ Status of this file: first draft 2026-12-01, written from the code at branch rm/
 - E6 symbol_tradable false -> `skipped_not_tradable`; unreadable -> fail-open, or fail-closed under the flag (A4: no log entry for the date).
 - E1 price moved > ENTRY_PRICE_MOVE_SKIP_R (0.3R) against the signal -> `skipped_price_move`.
 - E9 entry is a MARKET order with client id `<signal>-E`, idempotent (lookup before retry). An unconfirmed entry stays `entering`; recovery adopts+protects or settles (T0.13, 2026-11-16). Zero-fill response: positionRisk is the truth.
+- E10 [FLAG LIVE_BALANCE_FAIL_BLOCK, B3, Ahmed 2026-12-01] while the hourly live balance read has failed BALANCE_FAIL_ALERT_N (3) cycles in a row, NEW live entries are skipped `skipped_balance_unreadable` (fail closed); the first successful hourly read lifts the block and sends one message. In memory only (a restart starts clean). Testnet never blocked.
 - Fail-closed rule [FLAG]: LIVE_ENTRY_FAIL_CLOSED applies to LIVE only; testnet stays fail-open.
 
 ## 3. Stop loss (execution._ensure_sl, _place_protective_orders)
 - L1 Every live position has an exchange SL (STOP_MARKET, closePosition, CONTRACT_PRICE) placed right after the fill. The SL is never removed or widened (CLAUDE.md standing rule). `_ensure_sl` is idempotent (client id `<id>-SL[-gN]`).
 - L2 Missing SL: retried every reconcile pass and by the 10 s SL watchdog until MAX_SL_RESTORE_ATTEMPTS definite failures or SL_PROTECTION_DEADLINE_SECONDS (60) without confirmation -> forced market close. Unknown (lookup failed) does not count as an attempt but the deadline applies.
 - L3 SL id held by a dead order (CANCELED/EXPIRED/REJECTED) -> adopt a live twin, else ONE fresh id (order_gen +1), only while the real position is open on the exit side (T0.4d, 2026-11-12).
-- L4 [FLAG SL_ALGO_STATUS_STRICT, B1] An SL algo order in TRIGGERING/TRIGGERED/FINISHED with the position STILL open is not a protecting SL: re-place under a fresh id; position unreadable -> not confirmed ('unknown', sl_missing). Flat position -> left alone. Binance (ALGO_UPDATE docs): TRIGGERING = condition met, forwarded to the matching engine; TRIGGERED = placed in the engine; FINISHED = the triggered order was filled OR cancelled. Without the flag the old behaviour stays: only CANCELED/CANCELLED/EXPIRED/REJECTED count as missing, so a fired-but-failed SL is reported as present.
+- L4 [FLAG SL_ALGO_STATUS_STRICT, B1; Ahmed 2026-12-01: re-place under a fresh id, the -2021 close-at-market path stays] An SL algo order in TRIGGERING/TRIGGERED/FINISHED with the position STILL open is not a protecting SL: re-place under a fresh id; position unreadable -> not confirmed ('unknown', sl_missing). Flat position -> left alone. Binance (ALGO_UPDATE docs): TRIGGERING = condition met, forwarded to the matching engine; TRIGGERED = placed in the engine; FINISHED = the triggered order was filled OR cancelled. Without the flag the old behaviour stays: only CANCELED/CANCELLED/EXPIRED/REJECTED count as missing, so a fired-but-failed SL is reported as present.
 - L5 SL trigger already passed (-2021) -> close at market, counts as protected.
 - X2 (T0.5, 2026-11-13) The exchange SL is never cancelled while the position is open: every close = close reduceOnly -> verify flat -> cancel leftovers; a failed close keeps the orders.
 
@@ -50,7 +51,7 @@ Status of this file: first draft 2026-12-01, written from the code at branch rm/
 - Q2 EQUITY_STOP_ISOLATED (A8): off | log | on; `on` uses the LOWER of wallet+crossUnPnl and wallet+sum(position unrealised), so it can only trip earlier. Stated "isolated on" by the task brief; the log has no dated entry for switching it on.
 - Q3 Baseline: auto-snapshot on the first switch to CONFIRM/AUTO; `/reset_baseline` (two-tap) sets it to the current equity (done 2026-11-23, about 308 $, Ahmed); deposits/withdrawals adjust it by the same amount (never counted as profit/loss); env LIVE_START_EQUITY, if set, always wins and is never adjusted. No baseline -> equity stop skipped.
 - Q4 Rolling-average guard: average live_realized_R of the last LIVE_ROLLING_WINDOW_TRADES (100) closed live trades < LIVE_ROLLING_AVG_R_THRESHOLD (-0.10) -> force MANUAL; not applied until 100 trades exist.
-- Q5 A failed balance fetch in the hourly cycle skips the equity stop (warning only, pre-B3). B3: consecutive failed cycles are counted and ONE loud Telegram alert goes out at BALANCE_FAIL_ALERT_N (3); not a flag (alert only). Blocking new entries meanwhile is NOT implemented - proposal: block on streak >= N under a flag, because the equity stop is blind during that time.
+- Q5 A failed balance fetch in the hourly cycle skips the equity stop (warning only, pre-B3). B3: consecutive failed cycles are counted and ONE loud Telegram alert goes out at BALANCE_FAIL_ALERT_N (3); not a flag (alert only). Blocking new entries meanwhile: E10 (flag LIVE_BALANCE_FAIL_BLOCK); recovery message on the first good read.
 
 ## 6. Modes, restarts, stop-all, watchdogs
 - M1 Modes: MANUAL (signals only), CONFIRM (button per signal), AUTO (every signal executes). Force-MANUAL by Q1/Q4 is applied and announced once per transition.
@@ -64,6 +65,8 @@ Status of this file: first draft 2026-12-01, written from the code at branch rm/
 - T1 Ownership: commands only from TELEGRAM_CHAT_ID; backups go to BACKUP_CHAT_ID; the friends' channel is a separate bot (section 8).
 - T2 Loud vs quiet: routine information (TP leg filled, winning close, daily report, clean restart) is sent inside `telegram.quiet()` (no sound); everything else is loud: missing SL, failed close, stop/force-MANUAL, errors, skips caused by safety, balance-fail alert. A new loud/quiet choice must be explicit (A2).
 - T3 One close message per real close (announce-once marker persisted before sending, T2.dup 2026-11-17; A10 close message).
+- T6 (review item 7) Dynamic text in an HTML-mode message (exceptions, error pages, reasons) is html.escape'd at the call site (execution _mark_error / URGENT alerts, bot.py and account_sync alerts); and telegram._send, on a 400 "can't parse entities", resends ONCE as plain text (our own tags stripped) so an alert is never lost to markup.
+- T7 [FLAG TELEGRAM_ASYNC_LIVE, review item 8] live-engine messages go through a bounded queue (200, drop-oldest) and ONE sender thread, so the SL watchdog / reconcile / flat-check never wait on Telegram I/O (a send can block ~50 s, longer on a 429). Loud/quiet and the message ref are kept. A refused close message still becomes the A10 pending re-send (on_fail), re-sent synchronously by the existing reconcile step. Testnet engine unaffected.
 - T4 Messages are Arabic (Egyptian); no secret (token, key, URL of the watchdog) is ever in a message or log. TESTNET_NOTIFY off by default (testnet engine silent).
 - T5 AUTO tracker messages (signal-tracker TP/SL of the SIGNAL, not the trade) off by default [FLAG AUTO_TRACKER_MESSAGES] (open follow-up from 2026-11-12, resolved by the flag).
 
