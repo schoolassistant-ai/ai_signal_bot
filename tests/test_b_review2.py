@@ -316,3 +316,46 @@ def test_item8_flush_alerts_waits_for_the_queue(monkeypatch, asyncq):
     monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: got.append(text) or 1)
     execution._tg(L, 'last words')
     assert execution.flush_alerts(5.0) is True and got == ['last words']
+
+
+def test_review_a_command_path_balance_check_on_another_thread_never_counts(monkeypatch):
+    _risk_env(monkeypatch, fail=True)
+    execution._BAL_TL.v = True                                                 # "the cycle thread is inside live_risk_check_cycle"
+    try:
+        t = threading.Thread(target=lambda: execution.live_risk_check({}))
+        t.start(); t.join()
+        assert execution._BAL_FAIL['streak'] == 0
+    finally:
+        execution._BAL_TL.v = False
+
+
+def _closed_sig(queued_age):
+    import time as _t
+    return {'id': 'C1', 'symbol': 'PEPEUSDT', 'live_status': 'closed',
+            'live_close_msg_pending': {'text': 'closed!', 'silent': False, 'tries': 0, 'queued_at': _t.time() - queued_age}}
+
+
+def test_review_a_pending_marker_of_a_message_still_in_the_queue_is_not_re_sent(monkeypatch):
+    got = []
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: got.append(text) or 3)
+    monkeypatch.setattr(execution, '_persist_state', lambda: None)
+    sig = _closed_sig(5)
+    execution._resend_pending_close_messages({'open': [], 'closed': [sig]}, L)
+    assert got == [] and 'live_close_msg_pending' in sig
+
+
+def test_review_an_old_marker_of_a_queued_close_message_is_re_sent_after_a_crash(monkeypatch):
+    got = []
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: got.append(text) or 3)
+    monkeypatch.setattr(execution, '_persist_state', lambda: None)
+    sig = _closed_sig(execution.CLOSE_MSG_QUEUED_GRACE_S + 60)
+    execution._resend_pending_close_messages({'open': [], 'closed': [sig]}, L)
+    assert got == ['closed!'] and 'live_close_msg_pending' not in sig
+
+
+def test_review_on_ok_runs_when_the_queued_message_is_accepted(monkeypatch, asyncq):
+    monkeypatch.setattr(telegram, 'send', lambda *a, **k: 11)
+    hit = []
+    execution._tg(L, 'closed', on_ok=lambda: hit.append('ok'))
+    execution._ALERT_Q.join()
+    assert hit == ['ok']
