@@ -285,8 +285,15 @@ def _tg(ctx, text, ref=None, sync=False, **kw):
     if ctx is _LIVE_CTX and config.TELEGRAM_ASYNC_LIVE and not sync:
         _enqueue_alert(text, ref, kw, on_fail, on_ok)      # item 8: never block a safety thread on Telegram I/O
         return _QUEUED
+    return _raw_send(text, ref, kw)
+
+
+def _raw_send(text, ref, kw, quiet=False):
+    """THE one place an engine message reaches telegram.send (the gate test pins that there is exactly one such call in this module). quiet=True re-applies the quiet context
+    on the alert thread; on the caller's thread the caller's own quiet context is already active."""
     with telegram.ref(ref):
-        return telegram.send(text, **kw)
+        with (telegram.quiet() if quiet else contextlib.nullcontext()):
+            return telegram.send(text, **kw)
 
 
 # ---- item 8 (config.TELEGRAM_ASYNC_LIVE): live alerts leave through a bounded queue + ONE sender thread ----
@@ -302,9 +309,7 @@ def _alert_worker():
         try:
             mid = None
             try:
-                with telegram.ref(ref):
-                    with (telegram.quiet() if quiet else contextlib.nullcontext()):
-                        mid = telegram.send(text, **kw)
+                mid = _raw_send(text, ref, kw, quiet)
             except Exception as e:  # noqa: BLE001
                 log.warning('queued alert send failed: %s', e.__class__.__name__)
             if mid is not None and on_ok is not None:
@@ -378,8 +383,7 @@ def _enqueue_alert(text, ref, kw, on_fail, on_ok=None):
     log.error('live alert queue full of loud messages - sending this loud one synchronously: %s', text[:80])
     mid = None
     try:
-        with telegram.ref(ref):
-            mid = telegram.send(text, **kw)
+        mid = _raw_send(text, ref, kw)
     except Exception as e:  # noqa: BLE001
         log.warning('synchronous fallback send failed: %s', e.__class__.__name__)
     if mid is not None and on_ok is not None:
