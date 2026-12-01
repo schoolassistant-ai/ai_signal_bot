@@ -1,8 +1,16 @@
 # DESIGN NOTE (no code): daily reconciliation + production invariant monitors
 Phase 0, 2026-12-01 (renamed from DESIGN_RECONCILIATION_MONITORS.md; extended with the existing building blocks, the alert format and the rollout). Read-only by construction: nothing here places, cancels or edits an order, and nothing writes bot state.
 
-## 1. Where it runs
-A separate small process (own Railway service, or the trainer service on a daily schedule outside the 2nd 03:00-06:00 UTC window). It uses the READ-ONLY guarded client (`binance_account`: GET only, a write verb raises - the same one the A3 watchdog uses) and reads the bot's journal/state from a copy: the daily backup archive (already sent to BACKUP_CHAT_ID / the bucket) or a read-only volume mount. It never imports bot, execution, trades or telegram code paths that can trade. Alerts go to the owner chat through a plain sender (its own token is NOT needed: reuse the bot token only via a send-only wrapper; failure to alert is logged and retried next run).
+## 1. Where it runs (decided by Ahmed 2026-12-01: INSIDE the bot, as its own read-only daily thread; no separate service)
+The reconciler and the monitors are one more daemon thread of the bot process (`recon.py`, started from bot.py like the A3 watchdog), because the Binance keys are IP-restricted to the bot's service and a second service would need its own key and its own IP allow-list.
+Isolation rules (each pinned by a test, copied from the A3/A15 pattern):
+- **Flag default OFF** (`RECON_ENABLED`); with it off no thread starts and G2 fingerprints are unchanged.
+- **Read-only:** it uses the guarded read-only client (`binance_account`: GET only, a write verb raises). It places, cancels and edits nothing and imports no module that can (`execution`, order functions) - it imports `journal`/`trades` helpers for READING only.
+- **Never inside `trades.LOCK` for long:** it takes the lock only to copy what it needs (`copy.deepcopy` of the closed live trades of the window, the baseline fields, the open-position list), releases it, and works on the copy. All network calls and all computing happen on the copy. It never writes bot state: its own results go to its own file `DATA_DIR/recon/YYYY-MM-DD.json`.
+- **A failure can never reach trading:** the whole thread body is wrapped (exceptions logged by class only, next run tomorrow), it has a hard wall-clock budget per run (e.g. 120 s) and a request budget (a fixed small number of calls per trade), it backs off on any 418/429 and stops for the day, and it runs at ~00:30 UTC (not in the :00-:10 weight rush of the hourly cycle).
+- **Alerts** go through the normal `telegram.send` (quiet for the green digest, loud for a broken tolerance); a failure to send is logged and retried the next run.
+- Reads the state it needs from the live process (a copy, above), so the "state from the daily backup (up to 24 h old)" question of the first draft is gone.
+The monitors (section 3) run in the SAME thread family: a second read-only thread `monitors` with a 5-minute tick next to the A3 verifier logic, same rules.
 
 ## 2. Daily reconciliation (once per UTC day, ~00:30 UTC, covers the previous UTC day)
 **R-A Journal vs Binance.** For every live trade closed in the window:
@@ -32,12 +40,10 @@ Alert hygiene: de-duplicate per (monitor, symbol) for 6 h; every alert states wh
 2. M-SL (including B1 statuses), M-SIZE, M-DUP - reuse watchdog code.
 3. M-RISK, M-CLOSE, M-BASE, M-BCAST.
 4. R-B replay (largest: depends on the simulator exposing a single-signal replay).
-Each step ships LOW tier (separate read-only process, no bot file touched), behind its own enable variable, default off.
+Each step ships behind its own flag, default off. Because the thread lives in the bot process it is NOT a LOW-tier change: it gets the safety-reviewer and the full matrix like any bot change (the isolation tests above are the main thing the reviewer checks).
 
 ## 5. Open questions for Ahmed
-- Run it as a new Railway service (cost ~ a few $/month) or inside the trainer service (free but shares its deploys)?
-- OK to read the state from the daily backup (up to 24 h old) for R-A, or must it be live (needs a read-only volume share or a state endpoint)?
-- Tolerances above are my proposal; please confirm or change.
+- Tolerances in section 2 and 3 are my proposal; please confirm or change. (Where it runs: decided, section 1.)
 
 ## 6. Existing building blocks to reuse (checked in the repo, nothing new has to be invented)
 | Need | Already there |
@@ -56,7 +62,7 @@ So the work is mostly glue + tolerances, not new trading logic.
 - Red (loud, one message per problem class per day): `RECON ALERT 2026-12-01: ENAUSDT journal PnL -1.20 $ vs Binance income -1.62 $ (diff 0.42 $ > 0.05 $) - commission missing? Check /repair_costs`. The text names the trade, both numbers, the tolerance and the command to use.
 - The reconciler itself is monitored: no run by 02:00 UTC, or two failed runs in a row, is a loud alert from the WATCHDOG check (a second pair of eyes), not from the reconciler.
 
-## 8. Rollout (each step LOW tier, default off, separate process)
+## 8. Rollout (HIGH-adjacent because it runs inside the bot process: each step behind RECON_ENABLED, default off, safety review + one full matrix per batch)
 1. R-A on the last 30 days of closed live trades, dry run, output only to a file: shows the real size of today's discrepancies before any alert exists (this also gives the data to tune the tolerances).
 2. Turn on the loud alert for R-A; then M-SL / M-SIZE / M-DUP; then M-RISK (measures B4 and the effect of SIZE_AT_PRICE_NOW), M-CLOSE, M-BASE, M-BCAST; R-B last.
 3. A monitor only becomes loud after one clean week in quiet mode, so a wrong threshold never wakes Ahmed up for a false alarm.
