@@ -90,3 +90,16 @@ Thin / partial (tests exist, part of the rule unproven):
 | B6 | LOW | DAILY_LOSS_LIMIT_R counts closed trades only | Documented in SPEC D1; optional "closed + open risk <= 3R" = Ahmed's later choice | DOCUMENTED |
 
 Verification (2026-12-01, after part 2): see the final report; tests/test_b_review1.py + test_b_review2.py = 45 tests. New flags (all default off, not yet in config.FEATURE_FLAGS so /flags text is unchanged): SL_ALGO_STATUS_STRICT, LIVE_BALANCE_FAIL_BLOCK, SIZE_AT_PRICE_NOW, TELEGRAM_ASYNC_LIVE.
+
+## Follow-ups agreed with Ahmed 2026-12-01 (next branch; TELEGRAM_ASYNC_LIVE STAYS OFF until they are done)
+From the last safety review of the async alert queue (all only matter with TELEGRAM_ASYNC_LIVE=on; none can lose money):
+1. (MEDIUM) The single alert thread can block on `trades.LOCK` in `_pend` / `_clear`, delaying loud alerts queued behind it. Fix: acquire the lock with a timeout and fall back to a lock-free dict write.
+2. (LOW) `float(pend['queued_at'])` in `_resend_pending_close_messages` is unguarded: a corrupt value aborts the re-send pass; a future-dated value is never re-sent. Fix: try/except (bad value = 0) and clamp the age to `0 <= age < CLOSE_MSG_QUEUED_GRACE_S`.
+3. (LOW, accepted at-least-once) a queue backlog longer than the 180 s grace can produce ONE duplicate close message (never a lost one). Fix: mark the message as sent-by-worker with a per-message id so the re-send skips an item the worker still holds.
+Also noted: the latent self-deadlock if a LIVE close message ever becomes quiet (`silent=True`) while its caller holds `trades.LOCK` (drop paths run `_pend` on the caller thread); today closes are loud, so it is not reachable.
+
+## Verification record of this branch (2026-12-01)
+- Part 1 head d4eea3a: local cheap gate PASS (1384 s).
+- Final code head 44d5be0: local cheap gate PASS with the new `.venv` (1306 s, 1689 in chunk 7, 0 failed); GitHub `tier=cheap` run 46596986410 SUCCESS. The earlier full matrix on a5b8c25 passed every G2 leg and every G1 chunk except chunk 7 (test_no_engine_message_bypasses_the_gate: a second `telegram.send(` call site), fixed in 44d5be0.
+- Safety reviews (3 passes, whole diff + deltas): no blockers; every finding fixed or listed above.
+- The final full matrix (the evidence for the master push, not before 2026-12-02 06:00 UTC) is recorded below by the commit that follows it.
