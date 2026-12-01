@@ -1,5 +1,5 @@
 # DESIGN NOTE (no code): daily reconciliation + production invariant monitors
-Phase 0, 2026-12-01. Read-only by construction: nothing here places, cancels or edits an order, and nothing writes bot state.
+Phase 0, 2026-12-01 (renamed from DESIGN_RECONCILIATION_MONITORS.md; extended with the existing building blocks, the alert format and the rollout). Read-only by construction: nothing here places, cancels or edits an order, and nothing writes bot state.
 
 ## 1. Where it runs
 A separate small process (own Railway service, or the trainer service on a daily schedule outside the 2nd 03:00-06:00 UTC window). It uses the READ-ONLY guarded client (`binance_account`: GET only, a write verb raises - the same one the A3 watchdog uses) and reads the bot's journal/state from a copy: the daily backup archive (already sent to BACKUP_CHAT_ID / the bucket) or a read-only volume mount. It never imports bot, execution, trades or telegram code paths that can trade. Alerts go to the owner chat through a plain sender (its own token is NOT needed: reuse the bot token only via a send-only wrapper; failure to alert is logged and retried next run).
@@ -38,3 +38,25 @@ Each step ships LOW tier (separate read-only process, no bot file touched), behi
 - Run it as a new Railway service (cost ~ a few $/month) or inside the trainer service (free but shares its deploys)?
 - OK to read the state from the daily backup (up to 24 h old) for R-A, or must it be live (needs a read-only volume share or a state endpoint)?
 - Tolerances above are my proposal; please confirm or change.
+
+## 6. Existing building blocks to reuse (checked in the repo, nothing new has to be invented)
+| Need | Already there |
+|---|---|
+| Read-only Binance access | `binance_account.py` (GET only; a write verb raises) - the A3 watchdog uses it |
+| Real PnL of a trade from the exchange | `journal.resolve_close` / `journal._real_pnl_window` (REALIZED_PNL + COMMISSION + FUNDING_FEE in the trade window) |
+| Per-trade record | `sig['live_*']` fields in the state (entry/exit prices, qty, `live_real_risk_usd`, `live_exit_reason`, `live_exit_legs`) + the daily backup archive |
+| Every message the bot sent | `DATA_DIR/telegram_sent.jsonl` (time, ok, ref = trade id, first line) |
+| Deterministic exit logic to replay | `trades.update` (SL/TP1-3/48 h semantics) and the long-run simulation harness; shadow books already open hypothetical trades with the SAME rules |
+| A "two passes in a row" alert filter | `watchdog.py` |
+| Alert sender | `telegram.send` with `telegram.quiet()` for the green daily digest |
+So the work is mostly glue + tolerances, not new trading logic.
+
+## 7. Alert format (what Ahmed sees)
+- Green (quiet): `RECON 2026-12-01: 7 trades | fills OK | PnL diff max 0.03 $ | replay diff max 0.08 R | 9/9 monitors green`.
+- Red (loud, one message per problem class per day): `RECON ALERT 2026-12-01: ENAUSDT journal PnL -1.20 $ vs Binance income -1.62 $ (diff 0.42 $ > 0.05 $) - commission missing? Check /repair_costs`. The text names the trade, both numbers, the tolerance and the command to use.
+- The reconciler itself is monitored: no run by 02:00 UTC, or two failed runs in a row, is a loud alert from the WATCHDOG check (a second pair of eyes), not from the reconciler.
+
+## 8. Rollout (each step LOW tier, default off, separate process)
+1. R-A on the last 30 days of closed live trades, dry run, output only to a file: shows the real size of today's discrepancies before any alert exists (this also gives the data to tune the tolerances).
+2. Turn on the loud alert for R-A; then M-SL / M-SIZE / M-DUP; then M-RISK (measures B4 and the effect of SIZE_AT_PRICE_NOW), M-CLOSE, M-BASE, M-BCAST; R-B last.
+3. A monitor only becomes loud after one clean week in quiet mode, so a wrong threshold never wakes Ahmed up for a false alarm.
