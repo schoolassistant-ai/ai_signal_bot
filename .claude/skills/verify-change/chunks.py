@@ -33,7 +33,7 @@ CHUNKS = {
           'sizing', 'time_boundaries', 'trades_update', 'user_layer', 'xs_reference_population',
           'migrate_predictions_csv'],
     '5': ['binance_live_execution', 'duplicate_order_safety', 'sim_sl_invariant', 'sim_fault_streams', 'mode_resume', 'fake_exchange_reduce_only',
-          'symbol_ownership', 'journal', 'mode', 'a10_close_message', 'a11_msg_fixes', 'a12_manual_close_scale', 'a13_spotfeed_diag', 'a14_target_names', 'a15_broadcast'],
+          'symbol_ownership', 'journal', 'mode', 'a10_close_message', 'a11_msg_fixes', 'a12_manual_close_scale', 'a13_spotfeed_diag', 'a14_target_names', 'a15_broadcast', 'b_review1', 'b_review2'],
     '6': ['exit_plans', 'exit_plans_execution', 'live_check', 'live_confirm_auto', 'live_risk_limits',
           'exec_debug_and_e2e_commands', 'testnet_e2e', 'live_account_smoke', 'a9_spot_import'],
     # new test files added by later roadmap tasks go into chunk 7 (or a new chunk) - --check enforces it

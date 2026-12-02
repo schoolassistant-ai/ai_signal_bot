@@ -1,5 +1,9 @@
-"""The LOCAL gate (CI policy 2026-11-24, amended: the laptop has 8 GB RAM, so G2 is NOT run locally by default): chunk check + G1 chunks one at a time, then ONE line
+﻿r"""The LOCAL gate (CI policy 2026-11-24, amended: the laptop has 8 GB RAM, so G2 is NOT run locally by default): chunk check + G1 chunks one at a time, then ONE line
 `LOCAL CHEAP GATE: PASS` / `FAIL`.
+
+    LOCAL ENVIRONMENT (2026-12-01): the global Python is not used. One-time setup, in the repo root:
+        py -3.12 -m venv .venv ; .venv\Scripts\python.exe -m pip install -r requirements.txt pytest psutil hypothesis      (.venv/ is in .gitignore)
+    then run everything with it:  .venv\Scripts\python.exe tools/cheap_gate.py   (the chunks run with the same interpreter: sys.executable)
 
     python tools/cheap_gate.py                 # chunk check, chunks 1-7, fuzz-fast, fuzz-slow (G1 only; G2 runs on GitHub: gh workflow run verify --ref <branch> -f tier=cheap)
     python tools/cheap_gate.py --with-g2       # ... and the G2 3 % fingerprint check locally (needs a machine with the memory; about 10-15 min more)
