@@ -81,7 +81,7 @@ def test_the_table_has_every_cell_and_internally_consistent_numbers(world, tmp_p
     # the TP1 / CURRENT cells use the same simulator as the T1.5 live-setup block: the same TP1 numbers
     live = M.live_setup_report(D, world['raw'], world['grid0'], span_h)
     t1 = r['plans']['TP1']['cells']
-    assert t1['c2_on|1%']['maxdd_mtm_pct'] == live['by_risk']['1%']['c2_on']['maxdd_mtm_pct'] and t1['c2_off|0.25%']['return_pct'] == live['by_risk']['0.25%']['c2_off']['return_pct']
+    assert t1['c2_on|0.35%']['maxdd_mtm_pct'] == live['by_risk']['0.35%']['c2_on']['maxdd_mtm_pct'] and t1['c2_off|0.25%']['return_pct'] == live['by_risk']['0.25%']['c2_off']['return_pct']
     txt = M.format_decision_table(r)
     assert 'DECISION TABLE (descriptive, not a verdict)' in txt and "bot's 15 % stop (equity below 85 % of the START baseline)" in txt
     assert txt.count(chr(10)) >= 44 and 'plan CURRENT' in txt and 'risk 0.35%' in txt
