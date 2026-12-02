@@ -585,6 +585,7 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS, pit
     hold = {p: np.zeros(n_sig, np.int64) for p in plans}
     paths = {p: [None] * n_sig for p in plans}
     forced = np.zeros(n_sig, dtype=bool)                 # CURRENT only: the 48 h time exit falls AFTER the pair's last real bar (a delisted pair: closed at the last close)
+    entry_pad = np.zeros(n_sig, dtype=bool)              # CURRENT only: the ENTRY bar is already padding (must stay empty: the last real bar is not an executable entry)
     expo = np.zeros(n_sig)                               # R value of a 100 % move at that forced close (fraction closed * exit price / (SL_ATR * ATR))
     coins = D['coins']
     for j in np.unique(cid):
@@ -601,6 +602,8 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS, pit
             for p in plans:
                 r = XR.simulate(o, hi, lo, cl, i, atr[i], int(side[k]), SR.PLANS[p])
                 R[p][k], hold[p][k], paths[p][k] = r['R'], r['hold'], r['path']
+                if p == 'CURRENT' and last_real is not None and int(t[i + 1]) > last_real:
+                    entry_pad[k] = True
                 if p == 'CURRENT' and last_real is not None and r.get('tfrac', 0.0) > 0 and int(t[i + r['hold']]) > last_real:
                     forced[k], expo[k] = True, r['tfrac'] * cl[i + r['hold']] / (XR.SL_ATR * atr[i])
     months = max(span_h / 730.5, 1e-9)
@@ -617,7 +620,7 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS, pit
         if p == 'CURRENT':
             try:
                 import pit_universe as PU
-                pl['gate0'] = PU.gate0_block(R[p][tk], forced[tk], expo[tk], h[tk], grid0_ms, halves)
+                pl['gate0'] = PU.gate0_block(R[p][tk], forced[tk], expo[tk], h[tk], grid0_ms, halves, entry_pad[tk])
             except Exception as e:  # noqa: BLE001
                 pl['gate0'] = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
         for c2name, w in (('c2_on', wc2), ('c2_off', None)):

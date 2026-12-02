@@ -318,9 +318,9 @@ def arm_stats(R, day, half, halves=None):
     return dict(n=int(n), mean_R=round(m, 4), se_day=round(se, 4), lb95=round(m - Z95 * se, 4), by_half=byh, halves_pos=int(sum(1 for v in byh.values() if v is not None and v > 0)), halves_n=len(keys))
 
 
-def gate0_block(R, forced, expo, h, grid0_ms, halves=None):
+def gate0_block(R, forced, expo, h, grid0_ms, halves=None, entry_pad=None):
     """The Gate-0 numbers of one arm for the TAKEN trades of the CURRENT plan: base, S-5 and S-30 (the forced close charged an extra 5 % / 30 % adverse move: R - x * expo, expo = fraction closed at the
-    time exit * exit price / (2 ATR) = the R value of a 100 % move), the forced-close trades (count, mean R, share of all losses in R), and the arm stats of each. Trades are keyed by entry day / half-year."""
+    time exit * exit price / (2 ATR) = the R value of a 100 % move), the forced-close trades (count, mean R, share of all losses in R; the share's denominator is the loss total of THAT sensitivity), and the arm stats of each. Trades are keyed by entry day / half-year."""
     R = np.asarray(R, dtype=np.float64)
     forced = np.asarray(forced, dtype=bool)
     expo = np.asarray(expo, dtype=np.float64)
@@ -334,7 +334,7 @@ def gate0_block(R, forced, expo, h, grid0_ms, halves=None):
         a = arm_stats(Rx, day, half, halves)
         loss = float(-Rx[Rx < 0].sum())
         fl = float(-Rx[forced & (Rx < 0)].sum())
-        a['forced'] = dict(n=int(forced.sum()), mean_R=round(float(Rx[forced].mean()), 4) if forced.any() else None, share_of_losses_pct=round(100 * fl / loss, 2) if loss > 0 else 0.0)
+        a['forced'] = dict(entry_in_padding=int(np.sum(entry_pad)) if entry_pad is not None else 0, n=int(forced.sum()), mean_R=round(float(Rx[forced].mean()), 4) if forced.any() else None, share_of_losses_pct=round(100 * fl / loss, 2) if loss > 0 else 0.0)
         out[name] = a
     return out
 
@@ -356,7 +356,7 @@ def format_gate0(g0, arm):
     L = [f'GATE 0 NUMBERS - arm {arm} (CURRENT plan, taken trades, c2 off; descriptive; S-5 / S-30 charge the dead-pair forced close an extra 5 % / 30 % adverse move and are NEVER part of the verdict):']
     for name, a in g0.items():
         f = a['forced']
-        L.append(f"  {name:<5} n={a['n']} meanR={a['mean_R']} dayblockSE={a['se_day']} lb95={a['lb95']} halves+ {a['halves_pos']}/{a['halves_n']} by half {a['by_half']} | forced closes: n={f['n']} meanR={f['mean_R']} share of losses {f['share_of_losses_pct']} %")
+        L.append(f"  {name:<5} n={a['n']} meanR={a['mean_R']} dayblockSE={a['se_day']} lb95={a['lb95']} halves+ {a['halves_pos']}/{a['halves_n']} by half {a['by_half']} | forced closes: n={f['n']} meanR={f['mean_R']} share of losses {f['share_of_losses_pct']} % (of that sensitivity's loss total) | entries already in padding: {f['entry_in_padding']}")
     L.append('GATE0_JSON ' + json.dumps({'arm': arm, 'g0': g0}, sort_keys=True))
     return chr(10).join(L)
 
@@ -369,7 +369,9 @@ def compare_logs(sv_text, pit_text):
                 return json.loads(line[len('GATE0_JSON '):])
         raise ValueError('no GATE0_JSON line')
     sv, pit = load(sv_text)['g0'], load(pit_text)['g0']
-    L = ['GATE 0 CUT-OFF (PIT versus SV, PREREG_GATE0_PIT section 5; judged on the base cell, S-5 / S-30 shown next to it):']
+    if sv['base']['halves_n'] != pit['base']['halves_n']:
+        raise ValueError(f"the arms count different half-years ({sv['base']['halves_n']} vs {pit['base']['halves_n']}): not like for like")
+    L = ['GATE 0 CUT-OFF (PIT versus SV, PREREG_GATE0_PIT section 5; every PIT cell, S-5 and S-30 included, is compared against the SV BASE cell):']
     for name in pit:
         c = cutoff_row(pit[name], sv['base'])
         L.append(f"  {name:<5} PIT meanR {pit[name]['mean_R']:+.3f} (lb95 {pit[name]['lb95']:+.3f}, halves+ {pit[name]['halves_pos']}/{pit[name]['halves_n']}) vs SV {sv['base']['mean_R']:+.3f}: diff {c['diff']:+.3f} -> {c['row']}")

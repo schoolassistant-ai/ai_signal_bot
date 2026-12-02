@@ -185,3 +185,13 @@ def test_simulate_reports_the_fraction_closed_by_the_time_exit():
     h2 = np.full(n, 100.0); h2[10] = 104.0                          # CURRENT leg 1 (0.5 at 2R = 4 ATR) hits, leg 2 stays
     r2 = XR.simulate(o, h2, l, c, 5, 1.0, 1, XR.PLANS['CURRENT'])
     assert r2['tfrac'] == 0.5
+
+
+def test_compare_logs_refuses_unequal_half_year_counts():
+    import json
+    def log(hn):
+        a = dict(n=1, mean_R=0.1, se_day=0.1, lb95=0.1, by_half={}, halves_pos=4, halves_n=hn, forced=dict(n=0, mean_R=None, share_of_losses_pct=0.0, entry_in_padding=0))
+        return 'GATE0_JSON ' + json.dumps({'arm': 'x', 'g0': {'base': a, 'S-5': a, 'S-30': a}})
+    assert 'EDGE HOLDS' in PU.compare_logs(log(5), log(5))
+    with pytest.raises(ValueError):
+        PU.compare_logs(log(5), log(6))
