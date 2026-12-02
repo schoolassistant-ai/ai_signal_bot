@@ -255,7 +255,7 @@ def test_non_owner_gets_silence_for_the_command_and_the_button(env):
 def test_missing_reply_download_failure_and_bad_file_use_the_exact_texts(env):
     tg, runner = env
     bot.handle_message(msg(doc=False))
-    assert tg.msgs[-1] == 'ردّ بـ /import_model على ملف الموديل (fut_challenger_*.tar.gz).'
+    assert tg.msgs[-1] == bot.IMPORT_NEED_FILE_TEXT and 'fut_challenger_*.tar.gz' in bot.IMPORT_NEED_FILE_TEXT and 'package.tar.gz' in bot.IMPORT_NEED_FILE_TEXT
     tg.blob = None
     bot.handle_message(msg())
     assert tg.msgs[-1] == '⚠️ مقدرتش أنزّل الملف (الحد 20MB للبوت).'

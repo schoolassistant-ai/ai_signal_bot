@@ -1104,7 +1104,7 @@ IMPORT_PENDING_TTL = timedelta(minutes=10)
 _IMPORT_PENDING = {}  # token -> {'pkg', 'at'}; in memory only, the latest /import_model
 
 
-IMPORT_NEED_FILE_TEXT = 'ردّ بـ /import_model على ملف الموديل (fut_challenger_*.tar.gz).'
+IMPORT_NEED_FILE_TEXT = 'ردّ بـ /import_model على ملف الموديل: fut_challenger_*.tar.gz (موديل الفيوتشرز) أو package.tar.gz (الباكدج الشهري للسبوت - حوّله للبوت الأول، وبعدين ردّ على الملف المحوّل).'
 IMPORT_DOWNLOAD_FAILED_TEXT = '⚠️ مقدرتش أنزّل الملف (الحد 20MB للبوت).'
 IMPORT_CANCEL_TEXT = 'تم الإلغاء - مفيش حاجة اتغيرت.'
 IMPORT_EXPIRED_TEXT = 'انتهت مهلة التأكيد - ابعت /import_model تاني.'
