@@ -68,9 +68,9 @@ def test_member_masks_follow_the_quarter_populations_and_stop_at_the_last_real_b
     n = 100 * 24
     last = {'BTCUSDT': g0 + (n - 1) * H, 'AAAUSDT': g0 + 70 * D, 'BBBUSDT': g0 + (n - 1) * H}
     m = PU.member_masks(sched, last, g0, n)
-    assert not m['BTCUSDT'][:10 * 24].any() and m['BTCUSDT'][10 * 24:].all()                  # no population before the first quarter start in the schedule
+    assert not m['BTCUSDT'][:10 * 24].any() and m['BTCUSDT'][10 * 24:-1].all() and not m['BTCUSDT'][-1]                  # no population before the first quarter start in the schedule
     assert m['AAAUSDT'][10 * 24] and m['AAAUSDT'][50 * 24 - 1] and not m['AAAUSDT'][50 * 24]      # out at the next quarter
-    assert m['BBBUSDT'][50 * 24] and m['BBBUSDT'][-1] and not m['BBBUSDT'][49 * 24]
+    assert m['BBBUSDT'][50 * 24] and m['BBBUSDT'][-2] and not m['BBBUSDT'][-1] and not m['BBBUSDT'][49 * 24]
     dead = {'AAAUSDT': g0 + 30 * D}
     m2 = PU.member_masks(sched, dict(last, **dead), g0, n)
     assert m2['AAAUSDT'][30 * 24 - 1] and not m2['AAAUSDT'][30 * 24]                 # a coin that dies inside its quarter stays in until the bar BEFORE its last real bar (the last one is not an executable entry)
