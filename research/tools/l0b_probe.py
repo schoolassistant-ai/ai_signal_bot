@@ -13,11 +13,11 @@ coins = [s.strip().upper() + 'USDT' for s in config.TRAIN_SYMBOLS if s.strip()]
 coins = list(dict.fromkeys(['BTCUSDT'] + coins))
 # (1) metrics coverage
 cov = {}
-for s in coins:
+for s in ([] if os.path.exists(OUT + '/l0b_metrics_cov_64.json') else coins):
     keys, _ = L.ls(f'data/futures/um/daily/metrics/{s}/')
     d = L.days(keys)
     cov[s] = {'n_days': len(d), 'first': d[0] if d else None, 'last': d[-1] if d else None}
-json.dump(cov, open(OUT + '/l0b_metrics_cov_64.json', 'w'))
+if cov: json.dump(cov, open(OUT + '/l0b_metrics_cov_64.json', 'w'))
 print('metrics done', flush=True)
 # (2) spot volume tier
 sp = json.load(open(REPO + r'\research\logs\l0_spot_listing_20261202.json'))['spot_klines_1h']
@@ -51,11 +51,17 @@ def one(s):
         if x >= int(np.datetime64('2023-09-04T00:00').astype('datetime64[ms]').astype(np.int64)):
             halves[f'{y}{h}'] = halves.get(f'{y}{h}', 0) + 1
     return s, {'elig_hours': int(sum(halves.values())), 'by_half': halves, 'first_bar': int(t.min()), 'last_bar': int(t.max()), 'n_bars': int(len(t))}
-res = {}
+# resume-safe: every pair is appended to a JSONL file the moment it is done (a kill loses at most the pair in flight)
+jl = OUT + '/l0b_spot_tier.jsonl'
+done = set()
+if os.path.exists(jl):
+    done = {json.loads(l)['pair'] for l in open(jl, encoding='utf-8') if l.strip()}
+todo = [p for p in pairs if p not in done]
+print('pairs', len(pairs), 'already done', len(done), flush=True)
 t0 = time.time()
-with ThreadPoolExecutor(6) as ex:
-    for i, (s, r) in enumerate(ex.map(one, pairs)):
-        res[s] = r
-        if i % 25 == 0: print(i, len(pairs), round(time.time() - t0), flush=True)
-json.dump({'tier': TIER, 'pairs': res, 'list64': coins}, open(OUT + '/l0b_spot_tier.json', 'w'))
+with ThreadPoolExecutor(2) as ex, open(jl, 'a', encoding='utf-8') as f:
+    for i, (s, r) in enumerate(ex.map(one, todo)):
+        f.write(json.dumps({'pair': s, 'res': r}) + chr(10)); f.flush()
+        if i % 25 == 0: print(i, len(todo), round(time.time() - t0), flush=True)
+json.dump({'tier': TIER, 'list64': coins}, open(OUT + '/l0b_spot_tier_meta.json', 'w'))
 print('DONE', flush=True)

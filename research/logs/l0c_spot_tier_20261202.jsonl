@@ -1,0 +1,677 @@
+{"pair": "0GUSDT", "res": {"elig_hours": 2220, "by_half": {"2025H2": 1579, "2026H1": 456, "2026H2": 185}, "first_bar": 1758535200000, "last_bar": 1793487600000, "n_bars": 9710}}
+{"pair": "1000CATUSDT", "res": {"elig_hours": 2666, "by_half": {"2024H2": 351, "2025H1": 1784, "2025H2": 481, "2026H2": 50}, "first_bar": 1734426000000, "last_bar": 1793487600000, "n_bars": 16407}}
+{"pair": "1000CHEEMSUSDT", "res": {"elig_hours": 1362, "by_half": {"2025H1": 1032, "2025H2": 330}, "first_bar": 1739098800000, "last_bar": 1793487600000, "n_bars": 15109}}
+{"pair": "1000SATSUSDT", "res": {"elig_hours": 14234, "by_half": {"2023H2": 468, "2024H1": 4368, "2024H2": 4416, "2025H1": 3413, "2025H2": 1378, "2026H1": 155, "2026H2": 36}, "first_bar": 1702382400000, "last_bar": 1793487600000, "n_bars": 25308}}
+{"pair": "1INCHUSDT", "res": {"elig_hours": 5646, "by_half": {"2023H2": 765, "2024H1": 2082, "2024H2": 1512, "2025H1": 591, "2025H2": 618, "2026H1": 78}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "1MBABYDOGEUSDT", "res": {"elig_hours": 4988, "by_half": {"2024H2": 2558, "2025H1": 1901, "2025H2": 518, "2026H2": 11}, "first_bar": 1726480800000, "last_bar": 1793487600000, "n_bars": 18614}}
+{"pair": "2ZUSDT", "res": {"elig_hours": 1266, "by_half": {"2025H2": 1048, "2026H1": 126, "2026H2": 92}, "first_bar": 1759410000000, "last_bar": 1793487600000, "n_bars": 9467}}
+{"pair": "A2ZUSDT", "res": {"elig_hours": 862, "by_half": {"2025H2": 742, "2026H1": 120}, "first_bar": 1753862400000, "last_bar": 1775008800000, "n_bars": 5875}}
+{"pair": "AAOIBUSDT", "res": {"elig_hours": 9, "by_half": {"2026H2": 9}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "AAPLBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "AAVEUSDT", "res": {"elig_hours": 26266, "by_half": {"2023H2": 2208, "2024H1": 3982, "2024H2": 4387, "2025H1": 4344, "2025H2": 4416, "2026H1": 4081, "2026H2": 2848}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ACAUSDT", "res": {"elig_hours": 3544, "by_half": {"2023H2": 380, "2024H1": 1238, "2024H2": 1156, "2025H1": 579, "2025H2": 191}, "first_bar": 1690848000000, "last_bar": 1770948000000, "n_bars": 22251}}
+{"pair": "ACEUSDT", "res": {"elig_hours": 8134, "by_half": {"2023H2": 330, "2024H1": 3719, "2024H2": 1857, "2025H1": 638, "2025H2": 407, "2026H1": 176, "2026H2": 1007}, "first_bar": 1702879200000, "last_bar": 1793487600000, "n_bars": 25170}}
+{"pair": "ACHUSDT", "res": {"elig_hours": 8435, "by_half": {"2023H2": 1264, "2024H1": 2561, "2024H2": 1551, "2025H1": 2260, "2025H2": 493, "2026H1": 263, "2026H2": 43}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ACMUSDT", "res": {"elig_hours": 690, "by_half": {"2023H2": 13, "2024H1": 136, "2024H2": 31, "2025H1": 244, "2025H2": 259, "2026H2": 7}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ACTUSDT", "res": {"elig_hours": 6642, "by_half": {"2024H2": 1214, "2025H1": 3614, "2025H2": 1423, "2026H1": 334, "2026H2": 57}, "first_bar": 1731319200000, "last_bar": 1793487600000, "n_bars": 17270}}
+{"pair": "ACXUSDT", "res": {"elig_hours": 1625, "by_half": {"2024H2": 611, "2025H1": 865, "2025H2": 66, "2026H1": 61, "2026H2": 22}, "first_bar": 1733490000000, "last_bar": 1786932000000, "n_bars": 14846}}
+{"pair": "ADAUSDT", "res": {"elig_hours": 27667, "by_half": {"2023H2": 2830, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2949}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ADBEBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790769600000, "last_bar": 1793487600000, "n_bars": 756}}
+{"pair": "ADXUSDT", "res": {"elig_hours": 1045, "by_half": {"2023H2": 43, "2024H1": 340, "2024H2": 370, "2025H2": 118, "2026H1": 174}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "AERGOUSDT", "res": {"elig_hours": 1005, "by_half": {"2023H2": 200, "2024H1": 309, "2024H2": 370, "2025H1": 126}, "first_bar": 1690848000000, "last_bar": 1743127200000, "n_bars": 14523}}
+{"pair": "AEROUSDT", "res": {"elig_hours": 989, "by_half": {"2026H2": 989}, "first_bar": 1784304000000, "last_bar": 1793487600000, "n_bars": 2552}}
+{"pair": "AEURUSDT", "res": {"elig_hours": 429, "by_half": {"2023H2": 90, "2024H1": 93, "2025H2": 244, "2026H1": 2}, "first_bar": 1701684000000, "last_bar": 1785463200000, "n_bars": 23205}}
+{"pair": "AEVOUSDT", "res": {"elig_hours": 8005, "by_half": {"2024H1": 2630, "2024H2": 3737, "2025H1": 1076, "2025H2": 487, "2026H1": 39, "2026H2": 36}, "first_bar": 1710324000000, "last_bar": 1793487600000, "n_bars": 23102}}
+{"pair": "AGIXUSDT", "res": {"elig_hours": 5725, "by_half": {"2023H2": 1837, "2024H1": 3885, "2024H2": 3}, "first_bar": 1690848000000, "last_bar": 1719799200000, "n_bars": 8043}}
+{"pair": "AGLDUSDT", "res": {"elig_hours": 4159, "by_half": {"2023H2": 899, "2024H1": 632, "2024H2": 1217, "2025H1": 1190, "2025H2": 33, "2026H1": 182, "2026H2": 6}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "AGPUBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790164800000, "last_bar": 1793487600000, "n_bars": 924}}
+{"pair": "AIGENSYNUSDT", "res": {"elig_hours": 501, "by_half": {"2026H1": 257, "2026H2": 244}, "first_bar": 1778778000000, "last_bar": 1793487600000, "n_bars": 4087}}
+{"pair": "AIUSDT", "res": {"elig_hours": 9666, "by_half": {"2024H1": 4111, "2024H2": 3139, "2025H1": 1339, "2025H2": 673, "2026H1": 238, "2026H2": 166}, "first_bar": 1704362400000, "last_bar": 1793487600000, "n_bars": 24758}}
+{"pair": "AIXBTUSDT", "res": {"elig_hours": 6587, "by_half": {"2025H1": 3893, "2025H2": 2337, "2026H1": 357}, "first_bar": 1736514000000, "last_bar": 1793487600000, "n_bars": 15827}}
+{"pair": "AKROUSDT", "res": {"elig_hours": 2054, "by_half": {"2023H2": 559, "2024H1": 734, "2024H2": 761}, "first_bar": 1690848000000, "last_bar": 1735092000000, "n_bars": 12291}}
+{"pair": "ALABBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "ALCXUSDT", "res": {"elig_hours": 1109, "by_half": {"2023H2": 285, "2024H1": 360, "2024H2": 74, "2025H1": 35, "2025H2": 318, "2026H1": 37}, "first_bar": 1690848000000, "last_bar": 1783648800000, "n_bars": 25779}}
+{"pair": "ALGOUSDT", "res": {"elig_hours": 15187, "by_half": {"2023H2": 1708, "2024H1": 3659, "2024H2": 2015, "2025H1": 3661, "2025H2": 2844, "2026H1": 962, "2026H2": 338}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ALICEUSDT", "res": {"elig_hours": 3419, "by_half": {"2023H2": 442, "2024H1": 1112, "2024H2": 836, "2025H1": 62, "2025H2": 507, "2026H1": 278, "2026H2": 182}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ALLOUSDT", "res": {"elig_hours": 2701, "by_half": {"2025H2": 640, "2026H1": 1162, "2026H2": 899}, "first_bar": 1762869600000, "last_bar": 1793487600000, "n_bars": 8506}}
+{"pair": "ALPACAUSDT", "res": {"elig_hours": 1778, "by_half": {"2023H2": 260, "2024H1": 229, "2024H2": 739, "2025H1": 550}, "first_bar": 1690848000000, "last_bar": 1746151200000, "n_bars": 15363}}
+{"pair": "ALPHAUSDT", "res": {"elig_hours": 2461, "by_half": {"2023H2": 349, "2024H1": 1033, "2024H2": 766, "2025H1": 313}, "first_bar": 1690848000000, "last_bar": 1751594400000, "n_bars": 16875}}
+{"pair": "ALPINEUSDT", "res": {"elig_hours": 2146, "by_half": {"2023H2": 107, "2024H1": 226, "2024H2": 451, "2025H1": 143, "2025H2": 1177, "2026H2": 42}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ALTUSDT", "res": {"elig_hours": 10785, "by_half": {"2024H1": 3668, "2024H2": 4052, "2025H1": 1599, "2025H2": 1043, "2026H1": 267, "2026H2": 156}, "first_bar": 1706176800000, "last_bar": 1793487600000, "n_bars": 24254}}
+{"pair": "AMATBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "AMBUSDT", "res": {"elig_hours": 2710, "by_half": {"2023H2": 715, "2024H1": 1211, "2024H2": 624, "2025H1": 160}, "first_bar": 1690848000000, "last_bar": 1740362400000, "n_bars": 13755}}
+{"pair": "AMCBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790164800000, "last_bar": 1793487600000, "n_bars": 924}}
+{"pair": "AMDBUSDT", "res": {"elig_hours": 49, "by_half": {"2026H2": 49}, "first_bar": 1782219600000, "last_bar": 1793487600000, "n_bars": 3131}}
+{"pair": "AMPUSDT", "res": {"elig_hours": 4903, "by_half": {"2023H2": 299, "2024H1": 1566, "2024H2": 1501, "2025H1": 1012, "2025H2": 175, "2026H1": 141, "2026H2": 209}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "AMZNBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "ANIMEUSDT", "res": {"elig_hours": 2905, "by_half": {"2025H1": 2129, "2025H2": 530, "2026H1": 159, "2026H2": 87}, "first_bar": 1737644400000, "last_bar": 1793487600000, "n_bars": 15513}}
+{"pair": "ANKRUSDT", "res": {"elig_hours": 4558, "by_half": {"2023H2": 844, "2024H1": 2144, "2024H2": 838, "2025H1": 405, "2025H2": 88, "2026H1": 207, "2026H2": 32}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ANTUSDT", "res": {"elig_hours": 93, "by_half": {"2023H2": 81, "2024H1": 12}, "first_bar": 1690848000000, "last_bar": 1708394400000, "n_bars": 4875}}
+{"pair": "APEUSDT", "res": {"elig_hours": 14096, "by_half": {"2023H2": 2683, "2024H1": 4088, "2024H2": 3274, "2025H1": 2636, "2025H2": 934, "2026H1": 401, "2026H2": 80}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "API3USDT", "res": {"elig_hours": 6312, "by_half": {"2023H2": 602, "2024H1": 2733, "2024H2": 1000, "2025H1": 775, "2025H2": 829, "2026H1": 282, "2026H2": 91}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "APPBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1793188800000, "last_bar": 1793487600000, "n_bars": 84}}
+{"pair": "APTUSDT", "res": {"elig_hours": 25033, "by_half": {"2023H2": 2672, "2024H1": 4366, "2024H2": 4416, "2025H1": 4344, "2025H2": 4412, "2026H1": 3329, "2026H2": 1494}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ARBUSDT", "res": {"elig_hours": 25264, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4334, "2025H2": 4378, "2026H1": 3031, "2026H2": 1881}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ARDRUSDT", "res": {"elig_hours": 1381, "by_half": {"2023H2": 226, "2024H1": 153, "2024H2": 405, "2025H1": 469, "2025H2": 100, "2026H1": 28}, "first_bar": 1690848000000, "last_bar": 1783648800000, "n_bars": 25779}}
+{"pair": "ARKMUSDT", "res": {"elig_hours": 17649, "by_half": {"2023H2": 1961, "2024H1": 4102, "2024H2": 4349, "2025H1": 4022, "2025H2": 2836, "2026H1": 358, "2026H2": 21}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ARKUSDT", "res": {"elig_hours": 4944, "by_half": {"2023H2": 1533, "2024H1": 1099, "2024H2": 1081, "2025H1": 720, "2025H2": 246, "2026H1": 38, "2026H2": 227}, "first_bar": 1695369600000, "last_bar": 1793487600000, "n_bars": 27256}}
+{"pair": "ARMBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "ARPAUSDT", "res": {"elig_hours": 4637, "by_half": {"2023H2": 601, "2024H1": 1789, "2024H2": 1249, "2025H1": 502, "2025H2": 263, "2026H1": 165, "2026H2": 68}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ARUSDT", "res": {"elig_hours": 16367, "by_half": {"2023H2": 1273, "2024H1": 3659, "2024H2": 4309, "2025H1": 3236, "2025H2": 2610, "2026H1": 924, "2026H2": 356}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ASMLBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "ASRUSDT", "res": {"elig_hours": 2683, "by_half": {"2023H2": 7, "2024H1": 779, "2024H2": 350, "2025H1": 476, "2025H2": 1014, "2026H1": 57}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ASTERUSDT", "res": {"elig_hours": 7935, "by_half": {"2025H2": 2076, "2026H1": 4123, "2026H2": 1736}, "first_bar": 1759752000000, "last_bar": 1793487600000, "n_bars": 9372}}
+{"pair": "ASTRUSDT", "res": {"elig_hours": 8474, "by_half": {"2023H2": 1389, "2024H1": 2917, "2024H2": 2827, "2025H1": 1161, "2025H2": 130, "2026H1": 22, "2026H2": 28}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ASTSBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "ASTUSDT", "res": {"elig_hours": 575, "by_half": {"2023H2": 133, "2024H1": 125, "2024H2": 296, "2025H1": 21}, "first_bar": 1690848000000, "last_bar": 1743127200000, "n_bars": 14523}}
+{"pair": "ATAUSDT", "res": {"elig_hours": 2350, "by_half": {"2023H2": 123, "2024H1": 1526, "2024H2": 319, "2025H1": 382}, "first_bar": 1690848000000, "last_bar": 1779847200000, "n_bars": 24723}}
+{"pair": "ATMUSDT", "res": {"elig_hours": 1483, "by_half": {"2023H2": 44, "2024H1": 319, "2024H2": 232, "2025H1": 162, "2025H2": 449, "2026H1": 230, "2026H2": 47}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ATOMUSDT", "res": {"elig_hours": 18921, "by_half": {"2023H2": 2699, "2024H1": 4327, "2024H2": 4211, "2025H1": 3820, "2025H2": 3006, "2026H1": 589, "2026H2": 269}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ATUSDT", "res": {"elig_hours": 872, "by_half": {"2025H2": 652, "2026H1": 174, "2026H2": 46}, "first_bar": 1764252000000, "last_bar": 1793487600000, "n_bars": 8122}}
+{"pair": "AUCTIONUSDT", "res": {"elig_hours": 8977, "by_half": {"2023H2": 1545, "2024H1": 3214, "2024H2": 1683, "2025H1": 1720, "2025H2": 577, "2026H1": 205, "2026H2": 33}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "AUDIOUSDT", "res": {"elig_hours": 3216, "by_half": {"2023H2": 315, "2024H1": 1202, "2024H2": 987, "2025H1": 410, "2025H2": 131, "2026H1": 92, "2026H2": 79}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "AUSDT", "res": {"elig_hours": 1803, "by_half": {"2025H1": 519, "2025H2": 1164, "2026H1": 90, "2026H2": 30}, "first_bar": 1748419200000, "last_bar": 1793487600000, "n_bars": 12520}}
+{"pair": "AVAUSDT", "res": {"elig_hours": 1637, "by_half": {"2023H2": 24, "2024H1": 39, "2024H2": 466, "2025H1": 718, "2025H2": 97, "2026H2": 293}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "AVAXUSDT", "res": {"elig_hours": 27583, "by_half": {"2023H2": 2821, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2874}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "AVGOBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "AVNTUSDT", "res": {"elig_hours": 2432, "by_half": {"2025H2": 1915, "2026H1": 491, "2026H2": 26}, "first_bar": 1757912400000, "last_bar": 1793487600000, "n_bars": 9883}}
+{"pair": "AWEUSDT", "res": {"elig_hours": 610, "by_half": {"2025H1": 38, "2025H2": 504, "2026H1": 68}, "first_bar": 1747814400000, "last_bar": 1793487600000, "n_bars": 12688}}
+{"pair": "AXLUSDT", "res": {"elig_hours": 5954, "by_half": {"2024H1": 2606, "2024H2": 2193, "2025H1": 511, "2025H2": 288, "2026H1": 326, "2026H2": 30}, "first_bar": 1709290800000, "last_bar": 1793487600000, "n_bars": 23389}}
+{"pair": "AXSUSDT", "res": {"elig_hours": 10407, "by_half": {"2023H2": 1697, "2024H1": 3569, "2024H2": 1734, "2025H1": 1618, "2025H2": 491, "2026H1": 1145, "2026H2": 153}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "AXTIBUSDT", "res": {"elig_hours": 24, "by_half": {"2026H2": 24}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "BABABUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "BABYUSDT", "res": {"elig_hours": 2569, "by_half": {"2025H1": 1049, "2025H2": 679, "2026H1": 423, "2026H2": 418}, "first_bar": 1744282800000, "last_bar": 1793487600000, "n_bars": 13669}}
+{"pair": "BADGERUSDT", "res": {"elig_hours": 2934, "by_half": {"2023H2": 889, "2024H1": 1291, "2024H2": 538, "2025H1": 216}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "BAKEUSDT", "res": {"elig_hours": 9016, "by_half": {"2023H2": 2064, "2024H1": 3504, "2024H2": 2352, "2025H1": 702, "2025H2": 394}, "first_bar": 1690848000000, "last_bar": 1758074400000, "n_bars": 18675}}
+{"pair": "BALUSDT", "res": {"elig_hours": 479, "by_half": {"2023H2": 104, "2024H1": 147, "2024H2": 164, "2025H1": 64}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "BANANAS31USDT", "res": {"elig_hours": 3455, "by_half": {"2025H1": 525, "2025H2": 1757, "2026H1": 1123, "2026H2": 50}, "first_bar": 1743109200000, "last_bar": 1793487600000, "n_bars": 13995}}
+{"pair": "BANANAUSDT", "res": {"elig_hours": 5367, "by_half": {"2024H2": 3184, "2025H1": 1415, "2025H2": 608, "2026H1": 137, "2026H2": 23}, "first_bar": 1721466000000, "last_bar": 1793487600000, "n_bars": 20007}}
+{"pair": "BANDUSDT", "res": {"elig_hours": 1968, "by_half": {"2023H2": 581, "2024H1": 730, "2024H2": 455, "2025H1": 9, "2025H2": 171, "2026H1": 22}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BANKUSDT", "res": {"elig_hours": 1371, "by_half": {"2025H2": 216, "2026H1": 115, "2026H2": 1040}, "first_bar": 1763042400000, "last_bar": 1793487600000, "n_bars": 8458}}
+{"pair": "BARDUSDT", "res": {"elig_hours": 1931, "by_half": {"2025H2": 892, "2026H1": 1021, "2026H2": 18}, "first_bar": 1758193200000, "last_bar": 1793487600000, "n_bars": 9805}}
+{"pair": "BARUSDT", "res": {"elig_hours": 1223, "by_half": {"2023H2": 24, "2024H1": 478, "2024H2": 435, "2025H1": 211, "2025H2": 75}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BATUSDT", "res": {"elig_hours": 3117, "by_half": {"2023H2": 208, "2024H1": 824, "2024H2": 651, "2025H1": 225, "2025H2": 921, "2026H1": 40, "2026H2": 248}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BBBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1791979200000, "last_bar": 1793487600000, "n_bars": 420}}
+{"pair": "BBUSDT", "res": {"elig_hours": 8216, "by_half": {"2024H1": 1166, "2024H2": 4119, "2025H1": 952, "2025H2": 1720, "2026H1": 185, "2026H2": 74}, "first_bar": 1715594400000, "last_bar": 1793487600000, "n_bars": 21638}}
+{"pair": "BCHUSDT", "res": {"elig_hours": 26271, "by_half": {"2023H2": 2827, "2024H1": 4368, "2024H2": 4367, "2025H1": 4336, "2025H2": 4404, "2026H1": 3764, "2026H2": 2205}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BEAMXUSDT", "res": {"elig_hours": 12083, "by_half": {"2023H2": 1137, "2024H1": 3930, "2024H2": 3297, "2025H1": 2845, "2025H2": 701, "2026H1": 26, "2026H2": 147}, "first_bar": 1699948800000, "last_bar": 1793487600000, "n_bars": 25984}}
+{"pair": "BEBUSDT", "res": {"elig_hours": 65, "by_half": {"2026H2": 65}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "BELUSDT", "res": {"elig_hours": 3787, "by_half": {"2023H2": 467, "2024H1": 1152, "2024H2": 438, "2025H1": 983, "2025H2": 424, "2026H1": 277, "2026H2": 46}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BERAUSDT", "res": {"elig_hours": 6452, "by_half": {"2025H1": 3122, "2025H2": 2469, "2026H1": 777, "2026H2": 84}, "first_bar": 1738846800000, "last_bar": 1793487600000, "n_bars": 15179}}
+{"pair": "BETAUSDT", "res": {"elig_hours": 1992, "by_half": {"2023H2": 208, "2024H1": 532, "2024H2": 1068, "2025H1": 184}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "BETHUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1690848000000, "last_bar": 1697007600000, "n_bars": 1712}}
+{"pair": "BFUSDUSDT", "res": {"elig_hours": 4841, "by_half": {"2025H2": 2983, "2026H1": 1424, "2026H2": 434}, "first_bar": 1755093600000, "last_bar": 1793487600000, "n_bars": 10666}}
+{"pair": "BICOUSDT", "res": {"elig_hours": 3608, "by_half": {"2023H2": 221, "2024H1": 1449, "2024H2": 1164, "2025H1": 80, "2025H2": 64, "2026H1": 112, "2026H2": 518}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BIFIUSDT", "res": {"elig_hours": 475, "by_half": {"2023H2": 90, "2024H1": 27, "2025H1": 45, "2025H2": 166, "2026H1": 147}, "first_bar": 1690848000000, "last_bar": 1776909600000, "n_bars": 23907}}
+{"pair": "BIGTIMEUSDT", "res": {"elig_hours": 494, "by_half": {"2025H1": 240, "2025H2": 250, "2026H1": 4}, "first_bar": 1744380000000, "last_bar": 1793487600000, "n_bars": 13642}}
+{"pair": "BIOUSDT", "res": {"elig_hours": 6674, "by_half": {"2025H1": 2377, "2025H2": 2674, "2026H1": 1512, "2026H2": 111}, "first_bar": 1735898400000, "last_bar": 1793487600000, "n_bars": 15998}}
+{"pair": "BLURUSDT", "res": {"elig_hours": 8242, "by_half": {"2023H2": 903, "2024H1": 3540, "2024H2": 2580, "2025H1": 642, "2025H2": 158, "2026H1": 209, "2026H2": 210}, "first_bar": 1700816400000, "last_bar": 1793487600000, "n_bars": 25743}}
+{"pair": "BLZUSDT", "res": {"elig_hours": 4863, "by_half": {"2023H2": 2504, "2024H1": 1762, "2024H2": 597}, "first_bar": 1690848000000, "last_bar": 1735092000000, "n_bars": 12291}}
+{"pair": "BMNRBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "BMTUSDT", "res": {"elig_hours": 2576, "by_half": {"2025H1": 1391, "2025H2": 555, "2026H2": 630}, "first_bar": 1742310000000, "last_bar": 1793487600000, "n_bars": 14217}}
+{"pair": "BNBDOWNUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1690848000000, "last_bar": 1709096400000, "n_bars": 5070}}
+{"pair": "BNBUPUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1690848000000, "last_bar": 1709096400000, "n_bars": 5070}}
+{"pair": "BNBUSDT", "res": {"elig_hours": 27696, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BNCBUSDT", "res": {"elig_hours": 214, "by_half": {"2026H2": 214}, "first_bar": 1789387200000, "last_bar": 1793487600000, "n_bars": 1140}}
+{"pair": "BNSOLUSDT", "res": {"elig_hours": 2113, "by_half": {"2024H2": 397, "2025H1": 683, "2025H2": 763, "2026H1": 252, "2026H2": 18}, "first_bar": 1729152000000, "last_bar": 1793487600000, "n_bars": 17872}}
+{"pair": "BNTUSDT", "res": {"elig_hours": 1334, "by_half": {"2023H2": 798, "2024H1": 459, "2024H2": 44, "2025H1": 24, "2025H2": 9}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BNXUSDT", "res": {"elig_hours": 7666, "by_half": {"2023H2": 523, "2024H1": 2583, "2024H2": 3572, "2025H1": 988}, "first_bar": 1690848000000, "last_bar": 1742263200000, "n_bars": 14283}}
+{"pair": "BOMEUSDT", "res": {"elig_hours": 12146, "by_half": {"2024H1": 2556, "2024H2": 4416, "2025H1": 3297, "2025H2": 1425, "2026H1": 192, "2026H2": 260}, "first_bar": 1710590400000, "last_bar": 1793487600000, "n_bars": 23028}}
+{"pair": "BONDUSDT", "res": {"elig_hours": 3157, "by_half": {"2023H2": 1386, "2024H1": 1402, "2024H2": 369}, "first_bar": 1690848000000, "last_bar": 1721613600000, "n_bars": 8547}}
+{"pair": "BONKUSDT", "res": {"elig_hours": 20705, "by_half": {"2023H2": 400, "2024H1": 4368, "2024H2": 4416, "2025H1": 4328, "2025H2": 4268, "2026H1": 2275, "2026H2": 650}, "first_bar": 1702627200000, "last_bar": 1793487600000, "n_bars": 25240}}
+{"pair": "BOTBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1792584000000, "last_bar": 1793487600000, "n_bars": 252}}
+{"pair": "BREVUSDT", "res": {"elig_hours": 605, "by_half": {"2026H1": 574, "2026H2": 31}, "first_bar": 1767708000000, "last_bar": 1793487600000, "n_bars": 7162}}
+{"pair": "BRKBBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1792584000000, "last_bar": 1793487600000, "n_bars": 252}}
+{"pair": "BROCCOLI714USDT", "res": {"elig_hours": 2437, "by_half": {"2025H1": 946, "2025H2": 741, "2026H1": 621, "2026H2": 129}, "first_bar": 1743109200000, "last_bar": 1793487600000, "n_bars": 13995}}
+{"pair": "BSPBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1793188800000, "last_bar": 1793487600000, "n_bars": 84}}
+{"pair": "BSWUSDT", "res": {"elig_hours": 2675, "by_half": {"2023H2": 424, "2024H1": 433, "2024H2": 838, "2025H1": 972, "2025H2": 8}, "first_bar": 1690848000000, "last_bar": 1751594400000, "n_bars": 16875}}
+{"pair": "BTCDOWNUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1690848000000, "last_bar": 1709096400000, "n_bars": 5070}}
+{"pair": "BTCUPUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1690848000000, "last_bar": 1709096400000, "n_bars": 5070}}
+{"pair": "BTCUSDT", "res": {"elig_hours": 27696, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BTSUSDT", "res": {"elig_hours": 107, "by_half": {"2023H2": 107}, "first_bar": 1690848000000, "last_bar": 1701914400000, "n_bars": 3075}}
+{"pair": "BTTCUSDT", "res": {"elig_hours": 3200, "by_half": {"2023H2": 533, "2024H1": 1208, "2024H2": 1047, "2025H1": 344, "2025H2": 34, "2026H1": 25, "2026H2": 9}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "BURGERUSDT", "res": {"elig_hours": 2843, "by_half": {"2023H2": 431, "2024H1": 911, "2024H2": 808, "2025H1": 693}, "first_bar": 1690848000000, "last_bar": 1743127200000, "n_bars": 14523}}
+{"pair": "BUSDUSDT", "res": {"elig_hours": 2453, "by_half": {"2023H2": 2453}, "first_bar": 1690848000000, "last_bar": 1702612800000, "n_bars": 3269}}
+{"pair": "C98USDT", "res": {"elig_hours": 4656, "by_half": {"2023H2": 1168, "2024H1": 1673, "2024H2": 874, "2025H1": 613, "2025H2": 216, "2026H1": 66, "2026H2": 46}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CAKEUSDT", "res": {"elig_hours": 18769, "by_half": {"2023H2": 1640, "2024H1": 3984, "2024H2": 3072, "2025H1": 4271, "2025H2": 3877, "2026H1": 1041, "2026H2": 884}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CATIUSDT", "res": {"elig_hours": 3174, "by_half": {"2024H2": 2192, "2025H1": 645, "2025H2": 269, "2026H1": 14, "2026H2": 54}, "first_bar": 1726830000000, "last_bar": 1793487600000, "n_bars": 18517}}
+{"pair": "CBRSBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "CELOUSDT", "res": {"elig_hours": 7414, "by_half": {"2023H2": 1118, "2024H1": 2595, "2024H2": 2323, "2025H1": 635, "2025H2": 414, "2026H1": 136, "2026H2": 193}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CELRUSDT", "res": {"elig_hours": 1809, "by_half": {"2023H2": 268, "2024H1": 731, "2024H2": 632, "2025H1": 65, "2025H2": 60, "2026H2": 53}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CETUSUSDT", "res": {"elig_hours": 3739, "by_half": {"2024H2": 1331, "2025H1": 2068, "2025H2": 310, "2026H1": 30}, "first_bar": 1730894400000, "last_bar": 1793487600000, "n_bars": 17388}}
+{"pair": "CFGUSDT", "res": {"elig_hours": 695, "by_half": {"2026H1": 626, "2026H2": 69}, "first_bar": 1773666000000, "last_bar": 1793487600000, "n_bars": 5507}}
+{"pair": "CFXUSDT", "res": {"elig_hours": 16133, "by_half": {"2023H2": 2313, "2024H1": 4174, "2024H2": 3692, "2025H1": 2985, "2025H2": 2606, "2026H1": 250, "2026H2": 113}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CGPTUSDT", "res": {"elig_hours": 1521, "by_half": {"2025H1": 1369, "2025H2": 79, "2026H1": 73}, "first_bar": 1736514000000, "last_bar": 1793487600000, "n_bars": 15827}}
+{"pair": "CHESSUSDT", "res": {"elig_hours": 2024, "by_half": {"2023H2": 304, "2024H1": 266, "2024H2": 897, "2025H1": 222, "2025H2": 232, "2026H1": 103}, "first_bar": 1690848000000, "last_bar": 1770948000000, "n_bars": 22251}}
+{"pair": "CHIPUSDT", "res": {"elig_hours": 1781, "by_half": {"2026H1": 1026, "2026H2": 755}, "first_bar": 1776776400000, "last_bar": 1793487600000, "n_bars": 4643}}
+{"pair": "CHRUSDT", "res": {"elig_hours": 4667, "by_half": {"2023H2": 460, "2024H1": 2582, "2024H2": 1367, "2025H1": 109, "2025H2": 81, "2026H1": 42, "2026H2": 26}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CHZUSDT", "res": {"elig_hours": 13087, "by_half": {"2023H2": 1763, "2024H1": 4270, "2024H2": 2319, "2025H1": 1843, "2025H2": 442, "2026H1": 2425, "2026H2": 25}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CITYUSDT", "res": {"elig_hours": 763, "by_half": {"2023H2": 24, "2024H1": 272, "2024H2": 109, "2025H1": 100, "2025H2": 229, "2026H1": 29}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CKBUSDT", "res": {"elig_hours": 7969, "by_half": {"2023H2": 39, "2024H1": 3431, "2024H2": 3090, "2025H1": 878, "2025H2": 462, "2026H1": 22, "2026H2": 47}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CLVUSDT", "res": {"elig_hours": 2091, "by_half": {"2023H2": 241, "2024H1": 612, "2024H2": 951, "2025H1": 287}, "first_bar": 1690848000000, "last_bar": 1740362400000, "n_bars": 13755}}
+{"pair": "COHRBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "COINBUSDT", "res": {"elig_hours": 16, "by_half": {"2026H2": 16}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "COMBOUSDT", "res": {"elig_hours": 1598, "by_half": {"2023H2": 487, "2024H1": 707, "2024H2": 258, "2025H1": 146}, "first_bar": 1690848000000, "last_bar": 1743127200000, "n_bars": 14523}}
+{"pair": "COMPUSDT", "res": {"elig_hours": 8227, "by_half": {"2023H2": 1736, "2024H1": 2312, "2024H2": 1353, "2025H1": 1273, "2025H2": 1337, "2026H1": 174, "2026H2": 42}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "COOKIEUSDT", "res": {"elig_hours": 2897, "by_half": {"2025H1": 2418, "2025H2": 419, "2026H1": 31, "2026H2": 29}, "first_bar": 1736514000000, "last_bar": 1793487600000, "n_bars": 15827}}
+{"pair": "COSUSDT", "res": {"elig_hours": 3151, "by_half": {"2023H2": 94, "2024H1": 1420, "2024H2": 1067, "2025H1": 117, "2025H2": 141, "2026H1": 312}, "first_bar": 1690848000000, "last_bar": 1781834400000, "n_bars": 25275}}
+{"pair": "COTIUSDT", "res": {"elig_hours": 5294, "by_half": {"2023H2": 145, "2024H1": 1824, "2024H2": 1630, "2025H1": 795, "2025H2": 239, "2026H1": 21, "2026H2": 640}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "COWUSDT", "res": {"elig_hours": 3787, "by_half": {"2024H2": 1332, "2025H1": 1833, "2025H2": 527, "2026H1": 51, "2026H2": 44}, "first_bar": 1730894400000, "last_bar": 1793487600000, "n_bars": 17388}}
+{"pair": "CRCLBUSDT", "res": {"elig_hours": 2305, "by_half": {"2026H1": 9, "2026H2": 2296}, "first_bar": 1781200800000, "last_bar": 1793487600000, "n_bars": 3414}}
+{"pair": "CRDOBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "CREAMUSDT", "res": {"elig_hours": 1778, "by_half": {"2023H2": 437, "2024H1": 642, "2024H2": 601, "2025H1": 98}, "first_bar": 1695369600000, "last_bar": 1744768800000, "n_bars": 13723}}
+{"pair": "CRMBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1788955200000, "last_bar": 1793487600000, "n_bars": 1260}}
+{"pair": "CRVUSDT", "res": {"elig_hours": 21326, "by_half": {"2023H2": 2129, "2024H1": 4164, "2024H2": 4389, "2025H1": 4344, "2025H2": 4188, "2026H1": 1319, "2026H2": 793}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CRWDBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1788350400000, "last_bar": 1793487600000, "n_bars": 1428}}
+{"pair": "CRWVBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "CTKUSDT", "res": {"elig_hours": 1921, "by_half": {"2023H2": 142, "2024H1": 645, "2024H2": 774, "2025H1": 242, "2025H2": 77, "2026H2": 41}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CTSIUSDT", "res": {"elig_hours": 2756, "by_half": {"2023H2": 318, "2024H1": 1540, "2024H2": 408, "2025H1": 4, "2025H2": 276, "2026H1": 115, "2026H2": 95}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CTXCUSDT", "res": {"elig_hours": 3311, "by_half": {"2023H2": 700, "2024H1": 995, "2024H2": 1260, "2025H1": 356}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "CUSDT", "res": {"elig_hours": 1953, "by_half": {"2025H2": 1606, "2026H1": 284, "2026H2": 63}, "first_bar": 1752847200000, "last_bar": 1793487600000, "n_bars": 11290}}
+{"pair": "CVCUSDT", "res": {"elig_hours": 2734, "by_half": {"2023H2": 192, "2024H1": 673, "2024H2": 1246, "2025H1": 455, "2025H2": 78, "2026H1": 23, "2026H2": 67}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CVPUSDT", "res": {"elig_hours": 856, "by_half": {"2023H2": 174, "2024H1": 102, "2024H2": 580}, "first_bar": 1690848000000, "last_bar": 1724637600000, "n_bars": 9387}}
+{"pair": "CVXUSDT", "res": {"elig_hours": 2787, "by_half": {"2024H1": 621, "2024H2": 1058, "2025H1": 312, "2025H2": 733, "2026H1": 50, "2026H2": 13}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "CYBERUSDT", "res": {"elig_hours": 8596, "by_half": {"2023H2": 2794, "2024H1": 2880, "2024H2": 1567, "2025H1": 371, "2025H2": 825, "2026H1": 133, "2026H2": 26}, "first_bar": 1692100800000, "last_bar": 1793487600000, "n_bars": 28164}}
+{"pair": "CYPHBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790164800000, "last_bar": 1793487600000, "n_bars": 924}}
+{"pair": "DARUSDT", "res": {"elig_hours": 2770, "by_half": {"2023H2": 239, "2024H1": 958, "2024H2": 1491, "2025H1": 82}, "first_bar": 1690848000000, "last_bar": 1736128800000, "n_bars": 12579}}
+{"pair": "DASHUSDT", "res": {"elig_hours": 9716, "by_half": {"2023H2": 195, "2024H1": 883, "2024H2": 998, "2025H1": 462, "2025H2": 2125, "2026H1": 3414, "2026H2": 1639}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DATAUSDT", "res": {"elig_hours": 1538, "by_half": {"2023H2": 254, "2024H1": 736, "2024H2": 391, "2025H1": 124, "2025H2": 33}, "first_bar": 1690848000000, "last_bar": 1770948000000, "n_bars": 22251}}
+{"pair": "DCRUSDT", "res": {"elig_hours": 999, "by_half": {"2023H2": 94, "2024H1": 222, "2024H2": 94, "2025H1": 19, "2025H2": 424, "2026H1": 127, "2026H2": 19}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DEGOUSDT", "res": {"elig_hours": 3552, "by_half": {"2023H2": 304, "2024H1": 765, "2024H2": 759, "2025H1": 675, "2025H2": 633, "2026H1": 416}, "first_bar": 1690848000000, "last_bar": 1777341600000, "n_bars": 24027}}
+{"pair": "DELLBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "DENTUSDT", "res": {"elig_hours": 1849, "by_half": {"2023H2": 195, "2024H1": 850, "2024H2": 452, "2025H1": 125, "2025H2": 13, "2026H1": 214}, "first_bar": 1690848000000, "last_bar": 1777341600000, "n_bars": 24027}}
+{"pair": "DEXEUSDT", "res": {"elig_hours": 4075, "by_half": {"2023H2": 290, "2024H1": 414, "2024H2": 346, "2025H1": 1152, "2025H2": 384, "2026H1": 544, "2026H2": 945}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DFUSDT", "res": {"elig_hours": 1527, "by_half": {"2023H2": 79, "2024H1": 81, "2024H2": 384, "2025H1": 959, "2025H2": 24}, "first_bar": 1690848000000, "last_bar": 1770948000000, "n_bars": 22251}}
+{"pair": "DGBUSDT", "res": {"elig_hours": 1356, "by_half": {"2024H1": 406, "2024H2": 497, "2025H1": 345, "2025H2": 108}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DIAUSDT", "res": {"elig_hours": 2218, "by_half": {"2023H2": 102, "2024H1": 370, "2024H2": 1258, "2025H1": 89, "2025H2": 349, "2026H2": 50}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DJTBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1787745600000, "last_bar": 1793487600000, "n_bars": 1596}}
+{"pair": "DOCKUSDT", "res": {"elig_hours": 583, "by_half": {"2023H2": 71, "2024H1": 189, "2024H2": 323}, "first_bar": 1690848000000, "last_bar": 1721613600000, "n_bars": 8547}}
+{"pair": "DODOUSDT", "res": {"elig_hours": 3340, "by_half": {"2023H2": 496, "2024H1": 1266, "2024H2": 1009, "2025H1": 144, "2025H2": 67, "2026H1": 66, "2026H2": 292}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DOGEUSDT", "res": {"elig_hours": 27696, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DOGSUSDT", "res": {"elig_hours": 5779, "by_half": {"2024H2": 3060, "2025H1": 1859, "2025H2": 466, "2026H1": 322, "2026H2": 72}, "first_bar": 1724673600000, "last_bar": 1793487600000, "n_bars": 19116}}
+{"pair": "DOLOUSDT", "res": {"elig_hours": 1350, "by_half": {"2025H2": 1132, "2026H1": 166, "2026H2": 52}, "first_bar": 1756310400000, "last_bar": 1793487600000, "n_bars": 10328}}
+{"pair": "DOTUSDT", "res": {"elig_hours": 25873, "by_half": {"2023H2": 2749, "2024H1": 4368, "2024H2": 4391, "2025H1": 4344, "2025H2": 4411, "2026H1": 3713, "2026H2": 1897}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DRAMBUSDT", "res": {"elig_hours": 104, "by_half": {"2026H2": 104}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "DREPUSDT", "res": {"elig_hours": 480, "by_half": {"2023H2": 104, "2024H1": 376}, "first_bar": 1690848000000, "last_bar": 1712109600000, "n_bars": 5907}}
+{"pair": "DUSDT", "res": {"elig_hours": 1405, "by_half": {"2025H1": 641, "2025H2": 192, "2026H1": 572}, "first_bar": 1736409600000, "last_bar": 1781834400000, "n_bars": 12619}}
+{"pair": "DUSKUSDT", "res": {"elig_hours": 3745, "by_half": {"2023H2": 377, "2024H1": 1855, "2024H2": 596, "2025H1": 10, "2025H2": 240, "2026H1": 633, "2026H2": 34}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DYDXUSDT", "res": {"elig_hours": 16175, "by_half": {"2023H2": 2272, "2024H1": 4268, "2024H2": 4008, "2025H1": 3373, "2025H2": 1881, "2026H1": 313, "2026H2": 60}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "DYMUSDT", "res": {"elig_hours": 6034, "by_half": {"2024H1": 2665, "2024H2": 2358, "2025H1": 348, "2025H2": 310, "2026H1": 296, "2026H2": 57}, "first_bar": 1707238800000, "last_bar": 1793487600000, "n_bars": 23959}}
+{"pair": "EDENUSDT", "res": {"elig_hours": 1557, "by_half": {"2025H2": 986, "2026H1": 377, "2026H2": 194}, "first_bar": 1759230000000, "last_bar": 1793487600000, "n_bars": 9517}}
+{"pair": "EDUUSDT", "res": {"elig_hours": 5559, "by_half": {"2023H2": 1209, "2024H1": 1975, "2024H2": 1335, "2025H1": 294, "2025H2": 600, "2026H1": 107, "2026H2": 39}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28514}}
+{"pair": "EGLDUSDT", "res": {"elig_hours": 8894, "by_half": {"2023H2": 1647, "2024H1": 3529, "2024H2": 1971, "2025H1": 1451, "2025H2": 195, "2026H1": 48, "2026H2": 53}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "EIGENUSDT", "res": {"elig_hours": 11929, "by_half": {"2024H2": 2203, "2025H1": 4092, "2025H2": 4046, "2026H1": 1161, "2026H2": 427}, "first_bar": 1727758800000, "last_bar": 1793487600000, "n_bars": 18259}}
+{"pair": "ELFUSDT", "res": {"elig_hours": 2731, "by_half": {"2023H2": 690, "2024H1": 661, "2024H2": 1139, "2025H1": 241}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "ENAUSDT", "res": {"elig_hours": 22448, "by_half": {"2024H1": 2152, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4325, "2026H2": 2795}, "first_bar": 1712044800000, "last_bar": 1793487600000, "n_bars": 22624}}
+{"pair": "ENJUSDT", "res": {"elig_hours": 4584, "by_half": {"2023H2": 953, "2024H1": 1631, "2024H2": 986, "2025H1": 374, "2025H2": 45, "2026H1": 556, "2026H2": 39}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ENSOUSDT", "res": {"elig_hours": 2172, "by_half": {"2025H2": 854, "2026H1": 1067, "2026H2": 251}, "first_bar": 1760432400000, "last_bar": 1793487600000, "n_bars": 9183}}
+{"pair": "ENSUSDT", "res": {"elig_hours": 14656, "by_half": {"2023H2": 870, "2024H1": 4041, "2024H2": 4082, "2025H1": 3288, "2025H2": 2222, "2026H1": 124, "2026H2": 29}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "EOSUSDT", "res": {"elig_hours": 12615, "by_half": {"2023H2": 1936, "2024H1": 3862, "2024H2": 3446, "2025H1": 3371}, "first_bar": 1690848000000, "last_bar": 1748224800000, "n_bars": 15939}}
+{"pair": "EPICUSDT", "res": {"elig_hours": 2072, "by_half": {"2025H1": 349, "2025H2": 840, "2026H1": 250, "2026H2": 633}, "first_bar": 1741852800000, "last_bar": 1793152800000, "n_bars": 14251}}
+{"pair": "EPXUSDT", "res": {"elig_hours": 829, "by_half": {"2023H2": 73, "2024H1": 648, "2024H2": 108}, "first_bar": 1690848000000, "last_bar": 1724637600000, "n_bars": 9387}}
+{"pair": "ERAUSDT", "res": {"elig_hours": 1756, "by_half": {"2025H2": 1006, "2026H1": 71, "2026H2": 679}, "first_bar": 1752764400000, "last_bar": 1793487600000, "n_bars": 11313}}
+{"pair": "ERNUSDT", "res": {"elig_hours": 1379, "by_half": {"2023H2": 107, "2024H1": 749, "2024H2": 302, "2025H1": 221}, "first_bar": 1690848000000, "last_bar": 1741572000000, "n_bars": 14091}}
+{"pair": "ESPUSDT", "res": {"elig_hours": 856, "by_half": {"2026H1": 626, "2026H2": 230}, "first_bar": 1770901200000, "last_bar": 1793487600000, "n_bars": 6275}}
+{"pair": "ETCUSDT", "res": {"elig_hours": 18683, "by_half": {"2023H2": 2124, "2024H1": 4347, "2024H2": 3637, "2025H1": 3841, "2025H2": 3543, "2026H1": 838, "2026H2": 353}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ETHDOWNUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1690848000000, "last_bar": 1709096400000, "n_bars": 5070}}
+{"pair": "ETHFIUSDT", "res": {"elig_hours": 16803, "by_half": {"2024H1": 2508, "2024H2": 4390, "2025H1": 3974, "2025H2": 4021, "2026H1": 834, "2026H2": 1076}, "first_bar": 1710763200000, "last_bar": 1793487600000, "n_bars": 22980}}
+{"pair": "ETHUPUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1690848000000, "last_bar": 1709096400000, "n_bars": 5070}}
+{"pair": "ETHUSDT", "res": {"elig_hours": 27696, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "EULUSDT", "res": {"elig_hours": 1024, "by_half": {"2025H2": 527, "2026H1": 207, "2026H2": 290}, "first_bar": 1760364000000, "last_bar": 1793487600000, "n_bars": 9202}}
+{"pair": "EURIUSDT", "res": {"elig_hours": 3100, "by_half": {"2024H2": 1826, "2025H1": 517, "2025H2": 63, "2026H1": 24, "2026H2": 670}, "first_bar": 1724839200000, "last_bar": 1793487600000, "n_bars": 19070}}
+{"pair": "EURUSDT", "res": {"elig_hours": 27093, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4334, "2026H1": 4256, "2026H2": 2519}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "EWYBUSDT", "res": {"elig_hours": 103, "by_half": {"2026H2": 103}, "first_bar": 1782219600000, "last_bar": 1793487600000, "n_bars": 3131}}
+{"pair": "FARMUSDT", "res": {"elig_hours": 1434, "by_half": {"2023H2": 164, "2024H1": 823, "2024H2": 204, "2025H1": 130, "2025H2": 113}, "first_bar": 1690848000000, "last_bar": 1779847200000, "n_bars": 24723}}
+{"pair": "FDUSDUSDT", "res": {"elig_hours": 27620, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2876}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "FETUSDT", "res": {"elig_hours": 25956, "by_half": {"2023H2": 2399, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4351, "2026H1": 3786, "2026H2": 2292}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "FFUSDT", "res": {"elig_hours": 2442, "by_half": {"2025H2": 1489, "2026H1": 536, "2026H2": 417}, "first_bar": 1759150800000, "last_bar": 1793487600000, "n_bars": 9539}}
+{"pair": "FIDAUSDT", "res": {"elig_hours": 6994, "by_half": {"2023H2": 813, "2024H1": 1219, "2024H2": 2511, "2025H1": 1460, "2025H2": 470, "2026H1": 471, "2026H2": 50}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "FILUSDT", "res": {"elig_hours": 25862, "by_half": {"2023H2": 2634, "2024H1": 4368, "2024H2": 4416, "2025H1": 4311, "2025H2": 4400, "2026H1": 3741, "2026H2": 1992}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "FIOUSDT", "res": {"elig_hours": 1463, "by_half": {"2024H1": 203, "2024H2": 980, "2025H1": 124, "2025H2": 97, "2026H1": 59}, "first_bar": 1690848000000, "last_bar": 1776909600000, "n_bars": 23907}}
+{"pair": "FIROUSDT", "res": {"elig_hours": 609, "by_half": {"2023H2": 2, "2024H1": 128, "2024H2": 304, "2025H1": 175}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "FISUSDT", "res": {"elig_hours": 1606, "by_half": {"2023H2": 116, "2024H1": 358, "2024H2": 466, "2025H1": 202, "2025H2": 464}, "first_bar": 1690848000000, "last_bar": 1765936800000, "n_bars": 20859}}
+{"pair": "FLMUSDT", "res": {"elig_hours": 2705, "by_half": {"2023H2": 1006, "2024H1": 839, "2024H2": 275, "2025H1": 414, "2025H2": 171}, "first_bar": 1690848000000, "last_bar": 1762912800000, "n_bars": 20019}}
+{"pair": "FLNCBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "FLOKIUSDT", "res": {"elig_hours": 18644, "by_half": {"2023H2": 1601, "2024H1": 3223, "2024H2": 4416, "2025H1": 4323, "2025H2": 3903, "2026H1": 1053, "2026H2": 125}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "FLOWUSDT", "res": {"elig_hours": 6266, "by_half": {"2023H2": 1680, "2024H1": 2398, "2024H2": 1246, "2025H1": 381, "2025H2": 199, "2026H1": 362}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "FLUXUSDT", "res": {"elig_hours": 2081, "by_half": {"2023H2": 267, "2024H1": 828, "2024H2": 682, "2025H1": 168, "2025H2": 136}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "FOGOUSDT", "res": {"elig_hours": 834, "by_half": {"2026H1": 834}, "first_bar": 1768485600000, "last_bar": 1793487600000, "n_bars": 6946}}
+{"pair": "FORMUSDT", "res": {"elig_hours": 4020, "by_half": {"2025H1": 1181, "2025H2": 2415, "2026H1": 326, "2026H2": 98}, "first_bar": 1742371200000, "last_bar": 1793487600000, "n_bars": 14200}}
+{"pair": "FORTHUSDT", "res": {"elig_hours": 1314, "by_half": {"2023H2": 217, "2024H1": 485, "2024H2": 215, "2025H1": 307, "2025H2": 90}, "first_bar": 1690848000000, "last_bar": 1775008800000, "n_bars": 23379}}
+{"pair": "FORUSDT", "res": {"elig_hours": 559, "by_half": {"2023H2": 47, "2024H1": 288, "2024H2": 224}, "first_bar": 1690848000000, "last_bar": 1724637600000, "n_bars": 9387}}
+{"pair": "FRAXUSDT", "res": {"elig_hours": 266, "by_half": {"2026H1": 266}, "first_bar": 1768464000000, "last_bar": 1793487600000, "n_bars": 6952}}
+{"pair": "FRONTUSDT", "res": {"elig_hours": 4540, "by_half": {"2023H2": 1367, "2024H1": 2911, "2024H2": 262}, "first_bar": 1690848000000, "last_bar": 1724724000000, "n_bars": 9411}}
+{"pair": "FTMUSDT", "res": {"elig_hours": 11399, "by_half": {"2023H2": 2324, "2024H1": 4368, "2024H2": 4416, "2025H1": 291}, "first_bar": 1690848000000, "last_bar": 1736733600000, "n_bars": 12747}}
+{"pair": "FTTUSDT", "res": {"elig_hours": 9146, "by_half": {"2023H2": 1765, "2024H1": 2934, "2024H2": 2564, "2025H1": 1480, "2025H2": 296, "2026H1": 79, "2026H2": 28}, "first_bar": 1695369600000, "last_bar": 1793487600000, "n_bars": 27256}}
+{"pair": "FUNUSDT", "res": {"elig_hours": 3285, "by_half": {"2023H2": 231, "2024H1": 305, "2024H2": 351, "2025H1": 1264, "2025H2": 1073, "2026H1": 61}, "first_bar": 1690848000000, "last_bar": 1776909600000, "n_bars": 23907}}
+{"pair": "FUSDT", "res": {"elig_hours": 631, "by_half": {"2025H2": 490, "2026H1": 94, "2026H2": 47}, "first_bar": 1761372000000, "last_bar": 1793487600000, "n_bars": 8922}}
+{"pair": "FWDIBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790769600000, "last_bar": 1793487600000, "n_bars": 756}}
+{"pair": "FXSUSDT", "res": {"elig_hours": 5672, "by_half": {"2023H2": 1022, "2024H1": 2378, "2024H2": 1110, "2025H1": 625, "2025H2": 492, "2026H1": 45}, "first_bar": 1690848000000, "last_bar": 1768269600000, "n_bars": 21507}}
+{"pair": "GALAUSDT", "res": {"elig_hours": 19895, "by_half": {"2023H2": 2659, "2024H1": 4368, "2024H2": 4404, "2025H1": 4279, "2025H2": 3436, "2026H1": 606, "2026H2": 143}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GALUSDT", "res": {"elig_hours": 3527, "by_half": {"2023H2": 832, "2024H1": 2512, "2024H2": 183}, "first_bar": 1690848000000, "last_bar": 1721008800000, "n_bars": 8379}}
+{"pair": "GASUSDT", "res": {"elig_hours": 5855, "by_half": {"2023H2": 1666, "2024H1": 2183, "2024H2": 974, "2025H1": 636, "2025H2": 277, "2026H1": 117, "2026H2": 2}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GBPUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1690848000000, "last_bar": 1703815200000, "n_bars": 3603}}
+{"pair": "GENIUSUSDT", "res": {"elig_hours": 607, "by_half": {"2026H1": 528, "2026H2": 79}, "first_bar": 1779451200000, "last_bar": 1793487600000, "n_bars": 3900}}
+{"pair": "GEVBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1793188800000, "last_bar": 1793487600000, "n_bars": 84}}
+{"pair": "GFTUSDT", "res": {"elig_hours": 2509, "by_half": {"2023H2": 968, "2024H1": 806, "2024H2": 735}, "first_bar": 1695369600000, "last_bar": 1733209200000, "n_bars": 10512}}
+{"pair": "GHSTUSDT", "res": {"elig_hours": 1669, "by_half": {"2023H2": 47, "2024H1": 688, "2024H2": 850, "2025H1": 27, "2025H2": 35, "2026H1": 22}, "first_bar": 1690848000000, "last_bar": 1770948000000, "n_bars": 22251}}
+{"pair": "GIGGLEUSDT", "res": {"elig_hours": 4303, "by_half": {"2025H2": 1626, "2026H1": 2026, "2026H2": 651}, "first_bar": 1761372000000, "last_bar": 1793487600000, "n_bars": 8922}}
+{"pair": "GLMRUSDT", "res": {"elig_hours": 3784, "by_half": {"2023H2": 1006, "2024H1": 1545, "2024H2": 807, "2025H1": 119, "2025H2": 69, "2026H1": 83, "2026H2": 155}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GLMUSDT", "res": {"elig_hours": 3650, "by_half": {"2023H2": 61, "2024H1": 1899, "2024H2": 840, "2025H1": 592, "2025H2": 234, "2026H1": 24}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GLWBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "GMEBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1786536000000, "last_bar": 1793487600000, "n_bars": 1932}}
+{"pair": "GMTUSDT", "res": {"elig_hours": 11197, "by_half": {"2023H2": 1641, "2024H1": 3854, "2024H2": 2480, "2025H1": 2817, "2025H2": 258, "2026H1": 125, "2026H2": 22}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GMXUSDT", "res": {"elig_hours": 5642, "by_half": {"2023H2": 1258, "2024H1": 2474, "2024H2": 1092, "2025H1": 480, "2025H2": 338}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GNOUSDT", "res": {"elig_hours": 186, "by_half": {"2023H2": 76, "2024H1": 30, "2024H2": 34, "2025H1": 35, "2025H2": 11}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GNSUSDT", "res": {"elig_hours": 442, "by_half": {"2023H2": 85, "2024H1": 154, "2024H2": 24, "2025H1": 125, "2025H2": 24, "2026H2": 30}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GOOGLBUSDT", "res": {"elig_hours": 259, "by_half": {"2026H2": 259}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "GPROBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1789560000000, "last_bar": 1793487600000, "n_bars": 1092}}
+{"pair": "GPSUSDT", "res": {"elig_hours": 1666, "by_half": {"2025H1": 708, "2025H2": 450, "2026H1": 376, "2026H2": 132}, "first_bar": 1741093200000, "last_bar": 1793487600000, "n_bars": 14555}}
+{"pair": "GRAMUSDT", "res": {"elig_hours": 2289, "by_half": {"2026H2": 2289}, "first_bar": 1782979200000, "last_bar": 1793487600000, "n_bars": 2920}}
+{"pair": "GRTUSDT", "res": {"elig_hours": 12120, "by_half": {"2023H2": 1788, "2024H1": 4226, "2024H2": 3022, "2025H1": 2197, "2025H2": 805, "2026H1": 47, "2026H2": 35}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GSBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "GTCUSDT", "res": {"elig_hours": 2817, "by_half": {"2023H2": 484, "2024H1": 1293, "2024H2": 336, "2025H1": 6, "2025H2": 90, "2026H1": 64, "2026H2": 544}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "GUNUSDT", "res": {"elig_hours": 3067, "by_half": {"2025H1": 1605, "2025H2": 675, "2026H1": 740, "2026H2": 47}, "first_bar": 1743426000000, "last_bar": 1793487600000, "n_bars": 13907}}
+{"pair": "GUSDT", "res": {"elig_hours": 1985, "by_half": {"2024H2": 1326, "2025H1": 221, "2025H2": 46, "2026H1": 264, "2026H2": 128}, "first_bar": 1721376000000, "last_bar": 1793487600000, "n_bars": 20032}}
+{"pair": "HAEDALUSDT", "res": {"elig_hours": 1092, "by_half": {"2025H1": 376, "2025H2": 622, "2026H1": 40, "2026H2": 54}, "first_bar": 1747839600000, "last_bar": 1793487600000, "n_bars": 12681}}
+{"pair": "HARDUSDT", "res": {"elig_hours": 1708, "by_half": {"2023H2": 80, "2024H1": 130, "2024H2": 1335, "2025H1": 163}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "HBARUSDT", "res": {"elig_hours": 24616, "by_half": {"2023H2": 1961, "2024H1": 4182, "2024H2": 3813, "2025H1": 4344, "2025H2": 4411, "2026H1": 3875, "2026H2": 2030}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "HEIUSDT", "res": {"elig_hours": 2138, "by_half": {"2025H1": 528, "2025H2": 612, "2026H1": 484, "2026H2": 514}, "first_bar": 1739433600000, "last_bar": 1793487600000, "n_bars": 15016}}
+{"pair": "HEMIUSDT", "res": {"elig_hours": 2139, "by_half": {"2025H2": 1117, "2026H1": 274, "2026H2": 748}, "first_bar": 1758628800000, "last_bar": 1793487600000, "n_bars": 9684}}
+{"pair": "HFTUSDT", "res": {"elig_hours": 3458, "by_half": {"2023H2": 1211, "2024H1": 1079, "2024H2": 252, "2025H1": 133, "2025H2": 676, "2026H2": 107}, "first_bar": 1690848000000, "last_bar": 1786932000000, "n_bars": 26691}}
+{"pair": "HIFIUSDT", "res": {"elig_hours": 5532, "by_half": {"2023H2": 1629, "2024H1": 1810, "2024H2": 887, "2025H1": 726, "2025H2": 480}, "first_bar": 1690848000000, "last_bar": 1758074400000, "n_bars": 18675}}
+{"pair": "HIGHUSDT", "res": {"elig_hours": 7142, "by_half": {"2023H2": 882, "2024H1": 3409, "2024H2": 1895, "2025H1": 565, "2025H2": 88, "2026H1": 303}, "first_bar": 1690848000000, "last_bar": 1781834400000, "n_bars": 25275}}
+{"pair": "HIMSBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1788955200000, "last_bar": 1793487600000, "n_bars": 1260}}
+{"pair": "HIVEUSDT", "res": {"elig_hours": 2052, "by_half": {"2024H1": 169, "2024H2": 545, "2025H1": 1175, "2025H2": 75, "2026H1": 67, "2026H2": 21}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "HMSTRUSDT", "res": {"elig_hours": 3862, "by_half": {"2024H2": 2117, "2025H1": 972, "2025H2": 191, "2026H1": 372, "2026H2": 210}, "first_bar": 1727352000000, "last_bar": 1793487600000, "n_bars": 18372}}
+{"pair": "HOLOUSDT", "res": {"elig_hours": 1481, "by_half": {"2025H2": 862, "2026H1": 342, "2026H2": 277}, "first_bar": 1757592000000, "last_bar": 1793487600000, "n_bars": 9972}}
+{"pair": "HOMEUSDT", "res": {"elig_hours": 1868, "by_half": {"2025H1": 324, "2025H2": 514, "2026H1": 521, "2026H2": 509}, "first_bar": 1749740400000, "last_bar": 1793487600000, "n_bars": 12153}}
+{"pair": "HOODBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "HOOKUSDT", "res": {"elig_hours": 5656, "by_half": {"2023H2": 1501, "2024H1": 2172, "2024H2": 1137, "2025H1": 315, "2025H2": 531}, "first_bar": 1690848000000, "last_bar": 1775008800000, "n_bars": 23379}}
+{"pair": "HOTUSDT", "res": {"elig_hours": 4039, "by_half": {"2023H2": 725, "2024H1": 1378, "2024H2": 1367, "2025H1": 376, "2025H2": 115, "2026H1": 54, "2026H2": 24}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "HPEBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790769600000, "last_bar": 1793487600000, "n_bars": 756}}
+{"pair": "HUMAUSDT", "res": {"elig_hours": 2511, "by_half": {"2025H1": 758, "2025H2": 1267, "2026H1": 431, "2026H2": 55}, "first_bar": 1748264400000, "last_bar": 1793487600000, "n_bars": 12563}}
+{"pair": "HYPERUSDT", "res": {"elig_hours": 2354, "by_half": {"2025H1": 698, "2025H2": 1265, "2026H1": 354, "2026H2": 37}, "first_bar": 1745326800000, "last_bar": 1793487600000, "n_bars": 13379}}
+{"pair": "HYPEUSDT", "res": {"elig_hours": 901, "by_half": {"2026H2": 901}, "first_bar": 1790247600000, "last_bar": 1793487600000, "n_bars": 901}}
+{"pair": "IBMBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "ICPUSDT", "res": {"elig_hours": 23482, "by_half": {"2023H2": 1820, "2024H1": 4368, "2024H2": 4400, "2025H1": 4126, "2025H2": 4214, "2026H1": 3028, "2026H2": 1526}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ICXUSDT", "res": {"elig_hours": 1774, "by_half": {"2023H2": 258, "2024H1": 873, "2024H2": 311, "2025H1": 316, "2026H1": 16}, "first_bar": 1690848000000, "last_bar": 1788400800000, "n_bars": 27099}}
+{"pair": "IDEXUSDT", "res": {"elig_hours": 2271, "by_half": {"2023H2": 110, "2024H1": 782, "2024H2": 806, "2025H1": 199, "2025H2": 374}, "first_bar": 1690848000000, "last_bar": 1775008800000, "n_bars": 23379}}
+{"pair": "IDUSDT", "res": {"elig_hours": 6881, "by_half": {"2023H2": 1630, "2024H1": 2677, "2024H2": 1627, "2025H1": 411, "2025H2": 193, "2026H1": 326, "2026H2": 17}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ILVUSDT", "res": {"elig_hours": 4974, "by_half": {"2023H2": 1293, "2024H1": 1821, "2024H2": 1229, "2025H1": 120, "2025H2": 449, "2026H1": 45, "2026H2": 17}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "IMXUSDT", "res": {"elig_hours": 10076, "by_half": {"2023H2": 1741, "2024H1": 3387, "2024H2": 2394, "2025H1": 1596, "2025H2": 893, "2026H1": 43, "2026H2": 22}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "INITUSDT", "res": {"elig_hours": 3543, "by_half": {"2025H1": 1553, "2025H2": 1618, "2026H1": 252, "2026H2": 120}, "first_bar": 1745492400000, "last_bar": 1793487600000, "n_bars": 13333}}
+{"pair": "INJUSDT", "res": {"elig_hours": 22935, "by_half": {"2023H2": 2329, "2024H1": 4368, "2024H2": 4401, "2025H1": 4262, "2025H2": 3685, "2026H1": 1891, "2026H2": 1999}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "INTCBUSDT", "res": {"elig_hours": 436, "by_half": {"2026H2": 436}, "first_bar": 1782219600000, "last_bar": 1793487600000, "n_bars": 3131}}
+{"pair": "INTWBUSDT", "res": {"elig_hours": 37, "by_half": {"2026H2": 37}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "IOSTUSDT", "res": {"elig_hours": 2552, "by_half": {"2023H2": 232, "2024H1": 869, "2024H2": 647, "2025H1": 477, "2025H2": 108, "2026H2": 219}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "IOTAUSDT", "res": {"elig_hours": 8420, "by_half": {"2023H2": 954, "2024H1": 2937, "2024H2": 1385, "2025H1": 2351, "2025H2": 633, "2026H1": 84, "2026H2": 76}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "IOTXUSDT", "res": {"elig_hours": 5318, "by_half": {"2023H2": 870, "2024H1": 2613, "2024H2": 1239, "2025H1": 299, "2025H2": 264, "2026H1": 7, "2026H2": 26}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "IOUSDT", "res": {"elig_hours": 10495, "by_half": {"2024H1": 468, "2024H2": 4416, "2025H1": 3518, "2025H2": 1725, "2026H1": 332, "2026H2": 36}, "first_bar": 1718107200000, "last_bar": 1793487600000, "n_bars": 20940}}
+{"pair": "IQUSDT", "res": {"elig_hours": 2348, "by_half": {"2023H2": 3, "2024H1": 1126, "2024H2": 894, "2025H1": 291, "2025H2": 34}, "first_bar": 1695369600000, "last_bar": 1793487600000, "n_bars": 27256}}
+{"pair": "IRENBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "IRISUSDT", "res": {"elig_hours": 723, "by_half": {"2023H2": 43, "2024H1": 62, "2024H2": 618}, "first_bar": 1690848000000, "last_bar": 1733796000000, "n_bars": 11931}}
+{"pair": "JASMYUSDT", "res": {"elig_hours": 13022, "by_half": {"2023H2": 1169, "2024H1": 3487, "2024H2": 4111, "2025H1": 3071, "2025H2": 947, "2026H1": 173, "2026H2": 64}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "JOEUSDT", "res": {"elig_hours": 2857, "by_half": {"2023H2": 858, "2024H1": 1326, "2024H2": 467, "2025H1": 65, "2025H2": 105, "2026H1": 36}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "JPMBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1791374400000, "last_bar": 1793487600000, "n_bars": 588}}
+{"pair": "JSTUSDT", "res": {"elig_hours": 3908, "by_half": {"2023H2": 419, "2024H1": 540, "2024H2": 966, "2025H1": 780, "2025H2": 440, "2026H1": 476, "2026H2": 287}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "JTOUSDT", "res": {"elig_hours": 14593, "by_half": {"2023H2": 584, "2024H1": 4343, "2024H2": 4163, "2025H1": 2673, "2025H2": 1224, "2026H1": 1166, "2026H2": 440}, "first_bar": 1701964800000, "last_bar": 1793487600000, "n_bars": 25424}}
+{"pair": "JUPUSDT", "res": {"elig_hours": 15648, "by_half": {"2024H1": 3615, "2024H2": 4409, "2025H1": 4032, "2025H2": 2366, "2026H1": 529, "2026H2": 697}, "first_bar": 1706716800000, "last_bar": 1793487600000, "n_bars": 24104}}
+{"pair": "JUVUSDT", "res": {"elig_hours": 1503, "by_half": {"2023H2": 160, "2024H1": 226, "2024H2": 144, "2025H1": 456, "2025H2": 517}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "KAIAUSDT", "res": {"elig_hours": 4143, "by_half": {"2024H2": 1450, "2025H1": 1681, "2025H2": 770, "2026H1": 148, "2026H2": 94}, "first_bar": 1730361600000, "last_bar": 1793487600000, "n_bars": 17536}}
+{"pair": "KAITOUSDT", "res": {"elig_hours": 5313, "by_half": {"2025H1": 2850, "2025H2": 1379, "2026H1": 354, "2026H2": 730}, "first_bar": 1740056400000, "last_bar": 1793487600000, "n_bars": 14843}}
+{"pair": "KATUSDT", "res": {"elig_hours": 872, "by_half": {"2026H1": 719, "2026H2": 153}, "first_bar": 1773838800000, "last_bar": 1793487600000, "n_bars": 5459}}
+{"pair": "KAVAUSDT", "res": {"elig_hours": 7453, "by_half": {"2023H2": 1562, "2024H1": 2868, "2024H2": 1210, "2025H1": 1317, "2025H2": 396, "2026H1": 80, "2026H2": 20}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "KDAUSDT", "res": {"elig_hours": 4905, "by_half": {"2023H2": 288, "2024H1": 1412, "2024H2": 1581, "2025H1": 1120, "2025H2": 504}, "first_bar": 1690848000000, "last_bar": 1762912800000, "n_bars": 20019}}
+{"pair": "KERNELUSDT", "res": {"elig_hours": 2760, "by_half": {"2025H1": 979, "2025H2": 1643, "2026H1": 107, "2026H2": 31}, "first_bar": 1744632000000, "last_bar": 1793487600000, "n_bars": 13572}}
+{"pair": "KEYUSDT", "res": {"elig_hours": 2379, "by_half": {"2023H2": 342, "2024H1": 1558, "2024H2": 479}, "first_bar": 1690848000000, "last_bar": 1733796000000, "n_bars": 11931}}
+{"pair": "KGSTUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1766563200000, "last_bar": 1793487600000, "n_bars": 7480}}
+{"pair": "KITEUSDT", "res": {"elig_hours": 3595, "by_half": {"2025H2": 842, "2026H1": 2358, "2026H2": 395}, "first_bar": 1762174800000, "last_bar": 1793487600000, "n_bars": 8699}}
+{"pair": "KLAYUSDT", "res": {"elig_hours": 2831, "by_half": {"2023H2": 970, "2024H1": 1471, "2024H2": 390}, "first_bar": 1690848000000, "last_bar": 1730080800000, "n_bars": 10899}}
+{"pair": "KMDUSDT", "res": {"elig_hours": 644, "by_half": {"2023H2": 27, "2024H1": 398, "2024H2": 204, "2025H1": 15}, "first_bar": 1690848000000, "last_bar": 1751594400000, "n_bars": 16875}}
+{"pair": "KMNOUSDT", "res": {"elig_hours": 851, "by_half": {"2025H1": 378, "2025H2": 445, "2026H2": 28}, "first_bar": 1746543600000, "last_bar": 1793487600000, "n_bars": 13041}}
+{"pair": "KNCUSDT", "res": {"elig_hours": 2076, "by_half": {"2023H2": 528, "2024H1": 944, "2024H2": 211, "2025H1": 59, "2025H2": 247, "2026H1": 87}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "KORUBUSDT", "res": {"elig_hours": 734, "by_half": {"2026H2": 734}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "KP3RUSDT", "res": {"elig_hours": 1519, "by_half": {"2023H2": 395, "2024H1": 937, "2024H2": 187}, "first_bar": 1690848000000, "last_bar": 1730858400000, "n_bars": 11115}}
+{"pair": "KSMUSDT", "res": {"elig_hours": 3327, "by_half": {"2023H2": 417, "2024H1": 1338, "2024H2": 1038, "2025H1": 289, "2025H2": 163, "2026H1": 63, "2026H2": 19}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "KSTRBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1792584000000, "last_bar": 1793487600000, "n_bars": 252}}
+{"pair": "LAUSDT", "res": {"elig_hours": 1553, "by_half": {"2025H2": 1143, "2026H1": 207, "2026H2": 203}, "first_bar": 1752076800000, "last_bar": 1793487600000, "n_bars": 11504}}
+{"pair": "LAYERUSDT", "res": {"elig_hours": 3796, "by_half": {"2025H1": 2828, "2025H2": 536, "2026H1": 411, "2026H2": 21}, "first_bar": 1739282400000, "last_bar": 1793487600000, "n_bars": 15058}}
+{"pair": "LAZIOUSDT", "res": {"elig_hours": 1403, "by_half": {"2023H2": 124, "2024H1": 437, "2024H2": 393, "2025H1": 233, "2025H2": 192, "2026H2": 24}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "LDOUSDT", "res": {"elig_hours": 20105, "by_half": {"2023H2": 2054, "2024H1": 4340, "2024H2": 4148, "2025H1": 4211, "2025H2": 3797, "2026H1": 827, "2026H2": 728}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "LEVERUSDT", "res": {"elig_hours": 6146, "by_half": {"2023H2": 1738, "2024H1": 2982, "2024H2": 869, "2025H1": 528, "2025H2": 29}, "first_bar": 1690848000000, "last_bar": 1751594400000, "n_bars": 16875}}
+{"pair": "LINAUSDT", "res": {"elig_hours": 3468, "by_half": {"2023H2": 1027, "2024H1": 1657, "2024H2": 566, "2025H1": 218}, "first_bar": 1690848000000, "last_bar": 1743127200000, "n_bars": 14523}}
+{"pair": "LINEAUSDT", "res": {"elig_hours": 2526, "by_half": {"2025H2": 2018, "2026H1": 508}, "first_bar": 1757520000000, "last_bar": 1793487600000, "n_bars": 9992}}
+{"pair": "LINKUSDT", "res": {"elig_hours": 27671, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2927}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "LISTAUSDT", "res": {"elig_hours": 5062, "by_half": {"2024H1": 254, "2024H2": 2901, "2025H1": 1084, "2025H2": 790, "2026H1": 23, "2026H2": 10}, "first_bar": 1718877600000, "last_bar": 1793487600000, "n_bars": 20726}}
+{"pair": "LITEBUSDT", "res": {"elig_hours": 9, "by_half": {"2026H2": 9}, "first_bar": 1782824400000, "last_bar": 1793487600000, "n_bars": 2963}}
+{"pair": "LITUSDT", "res": {"elig_hours": 2273, "by_half": {"2023H2": 635, "2024H1": 948, "2024H2": 406, "2025H1": 284}, "first_bar": 1690848000000, "last_bar": 1739152800000, "n_bars": 13419}}
+{"pair": "LLYBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1791374400000, "last_bar": 1793487600000, "n_bars": 588}}
+{"pair": "LOKAUSDT", "res": {"elig_hours": 1531, "by_half": {"2023H2": 272, "2024H1": 333, "2024H2": 574, "2025H1": 107, "2025H2": 245}, "first_bar": 1690848000000, "last_bar": 1753668000000, "n_bars": 17451}}
+{"pair": "LOOMUSDT", "res": {"elig_hours": 3863, "by_half": {"2023H2": 2232, "2024H1": 1518, "2024H2": 113}, "first_bar": 1690848000000, "last_bar": 1724637600000, "n_bars": 9387}}
+{"pair": "LPTUSDT", "res": {"elig_hours": 9330, "by_half": {"2023H2": 937, "2024H1": 3276, "2024H2": 2116, "2025H1": 1669, "2025H2": 1050, "2026H1": 198, "2026H2": 84}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "LQTYUSDT", "res": {"elig_hours": 6151, "by_half": {"2023H2": 1755, "2024H1": 2279, "2024H2": 1252, "2025H1": 797, "2025H2": 68}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "LRCUSDT", "res": {"elig_hours": 3721, "by_half": {"2023H2": 688, "2024H1": 1587, "2024H2": 1010, "2025H1": 153, "2025H2": 283}, "first_bar": 1690848000000, "last_bar": 1775008800000, "n_bars": 23379}}
+{"pair": "LSKUSDT", "res": {"elig_hours": 2963, "by_half": {"2023H2": 120, "2024H1": 1668, "2024H2": 266, "2025H1": 105, "2025H2": 320, "2026H2": 484}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "LTCUSDT", "res": {"elig_hours": 27666, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2922}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "LTOUSDT", "res": {"elig_hours": 1206, "by_half": {"2023H2": 41, "2024H1": 666, "2024H2": 317, "2025H1": 182}, "first_bar": 1690848000000, "last_bar": 1751594400000, "n_bars": 16875}}
+{"pair": "LUMIAUSDT", "res": {"elig_hours": 3178, "by_half": {"2024H2": 1658, "2025H1": 883, "2025H2": 273, "2026H1": 173, "2026H2": 191}, "first_bar": 1729242000000, "last_bar": 1793487600000, "n_bars": 17847}}
+{"pair": "LUNAUSDT", "res": {"elig_hours": 10878, "by_half": {"2023H2": 2036, "2024H1": 3926, "2024H2": 2701, "2025H1": 1094, "2025H2": 672, "2026H1": 376, "2026H2": 73}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "LUNCUSDT", "res": {"elig_hours": 13510, "by_half": {"2023H2": 1788, "2024H1": 4311, "2024H2": 3911, "2025H1": 1381, "2025H2": 708, "2026H1": 1369, "2026H2": 42}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "MAGICUSDT", "res": {"elig_hours": 8927, "by_half": {"2023H2": 1866, "2024H1": 3130, "2024H2": 1110, "2025H1": 1261, "2025H2": 1166, "2026H1": 167, "2026H2": 227}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "MANAUSDT", "res": {"elig_hours": 7737, "by_half": {"2023H2": 1727, "2024H1": 2578, "2024H2": 1427, "2025H1": 1195, "2025H2": 587, "2026H1": 161, "2026H2": 62}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "MANTAUSDT", "res": {"elig_hours": 10807, "by_half": {"2024H1": 3943, "2024H2": 4030, "2025H1": 2193, "2025H2": 458, "2026H1": 133, "2026H2": 50}, "first_bar": 1705572000000, "last_bar": 1793487600000, "n_bars": 24422}}
+{"pair": "MANTRAUSDT", "res": {"elig_hours": 368, "by_half": {"2026H1": 267, "2026H2": 101}, "first_bar": 1772611200000, "last_bar": 1793487600000, "n_bars": 5800}}
+{"pair": "MARSCOINUSDT", "res": {"elig_hours": 1114, "by_half": {"2026H2": 1114}, "first_bar": 1788526800000, "last_bar": 1793487600000, "n_bars": 1379}}
+{"pair": "MASKUSDT", "res": {"elig_hours": 8636, "by_half": {"2023H2": 1844, "2024H1": 2875, "2024H2": 1865, "2025H1": 1684, "2025H2": 306, "2026H1": 41, "2026H2": 21}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "MATICUSDT", "res": {"elig_hours": 8931, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 1707}, "first_bar": 1690848000000, "last_bar": 1725933600000, "n_bars": 9747}}
+{"pair": "MAVUSDT", "res": {"elig_hours": 7547, "by_half": {"2023H2": 1761, "2024H1": 3176, "2024H2": 808, "2025H1": 27, "2025H2": 1731, "2026H1": 27, "2026H2": 17}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "MBLUSDT", "res": {"elig_hours": 2053, "by_half": {"2023H2": 357, "2024H1": 450, "2024H2": 825, "2025H1": 164, "2025H2": 224, "2026H1": 24, "2026H2": 9}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "MBOXUSDT", "res": {"elig_hours": 5498, "by_half": {"2023H2": 1184, "2024H1": 1651, "2024H2": 1618, "2025H1": 562, "2025H2": 242, "2026H1": 241}, "first_bar": 1690848000000, "last_bar": 1781834400000, "n_bars": 25275}}
+{"pair": "MCUSDT", "res": {"elig_hours": 431, "by_half": {"2023H2": 431}, "first_bar": 1690848000000, "last_bar": 1699322400000, "n_bars": 2355}}
+{"pair": "MDBBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1791979200000, "last_bar": 1793487600000, "n_bars": 420}}
+{"pair": "MDTUSDT", "res": {"elig_hours": 3822, "by_half": {"2023H2": 942, "2024H1": 1707, "2024H2": 478, "2025H1": 160, "2025H2": 508, "2026H1": 27}, "first_bar": 1690848000000, "last_bar": 1776909600000, "n_bars": 23907}}
+{"pair": "MDXUSDT", "res": {"elig_hours": 614, "by_half": {"2023H2": 138, "2024H1": 155, "2024H2": 321}, "first_bar": 1690848000000, "last_bar": 1721613600000, "n_bars": 8547}}
+{"pair": "MEGAUSDT", "res": {"elig_hours": 1094, "by_half": {"2026H1": 878, "2026H2": 216}, "first_bar": 1777546800000, "last_bar": 1793487600000, "n_bars": 4429}}
+{"pair": "MEMEUSDT", "res": {"elig_hours": 13983, "by_half": {"2023H2": 1408, "2024H1": 4268, "2024H2": 3580, "2025H1": 2546, "2025H2": 1809, "2026H1": 349, "2026H2": 23}, "first_bar": 1698998400000, "last_bar": 1793487600000, "n_bars": 26248}}
+{"pair": "METABUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1782824400000, "last_bar": 1793487600000, "n_bars": 2963}}
+{"pair": "METISUSDT", "res": {"elig_hours": 3219, "by_half": {"2024H1": 1080, "2024H2": 1373, "2025H1": 469, "2025H2": 199, "2026H1": 80, "2026H2": 18}, "first_bar": 1710158400000, "last_bar": 1793487600000, "n_bars": 23148}}
+{"pair": "METUSDT", "res": {"elig_hours": 1157, "by_half": {"2025H2": 617, "2026H1": 276, "2026H2": 264}, "first_bar": 1763042400000, "last_bar": 1793487600000, "n_bars": 8458}}
+{"pair": "MEUSDT", "res": {"elig_hours": 2608, "by_half": {"2024H2": 513, "2025H1": 1665, "2025H2": 195, "2026H1": 210, "2026H2": 25}, "first_bar": 1733842800000, "last_bar": 1793487600000, "n_bars": 16569}}
+{"pair": "MINAUSDT", "res": {"elig_hours": 9354, "by_half": {"2023H2": 1762, "2024H1": 3741, "2024H2": 2039, "2025H1": 909, "2025H2": 588, "2026H1": 84, "2026H2": 231}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "MIRAUSDT", "res": {"elig_hours": 1444, "by_half": {"2025H2": 1023, "2026H1": 142, "2026H2": 279}, "first_bar": 1758888000000, "last_bar": 1793487600000, "n_bars": 9612}}
+{"pair": "MITOUSDT", "res": {"elig_hours": 1306, "by_half": {"2025H2": 1091, "2026H1": 139, "2026H2": 76}, "first_bar": 1756479600000, "last_bar": 1793487600000, "n_bars": 10281}}
+{"pair": "MKRUSDT", "res": {"elig_hours": 16244, "by_half": {"2023H2": 2583, "2024H1": 4049, "2024H2": 4255, "2025H1": 3770, "2025H2": 1587}, "first_bar": 1690848000000, "last_bar": 1757901600000, "n_bars": 18627}}
+{"pair": "MLNUSDT", "res": {"elig_hours": 1530, "by_half": {"2023H2": 236, "2024H1": 209, "2024H2": 347, "2025H1": 277, "2025H2": 376, "2026H1": 85}, "first_bar": 1690848000000, "last_bar": 1779847200000, "n_bars": 24723}}
+{"pair": "MMTUSDT", "res": {"elig_hours": 1496, "by_half": {"2025H2": 969, "2026H1": 238, "2026H2": 289}, "first_bar": 1762257600000, "last_bar": 1793487600000, "n_bars": 8676}}
+{"pair": "MOBUSDT", "res": {"elig_hours": 551, "by_half": {"2023H2": 96, "2024H1": 455}, "first_bar": 1690848000000, "last_bar": 1712109600000, "n_bars": 5907}}
+{"pair": "MORPHOUSDT", "res": {"elig_hours": 1703, "by_half": {"2025H2": 761, "2026H1": 350, "2026H2": 592}, "first_bar": 1759503600000, "last_bar": 1793487600000, "n_bars": 9441}}
+{"pair": "MOVEUSDT", "res": {"elig_hours": 4829, "by_half": {"2024H2": 540, "2025H1": 3445, "2025H2": 545, "2026H1": 264, "2026H2": 35}, "first_bar": 1733745600000, "last_bar": 1793487600000, "n_bars": 16596}}
+{"pair": "MOVRUSDT", "res": {"elig_hours": 5283, "by_half": {"2023H2": 493, "2024H1": 2809, "2024H2": 1023, "2025H1": 145, "2025H2": 220, "2026H1": 254, "2026H2": 339}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "MRNABUSDT", "res": {"elig_hours": 4, "by_half": {"2026H2": 4}, "first_bar": 1788350400000, "last_bar": 1793487600000, "n_bars": 1428}}
+{"pair": "MRVLBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "MSFTBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1782824400000, "last_bar": 1793487600000, "n_bars": 2963}}
+{"pair": "MSTRBUSDT", "res": {"elig_hours": 1511, "by_half": {"2026H2": 1511}, "first_bar": 1782219600000, "last_bar": 1793487600000, "n_bars": 3131}}
+{"pair": "MTLUSDT", "res": {"elig_hours": 3166, "by_half": {"2023H2": 963, "2024H1": 1571, "2024H2": 487, "2025H1": 95, "2025H2": 15, "2026H2": 35}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "MUBARAKUSDT", "res": {"elig_hours": 4879, "by_half": {"2025H1": 2283, "2025H2": 1523, "2026H1": 308, "2026H2": 765}, "first_bar": 1743109200000, "last_bar": 1793487600000, "n_bars": 13995}}
+{"pair": "MUBUSDT", "res": {"elig_hours": 2058, "by_half": {"2026H1": 97, "2026H2": 1961}, "first_bar": 1781197200000, "last_bar": 1793487600000, "n_bars": 3415}}
+{"pair": "MULTIUSDT", "res": {"elig_hours": 1095, "by_half": {"2023H2": 740, "2024H1": 355}, "first_bar": 1690848000000, "last_bar": 1708394400000, "n_bars": 4875}}
+{"pair": "MUUBUSDT", "res": {"elig_hours": 24, "by_half": {"2026H2": 24}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "MVLLBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "NBISBUSDT", "res": {"elig_hours": 95, "by_half": {"2026H2": 95}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "NEARUSDT", "res": {"elig_hours": 26896, "by_half": {"2023H2": 2111, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4309, "2026H2": 2932}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "NEIROUSDT", "res": {"elig_hours": 11451, "by_half": {"2024H2": 2558, "2025H1": 4320, "2025H2": 3695, "2026H1": 808, "2026H2": 70}, "first_bar": 1726480800000, "last_bar": 1793487600000, "n_bars": 18614}}
+{"pair": "NEOUSDT", "res": {"elig_hours": 9180, "by_half": {"2023H2": 1604, "2024H1": 2595, "2024H2": 1417, "2025H1": 2400, "2025H2": 1113, "2026H1": 51}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "NEWTUSDT", "res": {"elig_hours": 982, "by_half": {"2025H1": 154, "2025H2": 749, "2026H1": 65, "2026H2": 14}, "first_bar": 1750773600000, "last_bar": 1793487600000, "n_bars": 11866}}
+{"pair": "NEXOUSDT", "res": {"elig_hours": 306, "by_half": {"2024H1": 84, "2024H2": 150, "2025H1": 54, "2026H1": 16, "2026H2": 2}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "NFLXBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "NFPUSDT", "res": {"elig_hours": 5709, "by_half": {"2023H2": 110, "2024H1": 3885, "2024H2": 1193, "2025H1": 122, "2025H2": 131, "2026H1": 139, "2026H2": 129}, "first_bar": 1703671200000, "last_bar": 1783648800000, "n_bars": 22217}}
+{"pair": "NIGHTUSDT", "res": {"elig_hours": 1239, "by_half": {"2026H1": 972, "2026H2": 267}, "first_bar": 1773241200000, "last_bar": 1793487600000, "n_bars": 5625}}
+{"pair": "NILUSDT", "res": {"elig_hours": 2971, "by_half": {"2025H1": 1462, "2025H2": 512, "2026H1": 307, "2026H2": 690}, "first_bar": 1742821200000, "last_bar": 1793487600000, "n_bars": 14075}}
+{"pair": "NKNUSDT", "res": {"elig_hours": 1829, "by_half": {"2023H2": 203, "2024H1": 953, "2024H2": 293, "2025H1": 347, "2026H1": 33}, "first_bar": 1690848000000, "last_bar": 1770948000000, "n_bars": 22251}}
+{"pair": "NMRUSDT", "res": {"elig_hours": 3741, "by_half": {"2023H2": 410, "2024H1": 1345, "2024H2": 497, "2025H1": 196, "2025H2": 1052, "2026H1": 95, "2026H2": 146}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "NOKBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "NOMUSDT", "res": {"elig_hours": 1297, "by_half": {"2025H2": 307, "2026H1": 695, "2026H2": 295}, "first_bar": 1759305600000, "last_bar": 1793487600000, "n_bars": 9496}}
+{"pair": "NOTUSDT", "res": {"elig_hours": 9424, "by_half": {"2024H1": 1092, "2024H2": 4409, "2025H1": 3118, "2025H2": 478, "2026H1": 322, "2026H2": 5}, "first_bar": 1715860800000, "last_bar": 1793487600000, "n_bars": 21564}}
+{"pair": "NTRNUSDT", "res": {"elig_hours": 5569, "by_half": {"2023H2": 1753, "2024H1": 2629, "2024H2": 810, "2025H1": 72, "2025H2": 305}, "first_bar": 1696939200000, "last_bar": 1775008800000, "n_bars": 21687}}
+{"pair": "NULSUSDT", "res": {"elig_hours": 1496, "by_half": {"2023H2": 33, "2024H1": 783, "2024H2": 629, "2025H1": 51}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "NVDABUSDT", "res": {"elig_hours": 850, "by_half": {"2026H2": 850}, "first_bar": 1781200800000, "last_bar": 1793487600000, "n_bars": 3414}}
+{"pair": "NXPCUSDT", "res": {"elig_hours": 1429, "by_half": {"2025H1": 958, "2025H2": 415, "2026H1": 31, "2026H2": 25}, "first_bar": 1747292400000, "last_bar": 1793487600000, "n_bars": 12833}}
+{"pair": "OAXUSDT", "res": {"elig_hours": 1408, "by_half": {"2023H2": 353, "2024H1": 593, "2024H2": 462}, "first_bar": 1690848000000, "last_bar": 1733796000000, "n_bars": 11931}}
+{"pair": "OCEANUSDT", "res": {"elig_hours": 4017, "by_half": {"2023H2": 1358, "2024H1": 2658, "2024H2": 1}, "first_bar": 1690848000000, "last_bar": 1719799200000, "n_bars": 8043}}
+{"pair": "OGNUSDT", "res": {"elig_hours": 4538, "by_half": {"2023H2": 1484, "2024H1": 1687, "2024H2": 667, "2025H1": 208, "2025H2": 175, "2026H1": 67, "2026H2": 250}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "OGUSDT", "res": {"elig_hours": 6134, "by_half": {"2023H2": 538, "2024H1": 556, "2024H2": 1849, "2025H1": 710, "2025H2": 1869, "2026H1": 599, "2026H2": 13}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "OMGUSDT", "res": {"elig_hours": 1082, "by_half": {"2023H2": 264, "2024H1": 818}, "first_bar": 1690848000000, "last_bar": 1718589600000, "n_bars": 7707}}
+{"pair": "OMNIUSDT", "res": {"elig_hours": 5741, "by_half": {"2024H1": 1668, "2024H2": 2542, "2025H1": 489, "2025H2": 1042}, "first_bar": 1713355200000, "last_bar": 1759111200000, "n_bars": 12711}}
+{"pair": "OMUSDT", "res": {"elig_hours": 14504, "by_half": {"2023H2": 183, "2024H1": 3629, "2024H2": 3798, "2025H1": 4203, "2025H2": 2499, "2026H1": 192}, "first_bar": 1690848000000, "last_bar": 1772416800000, "n_bars": 22659}}
+{"pair": "ONDOUSDT", "res": {"elig_hours": 11237, "by_half": {"2025H1": 1926, "2025H2": 3953, "2026H1": 2674, "2026H2": 2684}, "first_bar": 1744380000000, "last_bar": 1793487600000, "n_bars": 13642}}
+{"pair": "ONEUSDT", "res": {"elig_hours": 4692, "by_half": {"2023H2": 718, "2024H1": 1590, "2024H2": 1126, "2025H1": 819, "2025H2": 24, "2026H2": 415}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ONGUSDT", "res": {"elig_hours": 2251, "by_half": {"2023H2": 386, "2024H1": 966, "2024H2": 265, "2025H1": 80, "2025H2": 61, "2026H1": 120, "2026H2": 373}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ONTUSDT", "res": {"elig_hours": 2839, "by_half": {"2023H2": 292, "2024H1": 1287, "2024H2": 295, "2025H1": 275, "2025H2": 203, "2026H1": 385, "2026H2": 102}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "OOKIUSDT", "res": {"elig_hours": 1494, "by_half": {"2023H2": 404, "2024H1": 766, "2024H2": 324}, "first_bar": 1690848000000, "last_bar": 1730858400000, "n_bars": 11115}}
+{"pair": "OPENUSDT", "res": {"elig_hours": 1500, "by_half": {"2025H2": 1102, "2026H1": 338, "2026H2": 60}, "first_bar": 1757336400000, "last_bar": 1793487600000, "n_bars": 10043}}
+{"pair": "OPGUSDT", "res": {"elig_hours": 691, "by_half": {"2026H1": 599, "2026H2": 92}, "first_bar": 1779451200000, "last_bar": 1793487600000, "n_bars": 3900}}
+{"pair": "OPNUSDT", "res": {"elig_hours": 1207, "by_half": {"2026H1": 815, "2026H2": 392}, "first_bar": 1772715600000, "last_bar": 1793487600000, "n_bars": 5771}}
+{"pair": "OPUSDT", "res": {"elig_hours": 22731, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4308, "2025H2": 4101, "2026H1": 1552, "2026H2": 1130}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ORCAUSDT", "res": {"elig_hours": 3212, "by_half": {"2024H2": 585, "2025H1": 1327, "2025H2": 566, "2026H1": 511, "2026H2": 223}, "first_bar": 1733490000000, "last_bar": 1793487600000, "n_bars": 16667}}
+{"pair": "ORCLBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "ORDIUSDT", "res": {"elig_hours": 17945, "by_half": {"2023H2": 1308, "2024H1": 4368, "2024H2": 4416, "2025H1": 3955, "2025H2": 2693, "2026H1": 1030, "2026H2": 175}, "first_bar": 1699358400000, "last_bar": 1793487600000, "n_bars": 26148}}
+{"pair": "ORNUSDT", "res": {"elig_hours": 2359, "by_half": {"2023H2": 221, "2024H1": 1950, "2024H2": 188}, "first_bar": 1690848000000, "last_bar": 1728957600000, "n_bars": 10587}}
+{"pair": "OSMOUSDT", "res": {"elig_hours": 2386, "by_half": {"2023H2": 734, "2024H1": 897, "2024H2": 325, "2025H1": 168, "2025H2": 17, "2026H1": 185, "2026H2": 60}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "OXTUSDT", "res": {"elig_hours": 1824, "by_half": {"2023H2": 443, "2024H1": 874, "2024H2": 465, "2025H1": 24, "2025H2": 15, "2026H1": 3}, "first_bar": 1690848000000, "last_bar": 1776909600000, "n_bars": 23907}}
+{"pair": "PARTIUSDT", "res": {"elig_hours": 2571, "by_half": {"2025H1": 1176, "2025H2": 832, "2026H1": 408, "2026H2": 155}, "first_bar": 1742907600000, "last_bar": 1793487600000, "n_bars": 14051}}
+{"pair": "PAXGUSDT", "res": {"elig_hours": 14674, "by_half": {"2023H2": 10, "2024H1": 277, "2024H2": 677, "2025H1": 3006, "2025H2": 4142, "2026H1": 4115, "2026H2": 2447}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PDAUSDT", "res": {"elig_hours": 2141, "by_half": {"2024H1": 1485, "2024H2": 486, "2025H1": 170}, "first_bar": 1709280000000, "last_bar": 1746151200000, "n_bars": 10243}}
+{"pair": "PDDBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790769600000, "last_bar": 1793487600000, "n_bars": 756}}
+{"pair": "PENDLEUSDT", "res": {"elig_hours": 19452, "by_half": {"2023H2": 802, "2024H1": 4341, "2024H2": 4411, "2025H1": 4267, "2025H2": 3573, "2026H1": 1434, "2026H2": 624}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PENGBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1791979200000, "last_bar": 1793487600000, "n_bars": 420}}
+{"pair": "PENGUUSDT", "res": {"elig_hours": 14841, "by_half": {"2024H2": 346, "2025H1": 4201, "2025H2": 4416, "2026H1": 3962, "2026H2": 1916}, "first_bar": 1734444000000, "last_bar": 1793487600000, "n_bars": 16402}}
+{"pair": "PEOPLEUSDT", "res": {"elig_hours": 13238, "by_half": {"2023H2": 490, "2024H1": 3947, "2024H2": 4392, "2025H1": 2869, "2025H2": 1404, "2026H1": 63, "2026H2": 73}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PEPEUSDT", "res": {"elig_hours": 27411, "by_half": {"2023H2": 2633, "2024H1": 4347, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2911}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PERLUSDT", "res": {"elig_hours": 262, "by_half": {"2023H2": 262}, "first_bar": 1690848000000, "last_bar": 1701914400000, "n_bars": 3075}}
+{"pair": "PERPUSDT", "res": {"elig_hours": 3274, "by_half": {"2023H2": 824, "2024H1": 1714, "2024H2": 313, "2025H1": 246, "2025H2": 177}, "first_bar": 1690848000000, "last_bar": 1762912800000, "n_bars": 20019}}
+{"pair": "PHAUSDT", "res": {"elig_hours": 3894, "by_half": {"2023H2": 182, "2024H1": 997, "2024H2": 544, "2025H1": 1263, "2025H2": 274, "2026H1": 271, "2026H2": 363}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PHBUSDT", "res": {"elig_hours": 6106, "by_half": {"2023H2": 627, "2024H1": 2603, "2024H2": 1976, "2025H1": 358, "2025H2": 423, "2026H1": 119}, "first_bar": 1690848000000, "last_bar": 1779847200000, "n_bars": 24723}}
+{"pair": "PIVXUSDT", "res": {"elig_hours": 938, "by_half": {"2023H2": 179, "2024H1": 62, "2024H2": 267, "2025H1": 48, "2025H2": 353, "2026H1": 29}, "first_bar": 1700121600000, "last_bar": 1786932000000, "n_bars": 24115}}
+{"pair": "PIXELUSDT", "res": {"elig_hours": 9374, "by_half": {"2024H1": 3161, "2024H2": 3963, "2025H1": 1443, "2025H2": 372, "2026H1": 369, "2026H2": 66}, "first_bar": 1708336800000, "last_bar": 1793487600000, "n_bars": 23654}}
+{"pair": "PLAUSDT", "res": {"elig_hours": 226, "by_half": {"2023H2": 76, "2024H1": 150}, "first_bar": 1690848000000, "last_bar": 1708912800000, "n_bars": 5019}}
+{"pair": "PLTRBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1782824400000, "last_bar": 1793487600000, "n_bars": 2963}}
+{"pair": "PLUMEUSDT", "res": {"elig_hours": 3073, "by_half": {"2025H2": 1974, "2026H1": 568, "2026H2": 531}, "first_bar": 1755529200000, "last_bar": 1793487600000, "n_bars": 10545}}
+{"pair": "PNTUSDT", "res": {"elig_hours": 587, "by_half": {"2023H2": 385, "2024H1": 202}, "first_bar": 1690848000000, "last_bar": 1712109600000, "n_bars": 5907}}
+{"pair": "PNUTUSDT", "res": {"elig_hours": 9166, "by_half": {"2024H2": 1214, "2025H1": 4344, "2025H2": 3219, "2026H1": 336, "2026H2": 53}, "first_bar": 1731319200000, "last_bar": 1793487600000, "n_bars": 17270}}
+{"pair": "POLSUSDT", "res": {"elig_hours": 482, "by_half": {"2023H2": 318, "2024H1": 70, "2024H2": 94}, "first_bar": 1690848000000, "last_bar": 1721613600000, "n_bars": 8547}}
+{"pair": "POLUSDT", "res": {"elig_hours": 13713, "by_half": {"2024H2": 2630, "2025H1": 3973, "2025H2": 3929, "2026H1": 1943, "2026H2": 1238}, "first_bar": 1726221600000, "last_bar": 1793487600000, "n_bars": 18686}}
+{"pair": "POLYXUSDT", "res": {"elig_hours": 6693, "by_half": {"2023H2": 970, "2024H1": 3182, "2024H2": 1746, "2025H1": 480, "2025H2": 163, "2026H1": 114, "2026H2": 38}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PONDUSDT", "res": {"elig_hours": 1894, "by_half": {"2023H2": 113, "2024H1": 618, "2024H2": 622, "2025H1": 408, "2025H2": 62, "2026H1": 47, "2026H2": 24}, "first_bar": 1690848000000, "last_bar": 1783648800000, "n_bars": 25779}}
+{"pair": "PORTALUSDT", "res": {"elig_hours": 7010, "by_half": {"2024H1": 2697, "2024H2": 2430, "2025H1": 687, "2025H2": 491, "2026H1": 471, "2026H2": 234}, "first_bar": 1709200800000, "last_bar": 1793487600000, "n_bars": 23414}}
+{"pair": "PORTOUSDT", "res": {"elig_hours": 883, "by_half": {"2023H2": 87, "2024H1": 310, "2024H2": 358, "2025H1": 20, "2025H2": 85, "2026H2": 23}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "POWRUSDT", "res": {"elig_hours": 4326, "by_half": {"2023H2": 1062, "2024H1": 2247, "2024H2": 774, "2025H1": 209, "2025H2": 2, "2026H1": 8, "2026H2": 24}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PROMUSDT", "res": {"elig_hours": 2630, "by_half": {"2023H2": 53, "2024H1": 692, "2024H2": 248, "2025H1": 319, "2025H2": 166, "2026H1": 204, "2026H2": 948}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PROSUSDT", "res": {"elig_hours": 2397, "by_half": {"2023H2": 226, "2024H1": 439, "2024H2": 1400, "2025H1": 332}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "PROVEUSDT", "res": {"elig_hours": 2254, "by_half": {"2025H2": 1889, "2026H1": 179, "2026H2": 186}, "first_bar": 1754413200000, "last_bar": 1793487600000, "n_bars": 10855}}
+{"pair": "PSGUSDT", "res": {"elig_hours": 1861, "by_half": {"2023H2": 42, "2024H1": 491, "2024H2": 687, "2025H1": 314, "2025H2": 135, "2026H1": 192}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PUMPUSDT", "res": {"elig_hours": 8963, "by_half": {"2025H2": 2638, "2026H1": 3537, "2026H2": 2788}, "first_bar": 1757592000000, "last_bar": 1793487600000, "n_bars": 9972}}
+{"pair": "PUNDIXUSDT", "res": {"elig_hours": 1892, "by_half": {"2023H2": 167, "2024H1": 652, "2024H2": 339, "2025H1": 526, "2025H2": 134, "2026H1": 48, "2026H2": 26}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "PYPLBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "PYRUSDT", "res": {"elig_hours": 3544, "by_half": {"2023H2": 1402, "2024H1": 1139, "2024H2": 486, "2025H1": 222, "2025H2": 236, "2026H1": 22, "2026H2": 37}, "first_bar": 1690848000000, "last_bar": 1786932000000, "n_bars": 26691}}
+{"pair": "PYTHUSDT", "res": {"elig_hours": 11702, "by_half": {"2024H1": 3580, "2024H2": 3536, "2025H1": 2000, "2025H2": 1641, "2026H1": 168, "2026H2": 777}, "first_bar": 1706875200000, "last_bar": 1793487600000, "n_bars": 24060}}
+{"pair": "QCOMBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "QIUSDT", "res": {"elig_hours": 2048, "by_half": {"2023H2": 631, "2024H1": 1033, "2024H2": 143, "2025H1": 55, "2025H2": 71, "2026H1": 9, "2026H2": 106}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "QKCUSDT", "res": {"elig_hours": 999, "by_half": {"2023H2": 100, "2024H1": 164, "2024H2": 445, "2025H1": 213, "2025H2": 45, "2026H1": 16, "2026H2": 16}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "QNTBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "QNTUSDT", "res": {"elig_hours": 5823, "by_half": {"2023H2": 781, "2024H1": 1589, "2024H2": 1160, "2025H1": 864, "2025H2": 437, "2026H1": 105, "2026H2": 887}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "QQQBUSDT", "res": {"elig_hours": 705, "by_half": {"2026H2": 705}, "first_bar": 1782824400000, "last_bar": 1793487600000, "n_bars": 2963}}
+{"pair": "QTUMUSDT", "res": {"elig_hours": 3200, "by_half": {"2023H2": 520, "2024H1": 1031, "2024H2": 476, "2025H1": 554, "2025H2": 548, "2026H1": 71}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "QUICKUSDT", "res": {"elig_hours": 1172, "by_half": {"2023H2": 84, "2024H1": 269, "2024H2": 535, "2025H1": 214, "2025H2": 70}, "first_bar": 1690848000000, "last_bar": 1793152800000, "n_bars": 28419}}
+{"pair": "RADUSDT", "res": {"elig_hours": 4197, "by_half": {"2023H2": 269, "2024H1": 1652, "2024H2": 1194, "2025H1": 460, "2025H2": 232, "2026H1": 262, "2026H2": 128}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RAREUSDT", "res": {"elig_hours": 5556, "by_half": {"2023H2": 568, "2024H1": 551, "2024H2": 2272, "2025H1": 1387, "2025H2": 530, "2026H1": 139, "2026H2": 109}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RAYUSDT", "res": {"elig_hours": 15199, "by_half": {"2023H2": 1064, "2024H1": 2922, "2024H2": 3144, "2025H1": 4168, "2025H2": 2691, "2026H1": 244, "2026H2": 966}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RDDTBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1789560000000, "last_bar": 1793487600000, "n_bars": 1092}}
+{"pair": "RDNTUSDT", "res": {"elig_hours": 7782, "by_half": {"2023H2": 1856, "2024H1": 3147, "2024H2": 2236, "2025H1": 230, "2025H2": 273, "2026H1": 40}, "first_bar": 1690848000000, "last_bar": 1775008800000, "n_bars": 23379}}
+{"pair": "REDUSDT", "res": {"elig_hours": 1802, "by_half": {"2025H1": 1060, "2025H2": 445, "2026H1": 184, "2026H2": 113}, "first_bar": 1740736800000, "last_bar": 1793487600000, "n_bars": 14647}}
+{"pair": "REEFUSDT", "res": {"elig_hours": 1509, "by_half": {"2023H2": 375, "2024H1": 988, "2024H2": 146}, "first_bar": 1690848000000, "last_bar": 1724637600000, "n_bars": 9387}}
+{"pair": "REIUSDT", "res": {"elig_hours": 3381, "by_half": {"2023H2": 196, "2024H1": 1447, "2024H2": 1500, "2025H1": 117, "2025H2": 121}, "first_bar": 1690848000000, "last_bar": 1765936800000, "n_bars": 20859}}
+{"pair": "RENDERUSDT", "res": {"elig_hours": 15439, "by_half": {"2024H2": 3807, "2025H1": 4344, "2025H2": 3456, "2026H1": 3016, "2026H2": 816}, "first_bar": 1721980800000, "last_bar": 1793487600000, "n_bars": 19864}}
+{"pair": "RENUSDT", "res": {"elig_hours": 1269, "by_half": {"2023H2": 328, "2024H1": 650, "2024H2": 291}, "first_bar": 1690848000000, "last_bar": 1733796000000, "n_bars": 11931}}
+{"pair": "REQUSDT", "res": {"elig_hours": 839, "by_half": {"2023H2": 163, "2024H1": 350, "2024H2": 123, "2025H1": 142, "2026H1": 61}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RESOLVUSDT", "res": {"elig_hours": 2966, "by_half": {"2025H1": 450, "2025H2": 1886, "2026H1": 588, "2026H2": 42}, "first_bar": 1749650400000, "last_bar": 1793487600000, "n_bars": 12178}}
+{"pair": "REUSDT", "res": {"elig_hours": 1213, "by_half": {"2026H1": 298, "2026H2": 915}, "first_bar": 1781791200000, "last_bar": 1793487600000, "n_bars": 3250}}
+{"pair": "REZUSDT", "res": {"elig_hours": 7325, "by_half": {"2024H1": 1474, "2024H2": 3056, "2025H1": 1320, "2025H2": 1001, "2026H1": 214, "2026H2": 260}, "first_bar": 1714478400000, "last_bar": 1793487600000, "n_bars": 21948}}
+{"pair": "RIFUSDT", "res": {"elig_hours": 2832, "by_half": {"2023H2": 890, "2024H1": 1115, "2024H2": 352, "2025H1": 17, "2026H1": 141, "2026H2": 317}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RKLBBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "RLCUSDT", "res": {"elig_hours": 3138, "by_half": {"2023H2": 188, "2024H1": 1789, "2024H2": 442, "2025H1": 152, "2025H2": 311, "2026H2": 256}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RLUSDUSDT", "res": {"elig_hours": 5879, "by_half": {"2026H1": 2960, "2026H2": 2919}, "first_bar": 1769068800000, "last_bar": 1793487600000, "n_bars": 6784}}
+{"pair": "RNDRUSDT", "res": {"elig_hours": 7414, "by_half": {"2023H2": 2539, "2024H1": 4368, "2024H2": 507}, "first_bar": 1690848000000, "last_bar": 1721613600000, "n_bars": 8547}}
+{"pair": "ROBOUSDT", "res": {"elig_hours": 904, "by_half": {"2026H1": 727, "2026H2": 177}, "first_bar": 1772640000000, "last_bar": 1793487600000, "n_bars": 5792}}
+{"pair": "RONINUSDT", "res": {"elig_hours": 5716, "by_half": {"2024H1": 2703, "2024H2": 1513, "2025H1": 1032, "2025H2": 256, "2026H1": 212}, "first_bar": 1707138000000, "last_bar": 1793487600000, "n_bars": 23987}}
+{"pair": "ROSEUSDT", "res": {"elig_hours": 10836, "by_half": {"2023H2": 1564, "2024H1": 3961, "2024H2": 2674, "2025H1": 1357, "2025H2": 754, "2026H1": 526}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RPLUSDT", "res": {"elig_hours": 1403, "by_half": {"2023H2": 70, "2024H1": 230, "2024H2": 584, "2025H1": 367, "2025H2": 104, "2026H1": 30, "2026H2": 18}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RSRUSDT", "res": {"elig_hours": 9580, "by_half": {"2023H2": 507, "2024H1": 2843, "2024H2": 2419, "2025H1": 2872, "2025H2": 851, "2026H1": 10, "2026H2": 78}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RUNEUSDT", "res": {"elig_hours": 19101, "by_half": {"2023H2": 2830, "2024H1": 4368, "2024H2": 4416, "2025H1": 4313, "2025H2": 2583, "2026H1": 275, "2026H2": 316}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RVNUSDT", "res": {"elig_hours": 3162, "by_half": {"2023H2": 235, "2024H1": 1433, "2024H2": 653, "2025H1": 497, "2025H2": 254, "2026H1": 36, "2026H2": 54}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "RWUSDUSDT", "res": {"elig_hours": 285, "by_half": {"2026H2": 285}, "first_bar": 1791878400000, "last_bar": 1793487600000, "n_bars": 448}}
+{"pair": "SAGAUSDT", "res": {"elig_hours": 10990, "by_half": {"2024H1": 1902, "2024H2": 4324, "2025H1": 2714, "2025H2": 955, "2026H1": 517, "2026H2": 578}, "first_bar": 1712649600000, "last_bar": 1793487600000, "n_bars": 22456}}
+{"pair": "SAHARAUSDT", "res": {"elig_hours": 3202, "by_half": {"2025H1": 108, "2025H2": 1571, "2026H1": 1341, "2026H2": 182}, "first_bar": 1750939200000, "last_bar": 1793487600000, "n_bars": 11820}}
+{"pair": "SANDUSDT", "res": {"elig_hours": 12580, "by_half": {"2023H2": 1823, "2024H1": 3710, "2024H2": 1835, "2025H1": 3016, "2025H2": 1417, "2026H1": 433, "2026H2": 346}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SANTOSUSDT", "res": {"elig_hours": 4405, "by_half": {"2023H2": 183, "2024H1": 1510, "2024H2": 1662, "2025H1": 364, "2025H2": 662, "2026H1": 2, "2026H2": 22}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SAPIENUSDT", "res": {"elig_hours": 678, "by_half": {"2025H2": 482, "2026H1": 196}, "first_bar": 1762423200000, "last_bar": 1793487600000, "n_bars": 8630}}
+{"pair": "SCRTUSDT", "res": {"elig_hours": 1687, "by_half": {"2023H2": 123, "2024H1": 213, "2024H2": 699, "2025H1": 317, "2025H2": 253, "2026H1": 82}, "first_bar": 1690848000000, "last_bar": 1788400800000, "n_bars": 27099}}
+{"pair": "SCRUSDT", "res": {"elig_hours": 3483, "by_half": {"2024H2": 1827, "2025H1": 1331, "2025H2": 234, "2026H1": 23, "2026H2": 68}, "first_bar": 1728640800000, "last_bar": 1793487600000, "n_bars": 17990}}
+{"pair": "SCUSDT", "res": {"elig_hours": 2904, "by_half": {"2023H2": 349, "2024H1": 1725, "2024H2": 572, "2025H1": 128, "2025H2": 54, "2026H2": 76}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SECZBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1791374400000, "last_bar": 1793487600000, "n_bars": 588}}
+{"pair": "SEIUSDT", "res": {"elig_hours": 22770, "by_half": {"2023H2": 2380, "2024H1": 4368, "2024H2": 4416, "2025H1": 4286, "2025H2": 4312, "2026H1": 2088, "2026H2": 920}, "first_bar": 1692100800000, "last_bar": 1793487600000, "n_bars": 28164}}
+{"pair": "SENTUSDT", "res": {"elig_hours": 1136, "by_half": {"2026H1": 855, "2026H2": 281}, "first_bar": 1769086800000, "last_bar": 1793487600000, "n_bars": 6779}}
+{"pair": "SFPUSDT", "res": {"elig_hours": 1072, "by_half": {"2023H2": 269, "2024H1": 511, "2024H2": 197, "2025H1": 28, "2025H2": 67}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SHAZBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790769600000, "last_bar": 1793487600000, "n_bars": 756}}
+{"pair": "SHELLUSDT", "res": {"elig_hours": 2222, "by_half": {"2025H1": 1220, "2025H2": 918, "2026H1": 76, "2026H2": 8}, "first_bar": 1740661200000, "last_bar": 1793487600000, "n_bars": 14675}}
+{"pair": "SHIBUSDT", "res": {"elig_hours": 23898, "by_half": {"2023H2": 2850, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4299, "2026H1": 2854, "2026H2": 767}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SIGNUSDT", "res": {"elig_hours": 1868, "by_half": {"2025H1": 657, "2025H2": 468, "2026H1": 723, "2026H2": 20}, "first_bar": 1745838000000, "last_bar": 1793487600000, "n_bars": 13237}}
+{"pair": "SKDDBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1793188800000, "last_bar": 1793487600000, "n_bars": 84}}
+{"pair": "SKHYBUSDT", "res": {"elig_hours": 1267, "by_half": {"2026H2": 1267}, "first_bar": 1783947600000, "last_bar": 1793487600000, "n_bars": 2651}}
+{"pair": "SKLUSDT", "res": {"elig_hours": 5694, "by_half": {"2023H2": 777, "2024H1": 1971, "2024H2": 1213, "2025H1": 598, "2025H2": 845, "2026H1": 98, "2026H2": 192}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SKUUBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1793188800000, "last_bar": 1793487600000, "n_bars": 84}}
+{"pair": "SKYUSDT", "res": {"elig_hours": 1113, "by_half": {"2025H2": 559, "2026H1": 345, "2026H2": 209}, "first_bar": 1758096000000, "last_bar": 1793487600000, "n_bars": 9832}}
+{"pair": "SLFUSDT", "res": {"elig_hours": 2231, "by_half": {"2024H2": 1171, "2025H1": 609, "2025H2": 451}, "first_bar": 1725004800000, "last_bar": 1758074400000, "n_bars": 9187}}
+{"pair": "SLPUSDT", "res": {"elig_hours": 3917, "by_half": {"2023H2": 772, "2024H1": 1477, "2024H2": 1239, "2025H1": 128, "2025H2": 161, "2026H1": 126, "2026H2": 14}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SMCIBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "SMHBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "SNDKBUSDT", "res": {"elig_hours": 2600, "by_half": {"2026H1": 119, "2026H2": 2481}, "first_bar": 1781200800000, "last_bar": 1793487600000, "n_bars": 3414}}
+{"pair": "SNTUSDT", "res": {"elig_hours": 1645, "by_half": {"2023H2": 390, "2024H1": 260, "2024H2": 810, "2025H1": 185}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "SNXUSDT", "res": {"elig_hours": 9277, "by_half": {"2023H2": 2029, "2024H1": 3187, "2024H2": 1581, "2025H1": 1209, "2025H2": 1112, "2026H1": 159}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SNXXBUSDT", "res": {"elig_hours": 1067, "by_half": {"2026H2": 1067}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "SOLUSDT", "res": {"elig_hours": 27696, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SOLVUSDT", "res": {"elig_hours": 3289, "by_half": {"2025H1": 2304, "2025H2": 605, "2026H1": 315, "2026H2": 65}, "first_bar": 1737108000000, "last_bar": 1793487600000, "n_bars": 15662}}
+{"pair": "SOMIUSDT", "res": {"elig_hours": 2181, "by_half": {"2025H2": 1799, "2026H1": 376, "2026H2": 6}, "first_bar": 1756821600000, "last_bar": 1793487600000, "n_bars": 10186}}
+{"pair": "SOPHUSDT", "res": {"elig_hours": 1182, "by_half": {"2025H1": 461, "2025H2": 510, "2026H1": 24, "2026H2": 187}, "first_bar": 1748437200000, "last_bar": 1793487600000, "n_bars": 12515}}
+{"pair": "SOXLBUSDT", "res": {"elig_hours": 1451, "by_half": {"2026H2": 1451}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "SOXSBUSDT", "res": {"elig_hours": 53, "by_half": {"2026H2": 53}, "first_bar": 1785326400000, "last_bar": 1793487600000, "n_bars": 2268}}
+{"pair": "SPCXBUSDT", "res": {"elig_hours": 2804, "by_half": {"2026H1": 330, "2026H2": 2474}, "first_bar": 1781283600000, "last_bar": 1793487600000, "n_bars": 3391}}
+{"pair": "SPELLUSDT", "res": {"elig_hours": 4076, "by_half": {"2023H2": 428, "2024H1": 1235, "2024H2": 782, "2025H1": 1318, "2025H2": 207, "2026H1": 43, "2026H2": 63}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SPKUSDT", "res": {"elig_hours": 3749, "by_half": {"2025H1": 313, "2025H2": 2547, "2026H1": 722, "2026H2": 167}, "first_bar": 1750150800000, "last_bar": 1793487600000, "n_bars": 12039}}
+{"pair": "SPYBUSDT", "res": {"elig_hours": 45, "by_half": {"2026H2": 45}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "SQQQBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1788350400000, "last_bar": 1793487600000, "n_bars": 1428}}
+{"pair": "SSVUSDT", "res": {"elig_hours": 11298, "by_half": {"2023H2": 1418, "2024H1": 4156, "2024H2": 3222, "2025H1": 1784, "2025H2": 677, "2026H1": 41}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "STEEMUSDT", "res": {"elig_hours": 2324, "by_half": {"2023H2": 470, "2024H1": 553, "2024H2": 380, "2025H1": 727, "2025H2": 32, "2026H1": 108, "2026H2": 54}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "STGUSDT", "res": {"elig_hours": 6353, "by_half": {"2023H2": 1412, "2024H1": 2112, "2024H2": 1368, "2025H1": 733, "2025H2": 246, "2026H1": 446, "2026H2": 36}, "first_bar": 1690848000000, "last_bar": 1791252000000, "n_bars": 27891}}
+{"pair": "STMXUSDT", "res": {"elig_hours": 3645, "by_half": {"2023H2": 887, "2024H1": 922, "2024H2": 1567, "2025H1": 269}, "first_bar": 1690848000000, "last_bar": 1740362400000, "n_bars": 13755}}
+{"pair": "STORJUSDT", "res": {"elig_hours": 6898, "by_half": {"2023H2": 2380, "2024H1": 1955, "2024H2": 1721, "2025H1": 498, "2025H2": 176, "2026H1": 116, "2026H2": 52}, "first_bar": 1690848000000, "last_bar": 1788400800000, "n_bars": 27099}}
+{"pair": "STOUSDT", "res": {"elig_hours": 1924, "by_half": {"2025H1": 554, "2025H2": 515, "2026H1": 833, "2026H2": 22}, "first_bar": 1746201600000, "last_bar": 1793487600000, "n_bars": 13136}}
+{"pair": "STPTUSDT", "res": {"elig_hours": 2932, "by_half": {"2023H2": 645, "2024H1": 202, "2024H2": 346, "2025H1": 1739}, "first_bar": 1690848000000, "last_bar": 1747620000000, "n_bars": 15771}}
+{"pair": "STRAXUSDT", "res": {"elig_hours": 4591, "by_half": {"2023H2": 1898, "2024H1": 1188, "2024H2": 466, "2025H1": 573, "2025H2": 142, "2026H1": 324}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28315}}
+{"pair": "STRKUSDT", "res": {"elig_hours": 15071, "by_half": {"2024H1": 3155, "2024H2": 4383, "2025H1": 2698, "2025H2": 3056, "2026H1": 900, "2026H2": 879}, "first_bar": 1708434000000, "last_bar": 1793487600000, "n_bars": 23627}}
+{"pair": "STXBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1788350400000, "last_bar": 1793487600000, "n_bars": 1428}}
+{"pair": "STXUSDT", "res": {"elig_hours": 14591, "by_half": {"2023H2": 2138, "2024H1": 4335, "2024H2": 4335, "2025H1": 2701, "2025H2": 611, "2026H1": 232, "2026H2": 239}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SUIUSDT", "res": {"elig_hours": 27666, "by_half": {"2023H2": 2851, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2927}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SUNUSDT", "res": {"elig_hours": 3537, "by_half": {"2023H2": 75, "2024H1": 189, "2024H2": 2471, "2025H1": 186, "2025H2": 596, "2026H1": 20}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SUPERUSDT", "res": {"elig_hours": 7909, "by_half": {"2023H2": 1054, "2024H1": 2139, "2024H2": 2682, "2025H1": 1048, "2025H2": 671, "2026H1": 168, "2026H2": 147}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SUSDT", "res": {"elig_hours": 8276, "by_half": {"2025H1": 3976, "2025H2": 3647, "2026H1": 352, "2026H2": 301}, "first_bar": 1737014400000, "last_bar": 1793487600000, "n_bars": 15688}}
+{"pair": "SUSHIUSDT", "res": {"elig_hours": 8556, "by_half": {"2023H2": 1451, "2024H1": 2349, "2024H2": 1587, "2025H1": 1960, "2025H2": 1144, "2026H1": 23, "2026H2": 42}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SXPUSDT", "res": {"elig_hours": 3849, "by_half": {"2023H2": 817, "2024H1": 1156, "2024H2": 1217, "2025H1": 489, "2025H2": 119, "2026H1": 51}, "first_bar": 1690848000000, "last_bar": 1775008800000, "n_bars": 23379}}
+{"pair": "SXTUSDT", "res": {"elig_hours": 1378, "by_half": {"2025H1": 719, "2025H2": 359, "2026H1": 103, "2026H2": 197}, "first_bar": 1746709200000, "last_bar": 1793487600000, "n_bars": 12995}}
+{"pair": "SYNUSDT", "res": {"elig_hours": 4488, "by_half": {"2023H2": 179, "2024H1": 1192, "2024H2": 1019, "2025H1": 467, "2025H2": 258, "2026H1": 451, "2026H2": 922}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "SYRUPUSDT", "res": {"elig_hours": 5200, "by_half": {"2025H1": 1329, "2025H2": 3667, "2026H1": 180, "2026H2": 24}, "first_bar": 1746543600000, "last_bar": 1793487600000, "n_bars": 13041}}
+{"pair": "SYSUSDT", "res": {"elig_hours": 1168, "by_half": {"2023H2": 108, "2024H1": 412, "2024H2": 593, "2025H2": 55}, "first_bar": 1690848000000, "last_bar": 1779847200000, "n_bars": 24723}}
+{"pair": "TAOUSDT", "res": {"elig_hours": 22334, "by_half": {"2024H1": 1932, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2882}, "first_bar": 1712836800000, "last_bar": 1793487600000, "n_bars": 22404}}
+{"pair": "TFUELUSDT", "res": {"elig_hours": 2013, "by_half": {"2023H2": 55, "2024H1": 1275, "2024H2": 441, "2025H1": 187, "2025H2": 50, "2026H2": 5}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "THETAUSDT", "res": {"elig_hours": 10034, "by_half": {"2023H2": 1039, "2024H1": 3458, "2024H2": 2434, "2025H1": 2236, "2025H2": 745, "2026H1": 103, "2026H2": 19}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "THEUSDT", "res": {"elig_hours": 4919, "by_half": {"2024H2": 830, "2025H1": 2315, "2025H2": 1229, "2026H1": 248, "2026H2": 297}, "first_bar": 1732701600000, "last_bar": 1793487600000, "n_bars": 16886}}
+{"pair": "TIAUSDT", "res": {"elig_hours": 21368, "by_half": {"2023H2": 1472, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4138, "2026H1": 1567, "2026H2": 1063}, "first_bar": 1698768000000, "last_bar": 1793487600000, "n_bars": 26312}}
+{"pair": "TKOUSDT", "res": {"elig_hours": 1074, "by_half": {"2023H2": 10, "2024H1": 394, "2024H2": 472, "2025H1": 126, "2025H2": 72}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "TLMUSDT", "res": {"elig_hours": 3557, "by_half": {"2023H2": 359, "2024H1": 1171, "2024H2": 1294, "2025H1": 142, "2025H2": 138, "2026H1": 118, "2026H2": 335}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "TMFBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1792584000000, "last_bar": 1793487600000, "n_bars": 252}}
+{"pair": "TNSRUSDT", "res": {"elig_hours": 5942, "by_half": {"2024H1": 1899, "2024H2": 2514, "2025H1": 658, "2025H2": 548, "2026H1": 280, "2026H2": 43}, "first_bar": 1712588400000, "last_bar": 1793487600000, "n_bars": 22473}}
+{"pair": "TOMOUSDT", "res": {"elig_hours": 848, "by_half": {"2023H2": 848}, "first_bar": 1690848000000, "last_bar": 1700445600000, "n_bars": 2667}}
+{"pair": "TONUSDT", "res": {"elig_hours": 15957, "by_half": {"2024H2": 3494, "2025H1": 4332, "2025H2": 4344, "2026H1": 3787}, "first_bar": 1723111200000, "last_bar": 1782784800000, "n_bars": 16577}}
+{"pair": "TOWNSUSDT", "res": {"elig_hours": 1216, "by_half": {"2025H2": 946, "2026H1": 92, "2026H2": 178}, "first_bar": 1754402400000, "last_bar": 1793487600000, "n_bars": 10858}}
+{"pair": "TQQQBUSDT", "res": {"elig_hours": 144, "by_half": {"2026H2": 144}, "first_bar": 1784725200000, "last_bar": 1793487600000, "n_bars": 2435}}
+{"pair": "TRBUSDT", "res": {"elig_hours": 14705, "by_half": {"2023H2": 2822, "2024H1": 4201, "2024H2": 3836, "2025H1": 2322, "2025H2": 1285, "2026H1": 111, "2026H2": 128}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "TREEUSDT", "res": {"elig_hours": 1986, "by_half": {"2025H2": 1511, "2026H1": 219, "2026H2": 256}, "first_bar": 1753797600000, "last_bar": 1793487600000, "n_bars": 11026}}
+{"pair": "TROYUSDT", "res": {"elig_hours": 3130, "by_half": {"2023H2": 125, "2024H1": 255, "2024H2": 1661, "2025H1": 1089}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "TRUMPUSDT", "res": {"elig_hours": 14330, "by_half": {"2025H1": 3904, "2025H2": 4302, "2026H1": 3943, "2026H2": 2181}, "first_bar": 1737273600000, "last_bar": 1793487600000, "n_bars": 15616}}
+{"pair": "TRUUSDT", "res": {"elig_hours": 5724, "by_half": {"2023H2": 312, "2024H1": 2706, "2024H2": 2229, "2025H1": 248, "2025H2": 117, "2026H1": 112}, "first_bar": 1690848000000, "last_bar": 1777341600000, "n_bars": 24027}}
+{"pair": "TRXUSDT", "res": {"elig_hours": 27696, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "TSLABUSDT", "res": {"elig_hours": 329, "by_half": {"2026H1": 15, "2026H2": 314}, "first_bar": 1781200800000, "last_bar": 1793487600000, "n_bars": 3414}}
+{"pair": "TSMBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1784120400000, "last_bar": 1793487600000, "n_bars": 2603}}
+{"pair": "TSTUSDT", "res": {"elig_hours": 4274, "by_half": {"2025H1": 2407, "2025H2": 1239, "2026H1": 368, "2026H2": 260}, "first_bar": 1739098800000, "last_bar": 1793487600000, "n_bars": 15109}}
+{"pair": "TURBOUSDT", "res": {"elig_hours": 6976, "by_half": {"2024H2": 2558, "2025H1": 2957, "2025H2": 1223, "2026H1": 219, "2026H2": 19}, "first_bar": 1726480800000, "last_bar": 1793487600000, "n_bars": 18614}}
+{"pair": "TURTLEUSDT", "res": {"elig_hours": 697, "by_half": {"2025H2": 595, "2026H1": 102}, "first_bar": 1761145200000, "last_bar": 1793487600000, "n_bars": 8985}}
+{"pair": "TUSDT", "res": {"elig_hours": 3695, "by_half": {"2023H2": 491, "2024H1": 1889, "2024H2": 546, "2025H1": 512, "2025H2": 92, "2026H2": 165}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "TUSDUSDT", "res": {"elig_hours": 5814, "by_half": {"2023H2": 2856, "2024H1": 2591, "2024H2": 308, "2025H1": 59}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "TUTUSDT", "res": {"elig_hours": 3559, "by_half": {"2025H1": 1145, "2025H2": 1237, "2026H1": 104, "2026H2": 1073}, "first_bar": 1743109200000, "last_bar": 1793487600000, "n_bars": 13995}}
+{"pair": "TVKUSDT", "res": {"elig_hours": 490, "by_half": {"2023H2": 490}, "first_bar": 1690848000000, "last_bar": 1701050400000, "n_bars": 2835}}
+{"pair": "TWTUSDT", "res": {"elig_hours": 5351, "by_half": {"2023H2": 1349, "2024H1": 1467, "2024H2": 1143, "2025H1": 180, "2025H2": 1134, "2026H1": 73, "2026H2": 5}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "UFTUSDT", "res": {"elig_hours": 872, "by_half": {"2023H2": 263, "2024H1": 370, "2024H2": 163, "2025H1": 76}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "UMAUSDT", "res": {"elig_hours": 4239, "by_half": {"2023H2": 213, "2024H1": 1834, "2024H2": 1239, "2025H1": 375, "2025H2": 502, "2026H1": 41, "2026H2": 35}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "UNFIUSDT", "res": {"elig_hours": 5416, "by_half": {"2023H2": 2303, "2024H1": 2388, "2024H2": 725}, "first_bar": 1690848000000, "last_bar": 1730858400000, "n_bars": 11115}}
+{"pair": "UNIUSDT", "res": {"elig_hours": 26402, "by_half": {"2023H2": 2066, "2024H1": 4215, "2024H2": 4352, "2025H1": 4331, "2025H2": 4416, "2026H1": 4133, "2026H2": 2889}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "USARBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1785931200000, "last_bar": 1793487600000, "n_bars": 2100}}
+{"pair": "USD1USDT", "res": {"elig_hours": 10669, "by_half": {"2025H1": 431, "2025H2": 2942, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1747915200000, "last_bar": 1793487600000, "n_bars": 12660}}
+{"pair": "USDCUSDT", "res": {"elig_hours": 27696, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "USDEBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1791374400000, "last_bar": 1793487600000, "n_bars": 588}}
+{"pair": "USDEUSDT", "res": {"elig_hours": 3977, "by_half": {"2025H2": 2426, "2026H1": 1236, "2026H2": 315}, "first_bar": 1757419200000, "last_bar": 1793487600000, "n_bars": 10020}}
+{"pair": "USDPUSDT", "res": {"elig_hours": 872, "by_half": {"2023H2": 305, "2024H1": 187, "2024H2": 115, "2025H1": 81, "2025H2": 184}, "first_bar": 1690848000000, "last_bar": 1790215200000, "n_bars": 27603}}
+{"pair": "USDSUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1775721600000, "last_bar": 1793487600000, "n_bars": 4936}}
+{"pair": "USTCUSDT", "res": {"elig_hours": 7267, "by_half": {"2023H2": 1109, "2024H1": 2863, "2024H2": 2053, "2025H1": 617, "2025H2": 580, "2026H1": 45}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "USUALUSDT", "res": {"elig_hours": 5918, "by_half": {"2024H2": 1019, "2025H1": 3532, "2025H2": 1268, "2026H1": 66, "2026H2": 33}, "first_bar": 1732010400000, "last_bar": 1793487600000, "n_bars": 17052}}
+{"pair": "UTKUSDT", "res": {"elig_hours": 1329, "by_half": {"2023H2": 36, "2024H1": 133, "2024H2": 599, "2025H1": 507, "2025H2": 42, "2026H1": 12}, "first_bar": 1690848000000, "last_bar": 1776171600000, "n_bars": 23702}}
+{"pair": "UUSDT", "res": {"elig_hours": 6516, "by_half": {"2026H1": 3580, "2026H2": 2936}, "first_bar": 1768291200000, "last_bar": 1793487600000, "n_bars": 7000}}
+{"pair": "UVXYBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1791979200000, "last_bar": 1793487600000, "n_bars": 420}}
+{"pair": "VANAUSDT", "res": {"elig_hours": 4569, "by_half": {"2024H2": 373, "2025H1": 3118, "2025H2": 397, "2026H1": 485, "2026H2": 196}, "first_bar": 1734346800000, "last_bar": 1793487600000, "n_bars": 16429}}
+{"pair": "VANRYUSDT", "res": {"elig_hours": 8439, "by_half": {"2023H2": 348, "2024H1": 3259, "2024H2": 2267, "2025H1": 1939, "2025H2": 142, "2026H1": 93, "2026H2": 391}, "first_bar": 1701417600000, "last_bar": 1786932000000, "n_bars": 23755}}
+{"pair": "VELODROMEUSDT", "res": {"elig_hours": 1378, "by_half": {"2024H2": 442, "2025H1": 771, "2025H2": 159, "2026H2": 6}, "first_bar": 1734098400000, "last_bar": 1793487600000, "n_bars": 16498}}
+{"pair": "VETUSDT", "res": {"elig_hours": 14211, "by_half": {"2023H2": 1759, "2024H1": 3796, "2024H2": 2174, "2025H1": 3750, "2025H2": 2571, "2026H1": 84, "2026H2": 77}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "VGXUSDT", "res": {"elig_hours": 1590, "by_half": {"2023H2": 619, "2024H1": 858, "2024H2": 113}, "first_bar": 1690848000000, "last_bar": 1724637600000, "n_bars": 9387}}
+{"pair": "VIBUSDT", "res": {"elig_hours": 2047, "by_half": {"2023H2": 422, "2024H1": 608, "2024H2": 590, "2025H1": 427}, "first_bar": 1690848000000, "last_bar": 1746151200000, "n_bars": 15363}}
+{"pair": "VICUSDT", "res": {"elig_hours": 2054, "by_half": {"2023H2": 183, "2024H1": 482, "2024H2": 392, "2025H1": 310, "2025H2": 359, "2026H1": 232, "2026H2": 96}, "first_bar": 1700812800000, "last_bar": 1786932000000, "n_bars": 23923}}
+{"pair": "VIDTUSDT", "res": {"elig_hours": 3219, "by_half": {"2023H2": 270, "2024H1": 700, "2024H2": 1615, "2025H1": 634}, "first_bar": 1690848000000, "last_bar": 1744768800000, "n_bars": 14979}}
+{"pair": "VIRTUALUSDT", "res": {"elig_hours": 9957, "by_half": {"2025H1": 1780, "2025H2": 4180, "2026H1": 3016, "2026H2": 981}, "first_bar": 1744380000000, "last_bar": 1793487600000, "n_bars": 13642}}
+{"pair": "VITEUSDT", "res": {"elig_hours": 1347, "by_half": {"2023H2": 132, "2024H1": 184, "2024H2": 938, "2025H1": 93}, "first_bar": 1690848000000, "last_bar": 1740362400000, "n_bars": 13755}}
+{"pair": "VOXELUSDT", "res": {"elig_hours": 2859, "by_half": {"2023H2": 254, "2024H1": 582, "2024H2": 1030, "2025H1": 741, "2025H2": 252}, "first_bar": 1690848000000, "last_bar": 1765936800000, "n_bars": 20859}}
+{"pair": "VSTBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1792584000000, "last_bar": 1793487600000, "n_bars": 252}}
+{"pair": "VTHOUSDT", "res": {"elig_hours": 2579, "by_half": {"2023H2": 281, "2024H1": 690, "2024H2": 355, "2025H1": 795, "2025H2": 64, "2026H1": 25, "2026H2": 369}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "WALUSDT", "res": {"elig_hours": 888, "by_half": {"2025H2": 649, "2026H1": 122, "2026H2": 117}, "first_bar": 1760079600000, "last_bar": 1793487600000, "n_bars": 9281}}
+{"pair": "WANUSDT", "res": {"elig_hours": 363, "by_half": {"2023H2": 36, "2024H1": 227, "2024H2": 100}, "first_bar": 1690848000000, "last_bar": 1776909600000, "n_bars": 23907}}
+{"pair": "WAVESUSDT", "res": {"elig_hours": 4123, "by_half": {"2023H2": 1667, "2024H1": 2456}, "first_bar": 1690848000000, "last_bar": 1718589600000, "n_bars": 7707}}
+{"pair": "WAXPUSDT", "res": {"elig_hours": 1912, "by_half": {"2023H2": 585, "2024H1": 805, "2024H2": 397, "2025H1": 102, "2026H1": 23}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "WBETHUSDT", "res": {"elig_hours": 3062, "by_half": {"2024H1": 390, "2024H2": 552, "2025H1": 634, "2025H2": 1145, "2026H1": 322, "2026H2": 19}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "WBTCUSDT", "res": {"elig_hours": 10503, "by_half": {"2023H2": 47, "2024H1": 161, "2024H2": 1841, "2025H1": 3827, "2025H2": 3201, "2026H1": 1168, "2026H2": 258}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "WCTUSDT", "res": {"elig_hours": 3996, "by_half": {"2025H1": 1781, "2025H2": 2040, "2026H1": 168, "2026H2": 7}, "first_bar": 1744714800000, "last_bar": 1793487600000, "n_bars": 13549}}
+{"pair": "WDCBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1783429200000, "last_bar": 1793487600000, "n_bars": 2795}}
+{"pair": "WENBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790769600000, "last_bar": 1793487600000, "n_bars": 756}}
+{"pair": "WIFUSDT", "res": {"elig_hours": 18559, "by_half": {"2024H1": 2818, "2024H2": 4416, "2025H1": 4344, "2025H2": 4404, "2026H1": 2385, "2026H2": 192}, "first_bar": 1709647200000, "last_bar": 1793487600000, "n_bars": 23290}}
+{"pair": "WINGUSDT", "res": {"elig_hours": 2086, "by_half": {"2023H2": 374, "2024H1": 685, "2024H2": 683, "2025H1": 344}, "first_bar": 1690848000000, "last_bar": 1746151200000, "n_bars": 15363}}
+{"pair": "WINUSDT", "res": {"elig_hours": 1720, "by_half": {"2023H2": 210, "2024H1": 731, "2024H2": 555, "2025H1": 71, "2025H2": 131, "2026H1": 22}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "WLDUSDT", "res": {"elig_hours": 27457, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4393, "2026H1": 4142, "2026H2": 2938}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "WLFIUSDT", "res": {"elig_hours": 7328, "by_half": {"2025H2": 2673, "2026H1": 3398, "2026H2": 1257}, "first_bar": 1756731600000, "last_bar": 1793487600000, "n_bars": 10211}}
+{"pair": "WNXMUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1690848000000, "last_bar": 1718589600000, "n_bars": 7707}}
+{"pair": "WOOUSDT", "res": {"elig_hours": 5070, "by_half": {"2023H2": 1061, "2024H1": 2105, "2024H2": 1569, "2025H1": 270, "2025H2": 65}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "WRXUSDT", "res": {"elig_hours": 687, "by_half": {"2023H2": 214, "2024H1": 222, "2024H2": 251}, "first_bar": 1690848000000, "last_bar": 1735092000000, "n_bars": 12291}}
+{"pair": "WTCUSDT", "res": {"elig_hours": 235, "by_half": {"2023H2": 235}, "first_bar": 1690848000000, "last_bar": 1701914400000, "n_bars": 3075}}
+{"pair": "WUSDT", "res": {"elig_hours": 10905, "by_half": {"2024H1": 2124, "2024H2": 3459, "2025H1": 2796, "2025H2": 2065, "2026H1": 209, "2026H2": 252}, "first_bar": 1712145600000, "last_bar": 1793487600000, "n_bars": 22596}}
+{"pair": "XAIUSDT", "res": {"elig_hours": 10483, "by_half": {"2024H1": 3724, "2024H2": 3692, "2025H1": 2057, "2025H2": 758, "2026H1": 170, "2026H2": 82}, "first_bar": 1704794400000, "last_bar": 1793487600000, "n_bars": 24638}}
+{"pair": "XAUTUSDT", "res": {"elig_hours": 4713, "by_half": {"2026H1": 2090, "2026H2": 2623}, "first_bar": 1774533600000, "last_bar": 1793487600000, "n_bars": 5266}}
+{"pair": "XECUSDT", "res": {"elig_hours": 3495, "by_half": {"2023H2": 467, "2024H1": 1514, "2024H2": 1104, "2025H1": 172, "2025H2": 45, "2026H1": 44, "2026H2": 149}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "XEMUSDT", "res": {"elig_hours": 701, "by_half": {"2023H2": 81, "2024H1": 620}, "first_bar": 1690848000000, "last_bar": 1718589600000, "n_bars": 7707}}
+{"pair": "XLMUSDT", "res": {"elig_hours": 22194, "by_half": {"2023H2": 1906, "2024H1": 2862, "2024H2": 2342, "2025H1": 4317, "2025H2": 4231, "2026H1": 3813, "2026H2": 2723}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "XMRUSDT", "res": {"elig_hours": 3893, "by_half": {"2023H2": 2699, "2024H1": 1194}, "first_bar": 1690848000000, "last_bar": 1708394400000, "n_bars": 4875}}
+{"pair": "XNOUSDT", "res": {"elig_hours": 470, "by_half": {"2023H2": 63, "2024H1": 76, "2024H2": 92, "2025H1": 76, "2025H2": 163}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "XPLUSDT", "res": {"elig_hours": 8340, "by_half": {"2025H2": 2339, "2026H1": 3810, "2026H2": 2191}, "first_bar": 1758805200000, "last_bar": 1793487600000, "n_bars": 9635}}
+{"pair": "XRPUSDT", "res": {"elig_hours": 27696, "by_half": {"2023H2": 2856, "2024H1": 4368, "2024H2": 4416, "2025H1": 4344, "2025H2": 4416, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "XTZUSDT", "res": {"elig_hours": 4952, "by_half": {"2023H2": 329, "2024H1": 1943, "2024H2": 1205, "2025H1": 770, "2025H2": 605, "2026H1": 42, "2026H2": 58}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "XUSDUSDT", "res": {"elig_hours": 9200, "by_half": {"2025H1": 1362, "2025H2": 4015, "2026H1": 2975, "2026H2": 848}, "first_bar": 1742371200000, "last_bar": 1793487600000, "n_bars": 14200}}
+{"pair": "XVGUSDT", "res": {"elig_hours": 5037, "by_half": {"2023H2": 175, "2024H1": 1682, "2024H2": 1075, "2025H1": 911, "2025H2": 895, "2026H1": 285, "2026H2": 14}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "XVSUSDT", "res": {"elig_hours": 4037, "by_half": {"2023H2": 1386, "2024H1": 1148, "2024H2": 542, "2025H1": 726, "2025H2": 121, "2026H1": 114}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "YBUSDT", "res": {"elig_hours": 876, "by_half": {"2025H2": 794, "2026H1": 82}, "first_bar": 1760526000000, "last_bar": 1793487600000, "n_bars": 9157}}
+{"pair": "YFIUSDT", "res": {"elig_hours": 3469, "by_half": {"2023H2": 976, "2024H1": 1098, "2024H2": 1041, "2025H1": 281, "2025H2": 40, "2026H2": 33}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "YGGUSDT", "res": {"elig_hours": 10441, "by_half": {"2023H2": 2126, "2024H1": 3829, "2024H2": 3033, "2025H1": 629, "2025H2": 715, "2026H1": 109}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ZAMAUSDT", "res": {"elig_hours": 2664, "by_half": {"2026H1": 1435, "2026H2": 1229}, "first_bar": 1770037200000, "last_bar": 1793487600000, "n_bars": 6515}}
+{"pair": "ZBTUSDT", "res": {"elig_hours": 1882, "by_half": {"2025H2": 773, "2026H1": 865, "2026H2": 244}, "first_bar": 1760706000000, "last_bar": 1793487600000, "n_bars": 9107}}
+{"pair": "ZECUSDT", "res": {"elig_hours": 14701, "by_half": {"2023H2": 470, "2024H1": 1295, "2024H2": 2221, "2025H1": 890, "2025H2": 2529, "2026H1": 4344, "2026H2": 2952}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ZENUSDT", "res": {"elig_hours": 10849, "by_half": {"2023H2": 391, "2024H1": 1332, "2024H2": 2034, "2025H1": 2481, "2025H2": 2449, "2026H1": 1503, "2026H2": 659}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ZILUSDT", "res": {"elig_hours": 4821, "by_half": {"2023H2": 1077, "2024H1": 1980, "2024H2": 1166, "2025H1": 338, "2025H2": 22, "2026H1": 150, "2026H2": 88}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}
+{"pair": "ZKCUSDT", "res": {"elig_hours": 1720, "by_half": {"2025H2": 1323, "2026H1": 210, "2026H2": 187}, "first_bar": 1757944800000, "last_bar": 1793487600000, "n_bars": 9874}}
+{"pair": "ZKPUSDT", "res": {"elig_hours": 810, "by_half": {"2026H1": 661, "2026H2": 149}, "first_bar": 1767794400000, "last_bar": 1793487600000, "n_bars": 7138}}
+{"pair": "ZKUSDT", "res": {"elig_hours": 10733, "by_half": {"2024H1": 326, "2024H2": 4403, "2025H1": 2871, "2025H2": 2168, "2026H1": 645, "2026H2": 320}, "first_bar": 1718618400000, "last_bar": 1793487600000, "n_bars": 20798}}
+{"pair": "ZMBUSDT", "res": {"elig_hours": 0, "by_half": {}, "first_bar": 1790769600000, "last_bar": 1793487600000, "n_bars": 756}}
+{"pair": "ZROUSDT", "res": {"elig_hours": 14139, "by_half": {"2024H1": 251, "2024H2": 4411, "2025H1": 3796, "2025H2": 2100, "2026H1": 2108, "2026H2": 1473}, "first_bar": 1718888400000, "last_bar": 1793487600000, "n_bars": 20723}}
+{"pair": "ZRXUSDT", "res": {"elig_hours": 4430, "by_half": {"2023H2": 971, "2024H1": 1515, "2024H2": 1217, "2025H1": 512, "2025H2": 208, "2026H1": 7}, "first_bar": 1690848000000, "last_bar": 1793487600000, "n_bars": 28512}}

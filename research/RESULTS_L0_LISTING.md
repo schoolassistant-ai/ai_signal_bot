@@ -25,4 +25,22 @@ The survivor bias on the SPOT line is large in count (hundreds of dead pairs); t
 * 61 of 64 coins have daily `metrics` files; PEPEUSDT, SHIBUSDT, BONKUSDT show none because the perpetuals are named 1000PEPEUSDT / 1000SHIBUSDT / 1000BONKUSDT (name mapping to add; to be confirmed).
 * Months of history up to 2026-12-01: >= 24 months for 43 of 64 coins, >= 36 months for 34; the youngest are FFUSDT and ASTERUSDT (14 months), WLFIUSDT / XPLUSDT (15). Only AIUSDT (997 of 1059 days) and RAYUSDT (388 of 1827) have more than 5 missing days.
 * Against the S7 bar ("24 months before each fold"): only 23 coins already had 24 months before the first fold's test start (2024-09-03), so the EARLY folds are the weak point; the real test is the share of tier-eligible COIN-HOURS (large old coins dominate), still to be computed.
-* The spot volume-tier scan of the 677 pairs alive in the window (eligible hours by half-year, dead vs alive-outside-the-64) was killed at 650 / 677 pairs by the harness's low-memory guard before it wrote its result (the results were held in memory until the end); NOT restarted, to be re-run when memory allows, with per-pair results written incrementally.
+
+## L0 part two - spot volume-tier scan, finished (2026-12-02; 677 / 677 pairs, 2 threads, per-pair JSONL)
+Raw: research/logs/l0c_spot_tier_20261202.jsonl (+ _meta), aggregation: research/tools/l0c_aggregate.py. Eligible coin-hours = 1 h bars with trailing vol24 >= 5 M$. Archive end of the scan = 2026-10-31 23:00 UTC; "dead" = last bar more than 48 h before that.
+Pairs: 64 in the list, 453 alive outside it, 160 dead (151 of the dead had eligible hours).
+
+| half | 64-list | alive outside | dead | dead share | 64-list share |
+|---|---|---|---|---|---|
+| 2023H2 | 78 423 | 176 340 | 88 921 | 25.9 % | 22.8 % |
+| 2024H1 | 160 812 | 435 517 | 159 849 | 21.1 % | 21.3 % |
+| 2024H2 | 174 320 | 416 740 | 112 098 | 15.9 % | 24.8 % |
+| 2025H1 | 184 785 | 374 210 | 52 043 | 8.5 % | 30.2 % |
+| 2025H2 | 190 620 | 309 781 | 25 242 | 4.8 % | 36.3 % |
+| 2026H1 | 142 309 | 167 587 | 8 676 | 2.7 % | 44.7 % |
+| 2026H2 | 91 212 | 120 344 | 1 527 | 0.7 % | 42.8 % |
+| all | 1 022 481 | 2 000 519 | 448 356 | 12.9 % | 29.5 % |
+
+* The 64-list covers only 21-25 % of tier-eligible coin-hours in 2023H2-2024H2 and 30-45 % later; the rest is coins the survivor-only recipe never sees. Dead pairs are 26 % of eligible hours in 2023H2 and 21 % in 2024H1, falling to under 3 % in 2026. The old folds are the ones most exposed to survivorship.
+* Largest dead pairs by eligible hours: MKR, TON, OM, EOS, FTM, BAKE, MATIC, VANRY, RDNTX, BNX. CAVEAT: several of these are renames / migrations (MKR to SKY, FTM to S, MATIC to POL, EOS to A), not real delistings; their hours move to another pair in the PIT universe. The PIT rule treats a pair as a pair, so it does not need to know the reason, but the "dead" count overstates true delistings. Delisting reasons still to be checked before freeze.
+* S7 coverage (64-list eligible hours whose coin had >= 24 months of `metrics` before the half-year start; the 1000PEPE / 1000SHIB / 1000BONK mapping applied): 2023H2 4 %, 2024H1 50 %, 2024H2 49 %, 2025H1 51 %, 2025H2 56 %, 2026H1 64 %, 2026H2 74 %. That is below "most" in the early folds, so on this list the walk-forward-screen-plus-shadow route for S7 is NOT yet supported for the first folds; it is for 2026 only. A 12-month rule would pass more folds; to be recomputed on the PIT universe (large old coins weigh more there). Evidence for Ahmed's decision, not a verdict.
