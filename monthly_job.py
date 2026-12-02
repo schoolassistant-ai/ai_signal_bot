@@ -428,13 +428,13 @@ def fit_models(D, idx, feats, threads, rounds=None):
 
 
 # ------------------------------------------------------------------------------------------------ descriptive: the LIVE setup on the walk-forward signals
-LIVE_RISKS = (0.01, 0.0025)               # the live risk per trade (1.0 %) and the research convention (0.25 %)
+LIVE_RISKS = (0.0035, 0.0025)             # the live risk per trade (0.35 % since 2026-11-19; was 1.0 % before) and the research convention (0.25 %)
 
 
 def live_setup_report(D, raw, grid0_ms, span_h, risks=LIVE_RISKS):
     """DESCRIPTIVE, never part of a verdict: the walk-forward signals (tier vol24 >= 5M$) traded the way the live bot trades them - plan TP1 (all at 1R), cap 5, one position per coin,
     c2 (the 4th / 5th same-direction position at HALF size) - simulated bar by bar on the raw spot bars with the label cost (limit legs get no maker rebate), compounding equity at the
-    live risk (1.0 % per trade) and at 0.25 %: mean R per trade, realised-close maxDD and mark-to-market maxDD in EQUITY %, with and without c2. The bot's equity stop is a
+    live risk (0.35 % per trade) and at 0.25 %: mean R per trade, realised-close maxDD and mark-to-market maxDD in EQUITY %, with and without c2. The bot's equity stop is a
     drawdown of the account, so these are the numbers to read against it."""
     tr = D.get('wf_signals')
     if tr is None:

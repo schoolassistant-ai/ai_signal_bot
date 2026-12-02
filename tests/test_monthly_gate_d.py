@@ -91,20 +91,20 @@ def test_without_a_champion_the_absolute_band_is_only_reported():
 
 
 # ------------------------------------------------------------------------------------------------ the descriptive live-setup block + MONTHLY_REPORT_ONLY
-def test_the_live_setup_block_at_1_and_0_25_percent_risk_with_and_without_c2(world, tmp_path):
+def test_the_live_setup_block_at_0_35_and_0_25_percent_risk_with_and_without_c2(world, tmp_path):
     cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']))
     D = dict(world['D'])
     res, info, span_h, folds = M.wf_run(D, world['grid0'], cfg, lambda *a: None)
     r = M.live_setup_report(D, world['raw'], world['grid0'], span_h)
-    assert r['plan'] == 'TP1' and r['cap'] == 5 and r['n'] > 0 and r['signals_simulated'] >= r['n'] and set(r['by_risk']) == {'1%', '0.25%'}
+    assert r['plan'] == 'TP1' and r['cap'] == 5 and r['n'] > 0 and r['signals_simulated'] >= r['n'] and set(r['by_risk']) == {'0.35%', '0.25%'}
     for risk, row in r['by_risk'].items():
         assert set(row) == {'c2_on', 'c2_off'}
         for x in row.values():
             assert x['maxdd_realised_pct'] <= 0 and x['maxdd_mtm_pct'] <= 0
         assert row['c2_on']['maxdd_mtm_pct'] >= row['c2_off']['maxdd_mtm_pct'] - 1e-9 or r['c2_half_size_trades'] == 0      # halving the 4th/5th position never deepens the drawdown
-    assert r['by_risk']['1%']['c2_off']['maxdd_realised_pct'] <= r['by_risk']['0.25%']['c2_off']['maxdd_realised_pct']      # 4x the risk, a deeper drawdown
+    assert r['by_risk']['0.35%']['c2_off']['maxdd_realised_pct'] <= r['by_risk']['0.25%']['c2_off']['maxdd_realised_pct']      # 1.4x the risk, a deeper drawdown
     txt = M.format_live_setup(r)
-    assert 'LIVE SETUP (descriptive, not a verdict)' in txt and "bot's equity stop is 15 %" in txt and 'risk 1% per trade, c2 on' in txt
+    assert 'LIVE SETUP (descriptive, not a verdict)' in txt and "bot's equity stop is 15 %" in txt and 'risk 0.35% per trade, c2 on' in txt
     assert 'error' in M.live_setup_report({'coins': []}, {}, 0, 100) and 'no walk-forward signals' in M.format_live_setup(M.live_setup_report({'coins': []}, {}, 0, 100))
 
 
