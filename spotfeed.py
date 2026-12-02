@@ -306,6 +306,10 @@ class SpotFeed:
         return self.days.setdefault(key, dict(cycles=0, compared=0, diff=0, cov_sum=0.0, cov_min=1.0, uni_checks=0, uni_diff=0, uni_boundary=0, ban_gaps=0,
                                               rest_ban_cycles=0, served=0))
 
+    def _is_warm(self):
+        """The warm-up rule of check 2: warm from the first cycle at or above SPOTFEED_MIN_COVERAGE, or WARMUP_MAX_S after the process start."""
+        return self._warm or self._clock() - self._t0 >= WARMUP_MAX_S
+
     def _count_cov(self, d, cov, n_symbols, missing=None):
         """Adds one cycle's coverage to the day record. After a process start the cycles below SPOTFEED_MIN_COVERAGE are warm-up (the cache is still being seeded): counted in
         warm_cycles / warm_min, NOT in cov_sum / cov_min, until the first cycle at or above the line or WARMUP_MAX_S after the start. Every later dip counts."""
@@ -739,6 +743,12 @@ class SpotFeed:
 
     def audit_universe(self, rest_rows):
         """Compares the REST universe with the one the feed would have chosen at the same moment (mini-ticker quote volume vs ticker/24hr)."""
+        if config.SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM and not self._is_warm():
+            d = self._day()
+            d['uni_warm_skips'] = d.get('uni_warm_skips', 0) + 1                      # not a check: the feed is still filling its ticker snapshot after a start
+            self._save_audit()
+            log.info('spotfeed universe audit skipped: feed not warm yet (%.0f s since start)', self._clock() - self._t0)
+            return None
         mine = self.universe()
         if mine is None:
             return None
@@ -747,6 +757,9 @@ class SpotFeed:
         thr = config.MIN_VOLUME_USD
         boundary = [s for s in diff if abs((a.get(s) if s in a else b.get(s)) - thr) <= BOUNDARY_FRAC * thr or
                     abs((b.get(s) if s in b else a.get(s)) - thr) <= BOUNDARY_FRAC * thr]
+        if diff:                                                                                  # report only: the proof for the next check-3 difference is in the log
+            log.warning('spotfeed universe audit difference (%s, line %.0f): %s', 'boundary only' if len(boundary) == len(diff) else 'REAL', thr,
+                        '; '.join(f"{s} rest_qv={a.get(s)} feed_qv={b.get(s)}" for s in diff[:20]))
         d = self._day()
         d['uni_checks'] += 1
         d['uni_diff'] += 1 if diff else 0
