@@ -8,6 +8,7 @@ open at the end is closed at the last close by the existing 48 h time exit (the 
 
 Everything here is PUBLIC, UNSIGNED archive data (data.binance.vision, checksummed). No REST, no orders, no account endpoint. Nothing is imported by the bot.
 """
+import json
 import os
 import re
 import time
@@ -291,3 +292,90 @@ def report_text(pit, list64):
         prev = pop
     L.append('  ended pairs: ' + ', '.join(f"{s}@{time.strftime('%Y-%m-%d', time.gmtime(pit['last_bar_ms'][s] / 1000))}" for s in sorted(pit['padded'])[:40]))
     return chr(10).join(L)
+
+
+# ------------------------------------------------------------------------------------------------ Gate 0: forced-close sensitivities and the cut-off row (REPORT ONLY)
+SENS = (('base', 0.0), ('S-5', 0.05), ('S-30', 0.30))       # the extra adverse move charged to a forced close (PREREG_GATE0_PIT section 3); never part of the verdict
+Z95 = 1.96
+
+
+def arm_stats(R, day, half, halves=None):
+    """Mean R, day-block SE (trades grouped by their UTC entry day, cluster-robust: SE = sqrt(sum_d (S_d - n_d * mean)^2) / n), 95 % lower bound (mean - 1.96 SE), and the mean R by half-year with the number
+    of positive half-years out of `halves` (default: the half-years that have trades)."""
+    R = np.asarray(R, dtype=np.float64)
+    n = len(R)
+    if not n:
+        return dict(n=0, mean_R=None, se_day=None, lb95=None, by_half={}, halves_pos=0, halves_n=len(halves or []))
+    m = float(R.mean())
+    day = np.asarray(day)
+    u, inv = np.unique(day, return_inverse=True)
+    S = np.bincount(inv, weights=R)
+    cnt = np.bincount(inv).astype(np.float64)
+    se = float(np.sqrt(((S - cnt * m) ** 2).sum()) / n)
+    half = np.asarray(half)
+    keys = list(halves) if halves else sorted(set(half.tolist()))
+    byh = {k: (round(float(R[half == k].mean()), 4) if (half == k).any() else None) for k in keys}
+    return dict(n=int(n), mean_R=round(m, 4), se_day=round(se, 4), lb95=round(m - Z95 * se, 4), by_half=byh, halves_pos=int(sum(1 for v in byh.values() if v is not None and v > 0)), halves_n=len(keys))
+
+
+def gate0_block(R, forced, expo, h, grid0_ms, halves=None):
+    """The Gate-0 numbers of one arm for the TAKEN trades of the CURRENT plan: base, S-5 and S-30 (the forced close charged an extra 5 % / 30 % adverse move: R - x * expo, expo = fraction closed at the
+    time exit * exit price / (2 ATR) = the R value of a 100 % move), the forced-close trades (count, mean R, share of all losses in R), and the arm stats of each. Trades are keyed by entry day / half-year."""
+    R = np.asarray(R, dtype=np.float64)
+    forced = np.asarray(forced, dtype=bool)
+    expo = np.asarray(expo, dtype=np.float64)
+    ts = (int(grid0_ms) + np.asarray(h, dtype=np.int64) * HOUR_MS) // 1000
+    gm = [time.gmtime(int(t)) for t in ts]
+    day = np.array([int(t) // 86400 for t in ts])
+    half = np.array([f"{g.tm_year}H{1 if g.tm_mon <= 6 else 2}" for g in gm])
+    out = {}
+    for name, x in SENS:
+        Rx = R - x * np.where(forced, expo, 0.0)
+        a = arm_stats(Rx, day, half, halves)
+        loss = float(-Rx[Rx < 0].sum())
+        fl = float(-Rx[forced & (Rx < 0)].sum())
+        a['forced'] = dict(n=int(forced.sum()), mean_R=round(float(Rx[forced].mean()), 4) if forced.any() else None, share_of_losses_pct=round(100 * fl / loss, 2) if loss > 0 else 0.0)
+        out[name] = a
+    return out
+
+
+def cutoff_row(pit, sv):
+    """PREREG_GATE0_PIT section 5 on the arm stats of one sensitivity (pit, sv = arm_stats dicts): HOLDS / SHRINKS A LOT / PARTLY, and whether the difference is below the refit spread is judged by the caller."""
+    d = pit['mean_R'] - sv['mean_R']
+    if pit['mean_R'] < sv['mean_R'] - 0.05 or pit['lb95'] <= 0 or pit['halves_pos'] < 3:
+        row = 'EDGE SHRINKS A LOT'
+    elif pit['mean_R'] >= sv['mean_R'] - 0.03 and pit['lb95'] > 0 and pit['halves_pos'] >= 4:
+        row = 'EDGE HOLDS'
+    else:
+        row = 'PARTLY SURVIVORSHIP'
+    return dict(row=row, diff=round(d, 4))
+
+
+def format_gate0(g0, arm):
+    """Report block (one arm); also one machine-readable line GATE0_JSON for the compare step."""
+    L = [f'GATE 0 NUMBERS - arm {arm} (CURRENT plan, taken trades, c2 off; descriptive; S-5 / S-30 charge the dead-pair forced close an extra 5 % / 30 % adverse move and are NEVER part of the verdict):']
+    for name, a in g0.items():
+        f = a['forced']
+        L.append(f"  {name:<5} n={a['n']} meanR={a['mean_R']} dayblockSE={a['se_day']} lb95={a['lb95']} halves+ {a['halves_pos']}/{a['halves_n']} by half {a['by_half']} | forced closes: n={f['n']} meanR={f['mean_R']} share of losses {f['share_of_losses_pct']} %")
+    L.append('GATE0_JSON ' + json.dumps({'arm': arm, 'g0': g0}, sort_keys=True))
+    return chr(10).join(L)
+
+
+def compare_logs(sv_text, pit_text):
+    """Reads the GATE0_JSON lines of the two arms' logs and prints the cut-off row for base, S-5 and S-30."""
+    def load(t):
+        for line in t.splitlines():
+            if line.startswith('GATE0_JSON '):
+                return json.loads(line[len('GATE0_JSON '):])
+        raise ValueError('no GATE0_JSON line')
+    sv, pit = load(sv_text)['g0'], load(pit_text)['g0']
+    L = ['GATE 0 CUT-OFF (PIT versus SV, PREREG_GATE0_PIT section 5; judged on the base cell, S-5 / S-30 shown next to it):']
+    for name in pit:
+        c = cutoff_row(pit[name], sv['base'])
+        L.append(f"  {name:<5} PIT meanR {pit[name]['mean_R']:+.3f} (lb95 {pit[name]['lb95']:+.3f}, halves+ {pit[name]['halves_pos']}/{pit[name]['halves_n']}) vs SV {sv['base']['mean_R']:+.3f}: diff {c['diff']:+.3f} -> {c['row']}")
+    return chr(10).join(L)
+
+
+if __name__ == '__main__':
+    import sys
+    print(compare_logs(open(sys.argv[1], encoding='utf-8').read(), open(sys.argv[2], encoding='utf-8').read()))

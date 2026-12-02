@@ -571,10 +571,10 @@ def format_exit_plan_stats(r):
         return f"EXIT_PLAN_STATS unavailable: {e.__class__.__name__}: {str(e)[:120]}"
 
 
-def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
+def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS, pit_last=None, halves=None):
     """DESCRIPTIVE, never part of a verdict: ONE table for the live spot setup (the walk-forward signals of the xs1 recipe, tier vol24 >= 5M$, cap 5, one position per coin), for each exit plan
     (TP1, TP2, TP3, CURRENT), c2 on and off, and each risk per trade: compounded return, MTM maxDD in EQUITY %, the worst equity against the START (the bot measures its 15 % stop from the baseline,
-    not from the peak), the date that stop would first have fired, and the date the drawdown from the running peak first exceeded 15 %. Plan legs get no maker rebate; label cost in every R."""
+    not from the peak), the date that stop would first have fired, and the date the drawdown from the running peak first exceeded 15 %. Plan legs get no maker rebate; label cost in every R. pit_last = {symbol: open time of the pair's last REAL bar} of a PIT run: the CURRENT plan then also gets the Gate-0 block (forced closes of dead pairs, S-5 / S-30)."""
     tr = D.get('wf_signals')
     if tr is None:
         return {'error': 'no walk-forward signals'}
@@ -584,9 +584,12 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
     R = {p: np.full(n_sig, np.nan) for p in plans}
     hold = {p: np.zeros(n_sig, np.int64) for p in plans}
     paths = {p: [None] * n_sig for p in plans}
+    forced = np.zeros(n_sig, dtype=bool)                 # CURRENT only: the 48 h time exit falls AFTER the pair's last real bar (a delisted pair: closed at the last close)
+    expo = np.zeros(n_sig)                               # R value of a 100 % move at that forced close (fraction closed * exit price / (SL_ATR * ATR))
     coins = D['coins']
     for j in np.unique(cid):
         a = raw[coins[int(j)]]
+        last_real = (pit_last or {}).get(coins[int(j)])
         t = a[:, 0]
         o, hi, lo, cl = (a[:, k].astype(np.float64) for k in (1, 2, 3, 4))
         atr = F.rma(F.tr(hi, lo, cl), 14)
@@ -598,6 +601,8 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
             for p in plans:
                 r = XR.simulate(o, hi, lo, cl, i, atr[i], int(side[k]), SR.PLANS[p])
                 R[p][k], hold[p][k], paths[p][k] = r['R'], r['hold'], r['path']
+                if p == 'CURRENT' and last_real is not None and r.get('tfrac', 0.0) > 0 and int(t[i + r['hold']]) > last_real:
+                    forced[k], expo[k] = True, r['tfrac'] * cl[i + r['hold']] / (XR.SL_ATR * atr[i])
     months = max(span_h / 730.5, 1e-9)
     out = {'signals_in_tier': int(n_sig), 'plans': {}}
     for p in plans:
@@ -609,6 +614,12 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
         st = XR._stats(R[p][tk])
         pl = {'n': int(len(tk)), 'trades_per_month': round(len(tk) / months, 1), 'mean_R': round(st['mean'], 4), 'c2_half_size_trades': int((wc2 < 1).sum()), 'cells': {}}
         pl['stats'] = plan_stats_safe(R[p][tk], wc2)
+        if p == 'CURRENT':
+            try:
+                import pit_universe as PU
+                pl['gate0'] = PU.gate0_block(R[p][tk], forced[tk], expo[tk], h[tk], grid0_ms, halves)
+            except Exception as e:  # noqa: BLE001
+                pl['gate0'] = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
         for c2name, w in (('c2_on', wc2), ('c2_off', None)):
             for risk in risks:
                 ret, dd = XR.equity(h[tk], hold[p][tk], R[p][tk], risk, weight=w)
@@ -919,10 +930,16 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         log(format_live_setup(live))
         if cfg.get('report_only'):
             try:
-                table = st.run('decision_table', decision_table, D, raw, grid0, span_h)
+                table = st.run('decision_table', lambda: decision_table(D, raw, grid0, span_h, pit_last=(pit['last_bar_ms'] if pit else None), halves=expected_halves(folds, grid0)))
             except Exception as e:  # noqa: BLE001
                 table = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
             text_table = format_decision_table(table)
+            try:
+                g0 = table['plans']['CURRENT']['gate0']
+                import pit_universe as PU
+                text_table += chr(10) + (PU.format_gate0(g0, 'PIT' if pit else 'SV') if 'error' not in g0 else f"GATE 0 NUMBERS: NOT AVAILABLE ({g0['error']})")
+            except Exception as e:  # noqa: BLE001
+                text_table += chr(10) + f'GATE 0 NUMBERS: NOT AVAILABLE ({e.__class__.__name__})'
             log(text_table)
             batch2, text_b2 = {}, ''
             try:

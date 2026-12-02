@@ -142,3 +142,46 @@ def test_padding_does_not_change_the_features_of_the_real_rows(world):  # noqa: 
     cols = [c for c in f0.columns if c != 'time']
     x0, x1 = f0[cols].to_numpy(float), f1[cols].to_numpy(float)[:len(f0)]
     assert np.array_equal(x0, x1, equal_nan=True)
+
+
+# ---------------------------------------------------------------- Gate 0: forced closes, S-5 / S-30, cut-off row
+def test_gate0_block_sensitivities_and_forced_share():
+    R = np.array([1.0, -1.0, 0.5, -0.5, 2.0, -0.2])
+    forced = np.array([False, False, False, True, False, True])
+    expo = np.array([0, 0, 0, 10.0, 0, 10.0])                       # 100 % move = 10 R (SL at 10 % of the price)
+    h = np.arange(6) * 24                                           # one trade per day
+    g = PU.gate0_block(R, forced, expo, h, 1704067200000)           # 2024-01-01
+    assert g['base']['mean_R'] == round(R.mean(), 4) and g['base']['forced']['n'] == 2
+    assert abs(g['S-5']['mean_R'] - (R.sum() - 0.05 * 20) / 6) < 1e-3          # 5 % of 10 R = 0.5 R on each forced trade
+    assert abs(g['S-30']['mean_R'] - (R.sum() - 0.30 * 20) / 6) < 1e-3
+    assert g['base']['forced']['share_of_losses_pct'] == round(100 * 0.7 / 1.7, 2)
+    assert g['S-30']['forced']['share_of_losses_pct'] > g['S-5']['forced']['share_of_losses_pct'] > g['base']['forced']['share_of_losses_pct']
+
+
+def test_arm_stats_day_block_se_is_larger_when_a_day_clusters():
+    R = np.array([1.0, 1.0, -1.0, -1.0])
+    iid = PU.arm_stats(R, np.array([1, 2, 3, 4]), np.array(['2024H1'] * 4))
+    clu = PU.arm_stats(R, np.array([1, 1, 2, 2]), np.array(['2024H1'] * 4))
+    assert iid['mean_R'] == 0.0 and clu['se_day'] > iid['se_day'] and clu['halves_pos'] == 0 and clu['lb95'] < 0
+
+
+def test_cutoff_row():
+    sv = dict(mean_R=0.14)
+    ok = dict(mean_R=0.12, lb95=0.05, halves_pos=4)
+    assert PU.cutoff_row(ok, sv)['row'] == 'EDGE HOLDS'
+    assert PU.cutoff_row(dict(ok, mean_R=0.08), sv)['row'] == 'EDGE SHRINKS A LOT'
+    assert PU.cutoff_row(dict(ok, lb95=-0.01), sv)['row'] == 'EDGE SHRINKS A LOT'
+    assert PU.cutoff_row(dict(ok, mean_R=0.105), sv)['row'] == 'PARTLY SURVIVORSHIP'
+    assert PU.cutoff_row(dict(ok, halves_pos=3), sv)['row'] == 'PARTLY SURVIVORSHIP'
+    assert PU.cutoff_row(dict(ok, halves_pos=2), sv)['row'] == 'EDGE SHRINKS A LOT'
+
+
+def test_simulate_reports_the_fraction_closed_by_the_time_exit():
+    import exit_research as XR
+    n = 80
+    o = h = l = c = np.full(n, 100.0)                               # flat: no TP, no stop -> the whole position is closed by the 48 h time exit
+    r = XR.simulate(o, h, l, c, 5, 1.0, 1, XR.PLANS['CURRENT'])
+    assert r['hold'] == 48 and r['tfrac'] == 1.0
+    h2 = np.full(n, 100.0); h2[10] = 104.0                          # CURRENT leg 1 (0.5 at 2R = 4 ATR) hits, leg 2 stays
+    r2 = XR.simulate(o, h2, l, c, 5, 1.0, 1, XR.PLANS['CURRENT'])
+    assert r2['tfrac'] == 0.5
