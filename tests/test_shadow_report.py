@@ -64,7 +64,13 @@ def test_same_period_for_every_book_both_vs_extra_gaps_drift_and_the_two_se_word
         '  ↳ عملات زيادة (futures بس): صفقات 2 | متوسط صافي R +1.00 (SE 2.00) | فوز 50%\n'
         '  فجوات: 2 من 23 ساعة (آخر سبب: not_ready)\n'
         '  الفرق عن الأساسي: +1.25R - مفيش دليل على فرق (أقل من 2 SE)\n'
-        'ملحوظة: الإشارات مش نفسها بين الموديلات (مقارنة مش مزدوجة). صافي R بعد التكلفة.')
+        'كل موديل مقابل الأساسي على فترته الخاصة (من أول وقت اشتغلوا فيه الاتنين):\n'
+        f'{rid}: من 2026-11-16 12:00 لحد 2026-11-17 10:00 UTC (23 ساعة)\n'
+        '  الأساسي: صفقات 4 | متوسط صافي R +0.00 (SE 0.46) | فوز 50%\n'
+        f'  {rid}: صفقات 4 | متوسط صافي R +1.25 (SE 0.85) | فوز 75%\n'
+        '  الفرق عن الأساسي: +1.25R - مفيش دليل على فرق (أقل من 2 SE)\n'
+        'ملحوظة: الإشارات مش نفسها بين الموديلات (مقارنة مش مزدوجة). صافي R بعد التكلفة.\n'
+        '⚠️ drift: الموديل بيطلّع إشارات أقل/أكتر من المعتاد لمدة 3 أيام - معلومة بس')
     assert SR.daily_line(data) == f'🧪 ظل | 23س: الأساسي +0.00R (4) | {rid} +1.25R (4)'
 
 
@@ -112,6 +118,41 @@ def test_up_to_three_challengers_side_by_side(tmp_path):
     t = SR.shadow_text(SR.collect(env.root, env.reg, {'AAAUSDT'}))
     assert all(f'{rid}:' in t for rid in ids) and t.count('↳ عملات موجودة') == 3
     assert SR.daily_line(SR.collect(env.root, env.reg, {'AAAUSDT'})).count('|') == 4
+
+
+def test_pairwise_window_is_the_overlap_of_the_two_books_not_the_latest_registered_model(tmp_path):
+    env = Env(tmp_path, n_chall=0)
+    old = env.reg.register(fut_entry(5), artifacts=fut_art(tmp_path, 'f5'))
+    new = env.reg.register(fut_entry(6), artifacts=fut_art(tmp_path, 'f6'))
+    write_state(env.root, 'champion', first_t='2026-11-01T00:00:00', last_t='2026-12-02T09:00:00',
+                closed=[trade('AAAUSDT', '2026-11-05T00:00:00', 1.0), trade('AAAUSDT', '2026-11-20T00:00:00', 3.0), trade('AAAUSDT', '2026-12-02T08:00:00', 0.0)])
+    write_state(env.root, old, first_t='2026-11-11T00:00:00', last_t='2026-12-02T09:00:00',
+                closed=[trade('AAAUSDT', '2026-11-12T00:00:00', 2.0), trade('AAAUSDT', '2026-11-25T00:00:00', 4.0)])
+    write_state(env.root, new, first_t='2026-12-02T06:00:00', last_t='2026-12-02T09:00:00', closed=[])
+    data = SR.collect(env.root, env.reg, {'AAAUSDT'})
+    assert data['hours'] == 4 and str(data['period'][0]) == '2026-12-02 06:00:00'                      # the common view IS narrowed by the new model ...
+    p = {x['id']: x for x in data['pairs']}
+    assert str(p[old]['window'][0]) == '2026-11-11 00:00:00' and p[old]['champ']['n'] == 2 and p[old]['chall']['n'] == 2     # ... the pair view is not (the champion's 11-05 trade is before fut1 existed)
+    assert p[new]['window'] and p[new]['hours'] == 4 and p[new]['chall']['n'] == 0
+    t = SR.shadow_text(data)
+    assert f'{old}: من 2026-11-11 00:00 لحد 2026-12-02 09:00 UTC (514 ساعة)' in t and 'drift' not in t         # no drift flag -> no explanation line
+
+
+def test_pairwise_start_respects_the_last_applied_switch_and_a_missing_overlap(world):
+    env, rid = world
+    d = SR.collect(env.root, env.reg, BOTH, champ_since='2026-11-17T00:00:00')
+    p = d['pairs'][0]
+    assert str(p['window'][0]) == '2026-11-17 00:00:00' and p['champ']['n'] == 0
+    d = SR.collect(env.root, env.reg, BOTH, champ_since='2026-12-01T00:00:00')                          # switch after both books ended: no overlap
+    assert d['pairs'][0]['window'] is None and f'{rid}: لسه مفيش فترة مشتركة مع الأساسي' in SR.shadow_text(d)
+
+
+def test_pairwise_with_a_missing_book_is_just_no_window(world):
+    env, rid = world
+    os.remove(os.path.join(env.root, rid, 'state.json'))
+    d = SR.collect(env.root, env.reg, BOTH)
+    assert d['pairs'] == [dict(id=rid, window=None)]
+    SR.shadow_text(d)
 
 
 # ------------------------------------------------------------------------------------------------ bot wiring

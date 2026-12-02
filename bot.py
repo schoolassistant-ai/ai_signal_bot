@@ -677,7 +677,12 @@ def _shadow_book_data():
     import shadow_report
     runner = shadow.get_runner()
     both = {r.get('futures') or r['symbol'] for r in (UNIVERSE.get('rows') or [])}        # futures symbols the SPOT scan also covers
-    data = shadow_report.collect(runner.root, runner.registry, both)
+    try:
+        import promotion
+        since = promotion.last_applied_at()
+    except Exception:  # noqa: BLE001
+        since = None
+    data = shadow_report.collect(runner.root, runner.registry, both, since)
     try:
         import futfeed
         feed = futfeed.get_feed()                                    # None unless FUTFEED_ENABLED

@@ -16,6 +16,7 @@ CHAMPION_NAME = 'الموديل الحالي (الأساسي)'
 HOUR = pd.Timedelta(hours=1)
 # the exit plan EVERY shadow book (the champion's too) is scored with: shadow.py opens its hypothetical trades with exit_plan='CURRENT' (trades.EXIT_PLAN_LEGS: half at TP2,
 # half at TP3, SL 2 ATR, 48 h) - NOT the TP1 plan. Shown in the header so a comparison with live results is read with the right plan.
+DRIFT_NOTE = '⚠️ drift: الموديل بيطلّع إشارات أقل/أكتر من المعتاد لمدة 3 أيام - معلومة بس'
 PLAN_LINE = 'خطة الخروج في الظل لكل الموديلات: CURRENT (نص عند TP2 ونص عند TP3، SL 2 ATR، 48 ساعة) - مش خطة TP1'
 
 
@@ -69,7 +70,7 @@ def gap_hours(gaps, start, end=None):
     return {h for h in out if h >= start and (end is None or h <= end)}
 
 
-def collect(root, registry, both_futures=None):
+def collect(root, registry, both_futures=None, champ_since=None):
     """{'period': (start, end) | None, 'hours': int, 'books': [row, ...]} - champion first, then every challenger slot (suspended too)."""
     ids = [CHAMPION] + [e['id'] for e in registry.challengers()]
     meta = {e['id']: e for e in registry.challengers()}
@@ -96,7 +97,28 @@ def collect(root, registry, both_futures=None):
                 row['both'] = _stats([t for t in closed if t['symbol'] in both_futures])
                 row['extra'] = _stats([t for t in closed if t['symbol'] not in both_futures])
         rows.append(row)
-    return dict(period=period, hours=hours, books=rows)
+    return dict(period=period, hours=hours, books=rows, pairs=_pairs(raw, ids, meta, champ_since))
+
+
+def _pairs(raw, ids, meta, champ_since=None):
+    """Each challenger vs the champion over THEIR OWN overlap (same start logic as promotion.compare: the later first_t of the two, and for the
+    champion only after the last applied switch; end = the earlier last_t). Registering another model never shortens this window. Display only."""
+    champ = raw.get(CHAMPION)
+    out = []
+    for b in ids[1:]:
+        st = raw.get(b)
+        row = dict(id=b, window=None)
+        if champ and st:
+            f1, f2 = _first_t(champ), _first_t(st)
+            if f1 is not None and f2 is not None and champ.get('last_t') and st.get('last_t'):
+                start = max([f1, f2] + ([pd.Timestamp(champ_since)] if champ_since is not None else []))
+                end = min(pd.Timestamp(champ['last_t']), pd.Timestamp(st['last_t']))
+                if end >= start:
+                    def view(x):
+                        return _stats([t for t in x.get('closed') or [] if t.get('entry_time') and start <= pd.Timestamp(t['entry_time']) <= end])
+                    row.update(window=(start, end), hours=int((end - start) / HOUR) + 1, champ=view(champ), chall=view(st))
+        out.append(row)
+    return out
 
 
 def _fmt(s):
@@ -139,7 +161,21 @@ def shadow_text(data):
         lines.append(f"  فجوات: {r['gaps']} من {data['hours']} ساعة" + (f" (آخر سبب: {r['last_gap']})" if r['gaps'] and r.get('last_gap') else ''))
         if r['id'] != CHAMPION and champ and 'all' in champ:
             lines.append('  ' + _verdict(r['all'], champ['all']))
+    pairs = data.get('pairs') or []
+    if pairs:
+        lines.append('كل موديل مقابل الأساسي على فترته الخاصة (من أول وقت اشتغلوا فيه الاتنين):')
+        for p in pairs:
+            if not p.get('window'):
+                lines.append(f"{p['id']}: لسه مفيش فترة مشتركة مع الأساسي")
+                continue
+            ps, pe = p['window']
+            lines.append(f"{p['id']}: من {ps:%Y-%m-%d %H:%M} لحد {pe:%Y-%m-%d %H:%M} UTC ({p['hours']} ساعة)")
+            lines.append(f"  الأساسي: {_fmt(p['champ'])}")
+            lines.append(f"  {p['id']}: {_fmt(p['chall'])}")
+            lines.append('  ' + _verdict(p['chall'], p['champ']))
     lines.append('ملحوظة: الإشارات مش نفسها بين الموديلات (مقارنة مش مزدوجة). صافي R بعد التكلفة.')
+    if any(r.get('drift') for r in data['books']):
+        lines.append(DRIFT_NOTE)
     return '\n'.join(lines)
 
 
