@@ -134,7 +134,7 @@ def quarter_starts(lo_ms, hi_ms):
     y, m = g.tm_year, ((g.tm_mon - 1) // 3) * 3 + 1
     while True:
         t = FD._month_start_ms(f'{y:04d}-{m:02d}')
-        if t > hi_ms:
+        if t >= hi_ms:
             return out
         out.append(t)
         m += 3
@@ -149,9 +149,9 @@ def rank_stats(a, t_ms, rank_days=RANK_DAYS, listing_days=LISTING_DAYS, max_miss
     if len(a) == 0:
         return None
     t0 = t_ms - rank_days * DAY_MS
-    if a[0, 0] > t_ms - listing_days * DAY_MS or a[-1, 0] < t_ms - 2 * HOUR_MS:
-        return None
     m = (a[:, 0] >= t0) & (a[:, 0] < t_ms)
+    if a[0, 0] > t_ms - listing_days * DAY_MS or not m.any() or a[m, 0][-1] < t_ms - 2 * HOUR_MS:       # only bars that closed before t_ms decide "still trading"
+        return None
     n_h = rank_days * 24
     if m.sum() < (1.0 - max_missing) * n_h:
         return None
@@ -191,16 +191,16 @@ def member_masks(sched, last_bar_ms, grid0_ms, n_hours):
             mk[lo:hi] = True
     for s, mk in out.items():
         last_h = int((last_bar_ms[s] - grid0_ms) // HOUR_MS)
-        if last_h + 1 < n_hours:
-            mk[last_h + 1:] = False
+        if last_h < n_hours:
+            mk[last_h:] = False                                  # the last real bar is not an executable entry either (its label is the flat padding)
     return out
 
 
-def pad_dead(a, end_ms, pad_bars=PAD_BARS):
+def pad_dead(a, end_ms, pad_bars=PAD_BARS, tol_h=48):
     """If the last real bar ended well before end_ms (a delisted / halted pair), append `pad_bars` FLAT bars (o = h = l = c = last close, volume 0) after it. A position still open at
     the last real bar then reaches its 48 h time exit at the last close (a forced close at the last price) instead of vanishing. Returns (array, last_real_open_ms, padded)."""
     last = int(a[-1, 0])
-    if last + 3 * HOUR_MS >= end_ms - HOUR_MS:
+    if last >= end_ms - tol_h * HOUR_MS:                   # within tol_h of the reference end: alive (a late archive file must not make a live pair "dead")
         return a, last, False
     k = np.arange(1, pad_bars + 1)
     pad = np.zeros((pad_bars, a.shape[1]))
@@ -210,7 +210,7 @@ def pad_dead(a, end_ms, pad_bars=PAD_BARS):
 
 
 # ------------------------------------------------------------------------------------------------ fetch for the job
-def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP):
+def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP, order=None):
     """(raw, grid0, skipped, pit). raw = {symbol: bars} for every pair that is EVER a member (BTCUSDT first, then by name), dead pairs padded; pit = dict(member = {symbol: bool[n_hours]},
     schedule, last_bar_ms, padded, excluded, candidates, ...) for the report. Archive only."""
     grid0 = int(cfg['end_ms'] - (cfg['years'] * 365 + cfg['warmup_days']) * DAY_MS) // HOUR_MS * HOUR_MS
@@ -221,6 +221,7 @@ def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP):
     syms = list_spot_usdt(get)
     exc = excluded_bases([base_of(s) for s in syms])
     cands = [s for s in syms if base_of(s) not in exc]
+    SD.sweep_partials(cache)
     log(f'  PIT: {len(syms)} spot USDT pairs listed, {len(exc)} excluded ({", ".join(sorted(exc)[:12])}{"..." if len(exc) > 12 else ""}), {len(cands)} candidates')
     qstarts = quarter_starts(grid0, cfg['end_ms'])
     months = {}
@@ -232,15 +233,23 @@ def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP):
         if not ms or ms[-1] < time.strftime('%Y-%m', time.gmtime(grid0 / 1000)):
             continue                                                     # ended before the window: never a member
         months[s] = ms
+        ym = [int(m[:4]) * 12 + int(m[5:]) for m in ms]
+        if ym != list(range(ym[0], ym[0] + len(ym))):
+            log(f'  PIT note: {s} has a hole in its listed monthly files (first {ms[0]}, last {ms[-1]}, {len(ms)} files)')
         a = load_bars_archive(s, cache, load_from, cfg['end_ms'], ms)
         if len(a):
             series[s] = a[:, [0, 1, 2, 3, 4, 5, 6]].astype(np.float64)
         if i % 50 == 0:
             log(f'  PIT ranking inputs {i}/{len(cands)} ({s})')
     sched = membership_schedule(series, qstarts, n)
-    ever = sorted({s for pop in sched.values() for s in pop} - {'BTCUSDT'})
-    order = ['BTCUSDT'] + ever
+    ever = {s for pop in sched.values() for s in pop} - {'BTCUSDT'}
+    rank = {s: i for i, s in enumerate(order or [])}                       # the SV coin order (TRAIN_SYMBOLS) where the coin is in it, the rest by name: the final-fit stride and cid tie-breaks see a comparable order
+    order = ['BTCUSDT'] + sorted(ever, key=lambda s: (rank.get(s, 10 ** 6), s))
     raw, last_real, padded, skipped = {}, {}, [], {}
+    btc_last = int(series['BTCUSDT'][-1, 0]) if 'BTCUSDT' in series and len(series['BTCUSDT']) else 0
+    if btc_last < cfg['end_ms'] - 2 * HOUR_MS:
+        raise ValueError(f'the archive for BTCUSDT ends at {btc_last}, more than 2 h before the end of the window: a lagging archive would make every live pair look dead')
+    ref_end = btc_last + HOUR_MS
     for s in order:
         a = series[s]
         a = a[a[:, 0] >= grid0]
@@ -251,7 +260,7 @@ def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP):
         if gap > 0.005:
             skipped[s] = f'{gap * 100:.2f} % of the hourly bars are missing'
             continue
-        a, last, pad = pad_dead(a, cfg['end_ms'])
+        a, last, pad = pad_dead(a, ref_end)
         raw[s], last_real[s] = a, last
         if pad:
             padded.append(s)
@@ -259,8 +268,11 @@ def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP):
         raise ValueError('BTCUSDT missing from the PIT data')
     for s in skipped:
         log(f'  PIT skip {s}: {skipped[s]}')
+    near_end = [s for s in padded if last_real[s] >= cfg['end_ms'] - 7 * DAY_MS]
+    if near_end:
+        log(f'  PIT note: {len(near_end)} padded pairs ended within 7 days of the end of the window: {", ".join(near_end)}')
     member = member_masks({q: [s for s in p if s in raw] for q, p in sched.items()}, last_real, grid0, n_hours)
-    pit = dict(member=member, schedule=sched, last_bar_ms=last_real, padded=padded, excluded=exc, candidates=len(cands), skipped=skipped, grid0=grid0, n_hours=n_hours)
+    pit = dict(member=member, schedule=sched, ranked={q: list(p) for q, p in sched.items()}, last_bar_ms=last_real, padded=padded, excluded=exc, candidates=len(cands), skipped=skipped, grid0=grid0, n_hours=n_hours)
     return raw, grid0, skipped, pit
 
 
@@ -272,9 +284,10 @@ def report_text(pit, list64):
     prev = None
     for q in qs:
         pop = [s for s in pit['schedule'][q] if s in pit['member']]
+        dropped = [f'{s} ({pit["skipped"][s]})' for s in pit['ranked'][q] if s in pit['skipped']]
         ov = len(set(pop) & set(list64))
         turn = '' if prev is None else f', {len(set(pop) - set(prev))} new / {len(set(prev) - set(pop))} out'
-        L.append(f"  {time.strftime('%Y-%m-%d', time.gmtime(q / 1000))}: {len(pop)} members, {ov} in today's 64-list{turn}")
+        L.append(f"  {time.strftime('%Y-%m-%d', time.gmtime(q / 1000))}: ranked {len(pit['ranked'][q])}, kept {len(pop)} members, {ov} in today's 64-list{turn}" + (f"; DROPPED by the SV data rules: {', '.join(dropped)}" if dropped else ''))
         prev = pop
     L.append('  ended pairs: ' + ', '.join(f"{s}@{time.strftime('%Y-%m-%d', time.gmtime(pit['last_bar_ms'][s] / 1000))}" for s in sorted(pit['padded'])[:40]))
     return chr(10).join(L)

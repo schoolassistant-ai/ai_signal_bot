@@ -40,6 +40,8 @@ def test_rank_stats_uses_only_bars_before_t_and_applies_the_eligibility_rules():
     holey = holey[(np.arange(len(holey)) % 10) != 0]
     assert PU.rank_stats(np.vstack([holey, a[a[:, 0] >= t][:3]]), t) is None     # 10 % of the hours missing > 5 %
     assert PU.rank_stats(np.empty((0, 7)), t) is None
+    c = np.vstack([a[a[:, 0] < t - 10 * H], bars(t + 5 * H, 20)])                    # the pair stopped 10 h before t; bars that open after t must not make it look alive
+    assert PU.rank_stats(c, t) is None
 
 
 def test_population_ranking_ties_by_name_and_btc_must_be_in():
@@ -71,7 +73,7 @@ def test_member_masks_follow_the_quarter_populations_and_stop_at_the_last_real_b
     assert m['BBBUSDT'][50 * 24] and m['BBBUSDT'][-1] and not m['BBBUSDT'][49 * 24]
     dead = {'AAAUSDT': g0 + 30 * D}
     m2 = PU.member_masks(sched, dict(last, **dead), g0, n)
-    assert m2['AAAUSDT'][30 * 24] and not m2['AAAUSDT'][30 * 24 + 1]                 # a coin that dies inside its quarter stays in until its last real bar only
+    assert m2['AAAUSDT'][30 * 24 - 1] and not m2['AAAUSDT'][30 * 24]                 # a coin that dies inside its quarter stays in until the bar BEFORE its last real bar (the last one is not an executable entry)
 
 
 def test_pad_dead_appends_flat_bars_only_for_a_pair_that_ended():
@@ -111,3 +113,32 @@ def test_the_pit_flag_is_off_by_default_and_refused_outside_a_report_only_run(tm
     assert cfg['pit_universe'] and not cfg['report_only']
     r = M.run_monthly(cfg, loader=lambda *a: None, notify=lambda t: None, log=lambda *a: None)
     assert r['status'] == 'failed' and 'REPORT_ONLY' in r['error']
+
+
+def test_a_lagging_archive_does_not_kill_a_live_pair_and_the_schedule_ignores_the_future(tmp_path):
+    a = bars(T0, 500)
+    p, last, padded = PU.pad_dead(a, T0 + 500 * H + 20 * H)                        # 20 h late: still alive
+    assert not padded and len(p) == 500
+    p, last, padded = PU.pad_dead(a, T0 + 500 * H + 60 * H)                        # 60 h: ended
+    assert padded
+    q = T0 + 200 * D
+    s1 = {'BTCUSDT': bars(q - 150 * D, 150 * 24 + 5, qv=1.0), 'AAAUSDT': bars(q - 150 * D, 150 * 24 + 5, qv=50.0)}
+    s2 = {k: v.copy() for k, v in s1.items()}
+    for v in s2.values():
+        v[v[:, 0] >= q, 6] = 1e15
+    assert PU.membership_schedule(s1, [q], n=2) == PU.membership_schedule(s2, [q], n=2)
+    assert PU.quarter_starts(T0, T0) == [] or PU.quarter_starts(T0, T0)[-1] < T0 + 1
+
+
+def test_padding_does_not_change_the_features_of_the_real_rows(world):  # noqa: F811
+    import features as F
+    raw = world['raw']
+    s = list(raw)[1]
+    a = raw[s][:3000]
+    padded, last, _ = PU.pad_dead(a, a[-1, 0] + 100 * H)
+    btc = F.btc_frame(M.to_frame(raw[list(raw)[0]]))
+    f0 = F.coin_features(M.to_frame(a), btc, with_labels=False)
+    f1 = F.coin_features(M.to_frame(padded), btc, with_labels=False)
+    cols = [c for c in f0.columns if c != 'time']
+    x0, x1 = f0[cols].to_numpy(float), f1[cols].to_numpy(float)[:len(f0)]
+    assert np.array_equal(x0, x1, equal_nan=True)

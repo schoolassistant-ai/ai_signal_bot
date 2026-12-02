@@ -286,7 +286,7 @@ def build_dataset(raw, feats, grid0_ms, guard_fn=None, member=None):
         X['vol24'] = pd.Series(raw[s][:, 6]).rolling(24).sum().to_numpy()
         xs_in[s] = X[['time'] + F.XS_BASE_COLS].copy()
         if member is not None:
-            tt = X['time'].to_numpy('datetime64[ms]').astype('int64')          # NaT (the blanked warm-up rows) -> a huge negative number -> not a member hour
+            tt = X['time'].to_numpy('datetime64[ms]').astype('int64')          # NaT (the blanked warm-up rows) -> int64 min; minus grid0 it wraps to a huge POSITIVE number, which the `hh < len(mk)` guard below excludes: not a member hour
             hh = (tt - grid0_ms) // HOUR_MS
             mk = member.get(s)
             inpop = np.zeros(len(X), bool)
@@ -900,7 +900,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         pit, pit_text = None, ''
         if cfg.get('pit_universe'):
             import pit_universe as PU
-            raw, grid0, skipped, pit = st.run('fetch', PU.fetch_pit, cfg, log, guard_fn)
+            raw, grid0, skipped, pit = st.run('fetch', PU.fetch_pit, cfg, log, guard_fn, None, PU.N_POP, symbols)
             pit_text = PU.report_text(pit, symbols)
             log(pit_text)
         else:
