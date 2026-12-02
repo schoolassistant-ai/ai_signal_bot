@@ -21,3 +21,4 @@ prod_predictions.csv
 
 # T1.5: the Telegram backup used once to extract the champion artifact (it holds state.json = the bot trades): NEVER committed
 research/champion_backup/
+%SystemDrive%/

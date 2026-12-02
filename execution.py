@@ -35,9 +35,11 @@ Each has a live_* counterpart below (live_on_signal_sent, live_reconcile, ...) t
 the same function with ctx=_LIVE_CTX.
 """
 import contextlib
+import html
 import json
 import logging
 import math
+import queue
 import re
 import threading
 import time
@@ -81,6 +83,9 @@ MAX_SL_RESTORE_ATTEMPTS = 3  # unlike a TP, "give up" on the SL means closing th
 # wrong guess here is a redundant query, never a missed one. Covers both of Binance's real
 # spellings for the algo-order case ('CANCELLED' vs the order-level 'CANCELED').
 _ORDER_DEAD_STATUSES = {'CANCELED', 'CANCELLED', 'EXPIRED', 'REJECTED'}
+# B1: Binance's other algo statuses (ALGO_UPDATE docs): TRIGGERING = condition met, forwarded to the matching engine; TRIGGERED = placed in the engine;
+# FINISHED = the triggered order was filled OR cancelled there. An SL in one of these has FIRED: if the position is still open it protects nothing.
+_ALGO_FIRED_STATUSES = {'TRIGGERING', 'TRIGGERED', 'FINISHED'}
 
 
 class _Ctx:
@@ -268,15 +273,129 @@ def round_price_for_order(fsym, price, entry, fallback_tick=None, ctx=_TESTNET_C
     return clamped
 
 
-def _tg(ctx, text, ref=None, **kw):
+def _tg(ctx, text, ref=None, sync=False, **kw):
     """Every Telegram message of an execution engine goes through here. The TESTNET engine is silent unless TESTNET_NOTIFY=on (it stays visible in /status, /stats
     and the daily health block, and every suppressed message is still written to the send log); the LIVE engine always sends."""
     if ctx is _TESTNET_CTX and config.TESTNET_NOTIFY != 'on':
         with telegram.ref(ref):
             telegram.log_suppressed(text)
         return None
+    on_fail = kw.pop('on_fail', None)
+    on_ok = kw.pop('on_ok', None)
+    if ctx is _LIVE_CTX and config.TELEGRAM_ASYNC_LIVE and not sync:
+        _enqueue_alert(text, ref, kw, on_fail, on_ok)      # item 8: never block a safety thread on Telegram I/O
+        return _QUEUED
+    return _raw_send(text, ref, kw)
+
+
+def _raw_send(text, ref, kw, quiet=False):
+    """THE one place an engine message reaches telegram.send (the gate test pins that there is exactly one such call in this module). quiet=True re-applies the quiet context
+    on the alert thread; on the caller's thread the caller's own quiet context is already active."""
     with telegram.ref(ref):
-        return telegram.send(text, **kw)
+        with (telegram.quiet() if quiet else contextlib.nullcontext()):
+            return telegram.send(text, **kw)
+
+
+# ---- item 8 (config.TELEGRAM_ASYNC_LIVE): live alerts leave through a bounded queue + ONE sender thread ----
+_QUEUED = -1                                    # what _tg returns for a queued message (truthy, never a real message id)
+_ALERT_Q = queue.Queue(maxsize=200)
+_ALERT_THREAD = {'t': None}
+_ALERT_LOCK = threading.Lock()
+
+
+def _alert_worker():
+    while True:
+        text, ref, kw, quiet, on_fail, on_ok = _ALERT_Q.get()
+        try:
+            mid = None
+            try:
+                mid = _raw_send(text, ref, kw, quiet)
+            except Exception as e:  # noqa: BLE001
+                log.warning('queued alert send failed: %s', e.__class__.__name__)
+            if mid is not None and on_ok is not None:
+                try:
+                    on_ok()                     # e.g. the close message arrived: drop its pending marker
+                except Exception as e:  # noqa: BLE001
+                    log.warning('queued alert on_ok failed: %s', e.__class__.__name__)
+            if mid is None and on_fail is not None:
+                try:
+                    on_fail()                   # e.g. A10: keep the close message as pending so a later reconcile pass re-sends it
+                except Exception as e:  # noqa: BLE001
+                    log.warning('queued alert on_fail failed: %s', e.__class__.__name__)
+        finally:
+            _ALERT_Q.task_done()
+
+
+def flush_alerts(timeout=8.0):
+    """Waits up to `timeout` seconds for the queued live alerts to be sent (called once at shutdown). Never raises; True when the queue is empty."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if _ALERT_Q.unfinished_tasks == 0:
+            return True
+        time.sleep(0.1)
+    return _ALERT_Q.unfinished_tasks == 0
+
+
+def _enqueue_alert(text, ref, kw, on_fail, on_ok=None):
+    with _ALERT_LOCK:
+        t = _ALERT_THREAD['t']
+        if t is None or not t.is_alive():
+            t = threading.Thread(target=_alert_worker, name='live-alerts', daemon=True)
+            _ALERT_THREAD['t'] = t
+            t.start()
+    quiet = bool(getattr(telegram._quiet, 'v', False))
+    item = (text, ref, kw, quiet, on_fail, on_ok)
+    try:
+        _ALERT_Q.put_nowait(item)
+        return
+    except queue.Full:
+        pass
+    # Full = Telegram has been down for ~200 messages. A LOUD message (missing SL, failed close, force-MANUAL, ...) is never dropped: quiet/routine ones go first (oldest quiet first).
+    q = _ALERT_Q
+    dropped = None
+    with q.mutex:
+        for it in list(q.queue):
+            if it[3]:
+                q.queue.remove(it)
+                dropped = it
+                break
+    if dropped is not None:
+        q.task_done()                               # the removed item will never reach the worker's own task_done
+        log.error('live alert queue full - dropped a quiet message: %s', str(dropped[0])[:80])
+        if dropped[4] is not None:
+            try:
+                dropped[4]()
+            except Exception as e:  # noqa: BLE001
+                log.warning('dropped alert on_fail failed: %s', e.__class__.__name__)
+        try:
+            q.put_nowait(item)
+            return
+        except queue.Full:
+            pass
+    if quiet:
+        log.error('live alert queue full of loud messages - the new quiet message was dropped: %s', text[:80])
+        if on_fail is not None:
+            try:
+                on_fail()
+            except Exception as e:  # noqa: BLE001
+                log.warning('dropped alert on_fail failed: %s', e.__class__.__name__)
+        return
+    log.error('live alert queue full of loud messages - sending this loud one synchronously: %s', text[:80])
+    mid = None
+    try:
+        mid = _raw_send(text, ref, kw)
+    except Exception as e:  # noqa: BLE001
+        log.warning('synchronous fallback send failed: %s', e.__class__.__name__)
+    if mid is not None and on_ok is not None:
+        try:
+            on_ok()
+        except Exception as e:  # noqa: BLE001
+            log.warning('on_ok failed: %s', e.__class__.__name__)
+    if mid is None and on_fail is not None:
+        try:
+            on_fail()
+        except Exception as e:  # noqa: BLE001
+            log.warning('on_fail failed: %s', e.__class__.__name__)
 
 
 def round_qty_for_order(fsym, qty, fallback_step=None, ctx=_TESTNET_CTX):
@@ -367,7 +486,7 @@ def _mark_error(sig, msg, ctx=_TESTNET_CTX, expect=None):
     sig[f'{ctx.field_prefix}_skip_reason'] = msg
     log.error('%s execution error for %s: %s', ctx.field_prefix, sig.get('symbol'), msg)
     try:
-        _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {sig.get('futures') or sig['symbol']}: فشل التنفيذ - {str(msg)[:200]}")
+        _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {sig.get('futures') or sig['symbol']}: فشل التنفيذ - {html.escape(str(msg)[:200])}")
     except Exception:
         pass
 
@@ -711,9 +830,13 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     # previous attempt's entry filled but the process died before protective orders were placed,
     # or on_signal_sent is somehow invoked twice) - adopt the existing position instead of
     # placing another one. positionRisk, not our own bookkeeping, is the check here on purpose.
+    fail_closed = config.LIVE_ENTRY_FAIL_CLOSED and ctx is _LIVE_CTX
     try:
         existing_positions = be.position_risk(fsym)
     except Exception as e:
+        if fail_closed:                     # B2: an unreadable position could be a real one we would add to (double size / merge with a manual one)
+            _skip_unverifiable(sig, fsym, ctx, 'position', e)
+            return
         existing_positions = []
         log.warning('pre-entry position check failed for %s (%s) - proceeding cautiously', fsym, e)
     existing_amt = abs(existing_positions[0]['position_amt']) if existing_positions else 0.0
@@ -758,6 +881,11 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         _place_protective_orders(sig, fsym, opp_side, existing_amt, sl_disp, tp_disp, ctx)
         return
 
+    if ctx is _LIVE_CTX and live_balance_blocked():                     # B3 (after the adopt-own-position branch, so a real position is still adopted + protected): the equity stop has been blind for N cycles - no NEW live entry until a read succeeds
+        sig[f'{p}_status'] = 'skipped_balance_unreadable'
+        sig[f'{p}_skip_reason'] = f"live balance unreadable for {_BAL_FAIL['streak']} cycles in a row (LIVE_BALANCE_FAIL_BLOCK)"
+        _tg(ctx, f"{ctx.telegram_prefix} ⛔ {fsym}: رصيد الحساب الحقيقي مش مقروء من {_BAL_FAIL['streak']} دورات - اتخطينا الدخول للأمان (LIVE_BALANCE_FAIL_BLOCK)", ref=sig.get('id'))
+        return
     # AUDIT v3: second line of defence against an overlapping-process duplicate signal for the
     # SAME symbol (e.g. two bot instances briefly overlapping across a redeploy, each generating
     # its OWN signal id for the same candle - instance_lock.py/bot.py's single-instance lock is
@@ -770,6 +898,9 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     try:
         existing_orders = be.open_orders(fsym)
     except Exception as e:
+        if fail_closed:                     # B2: cannot rule out an entry already in flight
+            _skip_unverifiable(sig, fsym, ctx, 'open orders', e)
+            return
         existing_orders = []
         log.warning('pre-entry open-orders check failed for %s (%s) - proceeding cautiously', fsym, e)
     in_flight_entries = [o for o in existing_orders if str(o.get('clientOrderId', '')).endswith('-E')]
@@ -793,7 +924,6 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         sig[f'{p}_skip_reason'] = f"{fsym} flagged by Binance: {flag['title']} ({flag['date']})"
         _tg(ctx, f"{ctx.telegram_prefix} 🚩 {fsym}: عليها تحذير من Binance ({announcements.KINDS.get(flag['kind'], flag['kind'])} - {flag['date']}) - اتخطينا الصفقة")
         return
-    fail_closed = config.LIVE_ENTRY_FAIL_CLOSED and ctx is _LIVE_CTX
     try:
         tradable = be.symbol_tradable(fsym)
     except Exception as e:
@@ -845,6 +975,15 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         sig.pop(f'{p}_risk_scale', None)                                # a re-sized signal never keeps a stale half-size mark
         sig.pop(f'{p}_same_dir_open', None)
     qty = round_qty_for_order(fsym, z['qty'], sig.get('step_size'), ctx)
+    if config.SIZE_AT_PRICE_NOW:
+        # B4: the stop is farther from the REAL price after a favourable move, so the same qty would risk more than RISK_PCT. Re-size on |price_now - SL| - only ever DOWN, the SL price untouched.
+        dist_now = abs(price_now - sl_disp)
+        if dist_now > risk_disp > 0:
+            qty_now = round_qty_for_order(fsym, z['risk_usd'] / dist_now, sig.get('step_size'), ctx)
+            if qty_now < qty:
+                log.info('%s [%s]: favourable move before entry - qty %s -> %s (risk stays RISK_PCT)', fsym, p, qty, qty_now)
+                sig[f'{p}_resized_from_qty'] = qty
+                qty = qty_now                                                # 0 -> the min-notional skip below (safe)
     notional = qty * e_disp
     # AUDIT v3: pre-check against the symbol's REAL exchange min_notional (MIN_NOTIONAL) before
     # ever placing the order - previously only "qty rounds to 0" was caught, as a generic error,
@@ -874,6 +1013,9 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     try:
         in_use = _current_total_margin(st, ctx)
     except Exception as e:
+        if fail_closed:                     # B5: the total-margin cap cannot be checked
+            _skip_unverifiable(sig, fsym, ctx, 'margin in use', e)
+            return
         log.warning('margin-in-use check failed (%s) - proceeding without the cap this time', e)
         in_use = 0.0
     margin_needed = notional / config.LEVERAGE
@@ -895,7 +1037,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         return
     sig[f'{p}_leverage'] = lev
     sig[f'{p}_risk_usd'] = z['risk_usd']
-    sig[f'{p}_real_risk_usd'] = (z['risk_usd'] * qty / z['qty']) if z['qty'] > 0 else None    # what the step-rounded qty really risks (<= the target: qty only ever rounds DOWN)
+    sig[f'{p}_real_risk_usd'] = ((qty * max(risk_disp, abs(price_now - sl_disp))) if config.SIZE_AT_PRICE_NOW else (z['risk_usd'] * qty / z['qty'])) if z['qty'] > 0 else None    # what the step-rounded qty really risks (<= the target: qty only ever rounds DOWN)
 
     client_id = f"{sig['id']}-E"
     sig[f'{p}_client_id'] = client_id
@@ -1177,6 +1319,18 @@ def _regen_allowed(fsym, opp_side, ctx):
     return ok
 
 
+def _exit_side_position_open(fsym, opp_side, ctx):
+    """B1: True if the REAL position is open on the side this exit closes (opp_side SELL -> long, BUY -> short), False if flat / other side,
+    None if it could not be read (never guessed)."""
+    try:
+        positions = ctx.be.position_risk(fsym)
+        amt = positions[0]['position_amt'] if positions else 0.0
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: position read failed (%s)', fsym, e.__class__.__name__)
+        return None
+    return (amt > 0 and opp_side == 'SELL') or (amt < 0 and opp_side == 'BUY')
+
+
 def _dead_leg_action(sig, fsym, opp_side, ctx, id_key, prefix, lister, id_field):
     """What to do with a leg whose stored id is held by a dead order -> 'adopted' | 'regen' | 'no'.
     FIRST scan the real open listing for a live order of the same leg (prefix = the signal id + leg): a crash between
@@ -1320,7 +1474,17 @@ def _ensure_sl(sig, fsym, opp_side, sl_disp, ctx=_TESTNET_CTX, _regen=False, pla
             adopted = None
         if adopted is not None:
             existing = adopted
-    if existing is not None and existing.get('algoStatus') not in _ORDER_DEAD_STATUSES:
+    fired_open = False
+    if existing is not None and config.SL_ALGO_STATUS_STRICT and existing.get('algoStatus') in _ALGO_FIRED_STATUSES:
+        held = _exit_side_position_open(fsym, opp_side, ctx)
+        if held is None:                    # cannot tell whether it still protects anything: not confirmed, retried next pass (watchdog keeps looking)
+            log.warning('%s [%s]: SL %s is %s and the position could not be read - SL not confirmed', fsym, p, sl_client_id, existing.get('algoStatus'))
+            sig[f'{p}_sl_missing'] = True
+            return 'unknown'
+        fired_open = held
+        if held:
+            log.error('%s [%s]: SL %s is %s but the position is STILL OPEN - the SL did not close it, treating it as missing', fsym, p, sl_client_id, existing.get('algoStatus'))
+    if existing is not None and existing.get('algoStatus') not in _ORDER_DEAD_STATUSES and not fired_open:
         _mark_sl_confirmed(sig, ctx)
         return 'exists'
     if existing is not None and not _regen:
@@ -2009,7 +2173,7 @@ def _ensure_protective_orders_present(sig, fsym, ctx=_TESTNET_CTX, remaining_amt
         opp_side_and_levels = trades._futures_anchor(sig)
     except Exception as e:
         log.error('cannot verify protective orders for %s - futures_anchor failed: %s', fsym, e)
-        _tg(ctx, f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} مش قادرين نتأكد من مستويات الحماية - تدخل يدوي فوري! ({e})")
+        _tg(ctx, f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} مش قادرين نتأكد من مستويات الحماية - تدخل يدوي فوري! ({html.escape(str(e)[:200])})")
         return
     _, sl_disp, tp_disp = opp_side_and_levels
     opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
@@ -2344,7 +2508,7 @@ def _recover_entering_one(st, sig, ctx=_TESTNET_CTX):
     except Exception as e:
         log.error('cannot protect recovered position %s - futures_anchor failed: %s', fsym, e)
         _tg(ctx, f"{ctx.telegram_prefix} 🚨 URGENT: {fsym} عنده صفقة حقيقية بعد إعادة التشغيل بس مقدرناش "
-                      f"نحسب مستوياتها - تدخل يدوي فوري! ({e})")
+                      f"نحسب مستوياتها - تدخل يدوي فوري! ({html.escape(str(e)[:200])})")
         return
     opp_side = 'SELL' if sig['side'] == 'LONG' else 'BUY'
     changed, prev = _cas_status(
@@ -2516,7 +2680,20 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         text = f"{ctx.telegram_prefix} 🏁 {fsym} اتقفلت {summary} = {r_txt} | {pnl_txt}"
     else:
         text = f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}"
-    mid = _send_close_message(ctx, text, sig, silent)
+    queued = ctx is _LIVE_CTX and config.TELEGRAM_ASYNC_LIVE
+    def _pend():                                                    # also the on_fail of a QUEUED send (item 8); may run on the alert thread -> the state is touched under trades.LOCK
+        with trades.LOCK:
+            sig[f'{p}_close_msg_pending'] = {'text': text, 'silent': silent, 'tries': 0}
+        _persist_state()
+    def _clear():                                                   # on_ok of a queued send: Telegram accepted it
+        with trades.LOCK:
+            sig.pop(f'{p}_close_msg_pending', None)
+        _persist_state()
+    if queued:
+        with trades.LOCK:                                           # written + saved BEFORE the message is queued: a hard kill with the message still in the queue leaves the A10 re-send
+            sig[f'{p}_close_msg_pending'] = {'text': text, 'silent': silent, 'tries': 0, 'queued_at': time.time()}
+        _persist_state()
+    mid = _send_close_message(ctx, text, sig, silent, on_fail=_pend, on_ok=_clear)
     if mid is None and ctx is _LIVE_CTX:
         # A10: the marker above is at-most-once; a REFUSED send (Telegram down / 429) must not lose the LIVE close message for ever. The text is kept on the signal and re-sent by a later
         # reconcile pass (_resend_pending_close_messages) until Telegram accepts it. Not covered: a process crash between the marker's persist and this line (a much narrower hole than before).
@@ -2524,13 +2701,14 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         _persist_state()
 
 
-def _send_close_message(ctx, text, sig, silent):
+def _send_close_message(ctx, text, sig, silent, on_fail=None, sync=False, on_ok=None):
     """The ONE place a close message is sent (first send and re-send). A winning close is information (silent: no sound), a loss or an unknown result rings. Returns the message id or None."""
     with (telegram.quiet() if silent else contextlib.nullcontext()):
-        return _tg(ctx, text, ref=sig.get('id'))
+        return _tg(ctx, text, ref=sig.get('id'), on_fail=on_fail, sync=sync, on_ok=on_ok)
 
 
 CLOSE_MSG_MAX_TRIES = 12
+CLOSE_MSG_QUEUED_GRACE_S = 180             # item 8: a pending marker written for a QUEUED close message is left alone this long
 CLOSE_MSG_PER_PASS = 2                     # a Telegram outage costs ~50 s per refused send: at most this many tries per reconcile pass
 _RESEND_LOCK = threading.Lock()            # the hourly loop and the stream thread both reconcile: only one of them re-sends at a time (a second one just skips)
 
@@ -2551,11 +2729,13 @@ def _resend_pending_close_messages(st, ctx):
                 sig.pop(f'{p}_close_msg_pending', None)
                 _persist_state()
                 continue
+            if pend.get('queued_at') and time.time() - float(pend['queued_at']) < CLOSE_MSG_QUEUED_GRACE_S:
+                continue                    # still in the alert queue: its own sender decides (no duplicate); an old marker (crash / dead queue) is re-sent
             if sent_tries >= CLOSE_MSG_PER_PASS:
                 break
             sent_tries += 1
             pend['tries'] = int(pend.get('tries') or 0) + 1
-            mid = _send_close_message(ctx, pend['text'], sig, bool(pend.get('silent')))
+            mid = _send_close_message(ctx, pend['text'], sig, bool(pend.get('silent')), sync=True)      # the re-send is synchronous (it runs last, bounded): a queued one could be lost without any marker left
             if mid is not None or pend['tries'] >= CLOSE_MSG_MAX_TRIES:
                 sig.pop(f'{p}_close_msg_pending', None)
                 if mid is None:
@@ -3435,6 +3615,15 @@ def _equity_with_isolated(bal, equity_cross):
     return min(equity_all, equity_cross) if config.EQUITY_STOP_ISOLATED == 'on' else equity_cross     # min: 'on' can only trip EARLIER than today, never later (open isolated winners never relax the stop)
 
 
+_BAL_FAIL = {'streak': 0}
+_BAL_TL = threading.local()      # B3: only the hourly-cycle call on THIS thread counts a failed read (a command-path live_risk_check on another thread never does)      # B3: consecutive hourly cycles whose live balance fetch failed (only cycle calls count)
+
+
+def live_balance_blocked():
+    """B3 (config.LIVE_BALANCE_FAIL_BLOCK): True while the hourly balance read has failed BALANCE_FAIL_ALERT_N cycles in a row. In memory only: a restart starts clean."""
+    return bool(config.LIVE_BALANCE_FAIL_BLOCK) and _BAL_FAIL['streak'] >= config.BALANCE_FAIL_ALERT_N
+
+
 def live_risk_check(st):
     """Called once per hourly cycle. Never raises. This module has no access to bot.py's
     STATE['mode'], so APPLYING force_manual (actually setting the mode, and alerting on the
@@ -3442,17 +3631,25 @@ def live_risk_check(st):
     holds no state of its own, so bot.py deciding to only alert on the MANUAL transition edge is
     what keeps this from spamming every single cycle while the underlying condition persists.
     Returns {'daily_loss_blocked': bool, 'daily_loss_reason': str|None,
-             'force_manual': bool, 'force_manual_reason': str|None}."""
+             'force_manual': bool, 'force_manual_reason': str|None, 'balance_fail_streak': int, 'balance_alert': bool}.
+    B3: inside live_risk_check_cycle (the hourly call only) a failed balance fetch is counted; 'balance_alert' is True exactly once, when the streak reaches config.BALANCE_FAIL_ALERT_N."""
     daily_loss_blocked, daily_loss_reason = live_daily_loss_blocked(st)
     out = {'daily_loss_blocked': daily_loss_blocked, 'daily_loss_reason': daily_loss_reason,
-           'force_manual': False, 'force_manual_reason': None}
+           'force_manual': False, 'force_manual_reason': None, 'balance_fail_streak': _BAL_FAIL['streak'], 'balance_alert': False, 'balance_recovered': False}
 
     try:
         bal = live_be.balance()
         equity = _stop_equity(bal)
+        if getattr(_BAL_TL, 'v', False):
+            out['balance_recovered'] = _BAL_FAIL['streak'] >= config.BALANCE_FAIL_ALERT_N
+            _BAL_FAIL['streak'] = 0
     except Exception as e:
         equity = None
         log.warning('live_risk_check: balance fetch failed: %s', e)
+        if getattr(_BAL_TL, 'v', False):
+            _BAL_FAIL['streak'] += 1
+            out['balance_alert'] = _BAL_FAIL['streak'] == config.BALANCE_FAIL_ALERT_N
+    out['balance_fail_streak'] = _BAL_FAIL['streak']
     baseline = live_equity_baseline(st)
     if equity is not None and baseline is not None:
         floor = baseline * (1 - config.EQUITY_STOP_PCT / 100)
@@ -3470,3 +3667,12 @@ def live_risk_check(st):
         out['force_manual_reason'] = f"{out['force_manual_reason']} | {extra}" if out['force_manual_reason'] else extra
 
     return out
+
+
+def live_risk_check_cycle(st):
+    """B3: the hourly-cycle call. Same as live_risk_check, but a failed balance fetch counts toward the consecutive-failure alert."""
+    _BAL_TL.v = True
+    try:
+        return live_risk_check(st)
+    finally:
+        _BAL_TL.v = False

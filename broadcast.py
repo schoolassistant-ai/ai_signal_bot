@@ -231,7 +231,13 @@ def _post(text):
             ra = float((r.json().get('parameters') or {}).get('retry_after') or 0)
         except Exception:  # noqa: BLE001
             ra = 0.0
-    log.warning('broadcast: send refused (HTTP %s)', r.status_code)
+    try:
+        why = str((r.json() or {}).get('description') or '')[:120]            # Telegram's short reason ('Bad Request: chat not found'); it never contains the credential
+    except Exception:  # noqa: BLE001
+        why = ''
+    if config.BROADCAST_BOT_TOKEN:
+        why = why.replace(config.BROADCAST_BOT_TOKEN, '***')
+    log.warning('broadcast: send refused (HTTP %s) %s', r.status_code, why)
     return False, ra
 
 
@@ -257,6 +263,7 @@ def send_one(text, sleep=time.sleep):
         with _lock:
             st['disclaimer_ok'] = True
         _save()
+        log.info('broadcast: disclaimer delivered')
         if text == DISCLAIMER:
             return True
         sleep(MIN_GAP_S)

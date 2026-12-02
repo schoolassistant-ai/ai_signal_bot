@@ -233,7 +233,7 @@ def _safe_save():
         if not _save_failed_alerted['v']:
             _save_failed_alerted['v'] = True
             try:
-                telegram.send(f'⚠️ فشل حفظ state.json: {str(e)[:300]}')
+                telegram.send(f'⚠️ فشل حفظ state.json: {html.escape(str(e)[:300])}')
             except Exception:
                 pass
         return False
@@ -989,7 +989,7 @@ def _panic_followup(panic_fn, quiet_if_empty=False):
             telegram.send('\n'.join(extra))
     except Exception as e:  # noqa: BLE001
         log.exception('panic follow-up sweep failed: %s', e)
-        telegram.send(f'⚠️ فحص المتابعة بعد /panic فشل: {str(e)[:200]} - راجع /orders فوراً')
+        telegram.send(f'⚠️ فحص المتابعة بعد /panic فشل: {html.escape(str(e)[:200])} - راجع /orders فوراً')
 
 
 _CYCLE_RUNNING = {'v': False}
@@ -1021,7 +1021,7 @@ def _cmd_restore(m):
             f.write(data)
         manifest, files = backup.read_archive(path)
     except backup.BackupError as e:
-        telegram.send(f'⛔ الملف ده مش نسخة احتياطية سليمة: {e}')
+        telegram.send(f'⛔ الملف ده مش نسخة احتياطية سليمة: {html.escape(str(e))}')
         return
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1517,7 +1517,11 @@ def run_exchange_maintenance():
     if execution.live_enabled():
         try:
             execution.live_reconcile(STATE)
-            risk = execution.live_risk_check(STATE)
+            risk = execution.live_risk_check_cycle(STATE)
+            if risk.get('balance_alert'):
+                telegram.send(f"🚨 مقدرناش نقرا رصيد الحساب الحقيقي {risk['balance_fail_streak']} دورات ورا بعض - حد التوقف (equity stop) مش بيتفحص دلوقتي.{' الدخول الجديد متوقف لحد ما القراءة ترجع.' if config.LIVE_BALANCE_FAIL_BLOCK else ''} راجع الاتصال بـ Binance")
+            if risk.get('balance_recovered'):
+                telegram.send('✅ رصيد الحساب الحقيقي اتقرا تاني - فحص حد التوقف رجع شغال' + (' والدخول الجديد اتفتح' if config.LIVE_BALANCE_FAIL_BLOCK else ''))
             if risk['force_manual'] and STATE.get('mode') != 'MANUAL':
                 _set_mode('MANUAL')
                 telegram.send(f"🚨 اضطرينا نرجع وضع التنفيذ الحقيقي لـ MANUAL: {risk['force_manual_reason']}")
@@ -2017,14 +2021,14 @@ def maybe_retrain():
                     telegram.send(f"✅ الموديل الجديد جاهز (اتدرب لحد {MODEL.meta['trained_at'][:10]}).")
                 except Exception as e:
                     log.exception('loading retrained model failed: %s', e)
-                    telegram.send(f'⚠️ الموديل الجديد فشل تحميله، البوت مكمل بالموديل القديم: {str(e)[:300]}')
+                    telegram.send(f'⚠️ الموديل الجديد فشل تحميله، البوت مكمل بالموديل القديم: {html.escape(str(e)[:300])}')
             else:
                 log.error(r.stderr[-2000:])
                 telegram.send('⚠️ إعادة التدريب فشلت، البوت مكمل بالموديل القديم. شوف الـ logs على Railway.')
         except Exception as e:
             log.exception('retrain job failed: %s', e)
             try:
-                telegram.send(f'⚠️ خطأ غير متوقع في إعادة التدريب، البوت مكمل بالموديل القديم: {str(e)[:300]}')
+                telegram.send(f'⚠️ خطأ غير متوقع في إعادة التدريب، البوت مكمل بالموديل القديم: {html.escape(str(e)[:300])}')
             except Exception:
                 pass
         finally:
@@ -3386,7 +3390,7 @@ def _run_hourly_cycle():
     except Exception as e:
         log.exception('cycle failed: %s', e)
         try:
-            telegram.send(f'⚠️ خطأ في الدورة: {str(e)[:300]}')
+            telegram.send(f'⚠️ خطأ في الدورة: {html.escape(str(e)[:300])}')
         except Exception:
             pass
         healthcheck.ping_fail(str(e)[:200])
@@ -3618,6 +3622,10 @@ def _shutdown_cleanup(lock_handle, clean_exit=True):
     propagated all the way out of main()) means something crashed. A hard kill (OOM, SIGKILL)
     skips this function entirely, so the marker is correctly absent on the next startup -
     _startup_mode_reset_text treats a missing reason the same as 'crash'."""
+    try:
+        execution.flush_alerts(8.0)            # item 8: give queued live alerts (if TELEGRAM_ASYNC_LIVE is on) a few seconds to leave before the process exits
+    except Exception as e:
+        log.warning('alert flush on shutdown failed: %s', e.__class__.__name__)
     try:
         with trades.LOCK:
             # T0.2: 'deploy' (= a PLANNED restart the next startup may resume the mode after) only if
