@@ -275,6 +275,51 @@ def test_audit_universe_counts_differences_and_boundary_flicker(env, monkeypatch
     assert d['uni_checks'] == 3 and d['uni_diff'] == 2 and d['uni_boundary'] == 1
 
 
+def _uni_world(env, monkeypatch):
+    monkeypatch.setattr(config, 'FUTURES_ONLY', False)
+    env.feed.info = binance.parse_spot_info(RAW_INFO)
+    env.feed.handle_ticker_message(mini({'AAAUSDT': 9e6, 'BBBUSDT': 6e6}))
+    env.feed.tick_at = env.clock['now']
+    BTC = dict(symbol='BTCUSDT', qv=0)
+    return [dict(symbol='AAAUSDT', qv=9e6), dict(symbol='BBBUSDT', qv=6e6), BTC]
+
+
+def test_universe_audit_waits_for_warm_up_when_the_flag_is_on_and_is_unchanged_when_off(env, monkeypatch):
+    rest = _uni_world(env, monkeypatch)
+    real = rest + [dict(symbol='ZZZUSDT', qv=2e7)]
+    assert config.SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM is False                               # default off: the audit runs at once, as before
+    assert env.feed.audit_universe(real)['boundary_only'] is False and env.feed._day()['uni_checks'] == 1
+    monkeypatch.setattr(config, 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', True)
+    assert env.feed.audit_universe(real) is None                                           # just started, no warm cycle yet: no check, no difference counted
+    d = env.feed._day()
+    assert d['uni_checks'] == 1 and d['uni_diff'] == 1 and d['uni_warm_skips'] == 1
+    env.feed._warm = True                                                                  # the first cycle at the coverage line (check 2's rule)
+    assert env.feed.audit_universe(real)['boundary_only'] is False and env.feed._day()['uni_checks'] == 2
+
+
+def test_universe_audit_also_starts_after_the_warm_up_time_limit(env, monkeypatch):
+    rest = _uni_world(env, monkeypatch)
+    monkeypatch.setattr(config, 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', True)
+    assert env.feed.audit_universe(rest) is None
+    env.clock['now'] += SF.WARMUP_MAX_S                                                    # a feed that never warms is audited after the same limit check 2 uses
+    env.feed.handle_ticker_message(mini({'AAAUSDT': 9e6, 'BBBUSDT': 6e6}))
+    env.feed.tick_at = env.clock['now']
+    assert env.feed.audit_universe(rest)['diff'] == [] and env.feed._day()['uni_checks'] == 1
+
+
+def test_a_universe_difference_logs_both_volumes_per_coin(env, monkeypatch, caplog):
+    rest = _uni_world(env, monkeypatch)
+    real = rest + [dict(symbol='ZZZUSDT', qv=2e7)]
+    with caplog.at_level('WARNING', logger='spotfeed'):
+        env.feed.audit_universe(real)
+    msg = next(r.getMessage() for r in caplog.records if 'universe audit difference' in r.getMessage())
+    assert 'REAL' in msg and 'ZZZUSDT rest_qv=20000000.0 feed_qv=None' in msg
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='spotfeed'):
+        env.feed.audit_universe(rest)                                                      # no difference: nothing logged
+    assert not [r for r in caplog.records if 'universe audit difference' in r.getMessage()]
+
+
 def test_exchange_info_is_asked_once_a_day_and_the_stale_copy_survives_a_failure(env, monkeypatch):
     f = env.feed
     calls = []
