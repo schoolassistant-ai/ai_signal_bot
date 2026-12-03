@@ -53,6 +53,7 @@ def simulate(o, h, l, c, i, atr_i, side, legs, rule=None, cost=COST, extra=EXTRA
     exit_now, path = [], []
     fired = False
     hold = 0
+    tfrac = 0.0                                          # fraction still open and closed by the 48 h TIME exit (the delisting sensitivity of the PIT report needs it; never used by a result)
 
     def leg_net(f, ex, extra_side=False):
         return f * (s * (ex - e) - cost * (e + ex) - (extra * ex if extra_side else 0.0)) / risk
@@ -78,6 +79,7 @@ def simulate(o, h, l, c, i, atr_i, side, legs, rule=None, cost=COST, extra=EXTRA
             break
         if m >= maxb:
             banked += leg_net(rem, c[j])
+            tfrac = rem
             rem = 0.0
             path.append(banked)
             break
@@ -91,7 +93,7 @@ def simulate(o, h, l, c, i, atr_i, side, legs, rule=None, cost=COST, extra=EXTRA
             path.append(banked)                          # the realised value (known only at the OPEN of bar j+1) is the LAST point: the close mark of bar j stays unrealised
             break
     # `hold` = bars occupied (portfolio occupancy: a re-entry at the open of j+1 is allowed); `ehold` = the bar at which the result is REALISED in the equity curves
-    return dict(R=float(banked), hold=int(hold), ehold=int(hold) + (1 if fired else 0), fired=fired, exit_now=exit_now, path=path)
+    return dict(R=float(banked), hold=int(hold), ehold=int(hold) + (1 if fired else 0), fired=fired, exit_now=exit_now, path=path, tfrac=float(tfrac))
 
 
 def rule_a1(p_opp, thr_opp):

@@ -62,6 +62,7 @@ def make_cfg(env=None, workdir=None):
                 publish=e.get('MONTHLY_PUBLISH', '').lower() == 'true', report_only=e.get('MONTHLY_REPORT_ONLY', '').lower() == 'true', champion_dir=e.get('CHAMPION_DIR') or CHAMPION_DIR_DEFAULT,
                 coins=[c for c in e.get('MONTHLY_COINS', '').split(',') if c] or None,
                 ref_mtm_dd_pct=float(e['RECIPE_REF_MTM_DD_PCT']) if e.get('RECIPE_REF_MTM_DD_PCT') else None,
+                pit_universe=(e.get('MONTHLY_PIT_UNIVERSE') or '').lower() == 'true',     # report-only run: the point-in-time universe (pit_universe.py, PREREG_GATE0_PIT), default off
                 stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)),      # report-only run: shifted walk-forward windows (0 = off)
                 attr_dump=(e.get('MONTHLY_ATTR_DUMP') or '').lower() == 'true',      # report-only run: the P2 attribute dump (attr_dump.py), default off
                 stop_slip_r=min(max(float(e.get('MONTHLY_STOP_SLIP_R') or 0.0), 0.0), 0.5))      # report-only run: STRESS extra stop-market slippage in R on every stop-loss exit of the simulated cells (0 = off)
@@ -269,19 +270,31 @@ def base_features(meta_feats):
     return [f for f in meta_feats if f not in F.XS_FEATURES]
 
 
-def build_dataset(raw, feats, grid0_ms, guard_fn=None):
+def build_dataset(raw, feats, grid0_ms, guard_fn=None, member=None):
     """Per coin (in the dict order train.py uses): features + labels, the cross-sectional columns over ALL coins, rows with RL/RS/ret168 present, float32.
-    Returns D (X, hidx, cid, RL, RS, HL, HS, V, tms) + the xs inputs for the parity gate."""
+    Returns D (X, hidx, cid, RL, RS, HL, HS, V, tms) + the xs inputs for the parity gate.
+    member (default None = the recipe unchanged): {symbol: bool[n_hours]} of the point-in-time universe (pit_universe.py). A row is kept, and enters the cross-sectional ranks, only in the
+    hours where its coin is a member; the labels still look at the bars after the hour (padded flat bars for a dead coin), the features only at the bars up to it."""
     syms = list(raw)
     btc = F.btc_frame(to_frame(raw[BTC]))
     base_cols = [c for c in feats if c not in F.XS_FEATURES]
-    parts, xs_in = {}, {}
+    parts, xs_in, inpops = {}, {}, {}
     for s in syms:
         if guard_fn:
             guard_fn(f'build {s}')
         X = F.coin_features(to_frame(raw[s]), btc, with_labels=True)
         X['vol24'] = pd.Series(raw[s][:, 6]).rolling(24).sum().to_numpy()
         xs_in[s] = X[['time'] + F.XS_BASE_COLS].copy()
+        if member is not None:
+            tt = X['time'].to_numpy('datetime64[ms]').astype('int64')          # NaT (the blanked warm-up rows) -> int64 min; minus grid0 it wraps to a huge POSITIVE number, which the `hh < len(mk)` guard below excludes: not a member hour
+            hh = (tt - grid0_ms) // HOUR_MS
+            mk = member.get(s)
+            inpop = np.zeros(len(X), bool)
+            if mk is not None:
+                okh = (hh >= 0) & (hh < len(mk))
+                inpop[okh] = mk[hh[okh]]
+            xs_in[s].loc[~inpop, F.XS_BASE_COLS] = np.nan                       # non-member hours do not enter the ranks / breadth / market return
+            inpops[s] = inpop
         keep = list(dict.fromkeys(base_cols + ['time', 'RL', 'RS', 'HL', 'HS', 'vol24', 'ret168']))
         P = X[keep].copy()
         num = [c for c in keep if c != 'time']
@@ -293,6 +306,8 @@ def build_dataset(raw, feats, grid0_ms, guard_fn=None):
     tail_x, tail_v = [], []
     for j, s in enumerate(syms):
         X = pd.concat([parts.pop(s).reset_index(drop=True), xs[s].drop(columns='time').reset_index(drop=True).astype(np.float32)], axis=1)
+        if member is not None:
+            X = X[inpops[s]]
         last_t = X['time'].max()
         tl = X[(X['time'] >= last_t - pd.Timedelta(hours=TAIL_HOURS - 1)) & X['ret168'].notna()]       # the newest bars: features exist, labels do not (out of sample for the fit)
         tail_x.append(tl[feats].to_numpy(np.float32))
@@ -556,10 +571,10 @@ def format_exit_plan_stats(r):
         return f"EXIT_PLAN_STATS unavailable: {e.__class__.__name__}: {str(e)[:120]}"
 
 
-def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
+def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS, pit_last=None, halves=None):
     """DESCRIPTIVE, never part of a verdict: ONE table for the live spot setup (the walk-forward signals of the xs1 recipe, tier vol24 >= 5M$, cap 5, one position per coin), for each exit plan
     (TP1, TP2, TP3, CURRENT), c2 on and off, and each risk per trade: compounded return, MTM maxDD in EQUITY %, the worst equity against the START (the bot measures its 15 % stop from the baseline,
-    not from the peak), the date that stop would first have fired, and the date the drawdown from the running peak first exceeded 15 %. Plan legs get no maker rebate; label cost in every R."""
+    not from the peak), the date that stop would first have fired, and the date the drawdown from the running peak first exceeded 15 %. Plan legs get no maker rebate; label cost in every R. pit_last = {symbol: open time of the pair's last REAL bar} of a PIT run: the CURRENT plan then also gets the Gate-0 block (forced closes of dead pairs, S-5 / S-30)."""
     tr = D.get('wf_signals')
     if tr is None:
         return {'error': 'no walk-forward signals'}
@@ -569,9 +584,14 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
     R = {p: np.full(n_sig, np.nan) for p in plans}
     hold = {p: np.zeros(n_sig, np.int64) for p in plans}
     paths = {p: [None] * n_sig for p in plans}
+    forced = np.zeros(n_sig, dtype=bool)                 # CURRENT only: the 48 h time exit falls AFTER the pair's last real bar (a delisted pair: closed at the last close)
+    entry_pad = np.zeros(n_sig, dtype=bool)              # CURRENT only: the ENTRY bar is already padding (must stay empty: the last real bar is not an executable entry)
+    R0 = np.full(n_sig, np.nan)                          # CURRENT only: R under the FROZEN convention (no stop slippage) when a STRESS is set; the Gate-0 cut-offs are judged on it
+    expo = np.zeros(n_sig)                               # R value of a 100 % move at that forced close (fraction closed * exit price / (SL_ATR * ATR))
     coins = D['coins']
     for j in np.unique(cid):
         a = raw[coins[int(j)]]
+        last_real = (pit_last or {}).get(coins[int(j)])
         t = a[:, 0]
         o, hi, lo, cl = (a[:, k].astype(np.float64) for k in (1, 2, 3, 4))
         atr = F.rma(F.tr(hi, lo, cl), 14)
@@ -583,6 +603,12 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
             for p in plans:
                 r = XR.simulate(o, hi, lo, cl, i, atr[i], int(side[k]), SR.PLANS[p])
                 R[p][k], hold[p][k], paths[p][k] = r['R'], r['hold'], r['path']
+                if p == 'CURRENT':
+                    R0[k] = XR.simulate(o, hi, lo, cl, i, atr[i], int(side[k]), SR.PLANS[p], stop_slip=0.0)['R'] if XR.STOP_SLIP_R else r['R']
+                if p == 'CURRENT' and last_real is not None and int(t[i + 1]) > last_real:
+                    entry_pad[k] = True
+                if p == 'CURRENT' and last_real is not None and r.get('tfrac', 0.0) > 0 and int(t[i + r['hold']]) > last_real:
+                    forced[k], expo[k] = True, r['tfrac'] * cl[i + r['hold']] / (XR.SL_ATR * atr[i])
     months = max(span_h / 730.5, 1e-9)
     out = {'signals_in_tier': int(n_sig), 'plans': {}}
     for p in plans:
@@ -594,6 +620,14 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS):
         st = XR._stats(R[p][tk])
         pl = {'n': int(len(tk)), 'trades_per_month': round(len(tk) / months, 1), 'mean_R': round(st['mean'], 4), 'c2_half_size_trades': int((wc2 < 1).sum()), 'cells': {}}
         pl['stats'] = plan_stats_safe(R[p][tk], wc2)
+        if p == 'CURRENT':
+            try:
+                import pit_universe as PU
+                pl['gate0'] = PU.gate0_block(R0[tk], forced[tk], expo[tk], h[tk], grid0_ms, halves, entry_pad[tk])
+                if XR.STOP_SLIP_R:
+                    pl['gate0_stress'] = PU.gate0_block(R[p][tk], forced[tk], expo[tk], h[tk], grid0_ms, halves, entry_pad[tk])
+            except Exception as e:  # noqa: BLE001
+                pl['gate0'] = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
         for c2name, w in (('c2_on', wc2), ('c2_off', None)):
             for risk in risks:
                 ret, dd = XR.equity(h[tk], hold[p][tk], R[p][tk], risk, weight=w)
@@ -874,15 +908,24 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
     XR.STOP_SLIP_R = slip
     try:
         symbols = coin_list(cfg)
+        if cfg.get('pit_universe') and not cfg.get('report_only'):
+            raise JobError('start', 'MONTHLY_PIT_UNIVERSE is only allowed in a MONTHLY_REPORT_ONLY run: a published model is never trained on the research universe')
         champion = load_champion(cfg['champion_dir'])
         import config as _config                                       # read-only: the bundled model's feature list (train.py does the same)
         bundled = _json(os.path.join(_config.BUNDLED_MODEL_DIR, 'meta.json'), {}) or {}
         feats = champion['meta']['features'] if champion else base_features(bundled.get('features', [])) + list(F.XS_FEATURES)
         stage = 'fetch'
         budget = budget or SD.RestBudget()
-        raw, grid0, skipped = st.run('fetch', fetch_all, cfg, symbols, loader, budget, log, guard_fn)
+        pit, pit_text = None, ''
+        if cfg.get('pit_universe'):
+            import pit_universe as PU
+            raw, grid0, skipped, pit = st.run('fetch', PU.fetch_pit, cfg, log, guard_fn, None, PU.N_POP, symbols)
+            pit_text = PU.report_text(pit, symbols)
+            log(pit_text)
+        else:
+            raw, grid0, skipped = st.run('fetch', fetch_all, cfg, symbols, loader, budget, log, guard_fn)
         stage = 'build'
-        D, xs_in, xs = st.run('build', build_dataset, raw, feats, grid0, guard_fn)
+        D, xs_in, xs = st.run('build', build_dataset, raw, feats, grid0, guard_fn, pit['member'] if pit else None)
         D['feats'] = feats
         log(f'  rows {len(D["tms"])}, coins {len(raw)}, features {len(feats)}')
         stage = 'wf'
@@ -895,10 +938,16 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         log(format_live_setup(live))
         if cfg.get('report_only'):
             try:
-                table = st.run('decision_table', decision_table, D, raw, grid0, span_h)
+                table = st.run('decision_table', lambda: decision_table(D, raw, grid0, span_h, pit_last=(pit['last_bar_ms'] if pit else None), halves=expected_halves(folds, grid0)))
             except Exception as e:  # noqa: BLE001
                 table = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
             text_table = format_decision_table(table)
+            try:
+                g0 = table['plans']['CURRENT']['gate0']
+                import pit_universe as PU
+                text_table += chr(10) + (PU.format_gate0(g0, 'PIT' if pit else 'SV') + ((chr(10) + PU.format_gate0(table['plans']['CURRENT']['gate0_stress'], 'STRESS ' + ('PIT' if pit else 'SV')).replace('GATE0_JSON', 'GATE0_STRESS_JSON')) if 'gate0_stress' in table['plans']['CURRENT'] else '') if 'error' not in g0 else f"GATE 0 NUMBERS: NOT AVAILABLE ({g0['error']})")
+            except Exception as e:  # noqa: BLE001
+                text_table += chr(10) + f'GATE 0 NUMBERS: NOT AVAILABLE ({e.__class__.__name__})'
             log(text_table)
             batch2, text_b2 = {}, ''
             try:
@@ -923,7 +972,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else ''))
+                      + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
