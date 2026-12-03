@@ -1,6 +1,6 @@
 # PREREG - Gate 0: the point-in-time (PIT) universe re-print of the current recipe
 
-**STATUS: DRAFT v2 (2026-12-02, Lane B; v2 = Ahmed's answers of 2026-12-02 folded in: N 64 / L 90 d / 5 % cap approved, exclusion list written out, second harsher forced-close sensitivity, origin of the 64-list found). The Gate-0 cut-offs in section 5 are APPROVED by Ahmed (2026-12-01, "freeze them in the Gate-0 prereg"); the rest is for Ahmed's review. NOT FROZEN until Ahmed says so (a dated commit; changes after that are labelled wording clean-ups). Nothing here has been run on the trainer.**
+**STATUS: FROZEN 2026-12-03 (v3; Ahmed accepted the final diff on 2026-12-03). Changes after this line need a new dated version and Ahmed's approval BEFORE any run. Frozen before any Gate-0 run.**
 Frame: DESIGN_STRATEGY_LAB sections 11 and 13.1 (Ahmed's review finding 11). Report-only, LOW tier, trainer / research only; the published champion, the bot and the marker are untouched (a report-only run writes no marker and no state).
 
 ## 1. Question
@@ -45,7 +45,7 @@ n, trades/month, mean R (day-block SE and the stability spread), win %, PF, retu
  * Evidence of hindsight in the pick: the list contains coins listed far later than the start of the walk-forward (PUMP, WLFI, ASTER, XPL, TRUMP, PENGU, ... from 2024-2025), so it was assembled from today's market; it also omits long-lived large caps (LTC, BCH, NEAR, UNI, AAVE, INJ, ETC are absent), so it is not a plain volume ranking either. TEST_REPORT.md section 5 states the same thing for the replay ("today's universe snapshot applied retroactively"), and VERIFY_REPORT D.1b documents the train-vs-live `xs_*` peer-group (population) skew.
  * Consequence: PIT minus SV measures ALL hindsight in the pick (survivorship and any selection by today's popularity), not only delistings. The PIT arm uses the volume-rank rule of section 3 (fixed in advance, as Ahmed decided); SV stays the reproduction control. A coin the PIT rule picks that is NOT in the 64-list, and vice versa, is reported by fold (overlap with the 64-list).
 
-## 8. Open items before freezing
+## 8. Open items (closed at freeze)
 1. (answered) origin of the 64-list: section 7. 2. (approved) N 64, L 90 d, 5 % cap, exclusions. 3. (approved) forced close, S-5 and S-30 sensitivities.
 4. (done) L0 tier numbers: RESULTS_L0_LISTING.md. Dead pairs = 26 % of eligible coin-hours in 2023H2, 21 % in 2024H1, 8.5 % in 2025H1, under 3 % in 2026; the 64-list covers 21-25 % of eligible coin-hours in 2023H2-2024H2. Expectation only, not a criterion: the early folds should move most.
 5. The futures `metrics` name mapping for the S7 study (1000PEPE / 1000SHIB / 1000BONK confirmed: files exist from 2023-05 / 2021-12 / 2023-11).
