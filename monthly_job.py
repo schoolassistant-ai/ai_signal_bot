@@ -586,6 +586,7 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS, pit
     paths = {p: [None] * n_sig for p in plans}
     forced = np.zeros(n_sig, dtype=bool)                 # CURRENT only: the 48 h time exit falls AFTER the pair's last real bar (a delisted pair: closed at the last close)
     entry_pad = np.zeros(n_sig, dtype=bool)              # CURRENT only: the ENTRY bar is already padding (must stay empty: the last real bar is not an executable entry)
+    R0 = np.full(n_sig, np.nan)                          # CURRENT only: R under the FROZEN convention (no stop slippage) when a STRESS is set; the Gate-0 cut-offs are judged on it
     expo = np.zeros(n_sig)                               # R value of a 100 % move at that forced close (fraction closed * exit price / (SL_ATR * ATR))
     coins = D['coins']
     for j in np.unique(cid):
@@ -602,6 +603,8 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS, pit
             for p in plans:
                 r = XR.simulate(o, hi, lo, cl, i, atr[i], int(side[k]), SR.PLANS[p])
                 R[p][k], hold[p][k], paths[p][k] = r['R'], r['hold'], r['path']
+                if p == 'CURRENT':
+                    R0[k] = XR.simulate(o, hi, lo, cl, i, atr[i], int(side[k]), SR.PLANS[p], stop_slip=0.0)['R'] if XR.STOP_SLIP_R else r['R']
                 if p == 'CURRENT' and last_real is not None and int(t[i + 1]) > last_real:
                     entry_pad[k] = True
                 if p == 'CURRENT' and last_real is not None and r.get('tfrac', 0.0) > 0 and int(t[i + r['hold']]) > last_real:
@@ -620,7 +623,9 @@ def decision_table(D, raw, grid0_ms, span_h, plans=DT_PLANS, risks=DT_RISKS, pit
         if p == 'CURRENT':
             try:
                 import pit_universe as PU
-                pl['gate0'] = PU.gate0_block(R[p][tk], forced[tk], expo[tk], h[tk], grid0_ms, halves, entry_pad[tk])
+                pl['gate0'] = PU.gate0_block(R0[tk], forced[tk], expo[tk], h[tk], grid0_ms, halves, entry_pad[tk])
+                if XR.STOP_SLIP_R:
+                    pl['gate0_stress'] = PU.gate0_block(R[p][tk], forced[tk], expo[tk], h[tk], grid0_ms, halves, entry_pad[tk])
             except Exception as e:  # noqa: BLE001
                 pl['gate0'] = {'error': f'{e.__class__.__name__}: {str(e)[:120]}'}
         for c2name, w in (('c2_on', wc2), ('c2_off', None)):
@@ -940,7 +945,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             try:
                 g0 = table['plans']['CURRENT']['gate0']
                 import pit_universe as PU
-                text_table += chr(10) + (PU.format_gate0(g0, 'PIT' if pit else 'SV') if 'error' not in g0 else f"GATE 0 NUMBERS: NOT AVAILABLE ({g0['error']})")
+                text_table += chr(10) + (PU.format_gate0(g0, 'PIT' if pit else 'SV') + ((chr(10) + PU.format_gate0(table['plans']['CURRENT']['gate0_stress'], 'STRESS ' + ('PIT' if pit else 'SV')).replace('GATE0_JSON', 'GATE0_STRESS_JSON')) if 'gate0_stress' in table['plans']['CURRENT'] else '') if 'error' not in g0 else f"GATE 0 NUMBERS: NOT AVAILABLE ({g0['error']})")
             except Exception as e:  # noqa: BLE001
                 text_table += chr(10) + f'GATE 0 NUMBERS: NOT AVAILABLE ({e.__class__.__name__})'
             log(text_table)

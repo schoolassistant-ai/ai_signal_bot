@@ -195,3 +195,17 @@ def test_compare_logs_refuses_unequal_half_year_counts():
     assert 'EDGE HOLDS' in PU.compare_logs(log(5), log(5))
     with pytest.raises(ValueError):
         PU.compare_logs(log(5), log(6))
+
+
+def test_stop_slip_zero_override_gives_the_frozen_r():
+    import exit_research as XR
+    n = 80
+    o = np.full(n, 100.0); hi = np.full(n, 100.0); lo = np.full(n, 100.0); cl = np.full(n, 100.0)
+    lo[10] = 90.0                                                   # a stop-out at bar 10
+    XR.STOP_SLIP_R = 0.03
+    try:
+        a = XR.simulate(o, hi, lo, cl, 5, 1.0, 1, XR.PLANS['CURRENT'])['R']
+        b = XR.simulate(o, hi, lo, cl, 5, 1.0, 1, XR.PLANS['CURRENT'], stop_slip=0.0)['R']
+    finally:
+        XR.STOP_SLIP_R = 0.0
+    assert abs((b - a) - 0.03) < 1e-9
