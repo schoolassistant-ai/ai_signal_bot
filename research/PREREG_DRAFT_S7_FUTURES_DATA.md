@@ -10,7 +10,7 @@ Decided by Ahmed (2026-12-02): S7 is a walk-forward SCREEN + shadow (not shadow-
 | `futures/um/monthly/fundingRate` | last settled funding rate, settlements in the last 24 h | 8 h | settlements with time <= bar close |
 | `premiumIndexKlines`, `markPriceKlines`, `indexPriceKlines` (1 h) | premium index, mark-index basis | 1 h | CLOSED bars only (the bar ending at or before the signal bar's close) |
 | spot klines (have) | perp-vs-spot basis | 1 h | closed bars |
-Coverage rule (decides screen vs shadow-only): for each fold, the share of tier-eligible coin-hours in the TRAIN window AND the test block that have >= 24 months of `metrics` history before the fold start; **proposal: screen if >= 70 % in every fold, else that fold's S7 arms are shadow-only**. Printed per fold in the report; the 70 % is Ahmed's to confirm.
+Coverage rule (decides screen vs shadow-only; Ahmed 2026-12-02): for each fold, the share of tier-eligible coin-hours (TRAIN window AND test block) with >= 12 months of `metrics` history before the fold start; **a fold is screened if that share is >= 50 %, else its S7 arms are shadow-only.** Printed per fold. First numbers (64-list, per half-year, from the L0 scan; to be recomputed per fold on the PIT universe): 2023H2 65 %, 2024H1 60 %, 2024H2 68 %, 2025H1 70 %, 2025H2 73 %, 2026H1 81 %, 2026H2 89 % - every half-year qualifies on the 64-list (the 24-month rule gave 4-51 % in the early halves).
 Missing values: a coin-hour without data gets NaN (the model handles it); NO coin or hour is dropped (the PIT universe is unchanged, so S7 cannot win by shrinking it); a covered-only sub-analysis is report-only. Missingness is itself correlated with listing date: reported, and the "all-NaN group" ablation (A0 with the columns present but empty) is the control that shows whether the model uses missingness.
 
 ## 2. S7a - features added to the S0 model (max 3 groups, Ahmed's rule)
@@ -38,4 +38,4 @@ The live bot would read the same quantities from REST / its recorder: `openInter
 Trainer: the downloader (about 64+ coins x ~1100 daily files, paced, cached forever) + 4 walk-forwards + 8 stability windows each; est. ~1-2 h on the first run. LOW tier (research / trainer). A live feature = HIGH (entry selection input): flag default off, G2 fingerprints unchanged at defaults, safety review, Ahmed decides.
 
 ## 7. Open items before freezing
-The 70 % coverage bar; whether `create_time` in `metrics` is the snapshot time (sample check); funding history for coins listed after 2023-09; the exact x, y grid; L0 part two per-coin coverage numbers.
+(decided: 12 months, 50 %) whether `create_time` in `metrics` is the snapshot time (sample check); funding history for coins listed after 2023-09; the exact x, y grid; L0 part two per-coin coverage numbers.

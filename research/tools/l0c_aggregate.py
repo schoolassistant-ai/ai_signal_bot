@@ -2,6 +2,7 @@
 split into the 64-coin list / alive outside it / dead (last bar > 48 h before the newest last bar).
 Also the S7 coverage share: 64-list eligible hours whose coin had >= 24 months of `metrics` before the half-year start."""
 import json, sys, datetime as dt, collections
+MONTHS = int(sys.argv[1]) if len(sys.argv) > 1 else 24
 D = 'research/logs/'
 meta = json.load(open(D + 'l0c_spot_tier_meta_20261202.json'))
 L64 = set(meta['list64'])
@@ -37,7 +38,7 @@ for r in rows:
             if fm:
                 f = dt.date.fromisoformat(fm)
                 hs = half_start(h)
-                if (hs.year - f.year) * 12 + hs.month - f.month >= 24: cov_hours[h] += n
+                if (hs.year - f.year) * 12 + hs.month - f.month >= MONTHS: cov_hours[h] += n
 out = ['| half | list64 | alive outside | dead | dead share | 64 share |', '|---|---|---|---|---|---|']
 for h in halves:
     a, b, c = grp['list64'][h], grp['alive_out'][h], grp['dead'][h]
@@ -45,9 +46,9 @@ for h in halves:
     out.append(f'| {h} | {a} | {b} | {c} | {100*c/t:.1f} % | {100*a/t:.1f} % |' if t else f'| {h} | 0 | 0 | 0 | | |')
 A = sum(grp['list64'].values()); B = sum(grp['alive_out'].values()); C = sum(grp['dead'].values())
 out.append(f'| all | {A} | {B} | {C} | {100*C/(A+B+C):.1f} % | {100*A/(A+B+C):.1f} % |')
-print('pairs', dict(npairs), 'newest last bar', dt.datetime.utcfromtimestamp(end / 1000))
+print('pairs', dict(npairs), 'newest last bar', dt.datetime.fromtimestamp(end / 1000, dt.UTC))
 print('\n'.join(out))
-print('S7 coverage (64-list eligible hours with >= 24 mo of metrics before the half start):')
+print(f'S7 coverage (64-list eligible hours with >= {MONTHS} mo of metrics before the half start):')
 for h in halves:
     if tot64[h]: print(h, f'{100*cov_hours[h]/tot64[h]:.0f} %', tot64[h])
 print('dead pairs with eligible hours:', sum(1 for p in dead if any(r['pair'] == p and r['res']['elig_hours'] > 0 for r in rows)), 'of', len(dead))
