@@ -209,3 +209,33 @@ def test_stop_slip_zero_override_gives_the_frozen_r():
     finally:
         XR.STOP_SLIP_R = 0.0
     assert abs((b - a) - 0.03) < 1e-9
+
+
+def test_tail_possible_early_in_the_month():
+    end = 1796169600000                                             # 2026-12-02: the 2026-11 monthly file is not published yet
+    assert PU.tail_possible('2026-10', end) and PU.tail_possible('2026-11', end)
+    assert not PU.tail_possible('2026-09', end)
+
+
+def test_loader_reads_the_daily_tail_after_the_last_monthly_file(tmp_path, monkeypatch):
+    import futures_data as FD
+    H = 3600 * 1000
+    oct1, nov1, end = 1790812800000, 1793491200000, 1796169600000   # 2026-10-01, 2026-11-01, 2026-12-02
+    asked = []
+
+    def fake(url):
+        asked.append(url)
+        if url.endswith('-2026-10.zip'):
+            t0 = oct1
+            n = (nov1 - oct1) // H
+        else:
+            day = url.rsplit('-1h-', 1)[1][:-4]
+            import calendar, time as _t
+            t0 = calendar.timegm(_t.strptime(day, '%Y-%m-%d')) * 1000
+            n = 24
+        a = np.zeros((n, 7)); a[:, 0] = t0 + np.arange(n) * H; a[:, 1:5] = 1.0
+        return a
+    monkeypatch.setattr(FD, 'fetch_archive_file', fake)
+    a = PU.load_bars_archive('BTCUSDT', str(tmp_path), oct1, end, ['2026-10'])
+    assert any('daily' in u and '2026-11-01' in u for u in asked)
+    assert int(a[-1, 0]) == end - H                                  # through 2026-12-01 23:00

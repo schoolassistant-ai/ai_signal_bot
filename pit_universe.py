@@ -85,6 +85,13 @@ def symbol_months(symbol, get=None):
     return sorted(m.group(1) for k in keys for m in [re.search(r'-1h-(\d{4}-\d{2})\.zip$', k)] if m)
 
 
+def tail_possible(last_ym, end_ms):
+    """True if days after the last MONTHLY file can still exist as DAILY files: the last monthly file is at most two calendar months before the month of end_ms (early in a month the
+    previous month's monthly file is usually not published yet, e.g. end 2026-12-02 with the last monthly file 2026-10). A pair that really ended then costs one missing daily request."""
+    cur = time.gmtime(end_ms / 1000)
+    return (cur.tm_year * 12 + cur.tm_mon) - (int(last_ym[:4]) * 12 + int(last_ym[5:])) <= 2
+
+
 # ------------------------------------------------------------------------------------------------ archive-only loader (same cache layout as spot_data: {cache}/{symbol}/{ym}.npy)
 def load_bars_archive(symbol, cache_dir, start_ms, end_ms, months, alive_tail=True):
     """Closed 1 h bars of `symbol` in [start_ms, end_ms) from the MONTHLY archive files listed in `months` (cached forever); for the months the monthly archive has not published
@@ -104,7 +111,7 @@ def load_bars_archive(symbol, cache_dir, start_ms, end_ms, months, alive_tail=Tr
                 continue
             SD.save_atomic(f, a)
         parts.append(a)
-    if alive_tail and months and FD._is_recent(months[-1], end_ms):          # only a pair whose last monthly file is recent can have unpublished days
+    if alive_tail and months and tail_possible(months[-1], end_ms):          # only a pair whose last monthly file is recent can have unpublished days
         y, m = int(months[-1][:4]), int(months[-1][5:])
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
         t = max(FD._month_start_ms(f'{y:04d}-{m:02d}'), start_ms)
@@ -225,6 +232,7 @@ def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP, order=None):
     SD.sweep_partials(cache)
     log(f'  PIT: {len(syms)} spot USDT pairs listed, {len(exc)} excluded ({", ".join(sorted(exc)[:12])}{"..." if len(exc) > 12 else ""}), {len(cands)} candidates')
     qstarts = quarter_starts(grid0, cfg['end_ms'])
+    rank_end = max(qstarts) if qstarts else cfg['end_ms']
     months = {}
     series = {}
     for i, s in enumerate(cands):
@@ -237,7 +245,7 @@ def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP, order=None):
         ym = [int(m[:4]) * 12 + int(m[5:]) for m in ms]
         if ym != list(range(ym[0], ym[0] + len(ym))):
             log(f'  PIT note: {s} has a hole in its listed monthly files (first {ms[0]}, last {ms[-1]}, {len(ms)} files)')
-        a = load_bars_archive(s, cache, load_from, cfg['end_ms'], ms)
+        a = load_bars_archive(s, cache, load_from, rank_end, ms)              # stage 1 (ranking): bars before the LAST quarter start are all the schedule can use
         if len(a):
             series[s] = a[:, [0, 1, 2, 3, 4, 5, 6]].astype(np.float64)
         if i % 50 == 0:
@@ -246,6 +254,13 @@ def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP, order=None):
     ever = {s for pop in sched.values() for s in pop} - {'BTCUSDT'}
     rank = {s: i for i, s in enumerate(order or [])}                       # the SV coin order (TRAIN_SYMBOLS) where the coin is in it, the rest by name: the final-fit stride and cid tie-breaks see a comparable order
     order = ['BTCUSDT'] + sorted(ever, key=lambda s: (rank.get(s, 10 ** 6), s))
+    for s in order:                                                          # stage 2: the members' bars up to the end of the window (cached monthly files + the daily tail)
+        if guard_fn:
+            guard_fn(f'pit load {s}')
+        a = load_bars_archive(s, cache, load_from, cfg['end_ms'], months[s])
+        series[s] = a[:, [0, 1, 2, 3, 4, 5, 6]].astype(np.float64) if len(a) else np.empty((0, 7))
+    for s in set(series) - set(order):
+        del series[s]                                                          # the non-members' ranking inputs are no longer needed
     raw, last_real, padded, skipped = {}, {}, [], {}
     btc_last = int(series['BTCUSDT'][-1, 0]) if 'BTCUSDT' in series and len(series['BTCUSDT']) else 0
     if btc_last < cfg['end_ms'] - 2 * HOUR_MS:
