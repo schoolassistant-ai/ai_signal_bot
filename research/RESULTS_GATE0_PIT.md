@@ -1,5 +1,5 @@
 # RESULTS - Gate 0: PIT universe re-print (PREREG_GATE0_PIT, frozen 2026-12-03)
-Runs (Railway futures-trainer, report only, MONTHLY_END_MS=1796169600000, stability 8, attr dump, stress 0.03): SV 2026-12-03 (15 min 35 s), PIT 2026-12-04 (1 h 52 m; the first PIT attempt of 12-03 stopped at fetch on the BTC lag guard, loader fix rm/B-pit-tail-fix). Logs: research/logs/gate0_sv_20261203.log, gate0_pit_20261204.log. Cut-off: `python pit_universe.py <sv log> <pit log>`.
+Runs (Railway futures-trainer, report only, MONTHLY_END_MS=1796169600000, stability 8, attr dump, stress 0.03): SV 2026-12-03 (15 min 35 s), PIT 2026-12-04 (1 h 52 m; the first PIT attempt of 12-03 stopped at fetch on the BTC lag guard, loader fix rm/B-pit-tail-fix). Logs: research/logs/gate0_sv_20261203.txt, gate0_pit_20261204.txt. Cut-off: `python pit_universe.py <sv log> <pit log>`.
 
 ## Verdict (section 5, CURRENT plan, taken trades, c2 off, unstressed)
 **PARTLY SURVIVORSHIP**: PIT mean R +0.111 vs SV +0.153 (diff -0.042: below the -0.03 HOLDS bar, above the -0.05 SHRINKS bar); PIT day-block 95 % lower bound +0.015 (> 0); 5 of 5 half-years positive. Per the prereg: Step 1 (S0L label) next, the rest waits for its result.
