@@ -1,6 +1,6 @@
 # PREREG - Step 1 "S0L": the selection model with the label = the live CURRENT exit plan, on the PIT baseline
 
-**STATUS: DRAFT 2026-12-04 (v1). NOT frozen. Nothing runs before Ahmed accepts the final diff and it is frozen by a dated commit.**
+**STATUS: FROZEN 2026-12-04 (v2 = v1 + Ahmed's answers of 2026-12-04 to the open items, section 10). Changes after this commit need a new dated version; nothing below is changed after any S0L number is seen.**
 Frame: DESIGN_STRATEGY_LAB section 13.3 Step 1; Gate 0 = PARTLY SURVIVORSHIP (RESULTS_GATE0_PIT.md), so per PREREG_GATE0_PIT section 5 this step comes first and every other roster step waits for its result. Report-only, LOW tier, trainer / research only; the published champion, the bot and the marker are untouched.
 
 ## 1. Question
@@ -33,10 +33,11 @@ For every row (coin, hour i) and each side: entry at o[i+1]; 1R = 2 x ATR14(i); 
  5. difference not negative on long and not negative on short;
  6. compounded return at 0.35 % not lower than A0's by more than 10 % of itself;
  7. trades/month not reduced by more than 30 %;
- 8. **refit robustness (NEW, proposal, see open item a):** the paired difference A1_k - A0_k is positive in >= 6 of the 8 shifted-window runs (13.0a; both arms refit on the same shifted folds k = 0..7).
+ 8. **refit robustness (added by Ahmed 2026-12-04, item 10a):** the paired difference A1_k - A0_k (same statistic as criterion 1) is positive in >= 6 of the 8 shifted-window runs (13.0a; both arms refit on the same shifted folds k = 0..7). A window where either arm takes no trade counts as NOT positive.
 **STRESS (P-series 0.7):** every statistic above is re-printed with 0.03 R extra stop-market slippage on every stop-loss exit; if the verdict changes under the stress it is reported as "fragile" and is NOT a pass.
 **Outcomes:** PASS (all 8, unstressed AND stressed) / NO EVIDENCE (anything else with difference > -0.02 R or |t| < 2) / WORSE (difference <= -0.02 R and t <= -2). Refit noise (13.0a): next to the difference the report prints the spread of A1_k - A0_k over the 8 windows (min / median / max); if |difference| is below that spread the report says "not distinguishable from refit noise".
 **Printed next to every result (Ahmed 2026-12-04):** each arm's mean R, day-block SE and 95 % lower bound, unstressed AND stressed (the stress-adjusted lower bound), and both for the difference.
+**A1's absolute edge (item 10c):** A1's STRESSED lb95 is printed next to the verdict line; it is NOT a criterion of this step (the question here is relative to A0). It is a criterion for any later live change.
 
 ## 6. Always printed (descriptive)
 For A0, A1, A2: n, trades/month, mean R (day-block SE, lb95, stability spread), win %, PF, return / MTM maxDD / worst vs start at 0.25 / 0.30 / 0.35 / 0.5 %, by half-year, long / short, signal rate and thresholds by fold, overlap of the taken trades (A1 vs A0: shared, only-A1, only-A0, with the mean R of each group), the A1 label's distribution (mean, quantiles, share at -1R / +2.5R / time exit), the equity-stop frequency block of the CURRENT cap-5 c2-off book (weekly 6-month starts, 0.25 / 0.30 / 0.35 %, base and stress), and the feature-importance change (gain share, top 15) A1 vs A0.
@@ -45,16 +46,16 @@ For A0, A1, A2: n, trades/month, mean R (day-block SE, lb95, stability spread), 
  * Label noise: the CURRENT R is path-dependent and two-legged (values cluster at -1R, +0.5R + remainder, +2.5R and the time exit); a regression on it can learn less than on the cleaner 2R label. This is the reason for A2 (report only) and for the label distribution in section 6. No clipping, winsorising or re-weighting is tried in this step (that would be a second test).
  * Leakage: the label kernel reads bars up to i+48; the no-lookahead reviewer (agent `no-lookahead-reviewer`) checks the kernel, the purge and the fold boundaries ON THE CODE before the run, and its verdict is attached to the run request.
  * Threshold scale: train_q95 takes the top 5 % of TRAIN predictions in either arm, so the signal rate stays about the same by construction; criterion 7 catches an arm that trades far less.
- * Refit instability (13.0a): the Gate-0 PIT spread of the CURRENT cap-5 mean R over 8 windows was +0.064 .. +0.121 (0.06), larger than the +0.02 R bar of criterion 1; that is why criterion 8 is paired and proposed.
+ * Refit instability (13.0a): the Gate-0 PIT spread of the CURRENT cap-5 mean R over 8 windows was +0.064 .. +0.121 (0.06), larger than the +0.02 R bar of criterion 1; that is why criterion 8 is paired and a criterion.
 
 ## 8. What a PASS means (and does not)
 The PIT walk-forward has been looked at (Gate 0, L0), so a pass is a SCREEN (P-series 0.3), not a promotion. A pass makes A1 the candidate label for the monthly refit as a CHALLENGER in shadow (the existing challenger / shadow path; Lab section 3), and the live label changes only by Ahmed's decision after the shadow evidence. The Lab's 120-day holdout is not sealed yet (section 11 order); the shadow period is the forward confirmation. Nothing in this step changes risk settings, the SL rule or the exit plan.
 
 ## 9. Run plan and cost
-One report-only run after the freeze and the code train: `MONTHLY_FORCE_RUN=true`, `MONTHLY_REPORT_ONLY=true`, `MONTHLY_END_MS=1796169600000`, `MONTHLY_PIT_UNIVERSE=true`, `MONTHLY_S0L=true` (new flag, default off), `MONTHLY_STABILITY_WINDOWS=8` (paired: both arms per window), `MONTHLY_STOP_SLIP_R=0.03`, `MAX_RSS_MB=5300`; all removed afterwards. Cost: 3 walk-forwards + 16 window walk-forwards (~2 min each on the trainer) on top of the PIT fetch (~1 h 15 min); the features are built once, only the label columns are swapped (memory ~ the Gate-0 PIT run, peak 4.9 GB of 7.6). Code: a separate branch, G1 + tests (kernel = simulator bit-for-bit; A0 under the flag = A0 without it; flag off = today's run unchanged), diff to Ahmed before the run.
+One report-only run after the freeze and the code train, shared with the batch-1 re-run on PIT (Ahmed 2026-12-04: S0L and batch-1 in ONE run so the variables are set once; batch-1 keeps its own frozen preregs and Holm families and does NOT enter this step's family, and this step's verdict never reads a batch-1 number): `MONTHLY_FORCE_RUN=true`, `MONTHLY_REPORT_ONLY=true`, `MONTHLY_END_MS=1796169600000`, `MONTHLY_PIT_UNIVERSE=true`, `MONTHLY_S0L=true` (new flag, default off), the batch-1 flag (its own addendum), `MONTHLY_STABILITY_WINDOWS=8` (paired: both arms per window), `MONTHLY_STOP_SLIP_R=0.03`, `MAX_RSS_MB=5300`; all removed afterwards. The S0L block is computed and printed before the batch-1 block; a batch-1 failure cannot stop it. Cost: 3 walk-forwards + 16 window walk-forwards (~2 min each on the trainer) on top of the PIT fetch (~1 h 15 min); the features are built once, only the label columns are swapped (memory ~ the Gate-0 PIT run, peak 4.9 GB of 7.6). Code: a separate branch, G1 + tests (kernel = simulator bit-for-bit; A0 under the flag = A0 without it; flag off = today's run unchanged), diff to Ahmed before the run.
 
-## 10. Open items for Ahmed (closed at freeze)
- a. Criterion 8 (paired refit robustness, >= 6 of 8 windows): add it as a pass criterion, or print it only (as Gate 0 did)? My proposal: criterion, because the 0.06 refit spread is three times the +0.02 R bar.
- b. A2 (classification, report only): keep (one extra walk-forward, no stability windows) or drop?
- c. The absolute edge under stress: the Gate-0 PIT stressed lb95 is -0.002. Should a PASS also require A1's STRESSED lb95 > 0 (an absolute bar, not only "better than A0")? My proposal: print it next to the verdict, not a criterion in this step (the question here is relative); it is a criterion for any live change later.
- d. The replication on fut1 (report-only) from the design: skip in this run (it needs its own PIT rule from the 918-perp listing; separate step) unless you want it now.
+## 10. Decisions (Ahmed 2026-12-04, closed at this freeze)
+ a. Criterion 8 (paired refit robustness, A1 beats A0 in >= 6 of 8 windows): ADDED as a pass criterion (section 5).
+ b. A2 (classification): KEPT, report only (one extra walk-forward, no stability windows), never a verdict.
+ c. A1's stressed lb95 > 0: NOT a criterion; printed next to the verdict (section 5).
+ d. The fut1 replication: SKIPPED in this step (it needs its own PIT rule from the 918-perp listing; a separate step if wanted).
