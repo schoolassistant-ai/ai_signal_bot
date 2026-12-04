@@ -403,6 +403,8 @@ def _s0l(D, raw, grid0, folds, cfg, slip, guard_fn, st, log):
     pinned = bool(cfg.get('pit_universe')) and cfg.get('end_ms') == S0.PINNED_END_MS
     if not pinned and not cfg.get('s0l_test_unpinned'):                   # the pre-registered inputs (PREREG_S0L section 4); tests only may run it on a synthetic world
         return f'S0L: NOT RUN - the pre-registered inputs are MONTHLY_PIT_UNIVERSE=true and MONTHLY_END_MS={S0.PINNED_END_MS}', None
+    if pinned and int(cfg.get('stability_windows', 0)) != S0.N_WINDOWS:                # criterion 8 is ">= 6 of 8": any other count would make the verdict silently NO EVIDENCE
+        return f'S0L: NOT RUN - the pre-registered run has MONTHLY_STABILITY_WINDOWS={S0.N_WINDOWS} (got {cfg.get("stability_windows")})', None
     try:
         r, lines = st.run('s0l', S0.run_s0l, D, raw, grid0, folds, cfg, TIER_USD, slip or S0.STRESS_DEFAULT, wf_fn, wf_shift_fn, expected_halves(folds, grid0),
                           n_windows=max(int(cfg.get('stability_windows', 0)), 1), log=log, a0_info=D.get('wf_info'),

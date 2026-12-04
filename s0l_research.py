@@ -27,6 +27,7 @@ MIN_DIFF, DD_WORSE_PTS, RET_FRAC, TPM_DROP, WIN_NEED, WORSE_DIFF = 0.02, 1.0, 0.
 DECISION_RISK, DESC_RISKS = 0.0035, (0.0025, 0.003, 0.0035, 0.005)
 BOOT_N, BOOT_BLOCK_H, BOOT_SEED = 2000, 168, 20261204
 CAP = 5
+N_WINDOWS = 8                                                     # PREREG_S0L criterion 8: the paired windows k = 0..7
 EXIT_NAMES = ('SL (no leg filled)', 'all legs filled', 'time exit', 'SL after leg 1')
 CUR_SPEC = {'CURRENT': dict(plan='CURRENT', moves=(), tie='pess')}
 
@@ -134,7 +135,7 @@ def label_alignment(D, raw):
     return bad == 0, int(len(D['hidx'])), bad
 
 
-def arm_dataset(D, lab, target):
+def arm_dataset(D, lab, target, min_h=None):
     """A shallow copy of D with the A1 / A2 target (no copy of X). Rows whose target is NaN (the trade cannot finish inside the coin's bars: the last hours of the data) are kept in place but
     given an hour index far below the walk-forward start, so they are in no training set and no test fold. Returns (D1, n_dropped)."""
     if target == 'A1':
@@ -145,6 +146,8 @@ def arm_dataset(D, lab, target):
         raise ValueError(target)
     bad = ~(np.isfinite(yL) & np.isfinite(yS))
     hidx = np.asarray(D['hidx']).copy()
+    if min_h is not None and bad.any() and int(hidx[bad].min()) < int(min_h):       # review 2026-12-04: a row without a target inside a training range would shift A1's stride phase
+        raise S0LStop(f'{target}: {int((hidx[bad] < int(min_h)).sum())} rows without a finished target lie before the last test fold (hour {int(min_h)}): A1 would not train on the same rows as A0')
     hidx[bad] = -10 ** 9
     D1 = dict(D)
     D1.update(hidx=hidx, RL=np.where(bad, 0.0, yL).astype(np.float32), RS=np.where(bad, 0.0, yS).astype(np.float32),
@@ -331,7 +334,7 @@ def run_s0l(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, wf_shift_fn, 
     arms_sig, arms_info, arms_gain = {'A0': D['wf_signals']}, {'A0': a0_info or []}, {}
     datasets = {}
     for arm in ('A1', 'A2'):
-        Dx, n_drop = arm_dataset(D, lab, arm)
+        Dx, n_drop = arm_dataset(D, lab, arm, min_h=int(folds[-1][0]))
         datasets[arm] = (Dx, n_drop)
         params = dict(T.PARAMS, num_threads=cfg['threads'], **({'objective': 'binary'} if arm == 'A2' else {}))
         t0 = time.time()

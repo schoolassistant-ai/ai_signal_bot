@@ -145,6 +145,16 @@ def test_the_label_alignment_and_the_a1_dataset(world):
     assert np.all(D1['hidx'][~np.isfinite(lab['RL'])] < -10 ** 8) and np.array_equal(D1['hidx'][np.isfinite(lab['RL']) & np.isfinite(lab['RS'])], D['hidx'][np.isfinite(lab['RL']) & np.isfinite(lab['RS'])])
     D2, _ = S0.arm_dataset(D, lab, 'A2')
     assert set(np.unique(D2['RL'])) <= {0.0, 1.0}
+    bad_h = D['hidx'][~(np.isfinite(lab['RL']) & np.isfinite(lab['RS']))]
+    S0.arm_dataset(D, lab, 'A1', min_h=int(bad_h.min()))                       # every row without a target at or after the last test fold: allowed
+    with pytest.raises(S0.S0LStop):
+        S0.arm_dataset(D, lab, 'A1', min_h=int(bad_h.min()) + 1)                # one inside a training range: stop (A1 would not train on A0's rows)
+
+
+def test_the_pinned_run_needs_8_windows(world, tmp_path):
+    cfg = cfg_for(tmp_path, report_only=True, s0l=True, pit_universe=True, end_ms=S0.PINNED_END_MS, stability_windows=3)
+    text, r = M._s0l(None, None, None, None, cfg, 0.03, None, None, lambda *a: None)
+    assert r is None and 'MONTHLY_STABILITY_WINDOWS=8 (got 3)' in text
 
 
 def test_the_monthly_stages_are_opt_in_and_restore_the_global(world, tmp_path):
