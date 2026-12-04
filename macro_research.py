@@ -126,7 +126,7 @@ def _own_taken(mask, h, cid, hold, score, side):
     return out
 
 
-def run_macro_study(sig, coin_loader, btc, events, grid0_ms, span_h, log=print, guard_fn=None, regression=SR.T21_BASELINE):
+def run_macro_study(sig, coin_loader, btc, events, grid0_ms, span_h, log=print, guard_fn=None, regression=SR.T21_BASELINE, export=None):
     """sig: dict h, cid, side, score (test-fold signals of the primary tier, vol24 >= 10M$). coin_loader(cid) -> dense float64 [n,8] raw bars or None. btc: the BTCUSDT dense array.
     events: load_events() result (t_ms sorted, typ). regression: the T2.1 numbers for integrity 3 (None = skip, tests only). Returns (results dict, text report)."""
     import features as F
@@ -303,6 +303,8 @@ def run_macro_study(sig, coin_loader, btc, events, grid0_ms, span_h, log=print, 
         base_mtm = mtm_maxdd(h[t_idx], hb, Rb, [path_b[p][k] for k in t_idx])
         sb = _stats(Rb)
         base_cal = _calmar(base_ret, base_mtm)
+        if export is not None:                               # report only (batch1_pit: day-block SEs next to every row); nothing below reads it
+            export[(p, 'baseline')] = dict(h=h[t_idx].copy(), R=Rb.copy())
         lines += ['', f'== baseline {p}: n {sb["n"]}, mean R {sb["mean"]:+.3f} (SE {sb["se"]:.3f}), win {sb["win"] * 100:.0f} %, PF {sb["pf"]:.2f}, return {base_ret * 100:+.1f} %, maxDD {base_dd * 100:.1f} %, '
                        f'MTM maxDD {base_mtm * 100:.1f} %, Calmar {base_cal:.2f}, {sb["n"] / span_months:.1f} trades/month']
         te_t = t_e[t_idx]
@@ -365,6 +367,8 @@ def run_macro_study(sig, coin_loader, btc, events, grid0_ms, span_h, log=print, 
             lines.append(f'      {r} d by half-year (n/d) {hs} | {ls} | Calmar {cal:.2f} vs {base_cal:.2f}, MTM maxDD diff {(mtm - base_mtm) * 100:+.1f} pt, bootstrap maxDD diff median {bo[0] * 100:+.1f} '
                          f'[{bo[1] * 100:+.1f}, {bo[2] * 100:+.1f}] pt | own return {ret * 100:+.1f} % vs {base_ret * 100:+.1f} %, own trades/month {len(oi) / span_months:.1f} | '
                          f'(a) {"Y" if a_ok else "n"} (b) {"Y" if b_ok else "n"} half-years with >= {MIN_HALF_AFFECTED} affected {len(eff)} favourable {pos_aff} | compounded return > 0 in {pos_r} of {len(halves)} half-years')
+            if export is not None:
+                export[(p, r)] = dict(h=h[t_idx][aff[r]].copy(), d=dm.copy(), own_h=h[oi].copy(), own_R=Ro.copy())
             rows_out[r] = dict(n_aff=na, no_hist=nh, d=d['mean'], se=d['se'], t=d['t'], holm_p=holm_p[r], own_n=int(len(oi)), own_mean=float(Ro.mean()), diff_mean=diff_mean, mtm=mtm, calmar=cal,
                                ret=ret, boot=bo, a_ok=a_ok, b_ok=b_ok, verdict=verdict, pos_aff=pos_aff, eff_halves=len(eff), pos_r=pos_r)
         out['baselines'][p] = dict(n=int(len(t_idx)), mean=sb['mean'], mtm=base_mtm, calmar=base_cal, rows=rows_out)
