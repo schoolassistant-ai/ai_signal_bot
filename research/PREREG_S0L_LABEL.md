@@ -59,3 +59,10 @@ One report-only run after the freeze and the code train, shared with the batch-1
  b. A2 (classification): KEPT, report only (one extra walk-forward, no stability windows), never a verdict.
  c. A1's stressed lb95 > 0: NOT a criterion; printed next to the verdict (section 5).
  d. The fut1 replication: SKIPPED in this step (it needs its own PIT rule from the 918-perp listing; a separate step if wanted).
+
+## 11. Addendum 2026-12-04 (Ahmed, before any S0L number exists): the training target cap
+Today's recipe trains on the target clipped to (-2, 2.2) (train_futures.run_walk_forward); 2.2 = the label plan's max (1 x 4 ATR over a 2 ATR SL = 2.0 R) + 0.2. The rule is the PRINCIPLE, not the number: **cap = plan max + 0.2**, lower clip -2 unchanged.
+ * A0: (-2, 2.2), today's recipe unchanged.
+ * A1: (-2, 2.7): the CURRENT plan's max is 0.5 x 2 R + 0.5 x 3 R = 2.5 R, + 0.2 (otherwise every A1 winner that fills both legs would train as 2.2, a cap A0 does not have on its own label).
+ * A2: binary 0/1 target, untouched by either cap.
+This is the recipe's existing cap carried to the new label, not the "clipping / winsorising" that section 7 rules out as a second test. The run's header line prints both clips. Code: s0l_research.ARM_CLIP (plan_cap), train_futures.run_walk_forward(y_clip=...) whose default stays (-2, 2.2).
