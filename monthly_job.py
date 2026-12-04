@@ -389,16 +389,16 @@ def _s0l(D, raw, grid0, folds, cfg, slip, guard_fn, st, log):
     import train_futures as T
     lo_h = cfg['warmup_days'] * 24
 
-    def wf_fn(Dx, params):
+    def wf_fn(Dx, params, y_clip):
         g = {}
-        tr, info = T.run_walk_forward(Dx, folds, lo_h, params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None, gain=g)
+        tr, info = T.run_walk_forward(Dx, folds, lo_h, params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None, gain=g, y_clip=y_clip)
         return tr, info, g
 
-    def wf_shift_fn(Dx, shift_h, params):
+    def wf_shift_fn(Dx, shift_h, params, y_clip):
         f = W.make_folds(lo_h + int(shift_h), int(D['hidx'].max()) + 1, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
         if not f:
             raise JobError('wf', f'not enough data for a shifted walk-forward fold (shift {shift_h} h)')
-        tr, _info = T.run_walk_forward(Dx, f, lo_h + int(shift_h), params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None)
+        tr, _info = T.run_walk_forward(Dx, f, lo_h + int(shift_h), params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None, y_clip=y_clip)
         return tr, f
     pinned = bool(cfg.get('pit_universe')) and cfg.get('end_ms') == S0.PINNED_END_MS
     if not pinned and not cfg.get('s0l_test_unpinned'):                   # the pre-registered inputs (PREREG_S0L section 4); tests only may run it on a synthetic world

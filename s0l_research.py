@@ -30,6 +30,17 @@ CAP = 5
 N_WINDOWS = 8                                                     # PREREG_S0L criterion 8: the paired windows k = 0..7
 EXIT_NAMES = ('SL (no leg filled)', 'all legs filled', 'time exit', 'SL after leg 1')
 CUR_SPEC = {'CURRENT': dict(plan='CURRENT', moves=(), tie='pess')}
+CLIP_LO, CLIP_MARGIN = -2.0, 0.2                                  # training target clip: (-2, plan max + 0.2) (Ahmed 2026-12-04, PREREG_S0L addendum)
+
+
+def plan_cap(fr, tp):
+    """The training cap of a label plan = its gross max R (every leg filled) + 0.2. Today's label (1 x 4 ATR, SL 2 ATR) -> 2.2; CURRENT -> 2.7."""
+    return round(float(np.sum(np.asarray(fr) * np.asarray(tp))) / SL_ATR + CLIP_MARGIN, 6)
+
+
+A0_CLIP = (CLIP_LO, plan_cap(LABEL_FR, LABEL_TP))                 # = (-2, 2.2), today's recipe unchanged
+A1_CLIP = (CLIP_LO, plan_cap(CURRENT_FR, CURRENT_TP))             # = (-2, 2.7)
+ARM_CLIP = {'A0': A0_CLIP, 'A1': A1_CLIP, 'A2': A0_CLIP}          # A2's 0/1 target is never touched by either clip
 
 
 class S0LStop(RuntimeError):
@@ -301,7 +312,8 @@ def input_hash(D):
 
 # ------------------------------------------------------------------------------------------------ the run
 def run_s0l(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, wf_shift_fn, halves, n_windows=8, step_h=None, expect=A0_EXPECT, log=print, a0_info=None):
-    """The whole S0L step. wf_fn(Dx, params) -> (signals, info, gain{'L','S'}) is the walk-forward of the main run's folds; wf_shift_fn(Dx, shift_h, params) -> (signals, folds) one shifted window.
+    """The whole S0L step. wf_fn(Dx, params, y_clip) -> (signals, info, gain{'L','S'}) is the walk-forward of the main run's folds; wf_shift_fn(Dx, shift_h, params, y_clip) -> (signals, folds) one shifted window.
+    y_clip = ARM_CLIP[arm]: A0 (-2, 2.2) as today, A1 (-2, 2.7) = the CURRENT plan's max + 0.2.
     Returns (results dict, text lines). Raises S0LStop on a failed pre-registered check (the caller prints it; nothing of A1 is read)."""
     import spot_report as SRp
     import train_futures as T
@@ -311,7 +323,7 @@ def run_s0l(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, wf_shift_fn, 
     coins = D['coins']
     out = dict(stress=float(stress), commit=os.getenv('RAILWAY_GIT_COMMIT_SHA', 'local')[:12], input_hash=input_hash(D), halves=list(halves))
     L = [f"S0L - LABEL = THE LIVE CURRENT PLAN (pre-registered, research/PREREG_S0L_LABEL.md, FROZEN 2026-12-04; report only): commit {out['commit']}, input hash {out['input_hash']}, "
-         f"{len(D['hidx'])} rows, {len(coins)} coins, {len(folds)} folds; every arm traded by the SAME CURRENT simulator (cap 5, one per coin, c2 off); decision risk {DECISION_RISK * 100:g} %; "
+         f"{len(D['hidx'])} rows, {len(coins)} coins, {len(folds)} folds; every arm traded by the SAME CURRENT simulator (cap 5, one per coin, c2 off); decision risk {DECISION_RISK * 100:g} %; training target clip A0 {A0_CLIP}, A1 {A1_CLIP} (plan max + 0.2); "
          f"STRESS = {stress:g} R extra stop-market slippage on every stop-loss exit; the stress-adjusted lower bound (lb95 = mean - 1.96 day-block SE) is printed next to every result."]
     # ---- integrity: the label kernel reproduces today's labels on every row; A0 reproduces the Gate-0 PIT arm
     ok_al, n_rows, n_bad = label_alignment(D, raw)
@@ -338,7 +350,7 @@ def run_s0l(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, wf_shift_fn, 
         datasets[arm] = (Dx, n_drop)
         params = dict(T.PARAMS, num_threads=cfg['threads'], **({'objective': 'binary'} if arm == 'A2' else {}))
         t0 = time.time()
-        arms_sig[arm], arms_info[arm], arms_gain[arm] = wf_fn(Dx, params)
+        arms_sig[arm], arms_info[arm], arms_gain[arm] = wf_fn(Dx, params, ARM_CLIP[arm])
         log(f'  S0L {arm}: walk-forward {int(time.time() - t0)} s, {len(arms_sig[arm]["h"])} signals ({n_drop} rows without a finished target left out)')
         books[arm] = {a: arm_book(coins, arms_sig[arm], raw, grid0_ms, tier_usd, s) for a, s in (('base', 0.0), ('stress', stress))}
     if datasets['A2'][0] is not None:
@@ -356,7 +368,7 @@ def run_s0l(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, wf_shift_fn, 
         else:
             pair = {}
             for arm, Dx in (('A0', D), ('A1', D1)):
-                trk, _fk = wf_shift_fn(Dx, k * step_h, params1)
+                trk, _fk = wf_shift_fn(Dx, k * step_h, params1, ARM_CLIP[arm])
                 pair[arm] = {a: arm_book(coins, trk, raw, grid0_ms, tier_usd, s) for a, s in (('base', 0.0), ('stress', stress))}
         w = dict(k=k, shift_days=k * step_h / 24.0)
         for a in ('base', 'stress'):

@@ -53,6 +53,27 @@ def test_the_kernel_with_the_label_plan_is_todays_label():
         assert np.array_equal(np.isnan(a), np.isnan(b)) and np.array_equal(a[~np.isnan(a)], b[~np.isnan(b)])
 
 
+def test_training_clip_is_plan_max_plus_0_2(monkeypatch):
+    assert S0.A0_CLIP == (-2.0, 2.2) and S0.A1_CLIP == (-2.0, 2.7) and S0.ARM_CLIP['A2'] == S0.A0_CLIP
+    import inspect
+    assert inspect.signature(T.run_walk_forward).parameters['y_clip'].default == (-2, 2.2)   # today's recipe unchanged at defaults
+    seen = []
+    import lightgbm as lgb
+    real = lgb.Dataset
+    monkeypatch.setattr(lgb, 'Dataset', lambda X, y, *a, **k: (seen.append(float(np.max(y))), real(X, y, *a, **k))[1])
+    rng = np.random.default_rng(3)
+    n = 4000
+    D = dict(X=rng.normal(size=(n, 3)).astype(np.float32), RL=rng.uniform(-3, 3, n).astype(np.float32), RS=rng.uniform(-3, 3, n).astype(np.float32),
+             HL=np.ones(n, np.float32), HS=np.ones(n, np.float32), hidx=np.arange(n), cid=np.zeros(n, np.int32), vol=np.ones(n, np.float32))
+    for clip, top in ((None, 2.2), (S0.A1_CLIP, 2.7)):
+        seen.clear()
+        try:
+            T.run_walk_forward(D, [(3000, 4000)], 0, dict(T.PARAMS, num_threads=1, verbose=-1), 2, stride=1, log=lambda *a: None, **({} if clip is None else dict(y_clip=clip)))
+        except Exception:  # noqa: BLE001 - only the training targets are checked here
+            pass
+        assert seen and max(seen) == pytest.approx(top, abs=1e-6)
+
+
 def test_no_label_where_the_bars_end_before_the_trade():
     o, h, l, c, atr = _walk(n=400, seed=2)
     k = S0.plan_labels(o, h, l, c, atr, S0.CURRENT_FR, S0.CURRENT_TP, S0.SL_ATR, S0.MAXB, S0.COST)
