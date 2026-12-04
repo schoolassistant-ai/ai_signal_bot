@@ -65,6 +65,8 @@ def make_cfg(env=None, workdir=None):
                 pit_universe=(e.get('MONTHLY_PIT_UNIVERSE') or '').lower() == 'true',     # report-only run: the point-in-time universe (pit_universe.py, PREREG_GATE0_PIT), default off
                 stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)),      # report-only run: shifted walk-forward windows (0 = off)
                 attr_dump=(e.get('MONTHLY_ATTR_DUMP') or '').lower() == 'true',      # report-only run: the P2 attribute dump (attr_dump.py), default off
+                eqstop_study=(e.get('MONTHLY_EQSTOP_STUDY') or '').lower() == 'true',      # report-only run: the equity-stop frequency study (spot_report.equity_stop_study), default off
+                batch2=(e.get('MONTHLY_BATCH2') or '').lower() != 'false',      # report-only run: batch 2 (rolling starts / SL variants / funding / caps), default ON; 'false' skips it
                 stop_slip_r=min(max(float(e.get('MONTHLY_STOP_SLIP_R') or 0.0), 0.0), 0.5))      # report-only run: STRESS extra stop-market slippage in R on every stop-loss exit of the simulated cells (0 = off)
 
 
@@ -949,13 +951,29 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             except Exception as e:  # noqa: BLE001
                 text_table += chr(10) + f'GATE 0 NUMBERS: NOT AVAILABLE ({e.__class__.__name__})'
             log(text_table)
+            text_eqs, eqs = '', None
+            if cfg.get('eqstop_study'):
+                try:
+                    import spot_report as SRp
+                    eqs = st.run('eqstop', SRp.equity_stop_study, D, raw, grid0, folds, TIER_USD, slip or SRp.EQS_STRESS_DEFAULT, halves=expected_halves(folds, grid0))
+                    text_eqs = chr(10).join(SRp.fmt_equity_stop(eqs))
+                except Exception as e:  # noqa: BLE001
+                    text_eqs = f'EQUITY-STOP FREQUENCY (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+                finally:
+                    XR.STOP_SLIP_R = slip
+                log(text_eqs)
             batch2, text_b2 = {}, ''
-            try:
-                import spot_report as SRp
-                batch2, text_b2 = st.run('batch2', SRp.run_batch2, D, raw, grid0, span_h, folds, wd, TIER_USD, log)
-            except Exception as e:  # noqa: BLE001
-                text_b2 = f'BATCH 2 (rolling starts / SL variants / funding): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+            if cfg.get('batch2', True):
+                try:
+                    import spot_report as SRp
+                    batch2, text_b2 = st.run('batch2', SRp.run_batch2, D, raw, grid0, span_h, folds, wd, TIER_USD, log)
+                except Exception as e:  # noqa: BLE001
+                    text_b2 = f'BATCH 2 (rolling starts / SL variants / funding): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+            else:
+                text_b2 = 'BATCH 2: skipped (MONTHLY_BATCH2=false)'
             log(text_b2)
+            if eqs is not None:
+                batch2['eqstop'] = eqs
             text_attr = ''
             if cfg.get('attr_dump'):
                 try:
@@ -972,7 +990,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
+                      + (chr(10) + text_eqs if text_eqs else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
