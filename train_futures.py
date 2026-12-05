@@ -603,19 +603,28 @@ def _predict_rows(model, X, idx, chunk=PREDICT_CHUNK):
 
 
 def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUANTILE, guard_fn=None, log=print,
-                     thr_policy='train_q95', calib_days=30, keep=None, gain=None, y_clip=(-2, 2.2)):
+                     thr_policy='train_q95', calib_days=30, keep=None, gain=None, y_clip=(-2, 2.2), seeds=None, feat_idx=None, abs_score=False):
     """Fits L and S per fold on the purged past and returns the signals of every test row.
     D rows are grouped by coin in time order.
     thr_policy 'train_q95' (T1.1d, unchanged): thr = quantile of the fitted model's predictions on its own TRAIN rows.
     thr_policy 'calib30' (T1.2): the model trains on rows whose 48 h label window ends before the calibration slice (the
     `calib_days` before the test fold) and thr = quantile of its predictions on that slice - out of sample for the model, no
-    labels used there - so a shift of the prediction distribution between training and the test period is already in thr."""
+    labels used there - so a shift of the prediction distribution between training and the test period is already in thr.
+    Research options (P-series, report only; all off = the original code path, line for line):
+      seeds    list of seeds: one model per seed and side, the prediction = their MEAN (train, calibration and test rows alike);
+      feat_idx column indices of D['X'] to train / predict on (an ablation);
+      abs_score adds 'score_abs' = the ABSOLUTE margin p - thr of the chosen side (the live bot's ranking score) next to 'score'."""
     import lightgbm as lgb
     import wf_futures as W
     if thr_policy not in THR_POLICIES:
         raise ValueError(f'unknown threshold policy {thr_policy!r} (use one of {THR_POLICIES})')
     calib_h = int(calib_days * 24)
-    out = {k: [] for k in ('h', 'cid', 'side', 'R', 'hold', 'vol', 'score')}
+    research = seeds is not None or feat_idx is not None
+    cols = None if feat_idx is None else np.asarray(feat_idx, dtype=np.int64)
+
+    def x_of(rows):
+        return D['X'][rows] if cols is None else D['X'][np.ix_(rows, cols)]
+    out = {k: [] for k in ('h', 'cid', 'side', 'R', 'hold', 'vol', 'score') + (('score_abs',) if abs_score else ())}
     info = []
     for fi, (t_lo, t_hi) in enumerate(folds):
         if thr_policy == 'calib30':
@@ -629,7 +638,27 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
         if len(tr) == 0 or len(te) == 0 or (thr_policy == 'calib30' and len(ca) == 0):
             continue
         preds, thr = {}, {}
-        for side, ycol in (('L', 'RL'), ('S', 'RS')):
+        if research:                                          # P-series (report only): seed-bagged and / or column-subset fit; never the default path
+            Xtr = x_of(tr)
+            for side, ycol in (('L', 'RL'), ('S', 'RS')):
+                if guard_fn:
+                    guard_fn(f'F fold {fi} {side}')
+                y = D[ycol][tr].clip(*y_clip)
+                models = [lgb.train(params if s is None else dict(params, seed=int(s)), lgb.Dataset(Xtr, y), rounds) for s in (seeds or [None])]
+                if thr_policy == 'calib30':
+                    pc = np.mean([np.concatenate([m.predict(x_of(ca[i:i + PREDICT_CHUNK])) for i in range(0, len(ca), PREDICT_CHUNK)]) for m in models], axis=0)
+                    thr[side] = float(np.quantile(pc, quantile))
+                else:
+                    thr[side] = float(np.quantile(np.mean([m.predict(Xtr) for m in models], axis=0), quantile))     # TRAIN predictions only (the mean of the models)
+                Xte = x_of(te)
+                preds[side] = np.mean([m.predict(Xte) for m in models], axis=0)
+                del Xte
+                if gain is not None:
+                    g = np.sum([np.asarray(m.feature_importance(importance_type='gain'), dtype=np.float64) for m in models], axis=0)
+                    gain[side] = g if gain.get(side) is None else gain[side] + g
+                del models
+            del Xtr
+        for side, ycol in ((('L', 'RL'), ('S', 'RS')) if not research else ()):
             if guard_fn:
                 guard_fn(f'F fold {fi} {side}')
             m = lgb.train(params, lgb.Dataset(D['X'][tr], D[ycol][tr].clip(*y_clip)), rounds)   # y_clip default = today's (-2, 2.2); only S0L's A1 passes another cap
@@ -655,6 +684,8 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
         out['hold'].append(np.where(sd == 1, D['HL'][idx], D['HS'][idx]).astype(np.int64))
         out['vol'].append(D['V'][idx].astype(np.float64))
         out['score'].append(score[sel])
+        if abs_score:                                         # the live bot's ranking score (bot.py X['edge'] = p - thr): research only, the signals are unchanged
+            out['score_abs'].append(np.where(sd == 1, preds['L'][sel] - thr['L'], preds['S'][sel] - thr['S']).astype(np.float64))
         info.append(dict(fold=fi, test=[int(t_lo), int(t_hi)], train_rows=int(len(tr)), test_rows=int(len(te)),
                          signals=int(sel.sum()), thr_L=thr['L'], thr_S=thr['S'], thr_policy=thr_policy, calib_rows=int(len(ca))))
         log(f'  fold {fi + 1}/{len(folds)} train {len(tr)} test {len(te)} signals {int(sel.sum())} '
