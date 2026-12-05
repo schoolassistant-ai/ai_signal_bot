@@ -27,7 +27,7 @@ P5_RANDOM_SEEDS = 20
 MIN_DIFF, DD_WORSE_PTS, RET_FRAC, TPM_DROP, WORSE_DIFF = 0.02, 1.0, 0.10, 0.30, -0.02
 NI_MARGIN, NI_LO95, NI_HALF = -0.01, -0.03, -0.02
 P7_RHO_GAIN, P4_RHO_GAIN, RATE_BAND = 0.05, 0.02, (0.5, 2.0)
-PROBE_DAYS = 30
+PROBE_DAYS, PROBE_REGION_DAYS = 30, 150
 BOOT_SEED = 20261205
 DECISION_RISK = S0.DECISION_RISK                                   # 0.35 %
 FAMILY = (('P7', 'S5', 'ni'), ('P4', 'A1', 'ni'), ('P3', 'F10', 'imp'), ('P3', 'F20', 'imp'), ('P5', 'A1', 'imp'), ('P5', 'A2', 'imp'), ('P5', 'A3', 'imp'))
@@ -47,7 +47,8 @@ def futures_mapping(coins, listing):
 
 def futures_vol24(coins, grid0_ms, n_hours, load, mapping):
     """Per coin (vol24, present) on the build's hour grid: present[h] = a futures bar with open time grid0 + h exists; vol24[h] = the quote volume of the closed futures
-    bars h-23 .. h of that contract (the T1.1b rule; bar h closes when the signal of hour h is made). Where two contracts exist, the plain one wins."""
+    bars h-23 .. h of that contract (the T1.1b rule; bar h closes when the signal of hour h is made). Where two contracts exist, the plain one wins at every hour it has a bar
+    (the contract the bot trades); in the plain contract's first 23 hours its vol24 counts only its own bars (understated, never look-ahead; no-lookahead review 2026-12-05, LOW)."""
     out = {}
     for c in coins:
         vol, pres = np.zeros(n_hours), np.zeros(n_hours, bool)
@@ -267,9 +268,10 @@ def run_pseries(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, f
             raise PSeriesStop('\n'.join(L))
     else:
         L.append('INTEGRITY P-0: SKIPPED (tests only)')
-    # ---- probe rows (the newest labelled days) for the stability criteria
+    # ---- probe rows for the stability criteria: the newest PROBE_DAYS of labelled hours that EVERY window of every arm predicts out of sample. A shifted window whose
+    # last fold would be < 30 days drops it (wf_futures.make_folds), so its newest rows have no prediction; the candidates are the newest PROBE_REGION_DAYS, kept in float32.
     hmax = int(D['hidx'].max())
-    probe = np.nonzero(D['hidx'] > hmax - PROBE_DAYS * 24)[0]
+    probe = np.nonzero(D['hidx'] > hmax - PROBE_REGION_DAYS * 24)[0]
     n_rows = len(D['hidx'])
     mask_feats = [i for i, f in enumerate(D['feats']) if f not in CAL_FEATS]
     if len(mask_feats) != len(D['feats']) - len(CAL_FEATS):
@@ -298,7 +300,7 @@ def run_pseries(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, f
                     L.append(f"INTEGRITY P-0b (the P-series control re-run equals the main walk-forward: same signals, hours, sides): {len(tr['h'])} signals -> {'OK' if same else 'FAILED'}")
                     if not same:
                         raise PSeriesStop('\n'.join(L))
-            probes[arm].append({c: keep[c][probe].copy() for c in keep})
+            probes[arm].append({c: keep[c][probe].astype(np.float32) for c in keep})
             del keep
             sims[arm] = {a: simulate(coins, tr, raw, grid0_ms, tier_usd, s) for a, s in (('base', 0.0), ('stress', stress))}
             if arm == 'A0':                                    # the selection arms (P3 / P5) re-select from the control's signals of THIS window
@@ -350,7 +352,19 @@ def run_pseries(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, f
         w['seconds'] = int(time.time() - t0)
         win.append(w)
         log(f"  P-series window {k + 1}/{n_windows} (shift {w['shift_days']:g} d): A0 {w['A0_mean']['base']} | P7 {w['P7_mean']['base']} | {w['seconds']} s")
-    # ---- window-0 statistics, the family, the criteria
+    # ---- the common probe hours, then the window-0 statistics, the family, the criteria
+    ph = np.asarray(D['hidx'][probe], dtype=np.int64)
+    cov = np.ones(len(probe), bool)
+    for arm in arms:
+        for p in probes[arm]:
+            cov &= np.isfinite(p['pL']) & np.isfinite(p['pS'])
+    hours = np.unique(ph)
+    full = np.array([cov[ph == h].all() for h in hours], dtype=bool) if len(hours) else np.zeros(0, bool)
+    use_h = hours[full][-PROBE_DAYS * 24:]
+    sel = np.isin(ph, use_h)
+    probes = {arm: [{c: p[c][sel].astype(np.float64) for c in p} for p in probes[arm]] for arm in arms}
+    probe_line = (f"probe hours: the newest {len(use_h)} hours ({len(use_h) / 24:.1f} days, {int(sel.sum())} rows) that every window of every arm predicts out of sample, "
+                  f"hour index {int(use_h.min()) if len(use_h) else None}..{int(use_h.max()) if len(use_h) else None} (the data ends at {hmax}; of the newest {PROBE_REGION_DAYS} days {int(full.sum())} hours are covered by all)")
     stab = {arm: stability(probes[arm]) for arm in arms}
     lo_c, hi_c = max(s[0] for s in spans), min(s[1] for s in spans)
     jac = {arm: jaccard_mean(keysets[arm], lo_c, hi_c) for arm in arms}
@@ -430,7 +444,7 @@ def run_pseries(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, f
         res['comparisons'][f'{st} {arm}'] = dict(verdict=v, kind=kind, boot={a: boots[(st, arm, a)] for a in ('base', 'stress')}, holm={a: holm[a][c] for a in ('base', 'stress')},
                                                  criteria={a: crit[a] for a in crit}, detail=det, spread=spread, refit_noise=bool(noise))
     # ---- reported, not gated
-    L.append('STABILITY (P7 / P4; the probe rows = the newest %d labelled days; rho = median Spearman of consecutive windows, rate = share of probe rows signalled):' % PROBE_DAYS)
+    L.append('STABILITY (P7 / P4; rho = median Spearman of consecutive windows, rate = share of probe rows signalled); ' + probe_line)
     for arm, nm in (('A0', 'A0 / S1'), ('P7', 'P7 S5'), ('P4', 'P4 A1')):
         s = stab[arm]
         L.append(f"  {nm}: rho median {s['rho_median']} ({' '.join(str(x) for x in s['rhos'])}); rates {' '.join(str(x) for x in s['rates'])}; spread {s['rate_spread']}; window-to-window ratios {' '.join(str(x) for x in s['ratios'])} (all in 0.5x-2x: {s['ratios_in_band']})")
@@ -469,8 +483,9 @@ def run_pseries(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, f
     if fut:
         n_all, n_ok = len(sA['h']), int(sA['fok'].sum())
         Rx = mA['R'][~sA['fok'] & ok]
+        late = int((~sA['fok'] & (sA['h'] > hmax - 48)).sum())
         L.append(f"P3 exclusion: {n_all - n_ok} of {n_all} tier signals have no futures contract at the signal hour (mean R CURRENT {round(float(Rx.mean()), 4) if len(Rx) else None}); "
-                 f"coins without any futures contract: {sum(1 for c in coins if not fut['mapping'].get(c))}")
+                 f"coins without any futures contract: {sum(1 for c in coins if not fut['mapping'].get(c))}; of the excluded, {late} in the last 48 h of the data (archive tail not published, no REST)")
         fv = sA['fvol'][sA['fok'] & ok]
         rv = mA['R'][sA['fok'] & ok]
         cuts = ((0, 5e6), (5e6, 10e6), (10e6, 20e6), (20e6, 50e6), (50e6, np.inf))

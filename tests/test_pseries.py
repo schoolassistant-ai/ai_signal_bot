@@ -139,6 +139,8 @@ def test_the_monthly_stage_is_opt_in_and_runs_end_to_end(world, tmp_path):
     assert 'P-SERIES PRIMARY (P7 seed-bagging):' in d and 'INTEGRITY P-0: SKIPPED' in d, '\n'.join(x[:2000] for x in d.splitlines() if 'P-SERIES' in x)       # on a failure: the stage's own error line
     assert 'INTEGRITY P-0b' in d and 'OK' in d.split('INTEGRITY P-0b')[1].split('\n')[0]
     assert 'MONTHLY_PSERIES=true: the P-series block refits' in d and 'PSERIES_JSON' in d and 'P7 (e) taken-trade stability' in d
+    probe = d.split('probe hours: the newest ')[1].split(' hours')[0]
+    assert 0 < int(probe) <= PS.PROBE_DAYS * 24                   # only hours that every window of every arm predicts out of sample
     ps = r['batch2']['pseries']
     assert set(ps['comparisons']) == {'P7 S5', 'P4 A1', 'P3 F10', 'P3 F20', 'P5 A1', 'P5 A2', 'P5 A3'}
     assert all(len(v['detail']['base']['windows']) == 2 for v in ps['comparisons'].values() if 'detail' in v)
