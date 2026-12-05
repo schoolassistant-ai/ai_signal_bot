@@ -177,9 +177,11 @@ def universe():
     return universe_from(info, tick, fut)
 
 
-def universe_from(info, tick, fut):
+def universe_from(info, tick, fut, min_volume=None):
     """Pure selection of the liquid universe from {symbol: {'base','tick'}} (exchangeInfo), a ticker list [{'symbol','quoteVolume'}] (ticker/24hr OR the
-    spot feed's mini-ticker stream) and the futures map (or None). The ONE implementation both the REST path and the feed use."""
+    spot feed's mini-ticker stream) and the futures map (or None). The ONE implementation both the REST path and the feed use. `min_volume` (default
+    config.MIN_VOLUME_USD) is only lowered by the spot feed's A27 pre-warm list; the trading universe always uses the default."""
+    line = config.MIN_VOLUME_USD if min_volume is None else min_volume
     rows = []
     for t in tick:
         s = t['symbol']
@@ -188,7 +190,7 @@ def universe_from(info, tick, fut):
         base = info[s]['base']
         if base in STABLES or s.endswith(('UPUSDT', 'DOWNUSDT', 'BULLUSDT', 'BEARUSDT')) or base in config.EXCLUDE or s in config.EXCLUDE:
             continue
-        if float(t['quoteVolume']) < config.MIN_VOLUME_USD:
+        if float(t['quoteVolume']) < line:
             continue
         if fut is not None and base not in fut:
             continue
