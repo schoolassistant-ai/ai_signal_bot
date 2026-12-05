@@ -214,7 +214,7 @@ DEFAULT_EXIT_PLAN = _DEFAULT_EXIT_PLAN if _DEFAULT_EXIT_PLAN in ('TP1', 'TP2', '
 HEALTHCHECK_URL = os.getenv('HEALTHCHECK_URL', '')
 HEALTHCHECK_TIMEOUT_SECONDS = _i('HEALTHCHECK_TIMEOUT_SECONDS', 10)
 HEALTHCHECK_BAN_AS_ALIVE = _b('HEALTHCHECK_BAN_AS_ALIVE', False)     # A28: a cycle skipped ONLY because of a Binance rate-limit ban sends a SUCCESS ping with the ban as its body ('alive but banned': status up, period timer reset, the reason is in the event log) instead of /fail, until HEALTHCHECK_BAN_FAIL_AFTER such cycles in a row; default OFF
-HEALTHCHECK_BAN_FAIL_AFTER = max(1, _i('HEALTHCHECK_BAN_FAIL_AFTER', 3))
+HEALTHCHECK_BAN_FAIL_AFTER = min(6, max(1, _i('HEALTHCHECK_BAN_FAIL_AFTER', 3)))   # capped: a long ban always pages within 6 cycles
 
 # T1.2 shadow runner (champion/challenger). OFF by default: nothing below has any effect on the live bot until SHADOW_ENABLED=true.
 # The shadow runner never sends a signal, never executes, never counts toward any limit; it runs AFTER all live work of the cycle,

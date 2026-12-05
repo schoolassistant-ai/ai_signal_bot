@@ -459,7 +459,11 @@ class SpotFeed:
             syms = tuple(sorted(self.population))
             self._ws_dirty = False                               # a population change after this snapshot marks it dirty again
         self.ws = self._new_ws()
-        self.ws.start(list(syms))
+        try:
+            self.ws.start(list(syms))
+        except Exception:
+            self._ws_dirty = True                                # a failed start is retried (as before the snapshot moved)
+            raise
         self._ws_symbols, self._ws_started = syms, now
 
     def _new_ws(self):
@@ -479,7 +483,11 @@ class SpotFeed:
         stale = subscribed - pop_set
         if added:
             g = self._new_ws()
-            g.start(added)
+            try:
+                g.start(added)
+            except Exception:
+                self._ws_dirty = True                            # retried on the next tick
+                raise
             self._ws_groups.append(g)
             self._ws_symbols = tuple(sorted(subscribed | set(added)))
             log.info('spotfeed: %d coin(s) added on an extra connection (no reconnect): %s', len(added), ', '.join(added[:10]))
