@@ -34,6 +34,17 @@ def ping_ok():
         log.warning('healthcheck ping (ok) failed: %s', _redact(e))
 
 
+def ping_alive(reason):
+    """A28: a SUCCESS ping (POST to the check URL) whose body carries `reason` - the process is alive but the cycle was banned. healthchecks.io stores the body in the
+    event log and resets the period timer (a /log ping would not count as a success, so the check would still go down by timeout). Never raises."""
+    if not config.HEALTHCHECK_URL:
+        return
+    try:
+        requests.post(config.HEALTHCHECK_URL, data=str(reason)[:500], timeout=config.HEALTHCHECK_TIMEOUT_SECONDS)
+    except Exception as e:
+        log.warning('healthcheck ping (alive) failed: %s', _redact(e))
+
+
 def ping_fail(reason):
     """Call if a cycle raises, with a short reason. Never raises."""
     if not config.HEALTHCHECK_URL:

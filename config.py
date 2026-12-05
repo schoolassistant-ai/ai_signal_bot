@@ -136,10 +136,16 @@ SPOTFEED_REST_GAP_S = _f('SPOTFEED_REST_GAP_S', 0.4)              # minimum spac
 SPOTFEED_STREAMS_PER_CONN = _i('SPOTFEED_STREAMS_PER_CONN', 200)
 SPOTFEED_MIN_COVERAGE = _f('SPOTFEED_MIN_COVERAGE', 0.98)
 SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM = _b('SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', False)   # A25 (audit only): do not run the universe audit (check 3) until the feed is warm after a start (same rule as check 2: first cycle at the coverage line, or WARMUP_MAX_S); default OFF
+SPOTFEED_PREWARM = _b('SPOTFEED_PREWARM', False)                 # A27 (candle input, feed only): F1 the feed also follows every coin above SPOTFEED_PREWARM_FRAC x MIN_VOLUME_USD (its own mini-ticker), so a coin is streamed + seeded BEFORE it enters the universe; F2 added coins get an extra connection (no full reconnect), a full rebuild only between :15 and :50. Default OFF
+SPOTFEED_PREWARM_FRAC = _f('SPOTFEED_PREWARM_FRAC', 0.7)
+SPOTFEED_PREWARM_MAX = _i('SPOTFEED_PREWARM_MAX', 150)            # at most this many extra (pre-warm) coins, highest 24h quote volume first
+SPOTFEED_PREWARM_KEEP_S = _i('SPOTFEED_PREWARM_KEEP_S', 6 * 3600)  # a pre-warm coin stays followed this long after it was last above the line (no churn at the line)
 SPOTFEED_MAX_DISK_MB = _i('SPOTFEED_MAX_DISK_MB', 300)
 SPOTFEED_SEED_WORKERS = _i('SPOTFEED_SEED_WORKERS', 4)            # archive downloads (data.binance.vision CDN, zero API weight)
 SPOTFEED_BUILD_GRACE_S = _i('SPOTFEED_BUILD_GRACE_S', 45)         # after the hour closes: wait this long for the WS closed candles before the REST backfill of what is missing
 SPOT_WEIGHT_LOG = _b('SPOT_WEIGHT_LOG', True)                   # read-only: per-minute summary of X-MBX-USED-WEIGHT-1M on spot REST responses (DATA_DIR/spot_weight.jsonl, 48 h) - /weight; no behaviour change
+WEIGHT_PROBE = _b('WEIGHT_PROBE', False)                         # A26 (measurement only): one weight-1 spot /api/v3/ping at WEIGHT_PROBE_OFFSETS_S past every hour so /weight has a sample per minute (never inside a ban); default OFF
+WEIGHT_PROBE_OFFSETS_S = os.getenv('WEIGHT_PROBE_OFFSETS_S', '10,30,60,120,420,480')   # seconds past the hour (:00:10, :00:30, :01, :02, :07, :08)
 MODEL_PROMOTION = _b('MODEL_PROMOTION', False)                  # T1.4a: allow /promote to switch the live ENTRY model to a shadow challenger (two taps, minimums enforced); default OFF. /rollback_model works whenever a switch happened
 LIVE_STARTUP_RECOVERY_BUDGET_S = _f('LIVE_STARTUP_RECOVERY_BUDGET_S', 60.0)       # total time the startup recovery may spend before the rest is handed to the 10 s SL watchdog
 LIVE_STARTUP_ORPHAN_RECOVERY = _b('LIVE_STARTUP_ORPHAN_RECOVERY', False)   # follow-up (a) of 2026-11-11: at startup recover a live signal a crash left 'entering' (adopt + protect, or settle) before the live SL watchdog starts; default OFF
@@ -207,6 +213,8 @@ DEFAULT_EXIT_PLAN = _DEFAULT_EXIT_PLAN if _DEFAULT_EXIT_PLAN in ('TP1', 'TP2', '
 # capability URL (bearer-token-like) - treated as a secret, never logged (see healthcheck.py).
 HEALTHCHECK_URL = os.getenv('HEALTHCHECK_URL', '')
 HEALTHCHECK_TIMEOUT_SECONDS = _i('HEALTHCHECK_TIMEOUT_SECONDS', 10)
+HEALTHCHECK_BAN_AS_ALIVE = _b('HEALTHCHECK_BAN_AS_ALIVE', False)     # A28: a cycle skipped ONLY because of a Binance rate-limit ban sends a SUCCESS ping with the ban as its body ('alive but banned': status up, period timer reset, the reason is in the event log) instead of /fail, until HEALTHCHECK_BAN_FAIL_AFTER such cycles in a row; default OFF
+HEALTHCHECK_BAN_FAIL_AFTER = min(6, max(1, _i('HEALTHCHECK_BAN_FAIL_AFTER', 3)))   # capped: a long ban always pages within 6 cycles
 
 # T1.2 shadow runner (champion/challenger). OFF by default: nothing below has any effect on the live bot until SHADOW_ENABLED=true.
 # The shadow runner never sends a signal, never executes, never counts toward any limit; it runs AFTER all live work of the cycle,
@@ -247,7 +255,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
 FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND',
-                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE', 'BROADCAST_ENABLED', 'SL_ALGO_STATUS_STRICT', 'LIVE_BALANCE_FAIL_BLOCK', 'SIZE_AT_PRICE_NOW', 'TELEGRAM_ASYNC_LIVE', 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM')
+                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE', 'BROADCAST_ENABLED', 'SL_ALGO_STATUS_STRICT', 'LIVE_BALANCE_FAIL_BLOCK', 'SIZE_AT_PRICE_NOW', 'TELEGRAM_ASYNC_LIVE', 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'WEIGHT_PROBE', 'HEALTHCHECK_BAN_AS_ALIVE', 'SPOTFEED_PREWARM')
 
 
 def _same_float(raw, v):

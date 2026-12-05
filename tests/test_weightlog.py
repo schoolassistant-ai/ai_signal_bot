@@ -135,3 +135,105 @@ def test_the_weight_command_is_owner_only_and_read_only(tmp_path, monkeypatch):
     assert sent == []
     bot.handle_message({'text': '/weight', 'from': {'id': 111}})
     assert sent[-1].startswith('📊 <b>وزن طلبات السبوت</b>')
+
+
+# ---------------------------------------------------------------- A26: minute view + WEIGHT_PROBE (read-only measurement)
+def _r(m, used, ours=0, c418=0, c429=0):
+    return dict(m=m, used_max=used, n=1, ours=ours, c418=c418, c429=c429)
+
+
+def test_minute_profile_median_max_and_bans_per_minute_of_the_hour():
+    data = [_r('2026-11-18T10:00', 2100, 100), _r('2026-11-18T11:00', 900, 0), _r('2026-11-18T12:00', 4000, 0, c429=2),
+            _r('2026-11-18T10:03', 6000, 600, c418=1), _r('2026-11-18T10:13', 9999, 0), _r('2026-11-18T10:01', 0, 5)]
+    p = W.minute_profile(data)
+    assert p[0] == dict(n=3, med=2000, max=4000, bans=2)            # others 2000, 900, 4000 -> lower middle of [900, 2000, 4000]
+    assert p[3] == dict(n=1, med=5400, max=5400, bans=1)
+    assert p[1] == dict(n=0, med=None, max=None, bans=0)              # no X-MBX header seen in that minute: no sample
+    assert 13 not in p and set(p) == set(range(10))
+
+
+def test_profile_text_exact_and_the_weight_command_appends_it(tmp_path, monkeypatch):
+    data = [_r('2026-11-18T10:00', 2100, 100), _r('2026-11-18T10:07', 300, 50, c429=1)]
+    assert W.profile_text(data) == ('⏱ دقايق الساعة (آخر 48 ساعة): الدقيقة | عينات | وزن غيرنا (الوسيط / الأعلى) | 418+429\n'
+                                    '• :00 | 1 | 2000 / 2000 | 0\n• :01 | 0 | - | 0\n• :02 | 0 | - | 0\n• :03 | 0 | - | 0\n• :04 | 0 | - | 0\n'
+                                    '• :05 | 0 | - | 0\n• :06 | 0 | - | 0\n• :07 | 1 | 250 / 250 | 1\n• :08 | 0 | - | 0\n• :09 | 0 | - | 0')
+    (tmp_path / 'spot_weight.jsonl').write_text(json.dumps(_r(W._minute(__import__('time').time() - 60), 700, 20)) + '\n')
+    sent = []
+    monkeypatch.setattr(telegram, 'send_long', lambda text, *a, **k: sent.append(text) or 1)
+    monkeypatch.setattr(config, 'TELEGRAM_CHAT_ID', '111')
+    bot.handle_message({'text': '/weight', 'from': {'id': 111}})
+    assert sent[-1].startswith('📊 <b>وزن طلبات السبوت</b>') and '\n\n⏱ دقايق الساعة' in sent[-1]
+
+
+def test_weight_probe_is_off_by_default_and_listed():
+    import weightprobe
+    assert config.WEIGHT_PROBE is False and 'WEIGHT_PROBE' in config.FEATURE_FLAGS
+    assert weightprobe.start(__import__('threading').Event()) is None
+
+
+def test_weight_probe_offsets_and_next_time():
+    import weightprobe as P
+    config_off = '420, 10,x,3600,-1,30,10'
+    old = config.WEIGHT_PROBE_OFFSETS_S
+    try:
+        config.WEIGHT_PROBE_OFFSETS_S = config_off
+        assert P.offsets() == [10, 30, 420]
+    finally:
+        config.WEIGHT_PROBE_OFFSETS_S = old
+    assert P.next_at(T, [10, 30, 420]) == T + 10                       # T is exactly HH:00:00
+    assert P.next_at(T + 10, [10, 30, 420]) == T + 30                  # strictly after now
+    assert P.next_at(T + 500, [10, 30, 420]) == T + 3600 + 10          # past the last offset: next hour
+    assert P.next_at(T, []) is None
+
+
+def test_weight_probe_sends_one_weight_1_request_that_lands_in_the_log(tmp_path, monkeypatch):
+    import weightprobe as P
+    calls = []
+    monkeypatch.setattr(binance.S, 'get', lambda url, params=None, timeout=0: calls.append(url) or FakeResp(200, {'X-MBX-USED-WEIGHT-1M': '2222'}))
+    assert P.probe_once() == 'ok'
+    assert len(calls) == 1 and calls[0].endswith('/api/v3/ping')
+    W.flush_current()
+    assert rows(tmp_path)[-1]['used_max'] == 2222 and rows(tmp_path)[-1]['ours'] == 1
+
+
+def test_weight_probe_never_sends_inside_a_ban_and_never_raises(tmp_path, monkeypatch):
+    import weightprobe as P
+    calls = []
+    monkeypatch.setattr(binance.S, 'get', lambda url, params=None, timeout=0: calls.append(url) or FakeResp(200))
+    binance._BACKOFF['spot'] = {'until': __import__('time').time() + 300, 'hits': 1, 'code': 418}
+    assert P.probe_once() == 'skipped_ban' and calls == []
+    binance._BACKOFF.clear()
+    monkeypatch.setattr(binance.S, 'get', lambda url, params=None, timeout=0: FakeResp(429, {'Retry-After': '5'}))
+    monkeypatch.setattr(binance, 'BAN_NOTIFIER', None)
+    assert P.probe_once() == 'banned'
+    binance._BACKOFF.clear()
+
+    def boom(url, params=None, timeout=0):
+        raise OSError('x')
+    monkeypatch.setattr(binance.S, 'get', boom)
+    monkeypatch.setattr(binance.time, 'sleep', lambda s: None)
+    assert P.probe_once() == 'error'
+
+
+def test_weight_probe_loop_fires_at_the_offsets_and_stops(monkeypatch):
+    import threading
+    import weightprobe as P
+    monkeypatch.setattr(config, 'WEIGHT_PROBE_OFFSETS_S', '10,30')
+    now = [T + 5]
+    fired = []
+
+    class Stop:
+        def __init__(self):
+            self.n = 0
+
+        def is_set(self):
+            return self.n >= 3
+
+        def wait(self, s):
+            now[0] += s
+            self.n += 1
+            return self.n > 3
+    monkeypatch.setattr(P, 'probe_once', lambda: fired.append(now[0]) or 'ok')
+    P.run(Stop(), clock=lambda: now[0])
+    assert fired == [T + 10, T + 30, T + 3610]
+    assert isinstance(threading.Event(), object)
