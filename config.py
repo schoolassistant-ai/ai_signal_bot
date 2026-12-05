@@ -140,6 +140,8 @@ SPOTFEED_MAX_DISK_MB = _i('SPOTFEED_MAX_DISK_MB', 300)
 SPOTFEED_SEED_WORKERS = _i('SPOTFEED_SEED_WORKERS', 4)            # archive downloads (data.binance.vision CDN, zero API weight)
 SPOTFEED_BUILD_GRACE_S = _i('SPOTFEED_BUILD_GRACE_S', 45)         # after the hour closes: wait this long for the WS closed candles before the REST backfill of what is missing
 SPOT_WEIGHT_LOG = _b('SPOT_WEIGHT_LOG', True)                   # read-only: per-minute summary of X-MBX-USED-WEIGHT-1M on spot REST responses (DATA_DIR/spot_weight.jsonl, 48 h) - /weight; no behaviour change
+WEIGHT_PROBE = _b('WEIGHT_PROBE', False)                         # A26 (measurement only): one weight-1 spot /api/v3/ping at WEIGHT_PROBE_OFFSETS_S past every hour so /weight has a sample per minute (never inside a ban); default OFF
+WEIGHT_PROBE_OFFSETS_S = os.getenv('WEIGHT_PROBE_OFFSETS_S', '10,30,60,120,420,480')   # seconds past the hour (:00:10, :00:30, :01, :02, :07, :08)
 MODEL_PROMOTION = _b('MODEL_PROMOTION', False)                  # T1.4a: allow /promote to switch the live ENTRY model to a shadow challenger (two taps, minimums enforced); default OFF. /rollback_model works whenever a switch happened
 LIVE_STARTUP_RECOVERY_BUDGET_S = _f('LIVE_STARTUP_RECOVERY_BUDGET_S', 60.0)       # total time the startup recovery may spend before the rest is handed to the 10 s SL watchdog
 LIVE_STARTUP_ORPHAN_RECOVERY = _b('LIVE_STARTUP_ORPHAN_RECOVERY', False)   # follow-up (a) of 2026-11-11: at startup recover a live signal a crash left 'entering' (adopt + protect, or settle) before the live SL watchdog starts; default OFF
@@ -247,7 +249,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
 FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND',
-                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE', 'BROADCAST_ENABLED', 'SL_ALGO_STATUS_STRICT', 'LIVE_BALANCE_FAIL_BLOCK', 'SIZE_AT_PRICE_NOW', 'TELEGRAM_ASYNC_LIVE', 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM')
+                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE', 'BROADCAST_ENABLED', 'SL_ALGO_STATUS_STRICT', 'LIVE_BALANCE_FAIL_BLOCK', 'SIZE_AT_PRICE_NOW', 'TELEGRAM_ASYNC_LIVE', 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'WEIGHT_PROBE')
 
 
 def _same_float(raw, v):

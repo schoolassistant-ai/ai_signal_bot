@@ -137,3 +137,27 @@ def summary_text(rows, top=5):
         worst = max(others, key=lambda x: x[0])
         lines.append(f"أعلى وزن من غيرنا: {max(0, worst[0])} الساعة {worst[1]['m']} UTC")
     return '\n'.join(lines)
+
+
+PROFILE_MINUTES = tuple(range(10))       # A26: the minutes of the hour the fetch-time decision is about (:00-:09)
+
+
+def minute_profile(rows, minutes=PROFILE_MINUTES):
+    """A26 (read-only): per minute of the hour, over the rows given: {minute: {'n': minutes with a weight sample, 'med': median of the others' weight (used_max - ours, >= 0),
+    'max': the highest, 'bans': 418 + 429 answers}}. 'med'/'max' are None without a sample. The median of an even count is the lower middle value."""
+    out = {}
+    for mm in minutes:
+        sel = [r for r in rows if r.get('m', '')[-2:] == f'{mm:02d}']
+        oth = sorted(max(0, r['used_max'] - r.get('ours', 0)) for r in sel if r.get('used_max'))
+        out[mm] = dict(n=len(oth), med=oth[(len(oth) - 1) // 2] if oth else None, max=oth[-1] if oth else None,
+                       bans=sum(r.get('c418', 0) + r.get('c429', 0) for r in sel))
+    return out
+
+
+def profile_text(rows):
+    """The /weight minute table (Arabic, exact text tested): which minutes of the hour the other tenants of the IP are busy in."""
+    lines = ['⏱ دقايق الساعة (آخر 48 ساعة): الدقيقة | عينات | وزن غيرنا (الوسيط / الأعلى) | 418+429']
+    for mm, p in minute_profile(rows).items():
+        w = '-' if p['n'] == 0 else f"{p['med']} / {p['max']}"
+        lines.append(f"• :{mm:02d} | {p['n']} | {w} | {p['bans']}")
+    return '\n'.join(lines)

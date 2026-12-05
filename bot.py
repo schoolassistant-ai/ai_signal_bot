@@ -3303,7 +3303,8 @@ def handle_message(m):
         if _sender_is_owner(m):
             import weightlog
             weightlog.flush_current()
-            telegram.send_long(weightlog.summary_text(weightlog.load()))
+            _wrows = weightlog.load()
+            telegram.send_long(weightlog.summary_text(_wrows) + ('\n\n' + weightlog.profile_text(_wrows) if _wrows else ''))
     elif low.startswith('/promote'):
         if _sender_is_owner(m):
             _cmd_promote(m)
@@ -3454,6 +3455,8 @@ def main():
     except Exception as e:
         log.exception('starting live SL watchdog failed: %s', e)
     watchdog.start()                                  # A3: a no-op unless WATCHDOG_ENABLED + WATCHDOG_URL + the read-only key; never raises, never touches trades.LOCK
+    import weightprobe
+    weightprobe.start(SHUTDOWN)                       # A26: a no-op unless WEIGHT_PROBE (read-only weight samples for the fetch-time decision); never raises
     if config.LIVE_USER_STREAM:                       # default OFF: with it the live reconcile also runs on every order/account event (TP fills seen in seconds, not at the next hourly cycle)
         try:
             execution.live_start_user_stream(STATE)

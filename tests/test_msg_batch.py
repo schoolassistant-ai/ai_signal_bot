@@ -119,7 +119,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('LIVE_BALANCE_FAIL_BLOCK', 'true' if config.LIVE_BALANCE_FAIL_BLOCK else 'false', 'default'),
                                         ('SIZE_AT_PRICE_NOW', 'true' if config.SIZE_AT_PRICE_NOW else 'false', 'default'),
                                         ('TELEGRAM_ASYNC_LIVE', 'true' if config.TELEGRAM_ASYNC_LIVE else 'false', 'default'),
-                                        ('SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'true' if config.SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM else 'false', 'default')]
+                                        ('SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'true' if config.SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM else 'false', 'default'),
+                                        ('WEIGHT_PROBE', 'true' if config.WEIGHT_PROBE else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -182,6 +183,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• SIZE_AT_PRICE_NOW = false (default)\n'
                                          '• TELEGRAM_ASYNC_LIVE = false (default)\n'
                                          '• SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM = false (default)\n'
+                                         '• WEIGHT_PROBE = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 
