@@ -1,6 +1,6 @@
 # PREREG addendum - batch-1 (B1 / B2 / B3) re-run on the PIT spot baseline
 
-**STATUS: DRAFT 2026-12-04 (v1). NOT frozen.** The rules, thresholds, criteria and Holm families of PREREG_B1_SL_MANAGEMENT (frozen 2026-11-18), PREREG_B2_MACRO_EVENTS (frozen 2026-11-18, event file sha256 3fe48645...) and PREREG_B3_CONCENTRATION (frozen 2026-11-19) are NOT changed. This addendum lists only what the move from the futures T1.1d build to the point-in-time spot walk-forward forces, plus the stress column Ahmed asked for on 2026-12-04. Frame: DESIGN_STRATEGY_LAB section 11 order ("batch-1 tests on PIT"); run together with S0L (PREREG_S0L_LABEL section 9) in ONE report-only run; batch-1 is never read by the S0L verdict and S0L never enters a batch-1 family.
+**STATUS: FROZEN 2026-12-05 (v2; Ahmed's answers to the three open items folded in, section 7).** The rules, thresholds, criteria and Holm families of PREREG_B1_SL_MANAGEMENT (frozen 2026-11-18), PREREG_B2_MACRO_EVENTS (frozen 2026-11-18, event file sha256 3fe48645...) and PREREG_B3_CONCENTRATION (frozen 2026-11-19) are NOT changed. This addendum lists only what the move from the futures T1.1d build to the point-in-time spot walk-forward forces, plus the stress column Ahmed asked for on 2026-12-04. Frame: DESIGN_STRATEGY_LAB section 11 order ("batch-1 tests on PIT"); run together with S0L (PREREG_S0L_LABEL section 9) in ONE report-only run; batch-1 is never read by the S0L verdict and S0L never enters a batch-1 family.
 
 ## 1. Data (replaces "Baselines and data" / "Data / protocol" of each prereg)
  * Signals: the walk-forward signals of the Gate-0 PIT run (PREREG_GATE0_PIT, frozen 2026-12-03): spot xs1 recipe, point-in-time universe, `MONTHLY_END_MS=1796169600000`, train_q95, quarterly folds, 365 d minimum train, purge >= 48 h, tier **vol24 >= 5M$** (the live spot filter; the futures studies used 10M$). Expected about 89 000 tier signals (the Gate-0 PIT log: 89 035).
@@ -23,7 +23,7 @@
 ## 4. Stress and lower bounds (Ahmed 2026-12-04: the stress-adjusted lower bound next to every result)
  * Each study runs twice in the same process: **base** (no extra slippage: the frozen convention, the verdict) and **STRESS** (0.03 R extra stop-market slippage on every stop-loss exit, original or moved stop; `XR.STOP_SLIP_R`, restored afterwards). A verdict that changes under the stress is reported as "fragile" (P-series 0.7 convention), not a pass.
  * Next to every baseline and every rule / strategy row: mean R, the frozen per-trade SE, the **day-block SE** (cluster sums by UTC signal day, P-series 0.4) and the 95 % lower bound from the day-block SE, unstressed AND stressed.
- * Verdicts use the frozen statistics (paired per-trade t, Holm per baseline). Proposal (open item a): a pass whose paired difference has a day-block t < 2 is printed as "not robust to day clustering" and does NOT count as a screen pass.
+ * Verdicts use the frozen statistics (paired per-trade t, Holm per baseline). Decided (section 7a): a pass whose paired difference has a day-block t < 2 is printed as "not robust to day clustering" and does NOT count as a screen pass.
 
 ## 5. What a pass means
 The PIT walk-forward has been looked at (Gate 0, L0), so any pass is a SCREEN (P-series 0.3): it becomes a shadow candidate (B1: a shadow exit plan; B2 / B3: a shadow entry rule), and a live change is Ahmed's decision after the shadow evidence. Nothing here changes risk settings, the SL rule (B1 moves an SL only toward profit) or the live plan.
@@ -31,7 +31,7 @@ The PIT walk-forward has been looked at (Gate 0, L0), so any pass is a SCREEN (P
 ## 6. Run
 Flag `MONTHLY_BATCH1_PIT=true` (new, default off), report-only, in the same run as `MONTHLY_S0L=true` (variables in PREREG_S0L_LABEL section 9). Order inside the run: S0L block first, then batch-1 (B1, B2, B3; each isolated: a failing study never stops the others or S0L). Cost: about 89 000 signals x (B1 ~ 12 specs, B2 4 rules, B3 3 rules) x 2 arms, the same order as the batch-2 SL-variants block (12 specs on 89 035 signals) times about 4; memory: paths are kept only for taken trades. The no-lookahead reviewer checks the adapter (re-indexing, signal filter, locate) before the run.
 
-## 7. Open items for Ahmed (closed at freeze)
- a. Day-block robustness: a pass with day-block t < 2 = "not robust", not a screen pass (proposal: yes; the frozen B-series used per-trade SEs, which the P-series replaced because signals cluster by day).
- b. B3's X = 25 %: keep the futures value (proposal: keep; a spot-derived X would be a new experiment and would need a descriptive spot dump first).
- c. Risk: verdicts at 0.25 % as frozen; the 0.35 % cells printed descriptively next to them (proposal: yes, print only).
+## 7. Decisions (Ahmed 2026-12-05, closed at this freeze)
+ a. Day-block robustness: a pass with day-block t < 2 = "not robust", not a screen pass: YES ( the frozen B-series used per-trade SEs, which the P-series replaced because signals cluster by day).
+ b. B3's X = 25 %: KEPT (the futures value; a spot-derived X would be a new experiment and would need a descriptive spot dump first).
+ c. Risk: verdicts at 0.25 % as frozen; the 0.35 % cells printed descriptively next to them, never a verdict: YES.
