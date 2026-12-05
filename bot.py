@@ -3378,6 +3378,15 @@ def commands():
                 log.exception('update handling failed: %s', e)
 
 
+_HC_BAN = {'n': 0}           # A28: banned cycles in a row (memory only: a restart starts again at 0)
+
+
+def _is_ban_only(degraded):
+    """A28: True when the cycle was degraded ONLY by a Binance rate-limit ban on the kline fetch (run_cycle's 'market data unavailable: rate-limited (...)').
+    A fetch timeout, a missing BTC frame, 'no universe' or an exception are NOT ban-only and keep paging at once."""
+    return str(degraded).startswith('market data unavailable: rate-limited (')
+
+
 def _run_hourly_cycle():
     """One iteration of main()'s hourly loop: run_cycle() plus the optional dead-man heartbeat
     (healthcheck.ping_ok()/ping_fail() - no-op unless HEALTHCHECK_URL is set). Extracted out of
@@ -3390,10 +3399,20 @@ def _run_hourly_cycle():
         watchdog.beat('cycle')                                        # A3: the hourly cycle finished (one dict write, never raises)
         if degraded:       # T0.4f: signals were skipped this cycle - healthchecks must show it, not a green ping
             log.warning('degraded cycle: %s', degraded)
-            healthcheck.ping_fail(f'degraded: {degraded}'[:200])
+            if config.HEALTHCHECK_BAN_AS_LOG and _is_ban_only(degraded):
+                _HC_BAN['n'] += 1
+                if _HC_BAN['n'] < config.HEALTHCHECK_BAN_FAIL_AFTER:     # A28: alive but banned - recorded on the check, no page; the Nth in a row pages
+                    healthcheck.ping_log(f"degraded (ban {_HC_BAN['n']}/{config.HEALTHCHECK_BAN_FAIL_AFTER}): {degraded}"[:200])
+                else:
+                    healthcheck.ping_fail(f"degraded ({_HC_BAN['n']} banned cycles in a row): {degraded}"[:200])
+            else:
+                _HC_BAN['n'] = 0
+                healthcheck.ping_fail(f'degraded: {degraded}'[:200])
         else:
+            _HC_BAN['n'] = 0
             healthcheck.ping_ok()
     except Exception as e:
+        _HC_BAN['n'] = 0
         log.exception('cycle failed: %s', e)
         try:
             telegram.send(f'⚠️ خطأ في الدورة: {html.escape(str(e)[:300])}')

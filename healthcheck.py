@@ -34,6 +34,17 @@ def ping_ok():
         log.warning('healthcheck ping (ok) failed: %s', _redact(e))
 
 
+def ping_log(reason):
+    """A28: healthchecks.io's /log endpoint - the event (with the reason as body) is recorded on the check WITHOUT changing its status. Never raises."""
+    if not config.HEALTHCHECK_URL:
+        return
+    try:
+        url = config.HEALTHCHECK_URL.rstrip('/') + '/log'
+        requests.post(url, data=str(reason)[:500], timeout=config.HEALTHCHECK_TIMEOUT_SECONDS)
+    except Exception as e:
+        log.warning('healthcheck ping (log) failed: %s', _redact(e))
+
+
 def ping_fail(reason):
     """Call if a cycle raises, with a short reason. Never raises."""
     if not config.HEALTHCHECK_URL:
