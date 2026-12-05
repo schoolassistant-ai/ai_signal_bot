@@ -200,6 +200,36 @@ def test_the_monthly_stages_are_opt_in_and_restore_the_global(world, tmp_path):
     assert 'S0L: NOT RUN - the pre-registered inputs' in r0['digest'] and 's0l' not in [g['stage'] for g in r0['g5']] and 'BATCH 1' not in r0['digest']
 
 
+def test_the_035_rows_leave_every_verdict_identical(world, tmp_path, monkeypatch):
+    """PREREG_BATCH1_PIT 7c: the 0.35 % rows are descriptive. The same run with and without them gives identical verdicts, study results and day-block rows."""
+    import conc_research as CR
+    import macro_research as MR
+    import sl_research as SR
+    orig = {(m, n): getattr(m, n) for m in (SR, MR, CR) for n in ('equity', 'mtm_maxdd')}
+    runs = {}
+    for tag, desc in (('off', None), ('on', 0.0035)):
+        monkeypatch.setattr(B1P, 'DESC_RISK', desc)
+        (tmp_path / tag).mkdir()
+        cfg = cfg_for(tmp_path / tag, champion_dir=str(world['cdir']), report_only=True, batch1_pit=True, batch2=False, stability_windows=0, stop_slip_r=0.03)
+        r = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=FakeS3(), notify=lambda t: None, log=lambda *a: None)
+        runs[tag] = r['batch2']['batch1_pit']
+        assert all(getattr(m, n) is f for (m, n), f in orig.items())          # the tap is always removed
+    off, on = runs['off'], runs['on']
+    assert on['verdicts'] == off['verdicts'] and on['verdicts']
+    for arm in ('base', 'stress'):
+        assert on['arms'][arm]['results'] == off['arms'][arm]['results']
+        assert on['arms'][arm]['export'] == off['arms'][arm]['export']
+        assert not any(off['arms'][arm]['risk'].values())
+    rows = [v for e in on['arms']['base']['risk'].values() for v in e.values()]
+    assert rows and all(v is not None for v in rows)
+    for v in rows:
+        a, b = v['0.25%'], v['0.35%']
+        assert b['maxdd_pct'] <= a['maxdd_pct'] + 1e-9                          # more risk per trade: a deeper (more negative) drawdown
+        assert (b['ret_pct'] > a['ret_pct']) == (a['ret_pct'] > 0) or a['ret_pct'] == 0
+    bl = on['arms']['base']['results']['B1']['baselines']['CURRENT']
+    assert on['arms']['base']['risk']['B1']['CURRENT/baseline']['0.25%']['mtm_maxdd_pct'] == pytest.approx(bl['mtm'] * 100, abs=0.01)   # the 0.25 % column IS the verdict's number
+
+
 def test_make_cfg_flags():
     c = M.make_cfg({})
     assert c['s0l'] is False and c['batch1_pit'] is False

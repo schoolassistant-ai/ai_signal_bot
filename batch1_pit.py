@@ -14,13 +14,98 @@ HOUR_MS = 3_600_000
 STRESS_DEFAULT = 0.03
 A0_EXPECT = dict(n=2290, n_tol=1, mean=0.1111, mean_tol=0.002)     # G-PIT-1: the Gate-0 PIT arm (CURRENT taken, c2 off, unstressed)
 TABLE_N_TOL, TABLE_MEAN_TOL = 0.005, 0.002                          # G-PIT-2: the stressed baselines vs the same run's decision table
-DAYBLOCK_DEMOTES = True                                             # PREREG_BATCH1_PIT open item a (proposal): a pass with day-block t < 2 is "not robust", not a screen pass
+DAYBLOCK_DEMOTES = True                                             # PREREG_BATCH1_PIT 7a (frozen 2026-12-05): a pass with day-block t < 2 is "not robust", not a screen pass
+VERDICT_RISK = 0.0025                                               # the frozen verdict risk = exit_research.equity / mtm_maxdd's default (the studies never pass another one)
+DESC_RISK = 0.0035                                                  # PREREG_BATCH1_PIT 7c: printed next to the verdict numbers, descriptive only (None = off)
 Z95 = 1.96
 PASS_WORDS = ('IMPROVEMENT', 'RISK REDUCTION')
 
 
 class Batch1Stop(RuntimeError):
     pass
+
+
+def _akey(*arrs):
+    import hashlib
+    m = hashlib.blake2b(digest_size=16)
+    for a in arrs:
+        a = np.ascontiguousarray(np.asarray(a, dtype=np.float64))
+        m.update(str(a.shape).encode())
+        m.update(a.tobytes())
+    return m.hexdigest()
+
+
+class RiskTap:
+    """Report only (PREREG_BATCH1_PIT 7c). While installed, every exit_research.equity / mtm_maxdd call a study makes at the verdict risk returns the ORIGINAL result unchanged
+    (the verdicts are untouched) and the same call is repeated at `risk` on the same trades, weights and paths; both are recorded by the trade set (entry hours, R) and the weight,
+    so a study row is found again from its export (h, R). Nothing a study computes reads these records."""
+    NAMES = ('equity', 'mtm_maxdd')
+
+    def __init__(self, risk):
+        self.risk = float(risk)
+        self.rec = {}
+        self._saved = []
+
+    def _put(self, h, R, weight, kind, vals):
+        self.rec.setdefault(_akey(h, R), {}).setdefault(None if weight is None else _akey(weight), {})[kind] = vals
+
+    def install(self, modules):
+        eq0, mtm0 = XR.equity, XR.mtm_maxdd
+
+        def equity(h, hold, R, risk=VERDICT_RISK, weight=None):
+            res = eq0(h, hold, R, risk, weight=weight)
+            if risk == VERDICT_RISK:
+                self._put(h, R, weight, 'eq', (res, eq0(h, hold, R, self.risk, weight=weight)))
+            return res
+
+        def mtm_maxdd(h, hold, R, paths, risk=VERDICT_RISK, weight=None):
+            res = mtm0(h, hold, R, paths, risk, weight=weight)
+            if risk == VERDICT_RISK:
+                self._put(h, R, weight, 'mtm', (res, mtm0(h, hold, R, paths, self.risk, weight=weight)))
+            return res
+        for mod in modules:
+            for nm, fn in (('equity', equity), ('mtm_maxdd', mtm_maxdd)):
+                if hasattr(mod, nm):
+                    self._saved.append((mod, nm, getattr(mod, nm)))
+                    setattr(mod, nm, fn)
+        return self
+
+    def remove(self):
+        while self._saved:
+            mod, nm, fn = self._saved.pop()
+            setattr(mod, nm, fn)
+
+    def lookup(self, h, R, w=None):
+        """The verdict-risk and `risk` numbers of one row: dict(ret, dd, mtm) per risk, or None. The weight the study used: the export's w if a call used it, else unweighted, else the only one."""
+        recs = self.rec.get(_akey(h, R))
+        if not recs:
+            return None
+        wk = None if w is None else _akey(w)
+        r = recs.get(wk) if wk in recs else recs.get(None) if None in recs else next(iter(recs.values())) if len(recs) == 1 else None
+        if not r or 'eq' not in r:
+            return None
+        out = {}
+        for i, rk in enumerate((VERDICT_RISK, self.risk)):
+            (ret, dd) = r['eq'][i]
+            out[rk] = dict(ret_pct=round(ret * 100, 2), maxdd_pct=round(dd * 100, 2), mtm_maxdd_pct=round(r['mtm'][i] * 100, 2) if 'mtm' in r else None)
+        return out
+
+
+def _risk_rows(study, ex, tap):
+    if tap is None:
+        return {}
+    out = {}
+    for (p, row), e in ex.items():
+        h, R = (e['own_h'], e['own_R']) if study == 'B2' and row != 'baseline' else (e['h'], e['R'])
+        out[(p, row)] = tap.lookup(h, R, e.get('w'))
+    return out
+
+
+def _fmt_risk(x):
+    if not x:
+        return 'n/a'
+    return ' ; '.join(f"{rk * 100:g} %{' (verdict)' if rk == VERDICT_RISK else ''}: return {v['ret_pct']:+.1f} %, maxDD {v['maxdd_pct']:.1f} %, MTM maxDD "
+                      f"{'n/a' if v['mtm_maxdd_pct'] is None else format(v['mtm_maxdd_pct'], '.1f') + ' %'}" for rk, v in x.items())
 
 
 def densify(a):
@@ -147,11 +232,12 @@ def run_batch1(D, raw, grid0_ms, span_h, folds, tier_usd, stress, table=None, lo
     try:
         for arm, slip in (('base', 0.0), ('stress', float(stress))):
             XR.STOP_SLIP_R = slip
-            A = dict(results={}, text={}, export={}, gates=[])
+            A = dict(results={}, text={}, export={}, gates=[], risk={})
             out['arms'][arm] = A
             for study in studies:
                 ex = {}
                 t0 = time.time()
+                tap = RiskTap(DESC_RISK).install((SR, MR, CR)) if DESC_RISK else None
                 try:
                     if study == 'B1':
                         res, text = SR.run_sl_study(sig, loader, grid0_ms, span_h, log=log, guard_fn=guard_fn, regression=None, export=ex)
@@ -173,11 +259,15 @@ def run_batch1(D, raw, grid0_ms, span_h, folds, tier_usd, stress, table=None, lo
                         res, text = CR.run_conc_study(sig, tab, lo, loader, grid0_ms, span_h, log=log, guard_fn=guard_fn, regression=None, export=ex)
                         text = g4 + '\n' + text
                     A['results'][study], A['text'][study], A['export'][study] = res, text, _summ(study, ex, grid0_ms)
+                    A['risk'][study] = _risk_rows(study, ex, tap)
                 except Exception as e:  # noqa: BLE001  (each study isolated)
                     if isinstance(e, Batch1Stop) and study == 'B1':
                         raise
                     A['results'][study], A['text'][study] = None, f'{study}: NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:300]})'
                     continue
+                finally:
+                    if tap is not None:
+                        tap.remove()
                 log(f'  batch1 {arm} {study}: {int(time.time() - t0)} s')
                 # the PIT gates on this study's baselines
                 bl = res.get('baselines') or {}
@@ -217,6 +307,10 @@ def run_batch1(D, raw, grid0_ms, span_h, folds, tier_usd, stress, table=None, lo
             if b and b.get('diff'):
                 line += f" || {b['diff_kind']} base {_fmt_db(b['diff'])} | STRESS {_fmt_db(s and s.get('diff'))}"
             L.append(line)
+            if DESC_RISK:
+                rb = out['arms']['base']['risk'].get(study, {}).get(key)
+                rs = out['arms']['stress']['risk'].get(study, {}).get(key)
+                L.append(f"      risk {VERDICT_RISK * 100:g} % (verdict) vs {DESC_RISK * 100:g} % (descriptive, never a verdict): base {_fmt_risk(rb)} | STRESS {_fmt_risk(rs)}")
             if key[1] == 'baseline':
                 continue
             v0, v1 = vb.get(key), vs.get(key)
@@ -233,6 +327,7 @@ def run_batch1(D, raw, grid0_ms, span_h, folds, tier_usd, stress, table=None, lo
     for arm in out['arms'].values():                           # the per-trade exports are large: keep only the summaries in the results
         arm.pop('text', None)
         arm['export'] = {st: {f'{k[0]}/{k[1]}': v for k, v in e.items()} for st, e in arm['export'].items()}
+        arm['risk'] = {st: {f'{k[0]}/{k[1]}': (None if v is None else {f'{rk * 100:g}%': x for rk, x in v.items()}) for k, v in e.items()} for st, e in arm['risk'].items()}
         arm['results'] = {st: (None if r is None else {k: v for k, v in r.items() if k != 'baselines'} | {'baselines': {p: {kk: vv for kk, vv in b.items() if kk != 'rows'} | {'rows': {rr: {kk: vv for kk, vv in rv.items() if kk in ('verdict', 'mean', 'diff', 'd', 'se', 't', 'holm_p', 'mtm', 'calmar', 'n', 'n_aff')} for rr, rv in (b.get('rows') or {}).items()}} for p, b in (r.get('baselines') or {}).items()}})
                           for st, r in arm['results'].items()}
     return out, '\n'.join(L)
