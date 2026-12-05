@@ -26,6 +26,8 @@ SL_RISKS = (0.0025, 0.0035)
 TABLE_RISKS = (0.0025, 0.0035, 0.005, 0.0075, 0.01)
 SIX_MONTHS_H = int(6 * 730.5)
 STOP_FLOOR = 0.85
+EPISODE_GAP_H = 30 * 24                   # stop firings of overlapping windows more than 30 days apart count as separate episodes
+EQS_PLAN, EQS_RISKS, EQS_CAP, EQS_STRESS_DEFAULT = 'CURRENT', (0.0025, 0.003, 0.0035), 5, 0.03      # the equity-stop frequency study (report only, 2026-12-04)
 CAP_PLAN, CAP_RISKS, CAPS = 'TP2', (0.0025, 0.0035, 0.005), (5, 10)
 STAB_PLANS, STAB_CAPS, STAB_RISKS, STAB_STEP_H = ('TP2', 'TP3', 'CURRENT'), (5, 10), (0.0025, 0.0035), 72      # stability windows: the fold offsets move by 3 days per window
 MARGIN_RISKS = (0.0025, 0.0035, 0.005, 0.01)
@@ -249,7 +251,7 @@ def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONT
     h, cid, side, score, hold = sig['h'][ix], sig['cid'][ix], sig['side'][ix], sig['score'][ix], sim['hold'][ix]
     Rv = R[ix]
     paths = [sim['path'][k] for k in ix]
-    res = {hz: {(c2, r): dict(stop=[], minq=[], final=[]) for c2 in c2_modes for r in risks} for hz in ('6m', 'to_end')}
+    res = {hz: {(c2, r): dict(stop=[], minq=[], final=[], mdd=[], fire=[]) for c2 in c2_modes for r in risks} for hz in ('6m', 'to_end')}
     starts = np.arange(lo_h, hi_h, step_h)
     n_used = {'6m': 0, 'to_end': 0}
     for s in starts:
@@ -275,9 +277,13 @@ def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONT
                 for risk in risks:
                     eq = curves[risk][:max(last + 1, 1)]
                     cell = res[hz][(c2name, risk)]
-                    cell['stop'].append(bool((eq < STOP_FLOOR).any()))
+                    below = np.nonzero(eq < STOP_FLOOR)[0]
+                    cell['stop'].append(bool(len(below)))
                     cell['minq'].append(float(min(1.0, eq.min()) - 1.0))
                     cell['final'].append(float(eq[-1] - 1.0))
+                    cell['mdd'].append(float(np.min(eq / np.maximum.accumulate(np.r_[1.0, eq])[1:]) - 1.0))     # in-window MTM maxDD, peak to trough (the peak includes the start)
+                    if len(below):
+                        cell['fire'].append(int(t0 + below[0]))                       # the hour the stop would first fire in this window
     out = {'starts': n_used, 'horizon_h': horizon_h, 'cells': {}}
     for hz in res:
         for (c2name, risk), v in res[hz].items():
@@ -285,8 +291,23 @@ def rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=SIX_MONT
                 continue
             out['cells'][f'{hz}|{c2name}|{risk * 100:g}%'] = dict(starts=len(v['stop']), stop_share=round(float(np.mean(v['stop'])) * 100, 1), median_min_equity_pct=round(float(np.median(v['minq'])) * 100, 1),
                                                                  worst_min_equity_pct=round(float(np.min(v['minq'])) * 100, 1), median_return_pct=round(float(np.median(v['final'])) * 100, 1),
-                                                                 worst_return_pct=round(float(np.min(v['final'])) * 100, 1))
+                                                                 worst_return_pct=round(float(np.min(v['final'])) * 100, 1),
+                                                                 median_maxdd_pct=round(float(np.median(v['mdd'])) * 100, 1), worst_maxdd_pct=round(float(np.min(v['mdd'])) * 100, 1),
+                                                                 n_stop=int(np.sum(v['stop'])), stop_episodes=stop_episodes(v['fire'], grid0_ms))
     return out
+
+
+def stop_episodes(fire_hours, grid0_ms, gap_h=EPISODE_GAP_H):
+    """Overlapping weekly windows share their bad weeks: the first-fire hours of all windows grouped into EPISODES (a new episode when the next first-fire hour is more than `gap_h` after the
+    previous one). Returns a list of (first date, last date, number of windows) - the honest count of separate stop events."""
+    out = []
+    for f in sorted(set(int(x) for x in fire_hours)):
+        if out and f - out[-1][1] <= gap_h:
+            out[-1][1] = f
+        else:
+            out.append([f, f])
+    n = [sum(1 for x in fire_hours if a <= x <= b) for a, b in out]
+    return [(_date(grid0_ms, a), _date(grid0_ms, b), k) for (a, b), k in zip(out, n)]
 
 
 def fmt_rolling(plan, r, risks, tag=''):
@@ -298,6 +319,61 @@ def fmt_rolling(plan, r, risks, tag=''):
                 if c:
                     L.append(f"  {plan:<7} {title:<24} {c2name.replace('_', ' '):<6} risk {risk * 100:g}%".ljust(62) + f": stop fires in {c['stop_share']:5.1f} % of {c['starts']} starts | min equity vs start median {c['median_min_equity_pct']:+6.1f} %, worst {c['worst_min_equity_pct']:+6.1f} % | "
                              f"final return median {c['median_return_pct']:+7.1f} %, worst {c['worst_return_pct']:+7.1f} %")
+    return L
+
+
+# ------------------------------------------------------------------------------------------------ the equity-stop frequency study (report only)
+def equity_stop_study(D, raw, grid0_ms, folds, tier_usd, stress=EQS_STRESS_DEFAULT, plan=EQS_PLAN, risks=EQS_RISKS, cap=EQS_CAP, halves=None, horizon_h=SIX_MONTHS_H):
+    """How often the bot's 15 % equity stop (equity below 85 % of the START) would fire for a fresh book started on every weekly date, 6 months forward, plan `plan`, cap `cap`, c2 off, no funding;
+    per risk: stop share, episodes (stop_episodes), in-window MTM maxDD and min equity vs start (median / worst), final return (median / worst); plus the full-period cell and the trades' mean R
+    with its day-block 95 % lower bound. Two arms: 'base' (the frozen convention, no slippage) and 'stress' (`stress` R extra stop-market slippage on every stop-loss exit). XR.STOP_SLIP_R is
+    set per arm and ALWAYS restored."""
+    import pit_universe as PU
+    lo_h, hi_h = int(folds[0][0]), int(folds[-1][1])
+    spec = {plan: dict(plan=plan, moves=(), tie='pess')}
+    prev = XR.STOP_SLIP_R
+    out = dict(plan=plan, cap=cap, risks=list(risks), stress=float(stress), horizon_h=int(horizon_h), arms={})
+    try:
+        for arm, slip in (('base', 0.0), ('stress', float(stress))):
+            XR.STOP_SLIP_R = slip
+            sig, sims = simulate_all(D, raw, grid0_ms, spec, tier_usd)
+            sim = sims[plan]
+            full = plan_cells(sig, sim, risks, grid0_ms, cap=cap, c2_modes=('c2_off',))
+            roll = rolling_start_risk(sig, sim, risks, grid0_ms, lo_h, hi_h, horizon_h=horizon_h, cap=cap, c2_modes=('c2_off',))
+            ix = np.nonzero(np.isfinite(sim['R']))[0]
+            tk = ix[XR.portfolio(sig['h'][ix], sig['cid'][ix], sim['hold'][ix], sig['score'][ix], sig['side'][ix], cap=cap)]
+            ts = (int(grid0_ms) + sig['h'][tk].astype(np.int64) * HOUR_MS) // 1000
+            gm = [time.gmtime(int(t)) for t in ts]
+            st = PU.arm_stats(sim['R'][tk], [int(t) // 86400 for t in ts], [f"{g.tm_year}H{1 if g.tm_mon <= 6 else 2}" for g in gm], halves)
+            out['arms'][arm] = dict(slip=slip, stats=st, full=full, rolling=roll)
+    finally:
+        XR.STOP_SLIP_R = prev
+    return out
+
+
+def fmt_equity_stop(r):
+    n6 = next(iter(r['arms'].values()))['rolling']['starts']['6m']
+    L = [f"EQUITY-STOP FREQUENCY (descriptive, report only; risk changes are Ahmed's decision): plan {r['plan']}, cap {r['cap']}, one position per coin, c2 off, label cost, no funding. A fresh book from every "
+         f"WEEKLY start, followed {r['horizon_h'] / 730.5:.3g} months forward ({n6} starts); the bot's stop = MTM equity below 85 % of the START (execution.live_equity_baseline). 'in-window MTM maxDD' = peak to trough inside the window "
+         f"(the peak includes the start; it is NOT what the stop measures). The windows overlap (weekly starts, 26-week windows): 'episodes' groups the first firings that are at most 30 days apart, "
+         f"the count of SEPARATE stop events. Arms: base = no stop slippage (the frozen convention); STRESS = {r['stress']:g} R extra stop-market slippage on every stop-loss exit."]
+    for arm, a in r['arms'].items():
+        s = a['stats']
+        L.append(f"-- arm {'STRESS ' + format(a['slip'], 'g') + ' R' if arm == 'stress' else 'base'}: {s['n']} trades, mean R {s['mean_R']:+.3f}, day-block SE {s['se_day']:.3f}, lb95 {s['lb95']:+.3f}, "
+                 f"half-years positive {s['halves_pos']}/{s['halves_n']} --")
+        for risk in r['risks']:
+            key = f'{risk * 100:g}%'
+            c = a['rolling']['cells'].get(f'6m|c2_off|{key}')
+            f = a['full']['cells'][f'c2_off|{key}']
+            if not c:
+                L.append(f"  risk {key}: no 6-month window")
+                continue
+            ep = c['stop_episodes']
+            L.append(f"  risk {key:<5}: stop fires in {c['stop_share']:5.1f} % of {c['starts']} starts ({c['n_stop']} starts, {len(ep)} episode{'s' if len(ep) != 1 else ''}"
+                     + (': ' + ', '.join(f'{a0}..{b0} ({k} starts)' if a0 != b0 else f'{a0} ({k})' for a0, b0, k in ep) if ep else '') + ')'
+                     + f" | in-window MTM maxDD median {c['median_maxdd_pct']:+6.1f} %, worst {c['worst_maxdd_pct']:+6.1f} % | min equity vs start median {c['median_min_equity_pct']:+6.1f} %, worst {c['worst_min_equity_pct']:+6.1f} %"
+                     + f" | 6-month return median {c['median_return_pct']:+6.1f} %, worst {c['worst_return_pct']:+6.1f} % | full period: return {f['return_pct']:+.1f} %, MTM maxDD {f['maxdd_mtm_pct']:.1f} %, "
+                     f"worst vs start {f['min_equity_vs_start_pct']:+.1f} %, STOP first {f['stop_first'] or 'never'}")
     return L
 
 

@@ -149,7 +149,7 @@ def _calmar(ret, mtm):
     return ret / abs(mtm) if mtm else float('inf')
 
 
-def run_sl_study(sig, coin_loader, grid0_ms, span_h, log=print, guard_fn=None, regression=T21_BASELINE):
+def run_sl_study(sig, coin_loader, grid0_ms, span_h, log=print, guard_fn=None, regression=T21_BASELINE, export=None):
     """sig: dict h, cid, side, score (test-fold signals of the primary tier, vol24 >= 10M$). coin_loader(cid) -> dense float64 [n,8] raw bars or None.
     regression: the T2.1 baseline numbers the gate 3b compares with (tests only pass None to skip it on synthetic data).
     Returns (results dict, text report). Raises StudyStop on a failed integrity gate."""
@@ -288,6 +288,8 @@ def run_sl_study(sig, coin_loader, grid0_ms, span_h, log=print, guard_fn=None, r
         sb = _stats(B['R'][t_idx])
         base_tpm = sb['n'] / span_months
         base_cal = _calmar(base_ret, base_mtm)
+        if export is not None:                               # report only (batch1_pit: day-block SEs next to every row); nothing below reads it
+            export[(p, 'baseline')] = dict(h=h[t_idx].copy(), R=B['R'][t_idx].copy())
         lines += ['', f'== baseline {p}: n {sb["n"]}, mean R {sb["mean"]:+.3f} (SE {sb["se"]:.3f}), win {sb["win"] * 100:.0f} %, PF {sb["pf"]:.2f}, return {base_ret * 100:+.1f} %, maxDD {base_dd * 100:.1f} %, '
                        f'MTM maxDD {base_mtm * 100:.1f} %, Calmar {base_cal:.2f}, {base_tpm:.1f} trades/month']
         tests = {s: paired(res[p][s]['R'][t_idx] - B['R'][t_idx]) for s in SIDS}
@@ -330,6 +332,8 @@ def run_sl_study(sig, coin_loader, grid0_ms, span_h, log=print, guard_fn=None, r
             cd = float(np.mean(Rs[chg] - plain_R[chg])) if chg.any() else float('nan')
             lines.append(f'{s:<3} {len(t_idx):>4} {Rs.mean():+.3f} {d["mean"]:+.3f} {d["se"]:.3f} {d["t"]:+.1f} {holm_p[s]:.3f}  {(Rs > 0).mean() * 100:3.0f}  {mtm * 100:6.1f} % {cal:6.2f}  '
                          f'{own_tpm:6.1f}   {chg.mean() * 100:5.1f} %  {cd:+.3f}  {verdict}')
+            if export is not None:
+                export[(p, s)] = dict(h=h[t_idx].copy(), R=Rs.copy(), d=diff_i.copy())
             rows_out[s] = dict(mean=float(Rs.mean()), diff=d['mean'], se=d['se'], t=d['t'], holm_p=holm_p[s], win=float((Rs > 0).mean()), mtm=mtm, calmar=cal, ret=ret, maxdd=dd,
                                own_tpm=own_tpm, crit=crit, rcrit=rcrit, boot=bo, pos_halves=pos_h, n_halves=len(halves), verdict=verdict, changed=float(chg.mean()), changed_diff=cd)
             half_d = ' '.join(f'{hk}:{diff_i[hy_t == hk].mean():+.3f}' for hk in halves)

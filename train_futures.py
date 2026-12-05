@@ -603,7 +603,7 @@ def _predict_rows(model, X, idx, chunk=PREDICT_CHUNK):
 
 
 def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUANTILE, guard_fn=None, log=print,
-                     thr_policy='train_q95', calib_days=30, keep=None):
+                     thr_policy='train_q95', calib_days=30, keep=None, gain=None, y_clip=(-2, 2.2)):
     """Fits L and S per fold on the purged past and returns the signals of every test row.
     D rows are grouped by coin in time order.
     thr_policy 'train_q95' (T1.1d, unchanged): thr = quantile of the fitted model's predictions on its own TRAIN rows.
@@ -632,12 +632,15 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
         for side, ycol in (('L', 'RL'), ('S', 'RS')):
             if guard_fn:
                 guard_fn(f'F fold {fi} {side}')
-            m = lgb.train(params, lgb.Dataset(D['X'][tr], D[ycol][tr].clip(-2, 2.2)), rounds)
+            m = lgb.train(params, lgb.Dataset(D['X'][tr], D[ycol][tr].clip(*y_clip)), rounds)   # y_clip default = today's (-2, 2.2); only S0L's A1 passes another cap
             if thr_policy == 'calib30':
                 thr[side] = float(np.quantile(_predict_rows(m, D['X'], ca), quantile))   # the calibration slice only (no test row, no label)
             else:
                 thr[side] = float(np.quantile(m.predict(D['X'][tr]), quantile))     # TRAIN predictions only
             preds[side] = m.predict(D['X'][te])
+            if gain is not None:                              # report only (S0L): the gain importance summed over folds per side; the model and the signals are unchanged
+                g = np.asarray(m.feature_importance(importance_type='gain'), dtype=np.float64)
+                gain[side] = g if gain.get(side) is None else gain[side] + g
             del m
         if keep is not None:                                  # T2.0 research: the fold's per-row predictions/thresholds (read-only copy, the signals below are unchanged)
             keep['pL'][te], keep['pS'][te], keep['thrL'][te], keep['thrS'][te] = preds['L'], preds['S'], thr['L'], thr['S']

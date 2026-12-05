@@ -125,7 +125,7 @@ def apply_risk_row(h, hold, R, paths, weight, risk):
 
 
 # ------------------------------------------------------------------------------------------------ the study
-def run_conc_study(sig, table, lo, coin_loader, grid0_ms, span_h, log=print, guard_fn=None, regression=None, x=X_BURST, n_hour=N_HOUR):
+def run_conc_study(sig, table, lo, coin_loader, grid0_ms, span_h, log=print, guard_fn=None, regression=None, x=X_BURST, n_hour=N_HOUR, export=None):
     """sig: dict h, cid, side, score (test-fold signals of the primary tier, vol24 >= 10M$). table / lo: signal_dump.hourly_table output (n_eligible, n_long, n_short per hour from lo).
     coin_loader(cid) -> dense float64 [n,8] raw bars or None. regression: the T2.1 numbers the baselines AND c2 must reproduce (tests pass None to skip). Returns (results, text)."""
     import features as F
@@ -244,6 +244,8 @@ def run_conc_study(sig, table, lo, coin_loader, grid0_ms, span_h, log=print, gua
         hy_b = grid_half[t_idx]
         bv = variant(h[t_idx], hb, Rb, side[t_idx], [paths[p][k] for k in t_idx], hy_b)
         sb = _stats(Rb)
+        if export is not None:                               # report only (batch1_pit: day-block SEs next to every row); nothing below reads it
+            export[(p, 'baseline')] = dict(h=h[t_idx].copy(), R=Rb.copy())
         c2 = variant(h[t_idx], hb, Rb, side[t_idx], [paths[p][k] for k in t_idx], hy_b, rules[p]['c2']['w'][t_idx])
         lines += ['', f'== baseline {p}: n {sb["n"]}, mean R {sb["mean"]:+.3f} (SE {sb["se"]:.3f}), win {sb["win"] * 100:.0f} %, PF {sb["pf"]:.2f}, return {bv["ret"] * 100:+.1f} %, maxDD {bv["dd"] * 100:.1f} %, '
                        f'MTM maxDD {bv["mtm"] * 100:.1f} %, Calmar {bv["calmar"]:.2f}, {sb["n"] / span_months:.1f} trades/month',
@@ -294,6 +296,8 @@ def run_conc_study(sig, table, lo, coin_loader, grid0_ms, span_h, log=print, gua
                          f'(bootstrap median {bo_c2[0] * 100:+.1f} [{bo_c2[1] * 100:+.1f}, {bo_c2[2] * 100:+.1f}]); return {v["ret"] * 100:+.1f} % vs {bv["ret"] * 100:+.1f} % (c2 {c2["ret"] * 100:+.1f} %); '
                          f'half-years with positive return {v["pos_halves"]}/{v["n_halves"]}; power count {power_n} ({"burst hours" if r == "h3" else "affected trades"}); '
                          f'criteria c-i..c-v {"".join("Y" if x_ else "n" for x_ in crit)} | IMPROVEMENT test (report) {"".join("Y" if x_ else "n" for x_ in imp)}{" = IMPROVEMENT" if all(imp) else ""}')
+            if export is not None:
+                export[(p, r)] = dict(h=h[ti].copy(), R=Rr.copy(), w=wr.copy())
             rows_out[r] = dict(n=int(len(ti)), mean=float(Rr.mean()), diff=d['mean'], se=d['se'], t=d['t'], holm_p=holm_p[r], affected=affected, power_n=int(power_n), mtm=v['mtm'], calmar=v['calmar'], ret=v['ret'],
                                boot=bo, boot_vs_c2=bo_c2, crit=[bool(c_) for c_ in crit], adds_over_c2=bool(extra), improvement_report=bool(all(imp)), verdict=verdict, trades_per_month=len(ti) / span_months)
         out['baselines'][p] = dict(n=int(len(t_idx)), mean=sb['mean'], mtm=bv['mtm'], calmar=bv['calmar'], c2=dict(mtm=c2['mtm'], calmar=c2['calmar'], ret=c2['ret']), rows=rows_out)

@@ -65,6 +65,10 @@ def make_cfg(env=None, workdir=None):
                 pit_universe=(e.get('MONTHLY_PIT_UNIVERSE') or '').lower() == 'true',     # report-only run: the point-in-time universe (pit_universe.py, PREREG_GATE0_PIT), default off
                 stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)),      # report-only run: shifted walk-forward windows (0 = off)
                 attr_dump=(e.get('MONTHLY_ATTR_DUMP') or '').lower() == 'true',      # report-only run: the P2 attribute dump (attr_dump.py), default off
+                eqstop_study=(e.get('MONTHLY_EQSTOP_STUDY') or '').lower() == 'true',      # report-only run: the equity-stop frequency study (spot_report.equity_stop_study), default off
+                batch2=(e.get('MONTHLY_BATCH2') or '').lower() != 'false',      # report-only run: batch 2 (rolling starts / SL variants / funding / caps), default ON; 'false' skips it
+                s0l=(e.get('MONTHLY_S0L') or '').lower() == 'true',      # report-only run: S0L, the label = the live CURRENT plan (s0l_research.py, PREREG_S0L_LABEL), default off
+                batch1_pit=(e.get('MONTHLY_BATCH1_PIT') or '').lower() == 'true',      # report-only run: batch 1 (B1 / B2 / B3) on this run's walk-forward (batch1_pit.py, PREREG_BATCH1_PIT), default off
                 stop_slip_r=min(max(float(e.get('MONTHLY_STOP_SLIP_R') or 0.0), 0.0), 0.5))      # report-only run: STRESS extra stop-market slippage in R on every stop-loss exit of the simulated cells (0 = off)
 
 
@@ -336,10 +340,13 @@ def wf_run(D, grid0_ms, cfg, log, guard_fn=None):
     if not folds:
         raise JobError('wf', f'not enough data for a walk-forward fold ({end_h - lo_h} h after warm-up)')
     params = dict(T.PARAMS, num_threads=cfg['threads'])
-    tr, info = T.run_walk_forward(D, folds, lo_h, params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=log)
+    gain = {} if cfg.get('s0l') else None                      # report-only S0L: the gain importance of today's recipe (A0); the models and signals are unchanged
+    tr, info = T.run_walk_forward(D, folds, lo_h, params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=log, gain=gain)
     span_h = folds[-1][1] - folds[0][0]
     res = W.evaluate(tr, grid0_ms, span_h)
     D['wf_signals'] = tr                                       # the walk-forward signals (for the descriptive live-setup block)
+    if gain is not None:
+        D['wf_gain'], D['wf_info'] = gain, info
     return res, info, span_h, folds
 
 
@@ -374,6 +381,39 @@ def _stability(D, raw, grid0, cfg, log, guard_fn=None):
     import spot_report as SRp
     r = SRp.run_stability(D, raw, grid0, lambda shift_h: wf_shifted(D, cfg, shift_h, guard_fn), TIER_USD, D['wf_signals'], n_windows=int(cfg['stability_windows']), log=log)
     return r, chr(10).join(SRp.fmt_stability(r, cfg['threads']))
+
+
+def _s0l(D, raw, grid0, folds, cfg, slip, guard_fn, st, log):
+    """The S0L stage (report only, PREREG_S0L_LABEL): returns (text, results or None). Never raises; XR.STOP_SLIP_R is restored."""
+    import s0l_research as S0
+    import train_futures as T
+    lo_h = cfg['warmup_days'] * 24
+
+    def wf_fn(Dx, params, y_clip):
+        g = {}
+        tr, info = T.run_walk_forward(Dx, folds, lo_h, params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None, gain=g, y_clip=y_clip)
+        return tr, info, g
+
+    def wf_shift_fn(Dx, shift_h, params, y_clip):
+        f = W.make_folds(lo_h + int(shift_h), int(D['hidx'].max()) + 1, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+        if not f:
+            raise JobError('wf', f'not enough data for a shifted walk-forward fold (shift {shift_h} h)')
+        tr, _info = T.run_walk_forward(Dx, f, lo_h + int(shift_h), params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None, y_clip=y_clip)
+        return tr, f
+    pinned = bool(cfg.get('pit_universe')) and cfg.get('end_ms') == S0.PINNED_END_MS
+    if not pinned and not cfg.get('s0l_test_unpinned'):                   # the pre-registered inputs (PREREG_S0L section 4); tests only may run it on a synthetic world
+        return f'S0L: NOT RUN - the pre-registered inputs are MONTHLY_PIT_UNIVERSE=true and MONTHLY_END_MS={S0.PINNED_END_MS}', None
+    if pinned and int(cfg.get('stability_windows', 0)) != S0.N_WINDOWS:                # criterion 8 is ">= 6 of 8": any other count would make the verdict silently NO EVIDENCE
+        return f'S0L: NOT RUN - the pre-registered run has MONTHLY_STABILITY_WINDOWS={S0.N_WINDOWS} (got {cfg.get("stability_windows")})', None
+    try:
+        r, lines = st.run('s0l', S0.run_s0l, D, raw, grid0, folds, cfg, TIER_USD, slip or S0.STRESS_DEFAULT, wf_fn, wf_shift_fn, expected_halves(folds, grid0),
+                          n_windows=max(int(cfg.get('stability_windows', 0)), 1), log=log, a0_info=D.get('wf_info'),
+                          expect=S0.A0_EXPECT if pinned else None)
+        return chr(10).join(lines), r
+    except Exception as e:  # noqa: BLE001
+        return f'S0L: NOT AVAILABLE / STOPPED ({e.__class__.__name__}): {str(e)[:1500]}', None
+    finally:
+        XR.STOP_SLIP_R = slip
 
 
 def wf_shifted(D, cfg, shift_h, guard_fn=None):
@@ -949,13 +989,50 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             except Exception as e:  # noqa: BLE001
                 text_table += chr(10) + f'GATE 0 NUMBERS: NOT AVAILABLE ({e.__class__.__name__})'
             log(text_table)
+            text_eqs, eqs = '', None
+            if cfg.get('eqstop_study'):
+                try:
+                    import spot_report as SRp
+                    eqs = st.run('eqstop', SRp.equity_stop_study, D, raw, grid0, folds, TIER_USD, slip or SRp.EQS_STRESS_DEFAULT, halves=expected_halves(folds, grid0))
+                    text_eqs = chr(10).join(SRp.fmt_equity_stop(eqs))
+                except Exception as e:  # noqa: BLE001
+                    text_eqs = f'EQUITY-STOP FREQUENCY (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+                finally:
+                    XR.STOP_SLIP_R = slip
+                log(text_eqs)
+            text_s0l, s0l = '', None
+            if cfg.get('s0l'):
+                text_s0l, s0l = _s0l(D, raw, grid0, folds, cfg, slip, guard_fn, st, log)
+                log(text_s0l)
+            text_b1, b1 = '', None
+            if cfg.get('batch1_pit'):
+                try:
+                    import batch1_pit as B1P
+                    import s0l_research as S0
+                    pinned = bool(pit) and cfg.get('end_ms') == S0.PINNED_END_MS
+                    b1, text_b1 = st.run('batch1', B1P.run_batch1, D, raw, grid0, span_h, folds, TIER_USD, slip or B1P.STRESS_DEFAULT, table, log=log, guard_fn=guard_fn, pit=bool(pit),
+                                         expect=B1P.A0_EXPECT if pinned else None)
+                except Exception as e:  # noqa: BLE001
+                    text_b1 = f'BATCH 1 ON PIT: NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:200]})'
+                finally:
+                    XR.STOP_SLIP_R = slip
+                log(text_b1)
             batch2, text_b2 = {}, ''
-            try:
-                import spot_report as SRp
-                batch2, text_b2 = st.run('batch2', SRp.run_batch2, D, raw, grid0, span_h, folds, wd, TIER_USD, log)
-            except Exception as e:  # noqa: BLE001
-                text_b2 = f'BATCH 2 (rolling starts / SL variants / funding): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+            if cfg.get('batch2', True):
+                try:
+                    import spot_report as SRp
+                    batch2, text_b2 = st.run('batch2', SRp.run_batch2, D, raw, grid0, span_h, folds, wd, TIER_USD, log)
+                except Exception as e:  # noqa: BLE001
+                    text_b2 = f'BATCH 2 (rolling starts / SL variants / funding): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+            else:
+                text_b2 = 'BATCH 2: skipped (MONTHLY_BATCH2=false)'
             log(text_b2)
+            if eqs is not None:
+                batch2['eqstop'] = eqs
+            if s0l is not None:
+                batch2['s0l'] = s0l
+            if b1 is not None:
+                batch2['batch1_pit'] = b1
             text_attr = ''
             if cfg.get('attr_dump'):
                 try:
@@ -964,7 +1041,10 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_attr = f'P2 ATTRIBUTE DUMP: NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_attr)
             text_stab = ''
-            if int(cfg.get('stability_windows', 0)) > 0:
+            if int(cfg.get('stability_windows', 0)) > 0 and cfg.get('s0l'):
+                text_stab = 'STABILITY OVER SHIFTED WINDOWS: not run separately (MONTHLY_S0L=true: the S0L block refits A0 and A1 on the same shifted windows; its A0_k are those windows)'
+                log(text_stab)
+            elif int(cfg.get('stability_windows', 0)) > 0:
                 try:
                     stab, text_stab = st.run('stability', lambda: _stability(D, raw, grid0, cfg, log, guard_fn))
                     batch2['stability'] = stab
@@ -972,7 +1052,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
+                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
