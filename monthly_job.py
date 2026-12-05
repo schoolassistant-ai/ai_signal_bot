@@ -69,6 +69,7 @@ def make_cfg(env=None, workdir=None):
                 batch2=(e.get('MONTHLY_BATCH2') or '').lower() != 'false',      # report-only run: batch 2 (rolling starts / SL variants / funding / caps), default ON; 'false' skips it
                 s0l=(e.get('MONTHLY_S0L') or '').lower() == 'true',      # report-only run: S0L, the label = the live CURRENT plan (s0l_research.py, PREREG_S0L_LABEL), default off
                 batch1_pit=(e.get('MONTHLY_BATCH1_PIT') or '').lower() == 'true',      # report-only run: batch 1 (B1 / B2 / B3) on this run's walk-forward (batch1_pit.py, PREREG_BATCH1_PIT), default off
+                pseries=(e.get('MONTHLY_PSERIES') or '').lower() == 'true',      # report-only run: the P-series on PIT (pseries_research.py, PREREG_DRAFT_P_SERIES v4), default off
                 stop_slip_r=min(max(float(e.get('MONTHLY_STOP_SLIP_R') or 0.0), 0.0), 0.5))      # report-only run: STRESS extra stop-market slippage in R on every stop-loss exit of the simulated cells (0 = off)
 
 
@@ -381,6 +382,73 @@ def _stability(D, raw, grid0, cfg, log, guard_fn=None):
     import spot_report as SRp
     r = SRp.run_stability(D, raw, grid0, lambda shift_h: wf_shifted(D, cfg, shift_h, guard_fn), TIER_USD, D['wf_signals'], n_windows=int(cfg['stability_windows']), log=log)
     return r, chr(10).join(SRp.fmt_stability(r, cfg['threads']))
+
+
+def _pseries_futures(D, grid0, cfg, log):
+    """P3 input (public archive only, no key, no REST): the futures 24 h quote volume per coin on the build's hour grid. Cached in the futures trainer's archive folder
+    (DATA_DIR/full/archive, the same monthly .npy files). Returns the fut dict of pseries_research or None (P3 then NOT AVAILABLE)."""
+    import futures_data as FD
+    import pseries_research as PS
+    src = cfg.get('pseries_fut_source')                            # tests only: (listing, load)
+    if src:
+        listing, load = src
+    else:
+        cache = os.path.join(os.path.dirname(os.path.abspath(cfg['workdir'])), 'full', 'archive')
+        listing = FD.list_symbols()
+
+        def load(sym):
+            return FD.load_symbol(sym, cache, int(grid0), int(cfg['end_ms']), use_rest_tail=False)
+    mapping = PS.futures_mapping(D['coins'], listing)
+    if not any(mapping.values()):
+        log('  P3: the futures archive listing is empty or matches no coin: P3 NOT AVAILABLE')
+        return None
+    t0 = time.time()
+    vol = PS.futures_vol24(D['coins'], grid0, int(D['hidx'].max()) + 1, load, mapping)
+    log(f"  P3: futures vol24 for {sum(1 for v in mapping.values() if v)} of {len(mapping)} coins in {int(time.time() - t0)} s")
+    return dict(vol24={c: v[0] for c, v in vol.items()}, present={c: v[1] for c, v in vol.items()}, mapping=mapping)
+
+
+def _pseries(D, raw, grid0, folds, cfg, slip, guard_fn, st, log):
+    """The P-series stage (report only, PREREG_DRAFT_P_SERIES v4): returns (text, results or None). Never raises; XR.STOP_SLIP_R is restored by the caller."""
+    import pseries_research as PS
+    import s0l_research as S0
+    import train_futures as T
+    pinned = bool(cfg.get('pit_universe')) and cfg.get('end_ms') == PS.PINNED_END_MS
+    if not pinned and not cfg.get('pseries_test_unpinned'):
+        return f'P-SERIES: NOT RUN - the pre-registered inputs are MONTHLY_PIT_UNIVERSE=true and MONTHLY_END_MS={PS.PINNED_END_MS}', None
+    if pinned and int(cfg.get('stability_windows', 0)) != PS.N_WINDOWS:
+        return f'P-SERIES: NOT RUN - the pre-registered run has MONTHLY_STABILITY_WINDOWS={PS.N_WINDOWS} (got {cfg.get("stability_windows")})', None
+    lo_h = cfg['warmup_days'] * 24
+    end_h = int(D['hidx'].max()) + 1
+    nocal = [i for i, f in enumerate(D['feats']) if f not in PS.CAL_FEATS]
+
+    def wf_fn(arm, shift_h, keep=None, gain=None):
+        f = W.make_folds(lo_h + int(shift_h), end_h, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+        if not f:
+            raise JobError('wf', f'not enough data for a shifted walk-forward fold (shift {shift_h} h)')
+        params = dict(T.PARAMS, num_threads=cfg['threads'])
+        kw = {}
+        if arm == 'P4':
+            kw['feat_idx'] = nocal
+        elif arm == 'P7':
+            kw['seeds'] = list(PS.SEEDS_S5)
+        elif arm == 'SEED11':
+            params['seed'] = PS.SEED_CHECK
+        tr, _info = T.run_walk_forward(D, f, lo_h + int(shift_h), params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None, keep=keep, gain=gain, abs_score=True, **kw)
+        return tr, f
+    try:
+        fut = _pseries_futures(D, grid0, cfg, log)
+    except Exception as e:  # noqa: BLE001  (P3 is isolated: the other studies still run)
+        log(f'  P3: futures volume NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})')
+        fut = None
+    try:
+        r, lines = st.run('pseries', PS.run_pseries, D, raw, grid0, folds, cfg, TIER_USD, slip or PS.STRESS_DEFAULT, wf_fn, expected_halves(folds, grid0), fut,
+                          n_windows=max(int(cfg.get('stability_windows', 0)), 1), log=log, expect=S0.A0_EXPECT if pinned else None)
+        return chr(10).join(lines), r
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        where = [x.strip() for x in traceback.format_exc().splitlines() if x.strip().startswith('File') and 'site-packages' not in x][-3:]
+        return f'P-SERIES: NOT AVAILABLE / STOPPED ({e.__class__.__name__}): {str(e)[:1500]} | at: {" / ".join(where)[:600]}', None
 
 
 def _s0l(D, raw, grid0, folds, cfg, slip, guard_fn, st, log):
@@ -1017,6 +1085,13 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 finally:
                     XR.STOP_SLIP_R = slip
                 log(text_b1)
+            text_ps, ps = '', None
+            if cfg.get('pseries'):
+                try:
+                    text_ps, ps = _pseries(D, raw, grid0, folds, cfg, slip, guard_fn, st, log)
+                finally:
+                    XR.STOP_SLIP_R = slip
+                log(text_ps)
             batch2, text_b2 = {}, ''
             if cfg.get('batch2', True):
                 try:
@@ -1033,6 +1108,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 batch2['s0l'] = s0l
             if b1 is not None:
                 batch2['batch1_pit'] = b1
+            if ps is not None:
+                batch2['pseries'] = ps
             text_attr = ''
             if cfg.get('attr_dump'):
                 try:
@@ -1041,8 +1118,9 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_attr = f'P2 ATTRIBUTE DUMP: NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_attr)
             text_stab = ''
-            if int(cfg.get('stability_windows', 0)) > 0 and cfg.get('s0l'):
-                text_stab = 'STABILITY OVER SHIFTED WINDOWS: not run separately (MONTHLY_S0L=true: the S0L block refits A0 and A1 on the same shifted windows; its A0_k are those windows)'
+            if int(cfg.get('stability_windows', 0)) > 0 and (cfg.get('s0l') or cfg.get('pseries')):
+                text_stab = ('STABILITY OVER SHIFTED WINDOWS: not run separately (' + ('MONTHLY_S0L=true: the S0L block refits A0 and A1' if cfg.get('s0l') else 'MONTHLY_PSERIES=true: the P-series block refits its control and arms')
+                             + ' on the same shifted windows; its A0_k are those windows)')
                 log(text_stab)
             elif int(cfg.get('stability_windows', 0)) > 0:
                 try:
@@ -1052,7 +1130,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
+                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
