@@ -76,6 +76,7 @@ BOUNDARY_FRAC = 0.02                  # a universe difference on a coin within 2
 FRAME_COLS = ['open_time', 'open', 'high', 'low', 'close', 'volume', 'quote_volume']
 PROMO_DAYS = 7
 PROMO_MIN_COMPARED_PER_DAY = 12
+PREWARM_FUT_TTL_S = 3600               # A27 F1: the futures map of the pre-warm list is reused this long
 PREWARM_EVERY_S = 600                  # A27 F1: the pre-warm list is recomputed from the mini-ticker this often
 WS_REBUILD_MINUTES = (15, 50)          # A27 F2: a full stream rebuild only in these minutes of the hour (never near the candle close)
 WS_MAX_EXTRA_GROUPS = 4                # ... when this many extra connections were opened for added coins
@@ -227,6 +228,8 @@ class SpotFeed:
         self._cycle_syms = []                                # A27: the cycle's own list (set_population); population = this + the pre-warm coins
         self._prewarm = {}                                   # A27: symbol -> (24h quote volume, last time seen above the pre-warm line)
         self._prewarm_at = 0.0
+        self._prewarm_fut = (0.0, None)                      # A27: (time, futures map) - the fapi exchangeInfo is asked at most every PREWARM_FUT_TTL_S
+        self._pop_lock = threading.Lock()                    # A27: leaf lock - population / _pop_set / _cycle_syms / _prewarm / _ws_dirty writes
         self._ws_symbols, self._ws_dirty, self._ws_started = (), False, 0.0
         self.ws = None
         self._ws_groups = []                                 # A27 F2: extra connections opened for added coins (the first set keeps running)
@@ -372,11 +375,14 @@ class SpotFeed:
         return FF.hour_floor_ms((self._clock() if now is None else now) * 1000) - HOUR_MS
 
     def set_population(self, symbols):
-        self._cycle_syms = [s for s in dict.fromkeys(symbols) if SYMBOL_RE.match(s or '')]
-        self._apply_population()
+        cyc = [s for s in dict.fromkeys(symbols) if SYMBOL_RE.match(s or '')]
+        with self._pop_lock:                                 # A27: the cycle thread and the feed loop (pre-warm) both rebuild the population
+            self._cycle_syms = cyc
+            self._apply_population()
 
     def _apply_population(self):
-        """population = the cycle's list, then (SPOTFEED_PREWARM only) the pre-warm coins by 24h quote volume. Flag off: exactly the cycle's list, as before."""
+        """population = the cycle's list, then (SPOTFEED_PREWARM only) the pre-warm coins by 24h quote volume. Flag off: exactly the cycle's list, as before.
+        Caller holds _pop_lock."""
         new = list(self._cycle_syms)
         if config.SPOTFEED_PREWARM and self._prewarm:
             have = set(new)
@@ -398,17 +404,25 @@ class SpotFeed:
             snap = self._fresh_ticks(TICK_SYMBOL_MAX_AGE_S, now)
             if sum(1 for s in snap if s in self.info) < TICK_MIN_COVERAGE * len(self.info):
                 return False
-            fut = self._fut_fn() if config.FUTURES_ONLY else None
-            if config.FUTURES_ONLY and fut is None:
-                return False                                     # without the futures map the list would include coins the universe never takes
-            self._prewarm_at = now
+            self._prewarm_at = now                               # one attempt per PREWARM_EVERY_S, whatever happens below (no retry every 5 s on a futures outage)
+            fut = None
+            if config.FUTURES_ONLY:
+                if self._prewarm_fut[1] is None or now - self._prewarm_fut[0] >= PREWARM_FUT_TTL_S:
+                    got = self._fut_fn()
+                    if got is not None:
+                        self._prewarm_fut = (now, got)
+                fut = self._prewarm_fut[1]
+                if fut is None:
+                    return False                                 # without the futures map the list would include coins the universe never takes
             tick = [{'symbol': s, 'quoteVolume': str(q)} for s, (_p, q, _t) in snap.items() if s in self.info]
+            new = dict(self._prewarm)                            # built apart, published once under the lock
             for r in binance.universe_from(self.info, tick, fut, min_volume=config.SPOTFEED_PREWARM_FRAC * config.MIN_VOLUME_USD):
                 if r['qv'] > 0:
-                    self._prewarm[r['symbol']] = (r['qv'], now)
-            keep = sorted(((s, v) for s, v in self._prewarm.items() if now - v[1] <= config.SPOTFEED_PREWARM_KEEP_S), key=lambda kv: (-kv[1][0], kv[0]))
-            self._prewarm = dict(keep[:max(0, config.SPOTFEED_PREWARM_MAX)])
-            self._apply_population()
+                    new[r['symbol']] = (r['qv'], now)
+            keep = sorted(((s, v) for s, v in new.items() if now - v[1] <= config.SPOTFEED_PREWARM_KEEP_S), key=lambda kv: (-kv[1][0], kv[0]))
+            with self._pop_lock:
+                self._prewarm = dict(keep[:max(0, config.SPOTFEED_PREWARM_MAX)])
+                self._apply_population()
             return True
         except Exception as e:  # noqa: BLE001
             log.warning('spotfeed: pre-warm list not refreshed (%s)', e.__class__.__name__)
@@ -441,9 +455,12 @@ class SpotFeed:
             if g is not None:
                 g.shutdown()
         self._ws_groups = []
+        with self._pop_lock:
+            syms = tuple(sorted(self.population))
+            self._ws_dirty = False                               # a population change after this snapshot marks it dirty again
         self.ws = self._new_ws()
-        self.ws.start(sorted(self.population))
-        self._ws_symbols, self._ws_dirty, self._ws_started = tuple(sorted(self.population)), False, now
+        self.ws.start(list(syms))
+        self._ws_symbols, self._ws_started = syms, now
 
     def _new_ws(self):
         return FF.WsStreams(self.handle_ws_message, ws_factory=self._wrap_factory(), per_conn=config.SPOTFEED_STREAMS_PER_CONN, clock=self._clock)
@@ -454,9 +471,12 @@ class SpotFeed:
         connections) happens only between WS_REBUILD_MINUTES - never around the candle close - and only when there are too many extra connections or leftovers."""
         if not self._ws_dirty:
             return
+        with self._pop_lock:
+            pop, pop_set = list(self.population), self._pop_set
+            self._ws_dirty = False                               # a set_population after this snapshot sets it again (never lost)
         subscribed = set(self._ws_symbols)
-        added = sorted(s for s in self.population if s not in subscribed)
-        stale = subscribed - self._pop_set
+        added = sorted(s for s in pop if s not in subscribed)
+        stale = subscribed - pop_set
         if added:
             g = self._new_ws()
             g.start(added)
@@ -469,7 +489,8 @@ class SpotFeed:
             log.info('spotfeed: stream rebuild (%d extra connection(s), %d coin(s) no longer followed)', len(self._ws_groups), len(stale))
             self._ws_full_start(now)
             return
-        self._ws_dirty = bool(stale)
+        if stale:
+            self._ws_dirty = True
 
     def handle_ws_message(self, raw):
         p = FF.parse_closed_kline(raw)
@@ -735,7 +756,8 @@ class SpotFeed:
                     self.dirty[s] = reach + HOUR_MS
                 elif len(bars) < missing + 2 or self.cache.holes(s) == []:
                     self.dirty.pop(s, None)
-        left = sum(1 for s in self.population if s not in empty and self.is_seeded(s) and (self.cache.last_t(s) or 0) < target_t)
+        counted = self._cycle_syms if config.SPOTFEED_PREWARM else self.population      # A27: a pre-warm coin still behind is not a ban gap of the cycle (check 4)
+        left = sum(1 for s in counted if s not in empty and self.is_seeded(s) and (self.cache.last_t(s) or 0) < target_t)
         self.last_backfill = {'t': target_t, 'requests': sent, 'denied': denied, 'left': left}
         if left and denied in ('fapi_backoff', 'hour_aborted', 'rate_limited'):
             self._day()['ban_gaps'] += 1                           # a gap the feed could not heal because of a ban (promotion check 4)

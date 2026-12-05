@@ -33,7 +33,12 @@ def world(tmp_path, monkeypatch):
     clock = {'now': NOW_S}
     conns = []
     f = SF.SpotFeed(root=str(tmp_path / 'sc'), clock=lambda: clock['now'], sleep=lambda s: None, fut_fn=lambda: FUT,
-                    ws_factory=lambda url, cb: Conn(url, conns))
+                    ws_factory=lambda url, cb: Conn(url, conns), archive_fn=lambda url: None)
+
+    def no_rest(*a, **k):
+        raise RuntimeError('no network in tests')
+    monkeypatch.setattr(f.rest, 'klines', no_rest)
+    monkeypatch.setattr(f.rest, 'exchange_info', no_rest)
     f.info = binance.parse_spot_info(RAW_INFO)
     w = type('W', (), {})()
     w.f, w.clock, w.conns = f, clock, conns
@@ -99,8 +104,40 @@ def test_prewarm_waits_for_a_ready_ticker_and_the_futures_map(world, monkeypatch
     monkeypatch.setattr(config, 'FUTURES_ONLY', True)
     world.f._fut_fn = lambda: None                                               # futures map unavailable: no list without the futures filter
     assert world.f.refresh_prewarm() is False and world.f._prewarm == {}
-    world.f._fut_fn = lambda: {'AAA': FUT['AAA']}                                # only AAA has a perpetual: BBB is never pre-warmed
+    world.clock['now'] += SF.PREWARM_EVERY_S                                     # a failed attempt waits the full interval (no retry every 5 s)
+    world.ticker({'AAAUSDT': 9e6, 'BBBUSDT': 4e6})
+    calls = []
+    world.f._fut_fn = lambda: calls.append(1) or {'AAA': FUT['AAA']}              # only AAA has a perpetual: BBB is never pre-warmed
     assert world.f.refresh_prewarm() is True and set(world.f._prewarm) == {'AAAUSDT'}
+    world.clock['now'] += SF.PREWARM_EVERY_S
+    world.ticker({'AAAUSDT': 9e6, 'BBBUSDT': 4e6})
+    assert world.f.refresh_prewarm() is True and calls == [1]                    # the futures map is reused for PREWARM_FUT_TTL_S
+
+
+def test_prewarm_futures_outage_is_asked_once_per_interval(world, monkeypatch):
+    monkeypatch.setattr(config, 'SPOTFEED_PREWARM', True)
+    monkeypatch.setattr(config, 'FUTURES_ONLY', True)
+    world.ticker({'AAAUSDT': 9e6, 'BBBUSDT': 4e6})
+    calls = []
+    world.f._fut_fn = lambda: calls.append(1)
+    assert world.f.refresh_prewarm() is False and world.f.refresh_prewarm() is False and calls == [1]
+
+
+def test_a_prewarm_coin_still_behind_is_not_a_ban_gap(world, monkeypatch):
+    monkeypatch.setattr(config, 'SPOTFEED_PREWARM', True)
+    world.f.set_population(['AAAUSDT'])
+    with world.f._pop_lock:
+        world.f._prewarm = {'BBBUSDT': (4e6, world.clock['now'])}
+        world.f._apply_population()
+    for s in ('AAAUSDT', 'BBBUSDT'):
+        world.f.cache.merge(s, __import__('numpy').array([[float(world.f.target_t() - 5 * SF.HOUR_MS), 1, 1, 1, 1, 1, 1]]))
+        world.f._seed_tried.add(s)
+    world.f.cache.merge('AAAUSDT', __import__('numpy').array([[float(world.f.target_t()), 1, 1, 1, 1, 1, 1]]))
+    with world.f._lock:
+        world.f.dirty.pop('AAAUSDT', None)
+    monkeypatch.setattr(world.f.rest, 'klines', lambda *a, **k: (_ for _ in ()).throw(binance.RateLimited('spot', 0, 418)))
+    world.f.backfill(world.f.target_t(), max_seconds=5)
+    assert world.f.last_backfill['left'] == 0 and world.f._day()['ban_gaps'] == 0
 
 
 def test_prewarm_never_raises(world, monkeypatch):

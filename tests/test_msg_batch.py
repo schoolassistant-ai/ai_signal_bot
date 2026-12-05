@@ -121,7 +121,7 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('TELEGRAM_ASYNC_LIVE', 'true' if config.TELEGRAM_ASYNC_LIVE else 'false', 'default'),
                                         ('SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'true' if config.SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM else 'false', 'default'),
                                         ('WEIGHT_PROBE', 'true' if config.WEIGHT_PROBE else 'false', 'default'),
-                                        ('HEALTHCHECK_BAN_AS_LOG', 'true' if config.HEALTHCHECK_BAN_AS_LOG else 'false', 'default'),
+                                        ('HEALTHCHECK_BAN_AS_ALIVE', 'true' if config.HEALTHCHECK_BAN_AS_ALIVE else 'false', 'default'),
                                         ('SPOTFEED_PREWARM', 'true' if config.SPOTFEED_PREWARM else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
@@ -186,7 +186,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• TELEGRAM_ASYNC_LIVE = false (default)\n'
                                          '• SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM = false (default)\n'
                                          '• WEIGHT_PROBE = false (default)\n'
-                                         '• HEALTHCHECK_BAN_AS_LOG = false (default)\n'
+                                         '• HEALTHCHECK_BAN_AS_ALIVE = false (default)\n'
                                          '• SPOTFEED_PREWARM = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')

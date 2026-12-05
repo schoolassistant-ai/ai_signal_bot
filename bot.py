@@ -3399,10 +3399,10 @@ def _run_hourly_cycle():
         watchdog.beat('cycle')                                        # A3: the hourly cycle finished (one dict write, never raises)
         if degraded:       # T0.4f: signals were skipped this cycle - healthchecks must show it, not a green ping
             log.warning('degraded cycle: %s', degraded)
-            if config.HEALTHCHECK_BAN_AS_LOG and _is_ban_only(degraded):
+            if config.HEALTHCHECK_BAN_AS_ALIVE and _is_ban_only(degraded):
                 _HC_BAN['n'] += 1
-                if _HC_BAN['n'] < config.HEALTHCHECK_BAN_FAIL_AFTER:     # A28: alive but banned - recorded on the check, no page; the Nth in a row pages
-                    healthcheck.ping_log(f"degraded (ban {_HC_BAN['n']}/{config.HEALTHCHECK_BAN_FAIL_AFTER}): {degraded}"[:200])
+                if _HC_BAN['n'] < config.HEALTHCHECK_BAN_FAIL_AFTER:     # A28: alive but banned - a success ping whose body records the ban (resets the period timer, no page); the Nth in a row pages
+                    healthcheck.ping_alive(f"alive but banned (ban {_HC_BAN['n']}/{config.HEALTHCHECK_BAN_FAIL_AFTER}): {degraded}"[:200])
                 else:
                     healthcheck.ping_fail(f"degraded ({_HC_BAN['n']} banned cycles in a row): {degraded}"[:200])
             else:

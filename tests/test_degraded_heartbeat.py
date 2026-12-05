@@ -71,13 +71,13 @@ def test_no_cached_universe_and_a_failing_refresh_is_degraded(monkeypatch, pings
     assert len(pings) == 1 and pings[0][0] == 'fail' and 'no universe' in pings[0][1]
 
 
-# ---------------------------------------------------------------- A28: ban-only skipped cycles ping /log, the Nth in a row pages
+# ---------------------------------------------------------------- A28: ban-only skipped cycles send an 'alive but banned' success ping, the Nth in a row pages
 BAN = 'market data unavailable: rate-limited (418) on spot'
 
 
 @pytest.fixture
 def pings3(monkeypatch, pings):
-    monkeypatch.setattr(healthcheck, 'ping_log', lambda reason: pings.append(('log', reason)))
+    monkeypatch.setattr(healthcheck, 'ping_alive', lambda reason: pings.append(('alive', reason)))
     monkeypatch.setattr(bot, '_HC_BAN', {'n': 0})
     return pings
 
@@ -90,34 +90,34 @@ def _cycles(monkeypatch, results):
 
 
 def test_a28_default_off_keeps_fail_on_every_banned_cycle(monkeypatch, pings3):
-    assert config.HEALTHCHECK_BAN_AS_LOG is False and 'HEALTHCHECK_BAN_AS_LOG' in config.FEATURE_FLAGS and config.HEALTHCHECK_BAN_FAIL_AFTER == 3
+    assert config.HEALTHCHECK_BAN_AS_ALIVE is False and 'HEALTHCHECK_BAN_AS_ALIVE' in config.FEATURE_FLAGS and config.HEALTHCHECK_BAN_FAIL_AFTER == 3
     _cycles(monkeypatch, [BAN, BAN])
     assert [p[0] for p in pings3] == ['fail', 'fail']
 
 
 def test_a28_on_logs_two_banned_cycles_and_pages_on_the_third(monkeypatch, pings3):
-    monkeypatch.setattr(config, 'HEALTHCHECK_BAN_AS_LOG', True)
+    monkeypatch.setattr(config, 'HEALTHCHECK_BAN_AS_ALIVE', True)
     _cycles(monkeypatch, [BAN, BAN, BAN, BAN])
-    assert pings3 == [('log', 'degraded (ban 1/3): ' + BAN), ('log', 'degraded (ban 2/3): ' + BAN),
+    assert pings3 == [('alive', 'alive but banned (ban 1/3): ' + BAN), ('alive', 'alive but banned (ban 2/3): ' + BAN),
                       ('fail', 'degraded (3 banned cycles in a row): ' + BAN), ('fail', 'degraded (4 banned cycles in a row): ' + BAN)]
 
 
 def test_a28_a_healthy_or_other_failing_cycle_resets_the_count(monkeypatch, pings3):
-    monkeypatch.setattr(config, 'HEALTHCHECK_BAN_AS_LOG', True)
+    monkeypatch.setattr(config, 'HEALTHCHECK_BAN_AS_ALIVE', True)
     _cycles(monkeypatch, [BAN, BAN, None, BAN, BAN, 'no universe (market data unavailable)', BAN])
-    assert [p[0] for p in pings3] == ['log', 'log', 'ok', 'log', 'log', 'fail', 'log']
+    assert [p[0] for p in pings3] == ['alive', 'alive', 'ok', 'alive', 'alive', 'fail', 'alive']
 
 
 @pytest.mark.parametrize('reason', ['market data unavailable: kline fetch exceeded 240s', 'market data unavailable: no BTC data',
                                     'no universe (market data unavailable)'])
 def test_a28_only_a_ban_is_softened(monkeypatch, pings3, reason):
-    monkeypatch.setattr(config, 'HEALTHCHECK_BAN_AS_LOG', True)
+    monkeypatch.setattr(config, 'HEALTHCHECK_BAN_AS_ALIVE', True)
     _cycles(monkeypatch, [reason])
     assert pings3 == [('fail', 'degraded: ' + reason)]
 
 
 def test_a28_an_exception_still_pages_and_resets(monkeypatch, pings3):
-    monkeypatch.setattr(config, 'HEALTHCHECK_BAN_AS_LOG', True)
+    monkeypatch.setattr(config, 'HEALTHCHECK_BAN_AS_ALIVE', True)
     _cycles(monkeypatch, [BAN, BAN])
 
     def boom():

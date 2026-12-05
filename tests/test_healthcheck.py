@@ -139,26 +139,26 @@ def test_the_url_path_alone_never_reaches_the_log(monkeypatch, caplog):
     assert 'path-only-secret-uuid' not in caplog.text and 'ConnectionError' in caplog.text
 
 
-def test_ping_log_posts_to_the_log_suffix_and_is_a_noop_without_url(monkeypatch):
+def test_ping_alive_posts_the_reason_to_the_success_url_and_is_a_noop_without_url(monkeypatch):
     import config
     import healthcheck
     calls = []
     monkeypatch.setattr(healthcheck.requests, 'post', lambda url, data=None, timeout=0: calls.append((url, data)))
     monkeypatch.setattr(config, 'HEALTHCHECK_URL', '')
-    healthcheck.ping_log('x')
+    healthcheck.ping_alive('x')
     assert calls == []
     monkeypatch.setattr(config, 'HEALTHCHECK_URL', 'https://hc.example/abc/')
-    healthcheck.ping_log('banned ' + 'y' * 900)
-    assert calls == [('https://hc.example/abc/log', ('banned ' + 'y' * 900)[:500])]
+    healthcheck.ping_alive('banned ' + 'y' * 900)
+    assert calls == [('https://hc.example/abc/', ('banned ' + 'y' * 900)[:500])]
 
 
-def test_ping_log_never_raises_nor_logs_the_url(monkeypatch, caplog):
+def test_ping_alive_never_raises_nor_logs_the_url(monkeypatch, caplog):
     import config
     import healthcheck
     monkeypatch.setattr(config, 'HEALTHCHECK_URL', 'https://hc.example/secret-uuid')
 
     def boom(*a, **k):
-        raise ConnectionError('https://hc.example/secret-uuid/log refused')
+        raise ConnectionError('https://hc.example/secret-uuid refused')
     monkeypatch.setattr(healthcheck.requests, 'post', boom)
-    healthcheck.ping_log('r')
+    healthcheck.ping_alive('r')
     assert 'secret-uuid' not in caplog.text
