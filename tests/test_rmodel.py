@@ -44,8 +44,9 @@ def _D(n_h=300, n_c=12, seed=0):
 def test_market_columns_are_the_ones_identical_across_coins():
     D, _ = _D()
     assert RM.market_columns(D, n_hours=50, min_rows=5) == [0, 1, 2]
-    hs, Xh = RM.hourly_table(D, [0, 1, 2], 300)
-    assert len(hs) == 300 and Xh.shape == (300, 3)
+    hs, Xh, bad = RM.hourly_table(D, [0, 1, 2], 300)
+    assert len(hs) == 300 and Xh.shape == (300, 3) and bad.max() == 0
+    assert RM.hourly_table(D, [0, 3], 300)[2][1] > 0.9            # a coin-level column is flagged as not constant
     assert np.array_equal(Xh[:, 0], D['X'][:300, 0])
 
 
@@ -150,7 +151,7 @@ def test_the_monthly_stage_is_opt_in_and_runs_end_to_end(world, tmp_path, monkey
     r0 = M.run_monthly(cfg, loader=loader_for(raw), s3=FakeS3(), notify=lambda t: None, log=lambda *a: None)
     d0 = r0['digest']
     assert 'R-MODEL ON PIT' in d0, '\n'.join(x[:1500] for x in d0.splitlines() if 'R-model' in x or 'R-MODEL' in x)
-    assert 'INTEGRITY R-0a: SKIPPED' in d0 and 'INTEGRITY R-0c' in d0 and 'STAGE F-R' in d0 and 'MULTI-SEED CHECK' in d0 and 'RMODEL VERDICTS' in d0 and 'rmodel' in r0['batch2'], d0[d0.index('R-MODEL ON PIT'):][:6000]
+    assert 'INTEGRITY R-0a: SKIPPED' in d0 and 'INTEGRITY R-0c' in d0 and 'INTEGRITY R-0d' in d0 and 'STAGE F-R' in d0 and 'MULTI-SEED CHECK' in d0 and 'RMODEL VERDICTS' in d0 and 'rmodel' in r0['batch2'], d0[d0.index('R-MODEL ON PIT'):][:6000]
     monkeypatch.setattr(RM, 'stage_f', forced)
     (tmp_path / 'b').mkdir()
     cfg2 = cfg_for(tmp_path / 'b', champion_dir=str(world['cdir']), report_only=True, rmodel=True, rmodel_test_unpinned=True, pseries_fut_source=src, batch2=False, stability_windows=2,

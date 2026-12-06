@@ -56,11 +56,23 @@ def market_columns(D, n_hours=None, min_rows=None):
 
 
 def hourly_table(D, cols, n_h):
-    """(hours with at least one row, their market-level feature matrix (first row of the hour), n_hours-long boolean 'has a row')."""
+    """(hours with at least one row, their market-level feature matrix = the per-hour value over ALL the hour's rows (NaN only if every row is NaN), the share of hours per column where the finite
+    values of the rows are NOT all equal (R-0d; label-free))."""
     hidx = np.asarray(D['hidx'])
-    hs, first = np.unique(hidx, return_index=True)
-    Xh = np.asarray(D['X'][np.ix_(first, cols)], dtype=np.float32) if len(cols) else np.zeros((len(hs), 0), np.float32)
-    return hs.astype(np.int64), Xh
+    order = np.argsort(hidx, kind='stable')
+    hs_all = hidx[order]
+    start = np.flatnonzero(np.r_[True, hs_all[1:] != hs_all[:-1]])
+    hs = hs_all[start].astype(np.int64)
+    if not len(cols):
+        return hs, np.zeros((len(hs), 0), np.float32), np.zeros(0)
+    Xs = np.asarray(D['X'][np.ix_(order, cols)], dtype=np.float64)
+    fin = np.isfinite(Xs)
+    mx = np.maximum.reduceat(np.where(fin, Xs, -np.inf), start, axis=0)
+    mn = np.minimum.reduceat(np.where(fin, Xs, np.inf), start, axis=0)
+    anyfin = np.add.reduceat(fin.astype(np.int64), start, axis=0) > 0
+    Xh = np.where(anyfin, mx, np.nan).astype(np.float32)
+    bad = (anyfin & (mx != mn)).mean(axis=0)
+    return hs, Xh, bad
 
 
 def grid_close(raw, coin, grid0_ms, n_h):
@@ -298,13 +310,18 @@ def run_rmodel(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, fu
     names = [D['feats'][j] for j in cols] if D.get('feats') else [str(j) for j in cols]
     if 'btc_d_ema200' not in names:
         raise RStop(f'R-model: the market-level columns detected do not include btc_d_ema200 ({names})')
-    hs, Xh = hourly_table(D, cols, n_h)
+    hs, Xh, bad = hourly_table(D, cols, n_h)
     M, M_btc, cnt = forward_targets(D, raw, grid0_ms, n_h, tier_usd)
+    worst = float(bad.max()) if len(bad) else 0.0
     L = [f"R-MODEL ON PIT (pre-registered, research/PREREG_DRAFT_R_MODEL_REGIME.md v2 FINAL 2026-12-06; report only): commit {os.getenv('RAILWAY_GIT_COMMIT_SHA', 'local')[:12]}, input hash {S0.input_hash(D)}, "
          f"{n_rows} rows, {len(coins)} coins, {len(folds)} folds; control = F0 (futures-listed S0 book, CURRENT, cap 5, one per coin, c2 off, decision risk {S1.RISK * 100:g} %); {n_windows} paired refit windows + "
          f"seeds {', '.join(str(x) for x in seeds)} on window 0; STRESS = {stress:g} R per stop-loss exit.",
          f"R-model inputs: {len(names)} market-level columns ({', '.join(names)}); {len(hs)} hours with rows, {int(np.isfinite(M).sum())} with a 48 h target (equal-weight over >= {MIN_COINS} tier coins), "
          f"P(up) {float(np.nanmean(M[np.isfinite(M)] > 0)):.3f}, median coins per hour {int(np.median(cnt[np.isfinite(M)])) if np.isfinite(M).any() else 0}"]
+
+    L.append(f"INTEGRITY R-0d (every chosen column is identical across the coins of an hour on ALL hours; share of hours where it is not, worst column) {worst:.4f} -> {'OK' if worst <= 0.01 else 'FAILED'}")
+    if worst > 0.01 and expect:
+        raise RStop(chr(10).join(L))
 
     def build(k, seed, full):
         t0 = time.time()
@@ -442,6 +459,15 @@ def _report(L, ctx0, win, rob, D, grid0_ms, folds, halves, span_h, stress, seeds
         dec = np.clip(np.searchsorted(edges, qq, side='right') - 1, 0, 9)
         L.append('  calibration by decile of q (mean q -> share up, n): ' + '; '.join(f"{float(qq[dec == d].mean()):.2f}->{float(yy[dec == d].mean()):.2f} ({int((dec == d).sum())})" for d in range(10) if (dec == d).any()))
         L.append(f"  correlation of q with S0's net stance (long - short signals): {float(np.corrcoef(qq, ctx0['stance'][hrs])[0, 1]):+.3f}")
+    fi = ctx0['fk']
+    parts = []
+    for f_, (lo_, hi_) in enumerate(fi):
+        inf = ctx0['info'].get(f_)
+        qs = q[lo_:hi_]
+        qs = qs[np.isfinite(qs)]
+        if inf is not None and len(qs):
+            parts.append(f"fold {f_}: q >= train median {float((qs >= inf['m']).mean()):.2f}, top tercile {float((qs >= inf['cuts'][1]).mean()):.2f}, bottom {float((qs <= inf['cuts'][0]).mean()):.2f}")
+    L.append('  share of out-of-sample hours by the train cut-offs (a value near 0 or 1 = R1 / R2 become a one-sided regime bet; report): ' + '; '.join(parts))
     ba = ctx0.get('btc_auc')
     L.append(f"  BTC-48h direction printed alongside (report only, no gate): AUC of q vs sign(BTC 48 h return) {None if ba is None else round(ba, 4)}")
     if not f_pass:
