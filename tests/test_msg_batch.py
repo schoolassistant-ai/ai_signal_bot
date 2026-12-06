@@ -122,7 +122,9 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'true' if config.SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM else 'false', 'default'),
                                         ('WEIGHT_PROBE', 'true' if config.WEIGHT_PROBE else 'false', 'default'),
                                         ('HEALTHCHECK_BAN_AS_ALIVE', 'true' if config.HEALTHCHECK_BAN_AS_ALIVE else 'false', 'default'),
-                                        ('SPOTFEED_PREWARM', 'true' if config.SPOTFEED_PREWARM else 'false', 'default')]
+                                        ('SPOTFEED_PREWARM', 'true' if config.SPOTFEED_PREWARM else 'false', 'default'),
+                                        ('LIVE_DAILY_PROVISIONAL_R', 'true' if config.LIVE_DAILY_PROVISIONAL_R else 'false', 'default'),
+                                        ('LIVE_RISK_RECONSTRUCT', 'true' if config.LIVE_RISK_RECONSTRUCT else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -188,6 +190,8 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• WEIGHT_PROBE = false (default)\n'
                                          '• HEALTHCHECK_BAN_AS_ALIVE = false (default)\n'
                                          '• SPOTFEED_PREWARM = false (default)\n'
+                                         '• LIVE_DAILY_PROVISIONAL_R = false (default)\n'
+                                         '• LIVE_RISK_RECONSTRUCT = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 

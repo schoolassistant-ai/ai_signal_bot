@@ -879,6 +879,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
             except Exception as e:
                 log.warning('post-adopt save failed for %s (%s) - continuing anyway', fsym, e)
         _place_protective_orders(sig, fsym, opp_side, existing_amt, sl_disp, tp_disp, ctx)
+        _ensure_live_risk(sig, ctx)                                      # B10: after the SL is on the exchange
         return
 
     if ctx is _LIVE_CTX and live_balance_blocked():                     # B3 (after the adopt-own-position branch, so a real position is still adopted + protected): the equity stop has been blind for N cycles - no NEW live entry until a read succeeds
@@ -2462,6 +2463,31 @@ def recover_orphaned_entries(st, ctx=_TESTNET_CTX):
         _recover_entering_one(st, sig, ctx)
 
 
+def _ensure_live_risk(sig, ctx):
+    """B10 (LIVE_RISK_RECONSTRUCT, live only): the adopt / recovery paths see a signal that normally already carries live_risk_usd (set by the sizing path). When it is MISSING (an older
+    backup, a record from before the field), set it from the wallet the trade was sized on - balance_at_entry when captured, else the Binance balance now (never the env fallback) - so the
+    $->R conversion is right. An existing value is NEVER overwritten. Called AFTER the protective orders are placed. Never raises."""
+    if ctx is not _LIVE_CTX or not config.LIVE_RISK_RECONSTRUCT:
+        return
+    try:
+        if sig.get('live_risk_usd'):
+            return
+        bal = sig.get('balance_at_entry')
+        src = 'balance_at_entry'
+        if not (isinstance(bal, (int, float)) and bal > 0):
+            bal, src = account_sync.get_balance_for_sizing()
+            if src != 'binance':
+                log.warning('%s: live_risk_usd is missing and the wallet balance is unreadable - not reconstructed (the env fallback would be the wrong wallet)', sig.get('symbol'))
+                return
+        risk = float(bal) * trades.risk_pct(sig) / 100
+        if risk > 0 and not sig.get('live_risk_usd'):
+            sig['live_risk_usd'] = risk
+            log.warning('%s: risk_reconstructed live_risk_usd=%.4f (%s %.2f x %.2f%%)', sig.get('symbol'), risk, src, float(bal), trades.risk_pct(sig))
+            health.record('risk_reconstructed', symbol=sig.get('symbol'), source=src, risk_usd=round(risk, 4))
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: risk reconstruction failed (%s)', sig.get('symbol'), e.__class__.__name__)
+
+
 def _recover_entering_one(st, sig, ctx=_TESTNET_CTX):
     """One 'entering' signal of recover_orphaned_entries (also called every watchdog tick for an UNCONFIRMED entry,
     T0.13). Returns nothing; every decision is a compare-and-set on the status."""
@@ -2522,6 +2548,7 @@ def _recover_entering_one(st, sig, ctx=_TESTNET_CTX):
         return
     _fire_on_fill(st, sig, fsym, ctx)
     _place_protective_orders(sig, fsym, opp_side, amt, sl_disp, tp_disp, ctx)
+    _ensure_live_risk(sig, ctx)                                          # B10: after the SL is on the exchange
     _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
 
 
@@ -3449,12 +3476,79 @@ def _live_closed_trades(st):
             if c.get('live_status') == 'closed' and c.get('live_realized_R') is not None]
 
 
+PROVISIONAL_DIFF_R = 0.1       # B9: a provisional figure that differs from the final one by more than this is logged
+
+
+def _provisional_R(c):
+    """B9 (pure): the R of a closed live trade whose income has not resolved yet, from its REAL exit fills (<p>_exit_legs = [label, share, R] per leg, written by _record_exit): the share-weighted
+    mean. An exit that is entirely SL counts at least -1R (the planned loss; costs only make the real figure worse). No usable fills: -1R only when the exit reason is SL, else None (not
+    counted - a guessed number is never used). Used ONLY by the daily loss limit, never by the rolling average or any statistic."""
+    sl = c.get('live_exit_reason') == 'SL'
+    try:
+        legs = c.get('live_exit_legs')
+        if isinstance(legs, list) and legs and not c.get('live_exit_incomplete'):
+            tot = sum(float(l[1]) for l in legs)
+            if tot > 0:
+                r = sum(float(l[1]) * float(l[2]) for l in legs) / tot
+                return min(r, -1.0) if sl else r
+    except Exception:  # noqa: BLE001  (unreadable legs: fall through to the SL rule, never a guess)
+        pass
+    return -1.0 if sl else None
+
+
+def _daily_R_of(c):
+    """The R one closed live trade adds to the daily limit: the final figure, else (LIVE_DAILY_PROVISIONAL_R) the provisional one, else None."""
+    if c.get('live_status') != 'closed':
+        return None
+    if c.get('live_realized_R') is not None:
+        return c['live_realized_R']
+    return _provisional_R(c) if config.LIVE_DAILY_PROVISIONAL_R else None
+
+
+def live_provisional_audit(st, now=None):
+    """B9: once per trade, when the final R has replaced a provisional one, logs (and counts in health) a difference larger than PROVISIONAL_DIFF_R. Call under trades.LOCK; only looks at trades
+    closed in the last 3 days; never raises; a no-op with the flag off."""
+    if not config.LIVE_DAILY_PROVISIONAL_R:
+        return 0
+    n = 0
+    try:
+        now = now or trades.utcnow()
+        for c in st['closed'] + st['open']:
+            if c.get('live_status') != 'closed' or c.get('live_realized_R') is None or c.get('live_prov_checked'):
+                continue
+            try:
+                if (now - datetime.fromisoformat(c['live_closed_at'])).total_seconds() > 3 * 86400:
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            c['live_prov_checked'] = True
+            prov = _provisional_R(c)
+            if prov is not None and abs(prov - c['live_realized_R']) > PROVISIONAL_DIFF_R:
+                n += 1
+                log.warning('%s: provisional R %+.2f differed from the final %+.2f by more than %.1fR', c.get('futures') or c.get('symbol'), prov, c['live_realized_R'], PROVISIONAL_DIFF_R)
+                health.record('provisional_r_diff', symbol=c.get('futures') or c.get('symbol'), provisional=round(prov, 3), final=round(c['live_realized_R'], 3))
+    except Exception as e:  # noqa: BLE001
+        log.warning('provisional R audit failed (%s)', e.__class__.__name__)
+    return n
+
+
 def live_daily_realized_R(st, as_of=None):
     """Sum of live_realized_R for every live trade closed on as_of's UTC calendar date (today,
-    by default) - the figure DAILY_LOSS_LIMIT_R is measured against."""
+    by default) - the figure DAILY_LOSS_LIMIT_R is measured against. B9 (LIVE_DAILY_PROVISIONAL_R): trades whose income is pending count their provisional R."""
     as_of = as_of or trades.utcnow()
     today = as_of.date()
     total = 0.0
+    if config.LIVE_DAILY_PROVISIONAL_R:
+        for c in st['closed'] + st['open']:
+            r = _daily_R_of(c)
+            if r is None:
+                continue
+            try:
+                if datetime.fromisoformat(c['live_closed_at']).date() == today:
+                    total += r
+            except Exception:  # noqa: BLE001
+                continue
+        return total
     for c in _live_closed_trades(st):
         try:
             closed_at = datetime.fromisoformat(c['live_closed_at'])
@@ -3481,7 +3575,9 @@ def live_daily_trade_count(st, as_of=None):
     """How many live trades closed on as_of's UTC date (the trades behind live_daily_realized_R)."""
     today = (as_of or trades.utcnow()).date()
     n = 0
-    for c in _live_closed_trades(st):
+    for c in (st['closed'] + st['open'] if config.LIVE_DAILY_PROVISIONAL_R else _live_closed_trades(st)):
+        if config.LIVE_DAILY_PROVISIONAL_R and _daily_R_of(c) is None:
+            continue
         try:
             if datetime.fromisoformat(c['live_closed_at']).date() == today:
                 n += 1
