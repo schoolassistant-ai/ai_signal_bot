@@ -1,6 +1,6 @@
 # PREREG DRAFT - RM1, ONE unified risk manager as a sizing overlay on the S0 walk-forward signals (Lab Step 4; no new model)
 
-**STATUS: DRAFT v1 2026-12-05, on paper, for Ahmed's review. NOT FROZEN. Nothing has been run. Research only: RM1 changes the per-trade risk in a SIMULATION; any live use is a risk-setting change and therefore Ahmed's decision alone (CLAUDE.md), behind its own flag, default off.**
+**STATUS: FROZEN v2 2026-12-06 (Ahmed: freeze S1 + RM1 on the current recipe; open points decided as proposed, see the FROZEN block at the end). Nothing has been run. Research only: RM1 changes the per-trade risk in a SIMULATION; any live use is a risk-setting change and therefore Ahmed's decision alone (CLAUDE.md), behind its own flag, default off.**
 Frame: DESIGN_STRATEGY_LAB 13.3 Step 4 (replaces the separate S2 regime and S8 sizing families). Ahmed 2026-12-05: RM1 does not need a new model.
 
 ## 1. Question
@@ -44,3 +44,14 @@ Trainer, LOW, no new model and no new data beyond BTC bars already loaded. Runs 
  2. Regime variable (c): BTC 30-day realised vol (proposal) vs BTC trend (btc_d_ema200) vs breadth - ONE is fixed before the run; testing all three = 3 x the trials.
  3. Ablations report-only (proposal; family = RM1's two tests) vs each component in the Holm family (5 x 2 tests, less power).
  4. Minimum 300 earlier out-of-sample trades before a fold uses fitted parameters (proposal); with quarterly folds and ~96 trades/month this means flat sizing in the first ~1-2 test folds.
+
+## FROZEN v2 2026-12-06 - ONE run with S1, on the recipe the P-series leaves (Ahmed 2026-12-06)
+ * **Recipe (P7 = NO EVIDENCE):** the current single-seed S0 (seed 7), today's label, 65 features, absolute-margin ranking (P5 confirmed it). No bagging.
+ * **Live-tradable baseline (Ahmed's check 3):** EVERY arm and EVERY control below is built on the futures-listed signals only (a signal on a coin with no futures contract at the signal hour is removed BEFORE the cap, exactly as P3's F0). The control N0 / K0 is therefore F0 (RESULTS_PSERIES_PIT: n 2278, +0.1172, lb95 +0.0214, stressed lb95 +0.0040). The unrestricted A0 is printed as a reference row only. Integrity: the control reproduces F0 (n 2278 +-1, mean R +0.1172 +-0.002) or the study stops.
+ * **One run, one job flag `MONTHLY_S1RM1=true` (default off), one Holm per prereg, no shared alpha.** Variables: `MONTHLY_FORCE_RUN=true`, `MONTHLY_REPORT_ONLY=true`, `MONTHLY_END_MS=1796169600000`, `MONTHLY_PIT_UNIVERSE=true`, `MONTHLY_S1RM1=true`, `MONTHLY_STABILITY_WINDOWS=8`, `MONTHLY_STOP_SLIP_R=0.03`, `MAX_RSS_MB=5300`, with `MONTHLY_BATCH2=false`, `MONTHLY_S0L=false`, `MONTHLY_BATCH1_PIT=false`, `MONTHLY_PSERIES=false`, `MONTHLY_EQSTOP_STUDY=false`, `MONTHLY_ATTR_DUMP=false` set EXPLICITLY (lesson 2026-12-05).
+ * **Report-only diagnostics in the same job (no verdict):** the no-futures signals breakdown (pre-first-contract / post-last-contract / never; side; stop-gap share; per-coin top 10) and the edge decomposition (market return over the hold vs coin-specific excess, beta 1 and rolling beta, in R units).
+ * **Stability reporting rule (replaces the P7 absolute +0.05):** where a stability comparison is printed, the rule is the relative one: (1 - rho) reduced by >= 30 %, with the average pairwise Jaccard of the taken sets as the main measure.
+
+### RM1 open points, decided (the drafts' proposals, Ahmed's instruction to freeze)
+ 1. Multiplier range [0.714, 1.429] (research only; any live range is Ahmed's). 2. ONE regime variable: BTC 30-day realised volatility. 3. Ablations report-only; the family is RM1's two tests. 4. 300 earlier out-of-sample trades before a fold uses fitted parameters; below that, flat sizing.
+ * Because the control is F0, the 300-trade rule counts F0 trades (~96 / month).
