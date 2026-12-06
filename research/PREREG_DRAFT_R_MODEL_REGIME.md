@@ -39,3 +39,8 @@ Trainer (LOW), no new data: ~17 500 small rows, 8 windows x 1 model ~ minutes; t
 
 ## 8. Open points (for Ahmed)
  1. Target: equal-weight universe M48 (proposal) vs BTC 48 h. 2. Horizon 48 h (proposal; matches the S0 hold cap) vs also 24 h / 96 h (3x the trials). 3. Skill gate: AUC >= 0.53 AND beats the best baseline by 0.01 (proposal); it will be hard to pass with ~360 independent windows - accept a likely STOP, or relax to t >= 1.65 on AUC? 4. R1 threshold = the train median (proposal) vs a stricter tercile (fewer trades, higher bar). 5. R2 needs the RM1 code; if RM1 is not built first, drop R2 from this prereg.
+
+## Ahmed's answers 2026-12-06 (the open points of section 8)
+ 1. Target = the 48 h equal-weight universe direction (it matches what the bot trades); the BTC 48 h direction is PRINTED ALONGSIDE as a reference (report only, no gate). 2. Horizon 48 h only. 3. The strict skill gate stays (AUC >= 0.53, t >= 2, 4 of 5 half-years, beats the best baseline by 0.01): if it stops the study, that is the answer. 4. R1 threshold = the train median (proposal kept). 5. R2 stays; it is run after RM1's code exists (the RM1 sizing code of s1rm1_research.py is reused).
+ * **Multi-seed rule (Ahmed 2026-12-06):** the main comparisons (F-R skill and R1 / R2 vs the control) are also read at >= 3 seeds (7, 11, 13; seed 7 x 8 windows = the verdict, seeds 11 and 13 on window 0 report-only, as in S1 / RM1) - the small R-model is cheap enough to refit per seed.
+ * Status: still a DRAFT (the prereg text is frozen only after the S1 + RM1 result, as decided).
