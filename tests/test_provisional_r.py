@@ -49,6 +49,7 @@ def test_a_non_sl_close_uses_the_share_weighted_fill_r_and_a_trade_without_fills
     monkeypatch.setattr(config, 'LIVE_DAILY_PROVISIONAL_R', True)
     tp_then_sl = closed('AAAUSDT', legs=[['TP1', 0.5, 1.0], ['SL', 0.5, -1.0]], reason='TP1')
     assert execution._provisional_R(tp_then_sl) == pytest.approx(0.0)
+    assert execution._daily_R_of(closed('WINUSDT', legs=[['TP2', 1.0, 2.0]], reason='TP2')) == 0.0     # a provisional win never loosens the limit
     no_fills = closed('BBBUSDT')
     assert execution._provisional_R(no_fills) is None
     incomplete = closed('CCCUSDT', legs=[['SL', 0.4, -1.0]], live_exit_incomplete=True)

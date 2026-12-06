@@ -309,7 +309,7 @@ ALERT_STATE_LOCK_TIMEOUT_S = 3.0               # item 8 follow-up 1: the alert t
 def _state_write(fn):
     """Item 8 follow-up 1: runs `fn` (one dict write / pop on a signal) under trades.LOCK, but never waits for it longer than ALERT_STATE_LOCK_TIMEOUT_S: the single alert thread must not be
     blocked behind a long lock holder (it would delay every loud alert queued behind it), and a caller that already holds the lock (a queue-full drop path) cannot deadlock it. A single dict
-    assignment / pop is atomic under the GIL, so the lock-free fallback is safe."""
+    assignment / pop is atomic under the GIL, so the lock-free fallback is safe. A caller that already holds the (non-reentrant) lock waits the full timeout once, then writes lock-free: slow, never a deadlock."""
     got = trades.LOCK.acquire(timeout=ALERT_STATE_LOCK_TIMEOUT_S)
     try:
         fn()
@@ -2487,7 +2487,7 @@ def _ensure_live_risk(sig, ctx):
     try:
         if sig.get('live_risk_usd'):
             return
-        bal = sig.get('balance_at_entry')
+        bal = sig.get('balance_at_entry')                             # preferred: the wallet the trade was sized on. The balance NOW can be higher after a winning day (a slightly looser $->R); only used when this is missing
         src = 'balance_at_entry'
         if not (isinstance(bal, (int, float)) and bal > 0):
             bal, src = account_sync.get_balance_for_sizing()
@@ -3549,12 +3549,15 @@ def _provisional_R(c):
 
 
 def _daily_R_of(c):
-    """The R one closed live trade adds to the daily limit: the final figure, else (LIVE_DAILY_PROVISIONAL_R) the provisional one, else None."""
+    """The R one closed live trade adds to the daily limit: the final figure, else (LIVE_DAILY_PROVISIONAL_R) the provisional one capped at 0, else None."""
     if c.get('live_status') != 'closed':
         return None
     if c.get('live_realized_R') is not None:
         return c['live_realized_R']
-    return _provisional_R(c) if config.LIVE_DAILY_PROVISIONAL_R else None
+    if not config.LIVE_DAILY_PROVISIONAL_R:
+        return None
+    r = _provisional_R(c)
+    return None if r is None else min(r, 0.0)      # safety review: a provisional WIN never loosens the limit (the legs are gross of fees); only a provisional loss counts until the final figure arrives
 
 
 def live_provisional_audit(st, now=None):
