@@ -76,6 +76,8 @@ BOUNDARY_FRAC = 0.02                  # a universe difference on a coin within 2
 FRAME_COLS = ['open_time', 'open', 'high', 'low', 'close', 'volume', 'quote_volume']
 PROMO_DAYS = 7
 PROMO_MIN_COMPARED_PER_DAY = 12
+CYC_KEEP = 60                          # A29: per-cycle coverage entries kept per UTC day
+UNI_REAL_KEEP = 10                     # A29: timestamped check-3 real differences kept per UTC day
 PREWARM_FUT_TTL_S = 3600               # A27 F1: the futures map of the pre-warm list is reused this long
 PREWARM_EVERY_S = 600                  # A27 F1: the pre-warm list is recomputed from the mini-ticker this often
 WS_REBUILD_MINUTES = (15, 50)          # A27 F2: a full stream rebuild only in these minutes of the hour (never near the candle close)
@@ -332,10 +334,40 @@ class SpotFeed:
                     d['warm_cycles'] = d.get('warm_cycles', 0) + 1
                     if cov < d.get('warm_min', 1.0):
                         self._mark_min(d, 'warm_min', cov, n_symbols, missing)
+                    self._note_cyc(d, cov, True)
                     return
+            self._note_cyc(d, cov, False)
             d['cov_sum'] += cov
             if cov < d['cov_min']:
                 self._mark_min(d, 'cov_min', cov, n_symbols, missing)
+
+    def _note_cyc(self, d, cov, warm):
+        """A29 (read-out only, never read by the promotion checks): one [UTC time, coverage, warm-up 0/1] entry per cycle, recorded only while SPOTFEED_PREWARM is on (so the
+        list starts at the pre-warm deploy). Capped per day. Caller holds _audit_lock."""
+        if not getattr(config, 'SPOTFEED_PREWARM', False):
+            return
+        lst = d.setdefault('cyc', [])
+        if len(lst) < CYC_KEEP:
+            lst.append([time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._clock())), round(float(cov), 4), 1 if warm else 0])
+
+    def readout(self, days):
+        """A29 (read-only): the coverage of the cycles since the pre-warm deploy (warm-up cycles apart) and every check-3 'real difference' of the given days (with the time and
+        the coins where they were recorded: older records only have the day and the coins)."""
+        line = config.SPOTFEED_MIN_COVERAGE
+        cyc = sorted((c for _, v in days for c in v.get('cyc', [])), key=lambda c: c[0])
+        counted = [c for c in cyc if not c[2]]
+        streak = 0
+        for c in reversed(counted):
+            if c[1] < line:
+                break
+            streak += 1
+        real = []
+        for k, v in days:
+            n = v.get('uni_diff', 0) - v.get('uni_boundary', 0)
+            if n > 0:
+                real.append(dict(day=k, n=n, syms=list(v.get('uni_syms', [])), at=list(v.get('uni_real', []))))
+        return dict(since=cyc[0][0] if cyc else None, cycles=len(counted), warm=len(cyc) - len(counted), cov_min=min((c[1] for c in counted), default=None),
+                    below=sum(1 for c in counted if c[1] < line), streak=streak, real=real)
 
     def _mark_min(self, d, key, cov, n_symbols, missing):
         """A13 (diagnostic only, never read by the checks): a new daily minimum remembers WHEN it happened and WHICH coins the feed could not serve. Caller holds _audit_lock."""
@@ -874,7 +906,12 @@ class SpotFeed:
         d['uni_diff'] += 1 if diff else 0
         d['uni_boundary'] += 1 if diff and len(boundary) == len(diff) else 0
         if diff and len(boundary) != len(diff):
-            self._keep_syms(d, 'uni_syms', [s for s in diff if s not in boundary])
+            real = [s for s in diff if s not in boundary]
+            self._keep_syms(d, 'uni_syms', real)
+            with self._audit_lock:                                                                  # A29 (read-out only): WHEN and WHICH coins, per real difference
+                lst = d.setdefault('uni_real', [])
+                if len(lst) < UNI_REAL_KEEP:
+                    lst.append([time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._clock())), real[:DIFF_SYMS_KEEP]])
         self._save_audit()
         res = dict(rest=len(a), feed=len(b), diff=diff[:10], boundary_only=bool(diff) and len(boundary) == len(diff))
         self.last_audit['universe'] = res
@@ -904,7 +941,7 @@ class SpotFeed:
         c2 = c2 and counted > 0 and warm <= PROMO_MAX_WARM_PER_DAY * len(days)            # a feed that keeps restarting / never warms up is not 'ready'
         worst = min(days, key=lambda kv: kv[1]['cov_min'])[1] if days else {}
         effs = [v['eff_min'] for _, v in days if 'eff_min' in v]
-        return dict(min_at=worst.get('cov_min_at'), min_pop=worst.get('cov_min_pop'), min_missing=worst.get('cov_min_missing') or [], eff_min=min(effs) if effs else None,
+        return dict(days_rows=days, min_at=worst.get('cov_min_at'), min_pop=worst.get('cov_min_pop'), min_missing=worst.get('cov_min_missing') or [], eff_min=min(effs) if effs else None,
                     days=len(days), compared=compared, diff=diff, cov_min=cov_min, cov_mean=cov_mean, warm_cycles=warm, warm_min=warm_min, uni_checks=uni_checks, uni_bad=uni_bad, ban_gaps=ban_gaps,
                     checks=(c1, c2, c3, c4), ready=len(days) >= PROMO_DAYS and c1 and c2 and c3 and c4)
 
@@ -930,7 +967,24 @@ class SpotFeed:
             lines.append(f"   أقل تغطية حصلت: {pr['min_at']} من {pr['min_pop']} عملة | ناقص: {', '.join(pr['min_missing']) or '؟'}")
         if pr.get('eff_min') is not None:
             lines.append(f"   أقل تغطية فعلية بعد REST: {pr['eff_min'] * 100:.1f}% (للمعلومة فقط - مش داخلة في الفحص 2)")
+        try:
+            lines.extend(self._readout_lines(pr))
+        except Exception as e:  # noqa: BLE001
+            log.warning('spotfeed: read-out failed (%s)', e.__class__.__name__)
         return '\n'.join(lines)
+
+    def _readout_lines(self, pr):
+        """A29: the evidence lines of /spotfeed (nothing is shown when there is nothing to show)."""
+        ro = self.readout(pr['days_rows'])
+        out = []
+        if ro['since']:
+            mn = '؟' if ro['cov_min'] is None else f"{ro['cov_min'] * 100:.1f}%"
+            out.append(f"📈 دورات منذ تفعيل pre-warm ({ro['since']}): {ro['cycles']} دورة | أقل تغطية {mn} | دورات أقل من {config.SPOTFEED_MIN_COVERAGE * 100:.0f}%: {ro['below']} | "
+                       f"آخر سلسلة نظيفة: {ro['streak']} دورة | إحماء: {ro['warm']}")
+        for r in ro['real']:
+            when = ' ; '.join(f"{t} {', '.join(c)}" for t, c in r['at']) if r['at'] else f"الوقت غير مسجل | {', '.join(r['syms']) or '؟'}"
+            out.append(f"🔎 اختلاف حقيقي (الفحص 3) {r['day']} × {r['n']}: {when}")
+        return out
 
     # ---------------------------------------------------------------- loop
     def tick_once(self):
