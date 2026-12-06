@@ -1,6 +1,6 @@
 # PREREG DRAFT - Exit model: an hourly review of the OPEN trades (model flip, BTC shock, stalled trade) - Lab Step 4 candidate
 
-**STATUS: DRAFT v1 2026-12-06, on paper, for Ahmed's review. NOT FROZEN. Nothing has been run. Research only. Any live use is HIGH tier (closes) and Ahmed's decision, behind a flag that defaults off.**
+**STATUS: DRAFT v1.1 2026-12-06 (Ahmed's answers of 2026-12-06 incorporated, see the end). NOT FROZEN. Nothing has been run. Research only. Any live use is HIGH tier (closes) and Ahmed's decision, behind a flag that defaults off.**
 **Hard rule for every arm: the stop-loss is never touched, never widened, never removed; an exit rule can only CLOSE a position EARLIER than the plan would (market close, reduceOnly), never hold it longer and never move the SL. The simulator enforces this (an arm can only replace the remaining plan by an immediate close).**
 
 ## 0. What is already known (so this is not a blind retry)
@@ -37,7 +37,7 @@ Out-of-sample review rows, day-block (7-day blocks over the entry hour) statisti
  * **E1 model flip**: close when the opposite-side prediction is over its fold threshold AND the own-side prediction is below zero (the a1 AND a2 conjunction, which is stricter than a1 alone; a2 alone was the harmful one).
  * **E2 BTC shock**: close when BTC moves against the position by >= 3 ATR14 over 3 h (one pre-specified cell, b5; T2.1's best-powered cell with the least damage; no grid).
  * **E3 stalled**: close when the trade has been open >= 24 h, the MTM is within +-0.25 R and no new favourable high for 12 h (fixed numbers, not tuned).
- * Family: Holm over 4 (X1, E1, E2, E3) x {IMPROVEMENT}; the RISK REDUCTION reading (RM1's rule) is reported for each arm but is not a promotion path for an exit.
+ * Family: **X1 is the ONLY primary test** (Holm family of 1 = X1 IMPROVEMENT; the Stage F-E gate counts 2 trials). E1 / E2 / E3 are printed REPORT-ONLY (paired diffs, fire rates, fired-diffs; no verdict, no promotion path; T2.1 already rejected the hand rules). The RISK REDUCTION reading (RM1's rule) is reported for each arm but is not a promotion path for an exit.
 
 ## 6. Verdict
  * **IMPROVEMENT** = P-series section 0.5 (i)-(viii) incl. criterion 8 (the arm's mean R beats the control in >= 6 of the 8 paired windows, the reviewer refit per window on that window's earlier folds), stressed lb95 > 0 and not below the control's, the 13.0a refit-noise rule, mean diff >= +0.02 R/trade, not negative on longs or on shorts, the trade count unchanged (an exit never removes an entry), MTM maxDD not worse by > 1 point.
@@ -49,3 +49,6 @@ A SCREEN on looked-at data; a shadow tournament first (150 trades AND 20 signal 
 
 ## 8. Open points (for Ahmed)
  1. Is one learned reviewer (X1) plus three single hand rules the right shape, or should the study be the learned reviewer ONLY (fewer trials, higher power)? 2. The 10 % train fire rate for X1 is a proposal (a number I did not tune; 5 % / 20 % would be 2 more trials). 3. E2 / E3 numbers are single pre-specified cells (b5, 24 h / 0.25 R / 12 h); T2.1 showed the b-rules and a2 hurt, so E2 / E3 are expected to be NO EVIDENCE and are kept mainly as controls for X1. 4. Exits that CLOSE earlier reduce hold time and free the cap: the control cap-5 book then re-selects (the simulator keeps the same entries only; a freed slot is NOT refilled) - proposal: report both "same entries" (the verdict) and "slot refilled" (report only). 5. Order: runs after the S1 + RM1 and R-model reports; build can start while those are in flight.
+
+## Ahmed's answers 2026-12-06 (the open points of section 8)
+ 1. X1 is the ONLY primary test; E1 / E2 / E3 report-only (section 5 amended). 2. 10 % train fire rate: OK (fixed, not tuned). 4. Freed slots: the verdict is 'same entries'; 'slot refilled' is report-only. 3 / 5: E2 / E3 numbers stay single pre-set cells (report only); the study runs after the S1 + RM1 and R-model reports. Still a DRAFT: frozen by a dated commit when its build is ready.

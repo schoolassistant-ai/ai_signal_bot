@@ -1,6 +1,6 @@
 # PREREG DRAFT - R-model: an explicit market-direction (regime) model, used as a filter / size input on the S0 signals (Lab Step 3 candidate; one new small model)
 
-**STATUS: v2 FINAL 2026-12-06 (Ahmed's answers incorporated, section 9 fixes the implementation choices; frozen at the moment the run is started, before any result is read). Nothing has been run. Research only; any live use is HIGH (entry / sizing) and Ahmed's decision, behind a flag that defaults off.**
+**STATUS: v2 FROZEN 2026-12-06 (Ahmed accepted both deviations of section 9 - the signal-independent R1 median and the 3-shuffle R-0c control; frozen by this dated commit, before any result of the R-model is read; the code is rm/B-rmodel 514a667). Nothing has been run. Research only; any live use is HIGH (entry / sizing) and Ahmed's decision, behind a flag that defaults off.**
 Why now (RESULTS_PSERIES_PIT section 4, Ahmed 2026-12-06): S0's edge is mostly a market-timing call (margin ranking beats random by +0.011 R, IC 0.028; ~65 % of the L-model gain is market-level / calendar features; shorts +0.169 R vs longs +0.041; the taken-coin sets overlap only 17-27 % across refits at similar R). Selection / ranking work is deprioritised; the next lever is to model the market direction explicitly instead of letting 193 coin-level models each re-learn it.
 
 ## 1. What the R-model predicts
@@ -58,3 +58,6 @@ Trainer (LOW), no new data: ~17 500 small rows, 8 windows x 1 model ~ minutes; t
  * **Multi-seed (standing rule).** Seeds 11 and 13 on window 0 refit the R-model and the S0 walk-forward and re-print the F-R AUC and the R1 / R2 differences (report only); the verdict is seed 7 x 8 windows.
  * **Report-only blocks.** q's calibration by decile, the correlation of q with S0's hourly net long-short margin, the BTC-48h AUC, AUC by year-half, the share of hours q is in each tercile, the refit stability of q across the 8 windows (the relative rule: (1 - rho) reduced by >= 30 %, plus the Jaccard of the R1-kept sets).
  * **Final line:** `RMODEL VERDICTS`.
+
+## FROZEN 2026-12-06
+Ahmed 2026-12-06: both deviations accepted (R1 threshold = the median of q over all train hours; R-0c = three shuffles, tolerance max(0.08, 3 SE)). This file is frozen by its dated commit; any later change is a new version with a stated reason.
