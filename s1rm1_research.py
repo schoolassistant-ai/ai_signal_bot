@@ -355,14 +355,11 @@ def size_seq(T, R, paths, m_static, delta, risk=RISK):
     E, peak = 1.0, 1.0
     open_, clipped = [], 0
     for i in range(n):
-        keep_open = []
-        for j in open_:
-            if h[j] + hold[j] <= h[i]:
-                E *= 1.0 + risk * w[j] * R[j]
-                peak = max(peak, E)
-            else:
-                keep_open.append(j)
-        open_ = keep_open
+        closing = sorted((j for j in open_ if h[j] + hold[j] <= h[i]), key=lambda j: (h[j] + hold[j], j))         # credited in EXIT order
+        for j in closing:
+            E *= 1.0 + risk * w[j] * R[j]
+            peak = max(peak, E)
+        open_ = [j for j in open_ if h[j] + hold[j] > h[i]]
         unreal = 0.0
         for j in open_:
             k = int(h[i] - (h[j] + 1))
