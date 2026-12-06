@@ -43,6 +43,7 @@ import queue
 import re
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
@@ -301,6 +302,20 @@ _QUEUED = -1                                    # what _tg returns for a queued 
 _ALERT_Q = queue.Queue(maxsize=200)
 _ALERT_THREAD = {'t': None}
 _ALERT_LOCK = threading.Lock()
+_HELD = set()                                   # item 8 follow-up 3: ids of close messages the alert queue / worker still holds (the re-send pass skips them)
+ALERT_STATE_LOCK_TIMEOUT_S = 3.0               # item 8 follow-up 1: the alert thread waits this long for trades.LOCK, then writes lock-free
+
+
+def _state_write(fn):
+    """Item 8 follow-up 1: runs `fn` (one dict write / pop on a signal) under trades.LOCK, but never waits for it longer than ALERT_STATE_LOCK_TIMEOUT_S: the single alert thread must not be
+    blocked behind a long lock holder (it would delay every loud alert queued behind it), and a caller that already holds the lock (a queue-full drop path) cannot deadlock it. A single dict
+    assignment / pop is atomic under the GIL, so the lock-free fallback is safe."""
+    got = trades.LOCK.acquire(timeout=ALERT_STATE_LOCK_TIMEOUT_S)
+    try:
+        fn()
+    finally:
+        if got:
+            trades.LOCK.release()
 
 
 def _alert_worker():
@@ -2708,19 +2723,20 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     else:
         text = f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}"
     queued = ctx is _LIVE_CTX and config.TELEGRAM_ASYNC_LIVE
-    def _pend():                                                    # also the on_fail of a QUEUED send (item 8); may run on the alert thread -> the state is touched under trades.LOCK
-        with trades.LOCK:
-            sig[f'{p}_close_msg_pending'] = {'text': text, 'silent': silent, 'tries': 0}
+    def _pend():                                                    # also the on_fail of a QUEUED send (item 8); may run on the alert thread -> a timed lock, never an unbounded wait
+        _state_write(lambda: sig.__setitem__(f'{p}_close_msg_pending', {'text': text, 'silent': silent, 'tries': 0}))
         _persist_state()
     def _clear():                                                   # on_ok of a queued send: Telegram accepted it
-        with trades.LOCK:
-            sig.pop(f'{p}_close_msg_pending', None)
+        _state_write(lambda: sig.pop(f'{p}_close_msg_pending', None))
         _persist_state()
+    qid = None
     if queued:
+        qid = uuid.uuid4().hex
+        _HELD.add(qid)                                              # item 8 follow-up 3: held BEFORE the marker is written, so the re-send pass never sees a marker without its holder
         with trades.LOCK:                                           # written + saved BEFORE the message is queued: a hard kill with the message still in the queue leaves the A10 re-send
-            sig[f'{p}_close_msg_pending'] = {'text': text, 'silent': silent, 'tries': 0, 'queued_at': time.time()}
+            sig[f'{p}_close_msg_pending'] = {'text': text, 'silent': silent, 'tries': 0, 'queued_at': time.time(), 'qid': qid}
         _persist_state()
-    mid = _send_close_message(ctx, text, sig, silent, on_fail=_pend, on_ok=_clear)
+    mid = _send_close_message(ctx, text, sig, silent, on_fail=_pend, on_ok=_clear, qid=qid)
     if mid is None and ctx is _LIVE_CTX:
         # A10: the marker above is at-most-once; a REFUSED send (Telegram down / 429) must not lose the LIVE close message for ever. The text is kept on the signal and re-sent by a later
         # reconcile pass (_resend_pending_close_messages) until Telegram accepts it. Not covered: a process crash between the marker's persist and this line (a much narrower hole than before).
@@ -2728,14 +2744,46 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         _persist_state()
 
 
-def _send_close_message(ctx, text, sig, silent, on_fail=None, sync=False, on_ok=None):
-    """The ONE place a close message is sent (first send and re-send). A winning close is information (silent: no sound), a loss or an unknown result rings. Returns the message id or None."""
+def _send_close_message(ctx, text, sig, silent, on_fail=None, sync=False, on_ok=None, qid=None):
+    """The ONE place a close message is sent (first send and re-send). A winning close is information (silent: no sound), a loss or an unknown result rings. Returns the message id or None.
+    qid (item 8 follow-up 3): the id of the queued message; it stays in _HELD until the queue has finished with the item (accepted or refused, whichever callback runs last)."""
+    if qid is not None:
+        def _done(cb):
+            def run():
+                try:
+                    if cb is not None:
+                        cb()
+                finally:
+                    _HELD.discard(qid)
+            return run
+        on_fail, on_ok = _done(on_fail), _done(on_ok)
     with (telegram.quiet() if silent else contextlib.nullcontext()):
-        return _tg(ctx, text, ref=sig.get('id'), on_fail=on_fail, sync=sync, on_ok=on_ok)
+        res = _tg(ctx, text, ref=sig.get('id'), on_fail=on_fail, sync=sync, on_ok=on_ok)
+    if qid is not None and res != _QUEUED:
+        _HELD.discard(qid)                                          # not queued after all (a synchronous send): nobody else holds it
+    return res
 
 
 CLOSE_MSG_MAX_TRIES = 12
 CLOSE_MSG_QUEUED_GRACE_S = 180             # item 8: a pending marker written for a QUEUED close message is left alone this long
+CLOSE_MSG_HELD_MAX_S = 900                 # item 8 follow-up 3: a message the queue "holds" longer than this is re-sent anyway (a dead worker must not silence it for ever)
+
+
+def _pend_age(pend):
+    """Item 8 follow-up 2: the age in seconds of a pending marker's queued_at; an unreadable / missing value counts as 0 -> returns a large age (never recent); never raises."""
+    try:
+        q = float(pend.get('queued_at'))
+    except (TypeError, ValueError):
+        return float('inf')
+    return time.time() - q
+
+
+def _pend_recent(pend):
+    """True only for a queued_at that is 0 <= age < CLOSE_MSG_QUEUED_GRACE_S. A corrupt value is not recent (the pass goes on), a FUTURE-dated one (clock step) is not recent either, so it is re-sent."""
+    a = _pend_age(pend)
+    return 0 <= a < CLOSE_MSG_QUEUED_GRACE_S
+
+
 CLOSE_MSG_PER_PASS = 2                     # a Telegram outage costs ~50 s per refused send: at most this many tries per reconcile pass
 _RESEND_LOCK = threading.Lock()            # the hourly loop and the stream thread both reconcile: only one of them re-sends at a time (a second one just skips)
 
@@ -2756,8 +2804,12 @@ def _resend_pending_close_messages(st, ctx):
                 sig.pop(f'{p}_close_msg_pending', None)
                 _persist_state()
                 continue
-            if pend.get('queued_at') and time.time() - float(pend['queued_at']) < CLOSE_MSG_QUEUED_GRACE_S:
-                continue                    # still in the alert queue: its own sender decides (no duplicate); an old marker (crash / dead queue) is re-sent
+            qid = pend.get('qid')
+            if qid is not None:
+                if qid in _HELD and _pend_age(pend) < CLOSE_MSG_HELD_MAX_S:
+                    continue                # item 8 follow-up 3: the queue still holds it, however long the backlog: its own sender decides (no duplicate)
+            elif _pend_recent(pend):
+                continue                    # an older-style marker: still within the grace of the alert queue; an old marker (crash / dead queue) is re-sent
             if sent_tries >= CLOSE_MSG_PER_PASS:
                 break
             sent_tries += 1
