@@ -61,3 +61,6 @@ Trainer (LOW), no new data: ~17 500 small rows, 8 windows x 1 model ~ minutes; t
 
 ## FROZEN 2026-12-06
 Ahmed 2026-12-06: both deviations accepted (R1 threshold = the median of q over all train hours; R-0c = three shuffles, tolerance max(0.08, 3 SE)). This file is frozen by its dated commit; any later change is a new version with a stated reason.
+
+## Addendum 2026-12-06 (after the no-lookahead review; additive, no verdict rule changed)
+Code rm/B-rmodel (final head, see the report) adds INTEGRITY R-0d (every market-level column identical across the coins of an hour on ALL hours, STOP if > 1 % of hours differ; the hourly value is taken over all the hour's rows) and a REPORT line with the per-fold share of out-of-sample hours above the train median / in each train tercile (a one-sided R1 / R2 would show there). Known, not changed: the target drops coins without a bar at h+48 (delisting conditioning, label only, equal for train and test); the xs breadth / mkt-return features are inherited from S0 and were not re-audited here.
