@@ -603,7 +603,7 @@ def _predict_rows(model, X, idx, chunk=PREDICT_CHUNK):
 
 
 def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUANTILE, guard_fn=None, log=print,
-                     thr_policy='train_q95', calib_days=30, keep=None, gain=None, y_clip=(-2, 2.2), seeds=None, feat_idx=None, abs_score=False):
+                     thr_policy='train_q95', calib_days=30, keep=None, gain=None, y_clip=(-2, 2.2), seeds=None, feat_idx=None, abs_score=False, s_gate=None):
     """Fits L and S per fold on the purged past and returns the signals of every test row.
     D rows are grouped by coin in time order.
     thr_policy 'train_q95' (T1.1d, unchanged): thr = quantile of the fitted model's predictions on its own TRAIN rows.
@@ -613,7 +613,8 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
     Research options (P-series, report only; all off = the original code path, line for line):
       seeds    list of seeds: one model per seed and side, the prediction = their MEAN (train, calibration and test rows alike);
       feat_idx column indices of D['X'] to train / predict on (an ablation);
-      abs_score adds 'score_abs' = the ABSOLUTE margin p - thr of the chosen side (the live bot's ranking score) next to 'score'."""
+      abs_score adds 'score_abs' = the ABSOLUTE margin p - thr of the chosen side (the live bot's ranking score) next to 'score';
+      s_gate   (S1, report only; train_q95 only) a dict that receives, per fold index, q95 of |(p_L - thr_L) - (p_S - thr_S)| over the fold's TRAIN rows (no test row, no label); nothing else changes."""
     import lightgbm as lgb
     import wf_futures as W
     if thr_policy not in THR_POLICIES:
@@ -638,6 +639,7 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
         if len(tr) == 0 or len(te) == 0 or (thr_policy == 'calib30' and len(ca) == 0):
             continue
         preds, thr = {}, {}
+        ptr_all = {}
         if research:                                          # P-series (report only): seed-bagged and / or column-subset fit; never the default path
             Xtr = x_of(tr)
             for side, ycol in (('L', 'RL'), ('S', 'RS')):
@@ -649,7 +651,10 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
                     pc = np.mean([np.concatenate([m.predict(x_of(ca[i:i + PREDICT_CHUNK])) for i in range(0, len(ca), PREDICT_CHUNK)]) for m in models], axis=0)
                     thr[side] = float(np.quantile(pc, quantile))
                 else:
-                    thr[side] = float(np.quantile(np.mean([m.predict(Xtr) for m in models], axis=0), quantile))     # TRAIN predictions only (the mean of the models)
+                    ptr = np.mean([m.predict(Xtr) for m in models], axis=0)
+                    thr[side] = float(np.quantile(ptr, quantile))     # TRAIN predictions only (the mean of the models)
+                    if s_gate is not None:
+                        ptr_all[side] = ptr
                 Xte = x_of(te)
                 preds[side] = np.mean([m.predict(Xte) for m in models], axis=0)
                 del Xte
@@ -665,12 +670,17 @@ def run_walk_forward(D, folds, lo_h, params, rounds, stride=STRIDE, quantile=QUA
             if thr_policy == 'calib30':
                 thr[side] = float(np.quantile(_predict_rows(m, D['X'], ca), quantile))   # the calibration slice only (no test row, no label)
             else:
-                thr[side] = float(np.quantile(m.predict(D['X'][tr]), quantile))     # TRAIN predictions only
+                ptr = m.predict(D['X'][tr])
+                thr[side] = float(np.quantile(ptr, quantile))     # TRAIN predictions only
+                if s_gate is not None:
+                    ptr_all[side] = ptr
             preds[side] = m.predict(D['X'][te])
             if gain is not None:                              # report only (S0L): the gain importance summed over folds per side; the model and the signals are unchanged
                 g = np.asarray(m.feature_importance(importance_type='gain'), dtype=np.float64)
                 gain[side] = g if gain.get(side) is None else gain[side] + g
             del m
+        if s_gate is not None and len(ptr_all) == 2:          # S1 (report only): the fold's train-row quantile of |s|, never a test row
+            s_gate[fi] = float(np.quantile(np.abs((ptr_all['L'] - thr['L']) - (ptr_all['S'] - thr['S'])), quantile))
         if keep is not None:                                  # T2.0 research: the fold's per-row predictions/thresholds (read-only copy, the signals below are unchanged)
             keep['pL'][te], keep['pS'][te], keep['thrL'][te], keep['thrS'][te] = preds['L'], preds['S'], thr['L'], thr['S']
         side_arr, score = W.pick_signals(preds['L'], preds['S'], thr['L'], thr['S'])
