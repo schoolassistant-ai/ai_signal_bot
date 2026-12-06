@@ -43,6 +43,7 @@ import queue
 import re
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
@@ -301,6 +302,20 @@ _QUEUED = -1                                    # what _tg returns for a queued 
 _ALERT_Q = queue.Queue(maxsize=200)
 _ALERT_THREAD = {'t': None}
 _ALERT_LOCK = threading.Lock()
+_HELD = set()                                   # item 8 follow-up 3: ids of close messages the alert queue / worker still holds (the re-send pass skips them)
+ALERT_STATE_LOCK_TIMEOUT_S = 3.0               # item 8 follow-up 1: the alert thread waits this long for trades.LOCK, then writes lock-free
+
+
+def _state_write(fn):
+    """Item 8 follow-up 1: runs `fn` (one dict write / pop on a signal) under trades.LOCK, but never waits for it longer than ALERT_STATE_LOCK_TIMEOUT_S: the single alert thread must not be
+    blocked behind a long lock holder (it would delay every loud alert queued behind it), and a caller that already holds the lock (a queue-full drop path) cannot deadlock it. A single dict
+    assignment / pop is atomic under the GIL, so the lock-free fallback is safe. A caller that already holds the (non-reentrant) lock waits the full timeout once, then writes lock-free: slow, never a deadlock."""
+    got = trades.LOCK.acquire(timeout=ALERT_STATE_LOCK_TIMEOUT_S)
+    try:
+        fn()
+    finally:
+        if got:
+            trades.LOCK.release()
 
 
 def _alert_worker():
@@ -879,6 +894,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
             except Exception as e:
                 log.warning('post-adopt save failed for %s (%s) - continuing anyway', fsym, e)
         _place_protective_orders(sig, fsym, opp_side, existing_amt, sl_disp, tp_disp, ctx)
+        _ensure_live_risk(sig, ctx)                                      # B10: after the SL is on the exchange
         return
 
     if ctx is _LIVE_CTX and live_balance_blocked():                     # B3 (after the adopt-own-position branch, so a real position is still adopted + protected): the equity stop has been blind for N cycles - no NEW live entry until a read succeeds
@@ -2462,6 +2478,31 @@ def recover_orphaned_entries(st, ctx=_TESTNET_CTX):
         _recover_entering_one(st, sig, ctx)
 
 
+def _ensure_live_risk(sig, ctx):
+    """B10 (LIVE_RISK_RECONSTRUCT, live only): the adopt / recovery paths see a signal that normally already carries live_risk_usd (set by the sizing path). When it is MISSING (an older
+    backup, a record from before the field), set it from the wallet the trade was sized on - balance_at_entry when captured, else the Binance balance now (never the env fallback) - so the
+    $->R conversion is right. An existing value is NEVER overwritten. Called AFTER the protective orders are placed. Never raises."""
+    if ctx is not _LIVE_CTX or not config.LIVE_RISK_RECONSTRUCT:
+        return
+    try:
+        if sig.get('live_risk_usd'):
+            return
+        bal = sig.get('balance_at_entry')                             # preferred: the wallet the trade was sized on. The balance NOW can be higher after a winning day (a slightly looser $->R); only used when this is missing
+        src = 'balance_at_entry'
+        if not (isinstance(bal, (int, float)) and bal > 0):
+            bal, src = account_sync.get_balance_for_sizing()
+            if src != 'binance':
+                log.warning('%s: live_risk_usd is missing and the wallet balance is unreadable - not reconstructed (the env fallback would be the wrong wallet)', sig.get('symbol'))
+                return
+        risk = float(bal) * trades.risk_pct(sig) / 100
+        if risk > 0 and not sig.get('live_risk_usd'):
+            sig['live_risk_usd'] = risk
+            log.warning('%s: risk_reconstructed live_risk_usd=%.4f (%s %.2f x %.2f%%)', sig.get('symbol'), risk, src, float(bal), trades.risk_pct(sig))
+            health.record('risk_reconstructed', symbol=sig.get('symbol'), source=src, risk_usd=round(risk, 4))
+    except Exception as e:  # noqa: BLE001
+        log.warning('%s: risk reconstruction failed (%s)', sig.get('symbol'), e.__class__.__name__)
+
+
 def _recover_entering_one(st, sig, ctx=_TESTNET_CTX):
     """One 'entering' signal of recover_orphaned_entries (also called every watchdog tick for an UNCONFIRMED entry,
     T0.13). Returns nothing; every decision is a compare-and-set on the status."""
@@ -2522,6 +2563,7 @@ def _recover_entering_one(st, sig, ctx=_TESTNET_CTX):
         return
     _fire_on_fill(st, sig, fsym, ctx)
     _place_protective_orders(sig, fsym, opp_side, amt, sl_disp, tp_disp, ctx)
+    _ensure_live_risk(sig, ctx)                                          # B10: after the SL is on the exchange
     _tg(ctx, f"{ctx.telegram_prefix} ⚠️ {fsym}: استرجعنا صفقة حقيقية كانت معلقة من قبل إعادة التشغيل - الحماية مُفعّلة دلوقتي")
 
 
@@ -2681,19 +2723,20 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
     else:
         text = f"{ctx.telegram_prefix} 🏁 {fsym}: الصفقة اتقفلت | PnL: {pnl_txt} | {r_txt}"
     queued = ctx is _LIVE_CTX and config.TELEGRAM_ASYNC_LIVE
-    def _pend():                                                    # also the on_fail of a QUEUED send (item 8); may run on the alert thread -> the state is touched under trades.LOCK
-        with trades.LOCK:
-            sig[f'{p}_close_msg_pending'] = {'text': text, 'silent': silent, 'tries': 0}
+    def _pend():                                                    # also the on_fail of a QUEUED send (item 8); may run on the alert thread -> a timed lock, never an unbounded wait
+        _state_write(lambda: sig.__setitem__(f'{p}_close_msg_pending', {'text': text, 'silent': silent, 'tries': 0}))
         _persist_state()
     def _clear():                                                   # on_ok of a queued send: Telegram accepted it
-        with trades.LOCK:
-            sig.pop(f'{p}_close_msg_pending', None)
+        _state_write(lambda: sig.pop(f'{p}_close_msg_pending', None))
         _persist_state()
+    qid = None
     if queued:
+        qid = uuid.uuid4().hex
+        _HELD.add(qid)                                              # item 8 follow-up 3: held BEFORE the marker is written, so the re-send pass never sees a marker without its holder
         with trades.LOCK:                                           # written + saved BEFORE the message is queued: a hard kill with the message still in the queue leaves the A10 re-send
-            sig[f'{p}_close_msg_pending'] = {'text': text, 'silent': silent, 'tries': 0, 'queued_at': time.time()}
+            sig[f'{p}_close_msg_pending'] = {'text': text, 'silent': silent, 'tries': 0, 'queued_at': time.time(), 'qid': qid}
         _persist_state()
-    mid = _send_close_message(ctx, text, sig, silent, on_fail=_pend, on_ok=_clear)
+    mid = _send_close_message(ctx, text, sig, silent, on_fail=_pend, on_ok=_clear, qid=qid)
     if mid is None and ctx is _LIVE_CTX:
         # A10: the marker above is at-most-once; a REFUSED send (Telegram down / 429) must not lose the LIVE close message for ever. The text is kept on the signal and re-sent by a later
         # reconcile pass (_resend_pending_close_messages) until Telegram accepts it. Not covered: a process crash between the marker's persist and this line (a much narrower hole than before).
@@ -2701,14 +2744,46 @@ def _finalize_close(sig, fsym, ctx=_TESTNET_CTX):
         _persist_state()
 
 
-def _send_close_message(ctx, text, sig, silent, on_fail=None, sync=False, on_ok=None):
-    """The ONE place a close message is sent (first send and re-send). A winning close is information (silent: no sound), a loss or an unknown result rings. Returns the message id or None."""
+def _send_close_message(ctx, text, sig, silent, on_fail=None, sync=False, on_ok=None, qid=None):
+    """The ONE place a close message is sent (first send and re-send). A winning close is information (silent: no sound), a loss or an unknown result rings. Returns the message id or None.
+    qid (item 8 follow-up 3): the id of the queued message; it stays in _HELD until the queue has finished with the item (accepted or refused, whichever callback runs last)."""
+    if qid is not None:
+        def _done(cb):
+            def run():
+                try:
+                    if cb is not None:
+                        cb()
+                finally:
+                    _HELD.discard(qid)
+            return run
+        on_fail, on_ok = _done(on_fail), _done(on_ok)
     with (telegram.quiet() if silent else contextlib.nullcontext()):
-        return _tg(ctx, text, ref=sig.get('id'), on_fail=on_fail, sync=sync, on_ok=on_ok)
+        res = _tg(ctx, text, ref=sig.get('id'), on_fail=on_fail, sync=sync, on_ok=on_ok)
+    if qid is not None and res != _QUEUED:
+        _HELD.discard(qid)                                          # not queued after all (a synchronous send): nobody else holds it
+    return res
 
 
 CLOSE_MSG_MAX_TRIES = 12
 CLOSE_MSG_QUEUED_GRACE_S = 180             # item 8: a pending marker written for a QUEUED close message is left alone this long
+CLOSE_MSG_HELD_MAX_S = 900                 # item 8 follow-up 3: a message the queue "holds" longer than this is re-sent anyway (a dead worker must not silence it for ever)
+
+
+def _pend_age(pend):
+    """Item 8 follow-up 2: the age in seconds of a pending marker's queued_at; an unreadable / missing value counts as 0 -> returns a large age (never recent); never raises."""
+    try:
+        q = float(pend.get('queued_at'))
+    except (TypeError, ValueError):
+        return float('inf')
+    return time.time() - q
+
+
+def _pend_recent(pend):
+    """True only for a queued_at that is 0 <= age < CLOSE_MSG_QUEUED_GRACE_S. A corrupt value is not recent (the pass goes on), a FUTURE-dated one (clock step) is not recent either, so it is re-sent."""
+    a = _pend_age(pend)
+    return 0 <= a < CLOSE_MSG_QUEUED_GRACE_S
+
+
 CLOSE_MSG_PER_PASS = 2                     # a Telegram outage costs ~50 s per refused send: at most this many tries per reconcile pass
 _RESEND_LOCK = threading.Lock()            # the hourly loop and the stream thread both reconcile: only one of them re-sends at a time (a second one just skips)
 
@@ -2729,8 +2804,12 @@ def _resend_pending_close_messages(st, ctx):
                 sig.pop(f'{p}_close_msg_pending', None)
                 _persist_state()
                 continue
-            if pend.get('queued_at') and time.time() - float(pend['queued_at']) < CLOSE_MSG_QUEUED_GRACE_S:
-                continue                    # still in the alert queue: its own sender decides (no duplicate); an old marker (crash / dead queue) is re-sent
+            qid = pend.get('qid')
+            if qid is not None:
+                if qid in _HELD and _pend_age(pend) < CLOSE_MSG_HELD_MAX_S:
+                    continue                # item 8 follow-up 3: the queue still holds it, however long the backlog: its own sender decides (no duplicate)
+            elif _pend_recent(pend):
+                continue                    # an older-style marker: still within the grace of the alert queue; an old marker (crash / dead queue) is re-sent
             if sent_tries >= CLOSE_MSG_PER_PASS:
                 break
             sent_tries += 1
@@ -3449,12 +3528,82 @@ def _live_closed_trades(st):
             if c.get('live_status') == 'closed' and c.get('live_realized_R') is not None]
 
 
+PROVISIONAL_DIFF_R = 0.1       # B9: a provisional figure that differs from the final one by more than this is logged
+
+
+def _provisional_R(c):
+    """B9 (pure): the R of a closed live trade whose income has not resolved yet, from its REAL exit fills (<p>_exit_legs = [label, share, R] per leg, written by _record_exit): the share-weighted
+    mean. An exit that is entirely SL counts at least -1R (the planned loss; costs only make the real figure worse). No usable fills: -1R only when the exit reason is SL, else None (not
+    counted - a guessed number is never used). Used ONLY by the daily loss limit, never by the rolling average or any statistic."""
+    sl = c.get('live_exit_reason') == 'SL'
+    try:
+        legs = c.get('live_exit_legs')
+        if isinstance(legs, list) and legs and not c.get('live_exit_incomplete'):
+            tot = sum(float(l[1]) for l in legs)
+            if tot > 0:
+                r = sum(float(l[1]) * float(l[2]) for l in legs) / tot
+                return min(r, -1.0) if sl else r
+    except Exception:  # noqa: BLE001  (unreadable legs: fall through to the SL rule, never a guess)
+        pass
+    return -1.0 if sl else None
+
+
+def _daily_R_of(c):
+    """The R one closed live trade adds to the daily limit: the final figure, else (LIVE_DAILY_PROVISIONAL_R) the provisional one capped at 0, else None."""
+    if c.get('live_status') != 'closed':
+        return None
+    if c.get('live_realized_R') is not None:
+        return c['live_realized_R']
+    if not config.LIVE_DAILY_PROVISIONAL_R:
+        return None
+    r = _provisional_R(c)
+    return None if r is None else min(r, 0.0)      # safety review: a provisional WIN never loosens the limit (the legs are gross of fees); only a provisional loss counts until the final figure arrives
+
+
+def live_provisional_audit(st, now=None):
+    """B9: once per trade, when the final R has replaced a provisional one, logs (and counts in health) a difference larger than PROVISIONAL_DIFF_R. Call under trades.LOCK; only looks at trades
+    closed in the last 3 days; never raises; a no-op with the flag off."""
+    if not config.LIVE_DAILY_PROVISIONAL_R:
+        return 0
+    n = 0
+    try:
+        now = now or trades.utcnow()
+        for c in st['closed'] + st['open']:
+            if c.get('live_status') != 'closed' or c.get('live_realized_R') is None or c.get('live_prov_checked'):
+                continue
+            try:
+                if (now - datetime.fromisoformat(c['live_closed_at'])).total_seconds() > 3 * 86400:
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            c['live_prov_checked'] = True
+            prov = _provisional_R(c)
+            if prov is not None and abs(prov - c['live_realized_R']) > PROVISIONAL_DIFF_R:
+                n += 1
+                log.warning('%s: provisional R %+.2f differed from the final %+.2f by more than %.1fR', c.get('futures') or c.get('symbol'), prov, c['live_realized_R'], PROVISIONAL_DIFF_R)
+                health.record('provisional_r_diff', symbol=c.get('futures') or c.get('symbol'), provisional=round(prov, 3), final=round(c['live_realized_R'], 3))
+    except Exception as e:  # noqa: BLE001
+        log.warning('provisional R audit failed (%s)', e.__class__.__name__)
+    return n
+
+
 def live_daily_realized_R(st, as_of=None):
     """Sum of live_realized_R for every live trade closed on as_of's UTC calendar date (today,
-    by default) - the figure DAILY_LOSS_LIMIT_R is measured against."""
+    by default) - the figure DAILY_LOSS_LIMIT_R is measured against. B9 (LIVE_DAILY_PROVISIONAL_R): trades whose income is pending count their provisional R."""
     as_of = as_of or trades.utcnow()
     today = as_of.date()
     total = 0.0
+    if config.LIVE_DAILY_PROVISIONAL_R:
+        for c in st['closed'] + st['open']:
+            r = _daily_R_of(c)
+            if r is None:
+                continue
+            try:
+                if datetime.fromisoformat(c['live_closed_at']).date() == today:
+                    total += r
+            except Exception:  # noqa: BLE001
+                continue
+        return total
     for c in _live_closed_trades(st):
         try:
             closed_at = datetime.fromisoformat(c['live_closed_at'])
@@ -3481,7 +3630,9 @@ def live_daily_trade_count(st, as_of=None):
     """How many live trades closed on as_of's UTC date (the trades behind live_daily_realized_R)."""
     today = (as_of or trades.utcnow()).date()
     n = 0
-    for c in _live_closed_trades(st):
+    for c in (st['closed'] + st['open'] if config.LIVE_DAILY_PROVISIONAL_R else _live_closed_trades(st)):
+        if config.LIVE_DAILY_PROVISIONAL_R and _daily_R_of(c) is None:
+            continue
         try:
             if datetime.fromisoformat(c['live_closed_at']).date() == today:
                 n += 1

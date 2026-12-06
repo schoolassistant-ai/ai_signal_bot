@@ -1672,6 +1672,7 @@ def run_cycle():
         _jr = journal.fetch_queries(_jq)
         with trades.LOCK:
             _jmsgs = journal.resolve_pending_prefetched(STATE, _jr, send=False)
+            execution.live_provisional_audit(STATE)                      # B9: log a provisional-vs-final R difference > 0.1R (a no-op unless LIVE_DAILY_PROVISIONAL_R)
             _safe_save()
         for _m in _jmsgs:
             telegram.send_long(_m)
