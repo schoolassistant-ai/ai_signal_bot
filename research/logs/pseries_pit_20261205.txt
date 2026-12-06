@@ -1,0 +1,565 @@
+Mounting volume on: /var/lib/containers/railwayapp/bind-mounts/6c99d16d-2982-44ed-a0ad-705b906babc9/vol_vnkkvbka2pz4mp6w
+Starting Container
+monthly: start 2026-12-05 17:54:51 UTC, python 3.13.18, code 48cb3002
+monthly: schedule decision = RUN (MONTHLY_FORCE_RUN=true); MONTHLY_FORCE_RUN='true', MONTHLY_PUBLISH='true' (publish=True)
+monthly: workdir /data/spot (free 41.5 GB, 23486 cached archive files), threads 2, MAX_RSS_MB 5300, years 3.0 + 90 d warm-up
+monthly: champion artifact present, trained_at 2026-10-30 17:00:00; bucket variables set; research chat set
+  [G5] stage fetch started
+  PIT: 774 spot USDT pairs listed, 68 excluded (1INCHDOWN, 1INCHUP, AAVEDOWN, AAVEUP, ADADOWN, ADAUP, AEUR, AUD, BCHDOWN, BCHUP, BETH, BFUSD...), 706 candidates
+  PIT ranking inputs 0/706 (0GUSDT)
+  PIT ranking inputs 150/706 (CGPTUSDT)
+  PIT note: CVCUSDT has a hole in its listed monthly files (first 2019-08, last 2026-10, 83 files)
+  PIT ranking inputs 200/706 (DOLOUSDT)
+  PIT note: FTTUSDT has a hole in its listed monthly files (first 2019-12, last 2026-10, 74 files)
+  PIT ranking inputs 250/706 (FTTUSDT)
+  PIT ranking inputs 300/706 (HPEBUSDT)
+  PIT ranking inputs 350/706 (LDOUSDT)
+  PIT ranking inputs 400/706 (MMTUSDT)
+  PIT ranking inputs 450/706 (ONTUSDT)
+  PIT ranking inputs 500/706 (QIUSDT)
+  PIT ranking inputs 550/706 (SHIBUSDT)
+  PIT ranking inputs 600/706 (SYSUSDT)
+  PIT note: USDSUSDT has a hole in its listed monthly files (first 2019-02, last 2026-10, 24 files)
+  PIT ranking inputs 700/706 (ZKCUSDT)
+  PIT skip STRAXUSDT: 0.69 % of the hourly bars are missing
+  PIT skip TOMOUSDT: only 1851 bars
+  [G5] stage fetch: 265.8 s, peak RSS 909 MB, container memory now 1827 (anon 837 + file cache 943) / peak 1827 / limit 7629 MB, oom kills 0
+PIT UNIVERSE (point-in-time, rule of PREREG_GATE0_PIT): 706 candidate pairs, 68 excluded bases, 193 pairs ever a member, 25 ended before the end of the window (padded flat), 2 skipped by the data rules
+  2023-07-01: ranked 64, kept 63 members, 21 in today's 64-list; DROPPED by the SV data rules: TOMOUSDT (only 1851 bars)
+  2023-10-01: ranked 64, kept 63 members, 24 in today's 64-list, 20 new / 20 out; DROPPED by the SV data rules: TOMOUSDT (only 1851 bars)
+  2024-01-01: ranked 64, kept 63 members, 23 in today's 64-list, 18 new / 18 out; DROPPED by the SV data rules: STRAXUSDT (0.69 % of the hourly bars are missing)
+  2024-04-01: ranked 64, kept 64 members, 28 in today's 64-list, 16 new / 15 out
+  2024-07-01: ranked 64, kept 64 members, 28 in today's 64-list, 17 new / 17 out
+  2024-10-01: ranked 64, kept 64 members, 32 in today's 64-list, 13 new / 13 out
+  2025-01-01: ranked 64, kept 64 members, 34 in today's 64-list, 13 new / 13 out
+  2025-04-01: ranked 64, kept 64 members, 34 in today's 64-list, 11 new / 11 out
+  2025-07-01: ranked 64, kept 64 members, 34 in today's 64-list, 10 new / 10 out
+  2025-10-01: ranked 64, kept 64 members, 37 in today's 64-list, 9 new / 9 out
+  2026-01-01: ranked 64, kept 64 members, 38 in today's 64-list, 13 new / 13 out
+  2026-04-01: ranked 64, kept 64 members, 41 in today's 64-list, 9 new / 9 out
+  2026-07-01: ranked 64, kept 64 members, 40 in today's 64-list, 10 new / 10 out
+  2026-10-01: ranked 64, kept 64 members, 35 in today's 64-list, 17 new / 17 out
+  ended pairs: AGIXUSDT@2024-07-01, AKROUSDT@2024-12-25, BAKEUSDT@2025-09-17, BLZUSDT@2024-12-25, BNXUSDT@2025-03-18, EOSUSDT@2025-05-26, FTMUSDT@2025-01-13, HIGHUSDT@2026-06-19, HOOKUSDT@2026-04-01, LINAUSDT@2025-03-28, LOOMUSDT@2024-08-26, MATICUSDT@2024-09-10, MKRUSDT@2025-09-15, NFPUSDT@2026-07-10, OMUSDT@2026-03-02, RDNTUSDT@2026-04-01, RNDRUSDT@2024-07-22, STGUSDT@2026-10-06, STMXUSDT@2025-02-24, STORJUSDT@2026-09-03, SXPUSDT@2026-04-01, TONUSDT@2026-06-30, UNFIUSDT@2024-11-06, WAVESUSDT@2024-06-17, XMRUSDT@2024-02-20
+  [G5] stage build started
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:386: RuntimeWarning: invalid value encountered in divide
+  sd = stdev(c, 20); F['bbw_rank'] = percentrank(4 * sd / sma(c, 20), 200); F['bb_z'] = (c - sma(c, 20)) / sd
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:386: RuntimeWarning: invalid value encountered in divide
+  sd = stdev(c, 20); F['bbw_rank'] = percentrank(4 * sd / sma(c, 20), 200); F['bb_z'] = (c - sma(c, 20)) / sd
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:386: RuntimeWarning: invalid value encountered in divide
+  sd = stdev(c, 20); F['bbw_rank'] = percentrank(4 * sd / sma(c, 20), 200); F['bb_z'] = (c - sma(c, 20)) / sd
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+/app/features.py:386: RuntimeWarning: invalid value encountered in divide
+  sd = stdev(c, 20); F['bbw_rank'] = percentrank(4 * sd / sma(c, 20), 200); F['bb_z'] = (c - sma(c, 20)) / sd
+/app/features.py:388: RuntimeWarning: invalid value encountered in divide
+  F['vr1'] = v / sma(v, 24); F['vr6'] = sma(v, 6) / sma(v, 168)
+/app/features.py:390: RuntimeWarning: invalid value encountered in divide
+  F['pos20'] = (c - ll20) / (hh20 - ll20); F['pos100'] = (c - ll100) / (hh100 - ll100)
+  [G5] stage build: 29.5 s, peak RSS 3003 MB, container memory now 3935 (anon 2887 + file cache 988) / peak 3935 / limit 7629 MB, oom kills 0
+  rows 1786750, coins 193, features 65
+  [G5] stage wf started
+  fold 1/8 train 183100 test 138602 signals 14375 thr L 0.274 S 0.410
+  fold 2/8 train 229317 test 139080 signals 10820 thr L 0.262 S 0.407
+  fold 3/8 train 275661 test 139776 signals 12591 thr L 0.269 S 0.415
+  fold 4/8 train 322253 test 139394 signals 14911 thr L 0.262 S 0.360
+  fold 5/8 train 368718 test 139776 signals 20685 thr L 0.237 S 0.339
+  fold 6/8 train 415310 test 139776 signals 13689 thr L 0.180 S 0.332
+  fold 7/8 train 461902 test 139754 signals 14613 thr L 0.168 S 0.320
+  fold 8/8 train 508487 test 139763 signals 13162 thr L 0.154 S 0.291
+  [G5] stage wf: 75.7 s, peak RSS 3141 MB, container memory now 3955 (anon 2907 + file cache 988) / peak 4088 / limit 7629 MB, oom kills 0
+  [G5] stage live_setup started
+  [G5] stage live_setup: 2.1 s, peak RSS 3141 MB, container memory now 3956 (anon 2907 + file cache 988) / peak 4088 / limit 7629 MB, oom kills 0
+LIVE SETUP (descriptive, not a verdict): the walk-forward signals (vol24 >= 5M$) traded like the live bot: plan TP1, cap 5, one position per coin, label cost; 3791 trades (158.5/month), mean R +0.025 (SE 0.016), win 55 %, c2 halved 2129 of them
+  risk 0.35% per trade, c2 on: return +29.0 %, maxDD realised -15.9 %, MTM maxDD -16.1 % (equity %; the bot's equity stop is 15 %)
+  risk 0.35% per trade, c2 off: return +35.1 %, maxDD realised -23.1 %, MTM maxDD -23.2 % (equity %; the bot's equity stop is 15 %)
+  risk 0.25% per trade, c2 on: return +20.3 %, maxDD realised -11.6 %, MTM maxDD -11.8 % (equity %; the bot's equity stop is 15 %)
+  risk 0.25% per trade, c2 off: return +24.6 %, maxDD realised -17.0 %, MTM maxDD -17.0 % (equity %; the bot's equity stop is 15 %)
+  [G5] stage decision_table started
+  [G5] stage decision_table: 14.4 s, peak RSS 3332 MB, container memory now 3960 (anon 2911 + file cache 988) / peak 4269 / limit 7629 MB, oom kills 0
+DECISION TABLE (descriptive, not a verdict) - the LIVE SPOT setup: the xs1 walk-forward signals (vol24 >= 5M$, 89035 signals), cap 5, one position per coin, label cost, plan legs without maker rebate. Per cell: compounded return | MTM maxDD in equity % (peak to trough) | worst equity vs the START | the date the bot's 15 % stop (equity below 85 % of the START baseline) would FIRST have fired | the date the drawdown from the PEAK first exceeded 15 %.
+-- plan TP1: 3791 trades (158.5/month), mean R +0.025, c2 halves 2129 of them --
+  TP1     c2 on  risk 0.25%: return    +20.3 % | MTM maxDD  -11.8 % | worst vs start   -2.1 % | STOP first never | DD>15 % from peak first never
+  TP1     c2 on  risk 0.35%: return    +29.0 % | MTM maxDD  -16.1 % | worst vs start   -3.0 % | STOP first never | DD>15 % from peak first 2026-03-05
+  TP1     c2 on  risk  0.5%: return    +42.6 % | MTM maxDD  -22.3 % | worst vs start   -4.3 % | STOP first never | DD>15 % from peak first 2025-12-12
+  TP1     c2 on  risk 0.75%: return    +66.8 % | MTM maxDD  -31.7 % | worst vs start   -6.3 % | STOP first never | DD>15 % from peak first 2025-02-28
+  TP1     c2 on  risk    1%: return    +92.4 % | MTM maxDD  -40.0 % | worst vs start   -8.4 % | STOP first never | DD>15 % from peak first 2024-12-15
+  TP1     c2 off risk 0.25%: return    +24.6 % | MTM maxDD  -17.0 % | worst vs start   -3.8 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP1     c2 off risk 0.35%: return    +35.1 % | MTM maxDD  -23.2 % | worst vs start   -5.3 % | STOP first never | DD>15 % from peak first 2026-02-05
+  TP2     c2 off risk 0.25%: return    +48.5 % | MTM maxDD  -13.6 % | worst vs start   -4.4 % | STOP first never | DD>15 % from peak first never
+  TP2     c2 off risk 0.35%: return    +72.9 % | MTM maxDD  -18.6 % | worst vs start   -6.1 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP1     c2 off risk  0.5%: return    +51.5 % | MTM maxDD  -31.7 % | worst vs start   -7.4 % | STOP first never | DD>15 % from peak first 2025-02-28
+  TP1     c2 off risk 0.75%: return    +79.8 % | MTM maxDD  -44.3 % | worst vs start  -11.0 % | STOP first never | DD>15 % from peak first 2024-12-15
+  TP1     c2 off risk    1%: return   +108.3 % | MTM maxDD  -54.9 % | worst vs start  -14.5 % | STOP first never | DD>15 % from peak first 2024-12-14
+-- plan TP2: 2630 trades (110.0/month), mean R +0.062, c2 halves 1437 of them --
+  TP2     c2 on  risk 0.25%: return    +37.2 % | MTM maxDD   -9.2 % | worst vs start   -3.0 % | STOP first never | DD>15 % from peak first never
+  TP2     c2 on  risk 0.35%: return    +55.1 % | MTM maxDD  -12.8 % | worst vs start   -4.1 % | STOP first never | DD>15 % from peak first never
+  TP2     c2 on  risk  0.5%: return    +85.9 % | MTM maxDD  -17.8 % | worst vs start   -5.8 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP2     c2 on  risk 0.75%: return   +148.7 % | MTM maxDD  -25.8 % | worst vs start   -8.7 % | STOP first never | DD>15 % from peak first 2025-02-25
+  TP2     c2 on  risk    1%: return   +228.6 % | MTM maxDD  -33.0 % | worst vs start  -11.4 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP2     c2 off risk  0.5%: return   +115.9 % | MTM maxDD  -25.6 % | worst vs start   -8.6 % | STOP first never | DD>15 % from peak first 2025-02-25
+  TP2     c2 off risk 0.75%: return   +207.4 % | MTM maxDD  -36.2 % | worst vs start  -12.7 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP2     c2 off risk    1%: return   +328.6 % | MTM maxDD  -45.4 % | worst vs start  -16.6 % | STOP first 2024-12-18 | DD>15 % from peak first 2024-12-15  <-- crosses the 15 % stop
+-- plan TP3: 2290 trades (95.7/month), mean R +0.073, c2 halves 1233 of them --
+  TP3     c2 on  risk 0.25%: return    +37.6 % | MTM maxDD   -9.0 % | worst vs start   -3.2 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 on  risk 0.35%: return    +55.8 % | MTM maxDD  -12.5 % | worst vs start   -4.4 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 on  risk  0.5%: return    +87.0 % | MTM maxDD  -17.4 % | worst vs start   -6.3 % | STOP first never | DD>15 % from peak first 2025-12-29
+  TP3     c2 on  risk 0.75%: return   +150.7 % | MTM maxDD  -25.2 % | worst vs start   -9.3 % | STOP first never | DD>15 % from peak first 2025-02-25
+  TP3     c2 on  risk    1%: return   +231.8 % | MTM maxDD  -32.4 % | worst vs start  -12.3 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP3     c2 off risk 0.25%: return    +50.6 % | MTM maxDD  -13.3 % | worst vs start   -4.6 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 off risk 0.35%: return    +76.4 % | MTM maxDD  -18.1 % | worst vs start   -6.4 % | STOP first never | DD>15 % from peak first 2025-04-04
+  TP3     c2 off risk  0.5%: return   +122.0 % | MTM maxDD  -25.0 % | worst vs start   -9.0 % | STOP first never | DD>15 % from peak first 2025-02-23
+  TP3     c2 off risk 0.75%: return   +220.2 % | MTM maxDD  -35.4 % | worst vs start  -13.3 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP3     c2 off risk    1%: return   +351.8 % | MTM maxDD  -44.6 % | worst vs start  -17.4 % | STOP first 2024-12-18 | DD>15 % from peak first 2024-12-15  <-- crosses the 15 % stop
+-- plan CURRENT: 2290 trades (95.7/month), mean R +0.095, c2 halves 1233 of them --
+  CURRENT c2 on  risk 0.25%: return    +50.0 % | MTM maxDD   -9.5 % | worst vs start   -3.6 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 on  risk 0.35%: return    +75.5 % | MTM maxDD  -13.0 % | worst vs start   -5.0 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 on  risk  0.5%: return   +120.9 % | MTM maxDD  -18.1 % | worst vs start   -7.1 % | STOP first never | DD>15 % from peak first 2025-02-28
+  CURRENT c2 on  risk 0.75%: return   +219.6 % | MTM maxDD  -26.0 % | worst vs start  -10.5 % | STOP first never | DD>15 % from peak first 2025-02-18
+  CURRENT c2 on  risk    1%: return   +354.3 % | MTM maxDD  -33.3 % | worst vs start  -13.8 % | STOP first never | DD>15 % from peak first 2024-12-18
+  CURRENT c2 off risk 0.25%: return    +69.3 % | MTM maxDD  -14.4 % | worst vs start   -5.1 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 off risk 0.35%: return   +107.2 % | MTM maxDD  -19.7 % | worst vs start   -7.1 % | STOP first never | DD>15 % from peak first 2025-02-28
+  CURRENT c2 off risk  0.5%: return   +178.1 % | MTM maxDD  -27.1 % | worst vs start  -10.0 % | STOP first never | DD>15 % from peak first 2025-02-19
+  CURRENT c2 off risk 0.75%: return   +343.3 % | MTM maxDD  -38.1 % | worst vs start  -14.7 % | STOP first never | DD>15 % from peak first 2024-12-18
+  CURRENT c2 off risk    1%: return   +585.9 % | MTM maxDD  -47.7 % | worst vs start  -19.2 % | STOP first 2024-12-18 | DD>15 % from peak first 2024-12-15  <-- crosses the 15 % stop
+EXIT_PLAN_STATS (report only; the SAME taken trades as the decision table above: cap 5, one position per coin, label cost, no maker rebate). n | win % (R > 0) | mean R | median R are PER TRADE and do NOT include the c2 halving (c2 only scales the size of the 4th/5th same-direction trade; it cannot change a trade's R) and do not depend on the risk per trade; 'mean R c2-weighted' = sum(w*R)/sum(w) with the c2 sizes (c2 on). The table's 'c2 off' rows are the live setup (c2 off); every c2-off row has these n / win / mean / median.
+  TP1     n=3791 | win 55.0 % | mean R +0.025 | median R +0.894 | mean R c2-weighted +0.028
+  TP2     n=2630 | win 45.2 % | mean R +0.062 | median R -0.071 | mean R c2-weighted +0.068
+  TP3     n=2290 | win 44.1 % | mean R +0.073 | median R -0.406 | mean R c2-weighted +0.078
+  CURRENT n=2290 | win 42.1 % | mean R +0.095 | median R -1.058 | mean R c2-weighted +0.099
+c2 OFF at risk 0.35 % (the live setting; rows repeated from the table above):
+  TP1     c2 off risk 0.35%: return +35.1 % | MTM maxDD -23.2 % | worst vs start -5.3 % | STOP first never | DD>15 % from peak first 2026-02-05
+  TP2     c2 off risk 0.35%: return +72.9 % | MTM maxDD -18.6 % | worst vs start -6.1 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP3     c2 off risk 0.35%: return +76.4 % | MTM maxDD -18.1 % | worst vs start -6.4 % | STOP first never | DD>15 % from peak first 2025-04-04
+  CURRENT c2 off risk 0.35%: return +107.2 % | MTM maxDD -19.7 % | worst vs start -7.1 % | STOP first never | DD>15 % from peak first 2025-02-28
+GATE 0 NUMBERS - arm PIT (CURRENT plan, taken trades, c2 off; descriptive; S-5 / S-30 charge the dead-pair forced close an extra 5 % / 30 % adverse move and are NEVER part of the verdict):
+  base  n=2290 meanR=0.1111 dayblockSE=0.049 lb95=0.015 halves+ 5/5 by half {'2024H2': 0.0138, '2025H1': 0.0633, '2025H2': 0.1178, '2026H1': 0.1166, '2026H2': 0.1677} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-5   n=2290 meanR=0.1111 dayblockSE=0.049 lb95=0.015 halves+ 5/5 by half {'2024H2': 0.0138, '2025H1': 0.0633, '2025H2': 0.1178, '2026H1': 0.1166, '2026H2': 0.1677} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-30  n=2290 meanR=0.1111 dayblockSE=0.049 lb95=0.015 halves+ 5/5 by half {'2024H2': 0.0138, '2025H1': 0.0633, '2025H2': 0.1178, '2026H1': 0.1166, '2026H2': 0.1677} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+GATE0_JSON {"arm": "PIT", "g0": {"S-30": {"by_half": {"2024H2": 0.0138, "2025H1": 0.0633, "2025H2": 0.1178, "2026H1": 0.1166, "2026H2": 0.1677}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 5, "lb95": 0.015, "mean_R": 0.1111, "n": 2290, "se_day": 0.049}, "S-5": {"by_half": {"2024H2": 0.0138, "2025H1": 0.0633, "2025H2": 0.1178, "2026H1": 0.1166, "2026H2": 0.1677}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 5, "lb95": 0.015, "mean_R": 0.1111, "n": 2290, "se_day": 0.049}, "base": {"by_half": {"2024H2": 0.0138, "2025H1": 0.0633, "2025H2": 0.1178, "2026H1": 0.1166, "2026H2": 0.1677}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 5, "lb95": 0.015, "mean_R": 0.1111, "n": 2290, "se_day": 0.049}}}
+GATE 0 NUMBERS - arm STRESS PIT (CURRENT plan, taken trades, c2 off; descriptive; S-5 / S-30 charge the dead-pair forced close an extra 5 % / 30 % adverse move and are NEVER part of the verdict):
+  base  n=2290 meanR=0.0946 dayblockSE=0.0495 lb95=-0.0023 halves+ 4/5 by half {'2024H2': -0.0033, '2025H1': 0.0459, '2025H2': 0.102, '2026H1': 0.1, '2026H2': 0.1518} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-5   n=2290 meanR=0.0946 dayblockSE=0.0495 lb95=-0.0023 halves+ 4/5 by half {'2024H2': -0.0033, '2025H1': 0.0459, '2025H2': 0.102, '2026H1': 0.1, '2026H2': 0.1518} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-30  n=2290 meanR=0.0946 dayblockSE=0.0495 lb95=-0.0023 halves+ 4/5 by half {'2024H2': -0.0033, '2025H1': 0.0459, '2025H2': 0.102, '2026H1': 0.1, '2026H2': 0.1518} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+GATE0_STRESS_JSON {"arm": "STRESS PIT", "g0": {"S-30": {"by_half": {"2024H2": -0.0033, "2025H1": 0.0459, "2025H2": 0.102, "2026H1": 0.1, "2026H2": 0.1518}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 4, "lb95": -0.0023, "mean_R": 0.0946, "n": 2290, "se_day": 0.0495}, "S-5": {"by_half": {"2024H2": -0.0033, "2025H1": 0.0459, "2025H2": 0.102, "2026H1": 0.1, "2026H2": 0.1518}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 4, "lb95": -0.0023, "mean_R": 0.0946, "n": 2290, "se_day": 0.0495}, "base": {"by_half": {"2024H2": -0.0033, "2025H1": 0.0459, "2025H2": 0.102, "2026H1": 0.1, "2026H2": 0.1518}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 4, "lb95": -0.0023, "mean_R": 0.0946, "n": 2290, "se_day": 0.0495}}}
+  P3: futures vol24 for 185 of 193 coins in 561 s
+  [G5] stage pseries started
+  P-series window 1/8 (shift 0 d): A0 0.1111 | P7 0.1106 | 580 s
+  P-series window 2/8 (shift 3 d): A0 0.1346 | P7 0.1244 | 511 s
+  P-series window 3/8 (shift 6 d): A0 0.0977 | P7 0.0948 | 514 s
+  P-series window 4/8 (shift 9 d): A0 0.1144 | P7 0.1293 | 511 s
+  P-series window 5/8 (shift 12 d): A0 0.0999 | P7 0.1034 | 509 s
+  P-series window 6/8 (shift 15 d): A0 0.1372 | P7 0.1386 | 509 s
+  P-series window 7/8 (shift 18 d): A0 0.0813 | P7 0.1088 | 518 s
+  P-series window 8/8 (shift 21 d): A0 0.1044 | P7 0.1149 | 508 s
+  [G5] stage pseries: 4171.6 s, peak RSS 4388 MB, container memory now 3991 (anon 2990 + file cache 926) / peak 5596 / limit 7629 MB, oom kills 0
+P-SERIES ON PIT (pre-registered, research/PREREG_DRAFT_P_SERIES.md v4, FROZEN 2026-12-05; report only): commit 48cb30027796, input hash 293bc454b710af4d, 1786750 rows, 193 coins, 8 folds; CURRENT, cap 5, one per coin, c2 off, decision risk 0.35 %; P7 is the PRIMARY test; ONE Holm family of 7; criterion 8 on 8 paired refit windows; STRESS = 0.03 R extra stop-market slippage on every stop-loss exit; lb95 = mean - 1.96 day-block SE next to every result.
+P-SERIES PRIMARY (P7 seed-bagging): NO EVIDENCE
+INTEGRITY P-0 (the control reproduces the Gate-0 PIT arm before the re-base: n 2290 +-1, mean R +0.1111 +-0.002): n 2290, mean R +0.1111 -> OK
+INTEGRITY P-0b (the P-series control re-run equals the main walk-forward: same signals, hours, sides): 114846 signals -> OK
+RE-BASE (0.11): the control ranks by the ABSOLUTE margin p - thr (the live rule) from here on. Old relative-margin book: n 2290, mean R +0.1111, lb95 +0.0150; re-based A0: n 2290, mean R +0.1111, lb95 +0.0150 (stressed +0.0946, lb95 -0.0023)
+-- unstressed --
+  A0 control (seed 7, 65 features, absolute margin): n 2290, 95.7 trades/month, mean R +0.1111, day-block SE 0.0490, lb95 +0.0150, win 42.1 %, PF 1.189, long 1041 0.0414 / short 1249 0.1692, half-years + 5/5; 0.35 %: return +136.6 %, MTM maxDD -17.7 %
+  P7 S5: n 2274, 95.1 trades/month, mean R +0.1106, day-block SE 0.0497, lb95 +0.0132, win 42.1 %, PF 1.187, long 1010 0.054 / short 1264 0.1558, half-years + 5/5; 0.35 %: return +134.2 %, MTM maxDD -22.7 %
+  P4 A1: n 2510, 104.9 trades/month, mean R +0.1011, day-block SE 0.0434, lb95 +0.0159, win 42.3 %, PF 1.172, long 1147 0.0392 / short 1363 0.1531, half-years + 4/5; 0.35 %: return +135.4 %, MTM maxDD -19.9 %
+  P5 A1: n 2290, 95.7 trades/month, mean R +0.1111, day-block SE 0.0490, lb95 +0.0150, win 42.1 %, PF 1.189, long 1041 0.0414 / short 1249 0.1692, half-years + 5/5; 0.35 %: return +136.6 %, MTM maxDD -17.7 %
+  P5 A2: n 2367, 99.0 trades/month, mean R +0.0812, day-block SE 0.0485, lb95 -0.0139, win 41.6 %, PF 1.133, long 1088 0.0318 / short 1279 0.1231, half-years + 5/5; 0.35 %: return +89.9 %, MTM maxDD -27.4 %
+  P5 A3: n 2348, 98.2 trades/month, mean R +0.0973, day-block SE 0.0481, lb95 +0.0030, win 41.9 %, PF 1.163, long 1083 0.0374 / short 1265 0.1486, half-years + 5/5; 0.35 %: return +116.0 %, MTM maxDD -22.5 %
+  P3 F0 (restricted control): n 2278, 95.2 trades/month, mean R +0.1172, day-block SE 0.0489, lb95 +0.0214, win 42.1 %, PF 1.201, long 1040 0.0532 / short 1238 0.1709, half-years + 5/5; 0.35 %: return +147.4 %, MTM maxDD -17.7 %
+  P3 F10: n 2280, 95.3 trades/month, mean R +0.1195, day-block SE 0.0488, lb95 +0.0239, win 42.2 %, PF 1.205, long 1043 0.0576 / short 1237 0.1717, half-years + 5/5; 0.35 %: return +152.2 %, MTM maxDD -16.7 %
+  P3 F20: n 2265, 94.7 trades/month, mean R +0.1253, day-block SE 0.0491, lb95 +0.0291, win 42.3 %, PF 1.216, long 1038 0.054 / short 1227 0.1856, half-years + 5/5; 0.35 %: return +162.4 %, MTM maxDD -16.6 %
+  P3 F5 (report only): n 2280, 95.3 trades/month, mean R +0.1195, day-block SE 0.0488, lb95 +0.0239, win 42.2 %, PF 1.205, long 1043 0.0576 / short 1237 0.1717, half-years + 5/5; 0.35 %: return +152.2 %, MTM maxDD -16.7 %
+-- STRESS 0.03 R --
+  A0 control (seed 7, 65 features, absolute margin): n 2290, 95.7 trades/month, mean R +0.0946, day-block SE 0.0495, lb95 -0.0023, win 42.1 %, PF 1.157, long 1041 0.0245 / short 1249 0.1531, half-years + 4/5; 0.35 %: return +107.2 %, MTM maxDD -19.7 %
+  P7 S5: n 2274, 95.1 trades/month, mean R +0.0941, day-block SE 0.0501, lb95 -0.0042, win 42.1 %, PF 1.155, long 1010 0.0372 / short 1264 0.1396, half-years + 4/5; 0.35 %: return +105.3 %, MTM maxDD -24.5 %
+  P4 A1: n 2510, 104.9 trades/month, mean R +0.0844, day-block SE 0.0438, lb95 -0.0015, win 42.3 %, PF 1.139, long 1147 0.022 / short 1363 0.1369, half-years + 4/5; 0.35 %: return +103.3 %, MTM maxDD -20.9 %
+  P5 A1: n 2290, 95.7 trades/month, mean R +0.0946, day-block SE 0.0495, lb95 -0.0023, win 42.1 %, PF 1.157, long 1041 0.0245 / short 1249 0.1531, half-years + 4/5; 0.35 %: return +107.2 %, MTM maxDD -19.7 %
+  P5 A2: n 2367, 99.0 trades/month, mean R +0.0644, day-block SE 0.0490, lb95 -0.0315, win 41.6 %, PF 1.103, long 1088 0.0149 / short 1279 0.1066, half-years + 5/5; 0.35 %: return +65.2 %, MTM maxDD -30.7 %
+  P5 A3: n 2348, 98.2 trades/month, mean R +0.0805, day-block SE 0.0486, lb95 -0.0147, win 41.9 %, PF 1.131, long 1083 0.0201 / short 1265 0.1322, half-years + 5/5; 0.35 %: return +88.0 %, MTM maxDD -24.9 %
+  P3 F0 (restricted control): n 2278, 95.2 trades/month, mean R +0.1007, day-block SE 0.0493, lb95 +0.0040, win 42.1 %, PF 1.168, long 1040 0.0362 / short 1238 0.1549, half-years + 4/5; 0.35 %: return +116.8 %, MTM maxDD -18.7 %
+  P3 F10: n 2280, 95.3 trades/month, mean R +0.1031, day-block SE 0.0492, lb95 +0.0066, win 42.2 %, PF 1.172, long 1043 0.0407 / short 1237 0.1557, half-years + 4/5; 0.35 %: return +121.1 %, MTM maxDD -17.8 %
+  P3 F20: n 2265, 94.7 trades/month, mean R +0.1089, day-block SE 0.0495, lb95 +0.0118, win 42.3 %, PF 1.183, long 1038 0.037 / short 1227 0.1697, half-years + 4/5; 0.35 %: return +130.3 %, MTM maxDD -17.6 %
+  P3 F5 (report only): n 2280, 95.3 trades/month, mean R +0.1031, day-block SE 0.0492, lb95 +0.0066, win 42.2 %, PF 1.172, long 1043 0.0407 / short 1237 0.1557, half-years + 4/5; 0.35 %: return +121.1 %, MTM maxDD -17.8 %
+== P7 S5 (5-seed bag) vs S1 (seed 7) (NON-INFERIORITY, PRIMARY) ==
+  base: diff -0.0005 R, paired 7-day-block SE 0.0214, t -0.024, 95 % [-0.0414 .. 0.0421], lb95 of the diff -0.0424; non-inferiority p 0.3285, Holm p (family of 7) 1.0
+    criteria: diff >= -0.01 R: yes | lower end of the 95 % interval >= -0.03 R: NO | non-inferiority Holm p < 0.05: NO | MTM maxDD at 0.35 % not worse by > 1 point: NO | diff >= -0.02 R in >= 4 of 5 half-years: NO | criterion 8: diff >= -0.01 R in >= 6 of 8 windows: yes | stability (a) rho >= control + 0.05, (b) rate spread smaller, (c) every window-to-window rate ratio in 0.5x-2x: NO
+    windows (arm - control): -0.0005 -0.0102 -0.0029 0.0149 0.0035 0.0014 0.0275 0.0105
+  stress: diff -0.0005 R, paired 7-day-block SE 0.0216, t -0.024, 95 % [-0.0417 .. 0.0425], lb95 of the diff -0.0428; non-inferiority p 0.33, Holm p (family of 7) 1.0
+    criteria: diff >= -0.01 R: yes | lower end of the 95 % interval >= -0.03 R: NO | non-inferiority Holm p < 0.05: NO | MTM maxDD at 0.35 % not worse by > 1 point: NO | diff >= -0.02 R in >= 4 of 5 half-years: NO | criterion 8: diff >= -0.01 R in >= 6 of 8 windows: yes | stability (a) rho >= control + 0.05, (b) rate spread smaller, (c) every window-to-window rate ratio in 0.5x-2x: NO
+    windows (arm - control): -0.0005 -0.0104 -0.0028 0.0152 0.0034 0.0016 0.0279 0.0105
+  refit spread of the difference (unstressed): min -0.0102 / median 0.00245 / max 0.0275 -> NOT distinguishable from refit noise
+  VERDICT P7 S5: NO EVIDENCE
+== P4 A1 (no hour / dow) vs A0 (NON-INFERIORITY) ==
+  base: diff -0.01 R, paired 7-day-block SE 0.0342, t -0.294, 95 % [-0.0782 .. 0.0575], lb95 of the diff -0.077; non-inferiority p 0.5, Holm p (family of 7) 1.0
+    criteria: diff >= -0.01 R: yes | lower end of the 95 % interval >= -0.03 R: NO | non-inferiority Holm p < 0.05: NO | MTM maxDD at 0.35 % not worse by > 1 point: NO | diff >= -0.02 R in >= 4 of 5 half-years: NO | criterion 8: diff >= -0.01 R in >= 6 of 8 windows: NO | stability (a) rho >= control + 0.02, (b) rate spread not larger: NO
+    windows (arm - control): -0.01 -0.0358 0.0132 -0.0239 -0.0078 -0.0295 0.0047 -0.0278
+  stress: diff -0.0102 R, paired 7-day-block SE 0.0345, t -0.295, 95 % [-0.0787 .. 0.0578], lb95 of the diff -0.0778; non-inferiority p 0.5023, Holm p (family of 7) 1.0
+    criteria: diff >= -0.01 R: NO | lower end of the 95 % interval >= -0.03 R: NO | non-inferiority Holm p < 0.05: NO | MTM maxDD at 0.35 % not worse by > 1 point: NO | diff >= -0.02 R in >= 4 of 5 half-years: NO | criterion 8: diff >= -0.01 R in >= 6 of 8 windows: NO | stability (a) rho >= control + 0.02, (b) rate spread not larger: NO
+    windows (arm - control): -0.0102 -0.0365 0.0132 -0.0242 -0.0081 -0.0299 0.0046 -0.0282
+  refit spread of the difference (unstressed): min -0.0358 / median -0.01695 / max 0.0132 -> NOT distinguishable from refit noise
+  VERDICT P4 A1: NO EVIDENCE
+== P3 F10 (futures vol24 >= 10M$) vs F0 (IMPROVEMENT) ==
+  base: diff 0.0024 R, paired 7-day-block SE 0.0025, t 0.941, 95 % [-0.0026 .. 0.0074], lb95 of the diff -0.0025; p 0.3467, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: yes
+    windows (arm - control): 0.0023 0.0026 0.0056 0.0006 -0.0006 0.0041 0.0037 0.0001
+  stress: diff 0.0024 R, paired 7-day-block SE 0.0025, t 0.944, 95 % [-0.0026 .. 0.0075], lb95 of the diff -0.0025; p 0.3452, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: yes
+    windows (arm - control): 0.0024 0.0027 0.0057 0.0006 -0.0005 0.0042 0.0038 0.0001
+  refit spread of the difference (unstressed): min -0.0006 / median 0.00245 / max 0.0056 -> NOT distinguishable from refit noise
+  VERDICT P3 F10: NO EVIDENCE
+== P3 F20 (futures vol24 >= 20M$) vs F0 (IMPROVEMENT) ==
+  base: diff 0.0081 R, paired 7-day-block SE 0.0063, t 1.286, 95 % [-0.0041 .. 0.021], lb95 of the diff -0.0042; p 0.1986, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: yes
+    windows (arm - control): 0.0081 0.0161 0.0103 0.016 0.0 0.0083 0.0026 0.0062
+  stress: diff 0.0082 R, paired 7-day-block SE 0.0064, t 1.289, 95 % [-0.0041 .. 0.0212], lb95 of the diff -0.0043; p 0.1973, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: yes
+    windows (arm - control): 0.0082 0.0162 0.0104 0.0162 0.0002 0.0085 0.0026 0.0062
+  refit spread of the difference (unstressed): min 0.0 / median 0.008199999999999999 / max 0.0161 -> NOT distinguishable from refit noise
+  VERDICT P3 F20: NO EVIDENCE
+== P5 A1 (relative margin) vs A0 (absolute margin) (IMPROVEMENT) ==
+  base: diff 0.0 R, paired 7-day-block SE 0.0, t None, 95 % [0.0 .. 0.0], lb95 of the diff 0.0; p 1.0, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+  base: diff -0.0299 R, paired 7-day-block SE 0.0191, t -1.569, 95 % [-0.0673 .. 0.0077], lb95 of the diff -0.0673; p 0.1167, Holm p (family of 7) 0.8169
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vi return at 0.35 % not lower by > 10 % of itself: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+    windows (arm - control): -0.0299 -0.051 -0.031 -0.0522 -0.0512 -0.0592 -0.0597 -0.0299
+  stress: diff -0.0302 R, paired 7-day-block SE 0.0192, t -1.568, 95 % [-0.0679 .. 0.0078], lb95 of the diff -0.0678; p 0.1169, Holm p (family of 7) 0.8183
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vi return at 0.35 % not lower by > 10 % of itself: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+    windows (arm - control): -0.0302 -0.0514 -0.0312 -0.0526 -0.0517 -0.0597 -0.06 -0.03
+  refit spread of the difference (unstressed): min -0.0597 / median -0.0511 / max -0.0299
+    windows (arm - control): 0.0 -0.0019 0.0 0.0 -0.0001 0.0 0.0 0.0006
+  VERDICT P5 A2: NO EVIDENCE
+== P5 A3 (highest vol24 first) vs A0 (IMPROVEMENT) ==
+  base: diff -0.0138 R, paired 7-day-block SE 0.0193, t -0.713, 95 % [-0.0524 .. 0.0231], lb95 of the diff -0.0516; p 0.4758, Holm p (family of 7) 1.0
+  stress: diff 0.0 R, paired 7-day-block SE 0.0, t None, 95 % [0.0 .. 0.0], lb95 of the diff 0.0; p 1.0, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vi return at 0.35 % not lower by > 10 % of itself: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+    windows (arm - control): -0.0138 -0.0354 -0.027 -0.0375 -0.0419 -0.0351 -0.0077 -0.0465
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+  stress: diff -0.0141 R, paired 7-day-block SE 0.0195, t -0.724, 95 % [-0.0532 .. 0.0232], lb95 of the diff -0.0523; p 0.4689, Holm p (family of 7) 1.0
+    windows (arm - control): 0.0 -0.0019 0.0 0.0 -0.0001 0.0 0.0 0.0006
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vi return at 0.35 % not lower by > 10 % of itself: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+  refit spread of the difference (unstressed): min -0.0019 / median 0.0 / max 0.0006 -> NOT distinguishable from refit noise
+  VERDICT P5 A1: NO EVIDENCE
+== P5 A2 (lowest ATR% first) vs A0 (IMPROVEMENT) ==
+    windows (arm - control): -0.0141 -0.0358 -0.0273 -0.0379 -0.0423 -0.0356 -0.0076 -0.0468
+  refit spread of the difference (unstressed): min -0.0465 / median -0.035250000000000004 / max -0.0077 -> NOT distinguishable from refit noise
+  VERDICT P5 A3: NO EVIDENCE
+STABILITY (P7 / P4; rho = median Spearman of consecutive windows, rate = share of probe rows signalled); probe hours: the newest 720 hours (30.0 days, 46067 rows) that every window of every arm predicts out of sample, hour index 27672..28391 (the data ends at 28431; of the newest 150 days 3560 hours are covered by all)
+  A0 / S1: rho median 0.9719 (0.9738 0.9728 0.9695 0.9715 0.9719 0.972 0.9678); rates 0.0723 0.0735 0.0612 0.0658 0.0737 0.0627 0.0535 0.0765; spread 1.43; window-to-window ratios 1.017 0.833 1.074 1.121 0.852 0.853 1.43 (all in 0.5x-2x: True)
+  P7 S5: rho median 0.9934 (0.9946 0.9936 0.9934 0.9929 0.9927 0.9947 0.9908); rates 0.0701 0.0689 0.065 0.0678 0.0671 0.0671 0.0643 0.0755; spread 1.174; window-to-window ratios 0.982 0.944 1.043 0.99 1.0 0.959 1.174 (all in 0.5x-2x: True)
+  P4 A1: rho median 0.9728 (0.9758 0.9747 0.9724 0.9694 0.9728 0.9723 0.9728); rates 0.0718 0.0718 0.0799 0.0685 0.0673 0.0639 0.0567 0.0638; spread 1.409; window-to-window ratios 1.0 1.113 0.857 0.983 0.95 0.888 1.125 (all in 0.5x-2x: True)
+P7 (d) refit spread of the CURRENT cap-5 mean R over the 8 windows (reported, not a gate): S1 0.0813 .. 0.1372, S5 0.0948 .. 0.1386
+P7 (e) taken-trade stability (reported): average pairwise Jaccard of the taken sets over the 8 windows, hours 11424..28392: S1 0.171, S5 0.2739 (P4 A1 0.1725)
+P7 seed check (report only): S1 seed 7 mean R 0.1111 vs seed 11 0.1475; Jaccard of the taken sets 0.1883; Spearman of the probe predictions L / S [0.9756, 0.9768]
+P5 A4 null (seeded random order, 20 seeds): mean R 0.1003; A0 - random 0.0108 R, t 0.61 -> "the margin does not rank" (no change proposed on that alone)
+P5 within-hour rank IC (absolute margin vs CURRENT R, hours with >= 3 tier signals): mean +0.0277 over 4611 hours, day-block t +1.73
+P3 exclusion: 618 of 89035 tier signals have no futures contract at the signal hour (mean R CURRENT -0.785); coins without any futures contract: 8; of the excluded, 2 in the last 48 h of the data (archive tail not published, no REST)
+P3 all tier signals with a contract by futures vol24 bucket (CURRENT R, not the portfolio): 0-5M$: n 604 mean 0.2058 | 5-10M$: n 28 mean 0.0763 | 10-20M$: n 2054 mean 0.0034 | 20-50M$: n 18673 mean 0.0094 | >= 50M$: n 67058 mean 0.0139
+P3 spot vs futures vol24 of the signals: Spearman 0.9082
+P3 F10 vs F0 taken trades: shared (2254, 0.1191), only F10 (26, 0.1614), only F0 (24, -0.0583)
+P3 F20 vs F0 taken trades: shared (2132, 0.1264), only F20 (133, 0.1072), only F0 (146, -0.018)
+  A0 gain share top 10 (window 0): btc_d_ema200 15.52 %, btc_ret168 14.23 %, xs_breadth_ema200 12.39 %, dow 10.51 %, btc_ret24 6.65 %, xs_mkt_ret24 5.97 %, h4_st_age 4.02 %, atrp 3.67 %, atr_ratio 2.65 %, h12_adx 2.56 %
+  P4 gain share top 10 (window 0): btc_d_ema200 18.05 %, btc_ret168 15.24 %, xs_breadth_ema200 11.54 %, btc_ret24 7.84 %, xs_mkt_ret24 6.27 %, h4_st_age 4.87 %, atrp 4.69 %, atr_ratio 3.6 %, h12_adx 2.96 %, h12_st_age 2.25 %
+  P7 gain share top 10 (window 0): btc_d_ema200 15.7 %, btc_ret168 13.63 %, xs_breadth_ema200 11.69 %, dow 10.28 %, btc_ret24 6.8 %, xs_mkt_ret24 6.23 %, h4_st_age 4.21 %, atrp 3.75 %, atr_ratio 2.95 %, h12_adx 2.61 %
+P-SERIES VERDICTS: P7 S5: NO EVIDENCE | P4 A1: NO EVIDENCE | P3 F10: NO EVIDENCE | P3 F20: NO EVIDENCE | P5 A1: NO EVIDENCE | P5 A2: NO EVIDENCE | P5 A3: NO EVIDENCE
+PSERIES_JSON {"P3 F10": "NO EVIDENCE", "P3 F20": "NO EVIDENCE", "P4 A1": "NO EVIDENCE", "P5 A1": "NO EVIDENCE", "P5 A2": "NO EVIDENCE", "P5 A3": "NO EVIDENCE", "P7 S5": "NO EVIDENCE"}
+P-series: 4171 s
+BATCH 2: skipped (MONTHLY_BATCH2=false)
+STABILITY OVER SHIFTED WINDOWS: not run separately (MONTHLY_PSERIES=true: the P-series block refits its control and arms on the same shifted windows; its A0_k are those windows)
+monthly job finished: report_only REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published) - STRESS: 0.03 R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged): === T1.5 SPOT xs1-ref WALK-FORWARD REPORT ===
+193 coins
+train_q95 thresholds, purge>=48h, quarterly folds, vol24 >= 5M$ tier, portfolio cap 5, risk 0.25%/trade, label cost 0.0008
+PORTFOLIO n=2630 meanR=+0.113 SE=0.027 win=42% PF=1.19 /mo=110.0 maxDD=-15.4% maxDD(MTM)=-15.3% return=+107% Calmar=6.998
+by half: 2024H2: n=97 0.1138 | 2025H1: n=625 0.1038 | 2025H2: n=564 0.1405 | 2026H1: n=768 0.0652 | 2026H2: n=576 0.1594
+long/short: long: n=1206 0.0414 | short: n=1424 0.1735
+folds: 1: thrL 0.274 thrS 0.410 rate 0.1037 | 2: thrL 0.262 thrS 0.407 rate 0.0778 | 3: thrL 0.269 thrS 0.415 rate 0.0901 | 4: thrL 0.262 thrS 0.360 rate 0.107 | 5: thrL 0.237 thrS 0.339 rate 0.148 | 6: thrL 0.180 thrS 0.332 rate 0.0979 | 7: thrL 0.168 thrS 0.320 rate 0.1046 | 8: thrL 0.154 thrS 0.291 rate 0.0942
+LIVE SETUP (descriptive, not a verdict): the walk-forward signals (vol24 >= 5M$) traded like the live bot: plan TP1, cap 5, one position per coin, label cost; 3791 trades (158.5/month), mean R +0.025 (SE 0.016), win 55 %, c2 halved 2129 of them
+  risk 0.35% per trade, c2 on: return +29.0 %, maxDD realised -15.9 %, MTM maxDD -16.1 % (equity %; the bot's equity stop is 15 %)
+  risk 0.35% per trade, c2 off: return +35.1 %, maxDD realised -23.1 %, MTM maxDD -23.2 % (equity %; the bot's equity stop is 15 %)
+  risk 0.25% per trade, c2 on: return +20.3 %, maxDD realised -11.6 %, MTM maxDD -11.8 % (equity %; the bot's equity stop is 15 %)
+  risk 0.25% per trade, c2 off: return +24.6 %, maxDD realised -17.0 %, MTM maxDD -17.0 % (equity %; the bot's equity stop is 15 %)
+DECISION TABLE (descriptive, not a verdict) - the LIVE SPOT setup: the xs1 walk-forward signals (vol24 >= 5M$, 89035 signals), cap 5, one position per coin, label cost, plan legs without maker rebate. Per cell: compounded return | MTM maxDD in equity % (peak to trough) | worst equity vs the START | the date the bot's 15 % stop (equity below 85 % of the START baseline) would FIRST have fired | the date the drawdown from the PEAK first exceeded 15 %.
+-- plan TP1: 3791 trades (158.5/month), mean R +0.025, c2 halves 2129 of them --
+  TP1     c2 on  risk 0.25%: return    +20.3 % | MTM maxDD  -11.8 % | worst vs start   -2.1 % | STOP first never | DD>15 % from peak first never
+  TP1     c2 on  risk 0.35%: return    +29.0 % | MTM maxDD  -16.1 % | worst vs start   -3.0 % | STOP first never | DD>15 % from peak first 2026-03-05
+  TP1     c2 on  risk  0.5%: return    +42.6 % | MTM maxDD  -22.3 % | worst vs start   -4.3 % | STOP first never | DD>15 % from peak first 2025-12-12
+  TP1     c2 on  risk 0.75%: return    +66.8 % | MTM maxDD  -31.7 % | worst vs start   -6.3 % | STOP first never | DD>15 % from peak first 2025-02-28
+  TP1     c2 on  risk    1%: return    +92.4 % | MTM maxDD  -40.0 % | worst vs start   -8.4 % | STOP first never | DD>15 % from peak first 2024-12-15
+  TP1     c2 off risk 0.25%: return    +24.6 % | MTM maxDD  -17.0 % | worst vs start   -3.8 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP1     c2 off risk 0.35%: return    +35.1 % | MTM maxDD  -23.2 % | worst vs start   -5.3 % | STOP first never | DD>15 % from peak first 2026-02-05
+  TP1     c2 off risk  0.5%: return    +51.5 % | MTM maxDD  -31.7 % | worst vs start   -7.4 % | STOP first never | DD>15 % from peak first 2025-02-28
+  TP1     c2 off risk 0.75%: return    +79.8 % | MTM maxDD  -44.3 % | worst vs start  -11.0 % | STOP first never | DD>15 % from peak first 2024-12-15
+  TP1     c2 off risk    1%: return   +108.3 % | MTM maxDD  -54.9 % | worst vs start  -14.5 % | STOP first never | DD>15 % from peak first 2024-12-14
+-- plan TP2: 2630 trades (110.0/month), mean R +0.062, c2 halves 1437 of them --
+  TP2     c2 on  risk 0.25%: return    +37.2 % | MTM maxDD   -9.2 % | worst vs start   -3.0 % | STOP first never | DD>15 % from peak first never
+  TP2     c2 on  risk 0.35%: return    +55.1 % | MTM maxDD  -12.8 % | worst vs start   -4.1 % | STOP first never | DD>15 % from peak first never
+  TP2     c2 on  risk  0.5%: return    +85.9 % | MTM maxDD  -17.8 % | worst vs start   -5.8 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP2     c2 on  risk 0.75%: return   +148.7 % | MTM maxDD  -25.8 % | worst vs start   -8.7 % | STOP first never | DD>15 % from peak first 2025-02-25
+  TP2     c2 on  risk    1%: return   +228.6 % | MTM maxDD  -33.0 % | worst vs start  -11.4 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP2     c2 off risk 0.25%: return    +48.5 % | MTM maxDD  -13.6 % | worst vs start   -4.4 % | STOP first never | DD>15 % from peak first never
+  TP2     c2 off risk 0.35%: return    +72.9 % | MTM maxDD  -18.6 % | worst vs start   -6.1 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP2     c2 off risk  0.5%: return   +115.9 % | MTM maxDD  -25.6 % | worst vs start   -8.6 % | STOP first never | DD>15 % from peak first 2025-02-25
+  TP2     c2 off risk 0.75%: return   +207.4 % | MTM maxDD  -36.2 % | worst vs start  -12.7 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP2     c2 off risk    1%: return   +328.6 % | MTM maxDD  -45.4 % | worst vs start  -16.6 % | STOP first 2024-12-18 | DD>15 % from peak first 2024-12-15  <-- crosses the 15 % stop
+-- plan TP3: 2290 trades (95.7/month), mean R +0.073, c2 halves 1233 of them --
+  TP3     c2 on  risk 0.25%: return    +37.6 % | MTM maxDD   -9.0 % | worst vs start   -3.2 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 on  risk 0.35%: return    +55.8 % | MTM maxDD  -12.5 % | worst vs start   -4.4 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 on  risk  0.5%: return    +87.0 % | MTM maxDD  -17.4 % | worst vs start   -6.3 % | STOP first never | DD>15 % from peak first 2025-12-29
+  TP3     c2 on  risk 0.75%: return   +150.7 % | MTM maxDD  -25.2 % | worst vs start   -9.3 % | STOP first never | DD>15 % from peak first 2025-02-25
+  TP3     c2 on  risk    1%: return   +231.8 % | MTM maxDD  -32.4 % | worst vs start  -12.3 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP3     c2 off risk 0.25%: return    +50.6 % | MTM maxDD  -13.3 % | worst vs start   -4.6 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 off risk 0.35%: return    +76.4 % | MTM maxDD  -18.1 % | worst vs start   -6.4 % | STOP first never | DD>15 % from peak first 2025-04-04
+  TP3     c2 off risk  0.5%: return   +122.0 % | MTM maxDD  -25.0 % | worst vs start   -9.0 % | STOP first never | DD>15 % from peak first 2025-02-23
+  TP3     c2 off risk 0.75%: return   +220.2 % | MTM maxDD  -35.4 % | worst vs start  -13.3 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP3     c2 off risk    1%: return   +351.8 % | MTM maxDD  -44.6 % | worst vs start  -17.4 % | STOP first 2024-12-18 | DD>15 % from peak first 2024-12-15  <-- crosses the 15 % stop
+-- plan CURRENT: 2290 trades (95.7/month), mean R +0.095, c2 halves 1233 of them --
+  CURRENT c2 on  risk 0.25%: return    +50.0 % | MTM maxDD   -9.5 % | worst vs start   -3.6 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 on  risk 0.35%: return    +75.5 % | MTM maxDD  -13.0 % | worst vs start   -5.0 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 on  risk  0.5%: return   +120.9 % | MTM maxDD  -18.1 % | worst vs start   -7.1 % | STOP first never | DD>15 % from peak first 2025-02-28
+  CURRENT c2 on  risk 0.75%: return   +219.6 % | MTM maxDD  -26.0 % | worst vs start  -10.5 % | STOP first never | DD>15 % from peak first 2025-02-18
+  CURRENT c2 on  risk    1%: return   +354.3 % | MTM maxDD  -33.3 % | worst vs start  -13.8 % | STOP first never | DD>15 % from peak first 2024-12-18
+  CURRENT c2 off risk 0.25%: return    +69.3 % | MTM maxDD  -14.4 % | worst vs start   -5.1 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 off risk 0.35%: return   +107.2 % | MTM maxDD  -19.7 % | worst vs start   -7.1 % | STOP first never | DD>15 % from peak first 2025-02-28
+  CURRENT c2 off risk  0.5%: return   +178.1 % | MTM maxDD  -27.1 % | worst vs start  -10.0 % | STOP first never | DD>15 % from peak first 2025-02-19
+  CURRENT c2 off risk 0.75%: return   +343.3 % | MTM maxDD  -38.1 % | worst vs start  -14.7 % | STOP first never | DD>15 % from peak first 2024-12-18
+  CURRENT c2 off risk    1%: return   +585.9 % | MTM maxDD  -47.7 % | worst vs start  -19.2 % | STOP first 2024-12-18 | DD>15 % from peak first 2024-12-15  <-- crosses the 15 % stop
+EXIT_PLAN_STATS (report only; the SAME taken trades as the decision table above: cap 5, one position per coin, label cost, no maker rebate). n | win % (R > 0) | mean R | median R are PER TRADE and do NOT include the c2 halving (c2 only scales the size of the 4th/5th same-direction trade; it cannot change a trade's R) and do not depend on the risk per trade; 'mean R c2-weighted' = sum(w*R)/sum(w) with the c2 sizes (c2 on). The table's 'c2 off' rows are the live setup (c2 off); every c2-off row has these n / win / mean / median.
+  TP1     n=3791 | win 55.0 % | mean R +0.025 | median R +0.894 | mean R c2-weighted +0.028
+  TP2     n=2630 | win 45.2 % | mean R +0.062 | median R -0.071 | mean R c2-weighted +0.068
+  TP3     n=2290 | win 44.1 % | mean R +0.073 | median R -0.406 | mean R c2-weighted +0.078
+  CURRENT n=2290 | win 42.1 % | mean R +0.095 | median R -1.058 | mean R c2-weighted +0.099
+c2 OFF at risk 0.35 % (the live setting; rows repeated from the table above):
+  TP1     c2 off risk 0.35%: return +35.1 % | MTM maxDD -23.2 % | worst vs start -5.3 % | STOP first never | DD>15 % from peak first 2026-02-05
+  TP2     c2 off risk 0.35%: return +72.9 % | MTM maxDD -18.6 % | worst vs start -6.1 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP3     c2 off risk 0.35%: return +76.4 % | MTM maxDD -18.1 % | worst vs start -6.4 % | STOP first never | DD>15 % from peak first 2025-04-04
+  CURRENT c2 off risk 0.35%: return +107.2 % | MTM maxDD -19.7 % | worst vs start -7.1 % | STOP first never | DD>15 % from peak first 2025-02-28
+GATE 0 NUMBERS - arm PIT (CURRENT plan, taken trades, c2 off; descriptive; S-5 / S-30 charge the dead-pair forced close an extra 5 % / 30 % adverse move and are NEVER part of the verdict):
+  base  n=2290 meanR=0.1111 dayblockSE=0.049 lb95=0.015 halves+ 5/5 by half {'2024H2': 0.0138, '2025H1': 0.0633, '2025H2': 0.1178, '2026H1': 0.1166, '2026H2': 0.1677} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-5   n=2290 meanR=0.1111 dayblockSE=0.049 lb95=0.015 halves+ 5/5 by half {'2024H2': 0.0138, '2025H1': 0.0633, '2025H2': 0.1178, '2026H1': 0.1166, '2026H2': 0.1677} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-30  n=2290 meanR=0.1111 dayblockSE=0.049 lb95=0.015 halves+ 5/5 by half {'2024H2': 0.0138, '2025H1': 0.0633, '2025H2': 0.1178, '2026H1': 0.1166, '2026H2': 0.1677} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+GATE0_JSON {"arm": "PIT", "g0": {"S-30": {"by_half": {"2024H2": 0.0138, "2025H1": 0.0633, "2025H2": 0.1178, "2026H1": 0.1166, "2026H2": 0.1677}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 5, "lb95": 0.015, "mean_R": 0.1111, "n": 2290, "se_day": 0.049}, "S-5": {"by_half": {"2024H2": 0.0138, "2025H1": 0.0633, "2025H2": 0.1178, "2026H1": 0.1166, "2026H2": 0.1677}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 5, "lb95": 0.015, "mean_R": 0.1111, "n": 2290, "se_day": 0.049}, "base": {"by_half": {"2024H2": 0.0138, "2025H1": 0.0633, "2025H2": 0.1178, "2026H1": 0.1166, "2026H2": 0.1677}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 5, "lb95": 0.015, "mean_R": 0.1111, "n": 2290, "se_day": 0.049}}}
+GATE 0 NUMBERS - arm STRESS PIT (CURRENT plan, taken trades, c2 off; descriptive; S-5 / S-30 charge the dead-pair forced close an extra 5 % / 30 % adverse move and are NEVER part of the verdict):
+  base  n=2290 meanR=0.0946 dayblockSE=0.0495 lb95=-0.0023 halves+ 4/5 by half {'2024H2': -0.0033, '2025H1': 0.0459, '2025H2': 0.102, '2026H1': 0.1, '2026H2': 0.1518} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-5   n=2290 meanR=0.0946 dayblockSE=0.0495 lb95=-0.0023 halves+ 4/5 by half {'2024H2': -0.0033, '2025H1': 0.0459, '2025H2': 0.102, '2026H1': 0.1, '2026H2': 0.1518} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-30  n=2290 meanR=0.0946 dayblockSE=0.0495 lb95=-0.0023 halves+ 4/5 by half {'2024H2': -0.0033, '2025H1': 0.0459, '2025H2': 0.102, '2026H1': 0.1, '2026H2': 0.1518} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+GATE0_STRESS_JSON {"arm": "STRESS PIT", "g0": {"S-30": {"by_half": {"2024H2": -0.0033, "2025H1": 0.0459, "2025H2": 0.102, "2026H1": 0.1, "2026H2": 0.1518}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 4, "lb95": -0.0023, "mean_R": 0.0946, "n": 2290, "se_day": 0.0495}, "S-5": {"by_half": {"2024H2": -0.0033, "2025H1": 0.0459, "2025H2": 0.102, "2026H1": 0.1, "2026H2": 0.1518}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 4, "lb95": -0.0023, "mean_R": 0.0946, "n": 2290, "se_day": 0.0495}, "base": {"by_half": {"2024H2": -0.0033, "2025H1": 0.0459, "2025H2": 0.102, "2026H1": 0.1, "2026H2": 0.1518}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 4, "lb95": -0.0023, "mean_R": 0.0946, "n": 2290, "se_day": 0.0495}}}
+P-SERIES ON PIT (pre-registered, research/PREREG_DRAFT_P_SERIES.md v4, FROZEN 2026-12-05; report only): commit 48cb30027796, input hash 293bc454b710af4d, 1786750 rows, 193 coins, 8 folds; CURRENT, cap 5, one per coin, c2 off, decision risk 0.35 %; P7 is the PRIMARY test; ONE Holm family of 7; criterion 8 on 8 paired refit windows; STRESS = 0.03 R extra stop-market slippage on every stop-loss exit; lb95 = mean - 1.96 day-block SE next to every result.
+P-SERIES PRIMARY (P7 seed-bagging): NO EVIDENCE
+INTEGRITY P-0 (the control reproduces the Gate-0 PIT arm before the re-base: n 2290 +-1, mean R +0.1111 +-0.002): n 2290, mean R +0.1111 -> OK
+INTEGRITY P-0b (the P-series control re-run equals the main walk-forward: same signals, hours, sides): 114846 signals -> OK
+RE-BASE (0.11): the control ranks by the ABSOLUTE margin p - thr (the live rule) from here on. Old relative-margin book: n 2290, mean R +0.1111, lb95 +0.0150; re-based A0: n 2290, mean R +0.1111, lb95 +0.0150 (stressed +0.0946, lb95 -0.0023)
+-- unstressed --
+  A0 control (seed 7, 65 features, absolute margin): n 2290, 95.7 trades/month, mean R +0.1111, day-block SE 0.0490, lb95 +0.0150, win 42.1 %, PF 1.189, long 1041 0.0414 / short 1249 0.1692, half-years + 5/5; 0.35 %: return +136.6 %, MTM maxDD -17.7 %
+  P7 S5: n 2274, 95.1 trades/month, mean R +0.1106, day-block SE 0.0497, lb95 +0.0132, win 42.1 %, PF 1.187, long 1010 0.054 / short 1264 0.1558, half-years + 5/5; 0.35 %: return +134.2 %, MTM maxDD -22.7 %
+  P4 A1: n 2510, 104.9 trades/month, mean R +0.1011, day-block SE 0.0434, lb95 +0.0159, win 42.3 %, PF 1.172, long 1147 0.0392 / short 1363 0.1531, half-years + 4/5; 0.35 %: return +135.4 %, MTM maxDD -19.9 %
+  P5 A1: n 2290, 95.7 trades/month, mean R +0.1111, day-block SE 0.0490, lb95 +0.0150, win 42.1 %, PF 1.189, long 1041 0.0414 / short 1249 0.1692, half-years + 5/5; 0.35 %: return +136.6 %, MTM maxDD -17.7 %
+  P5 A2: n 2367, 99.0 trades/month, mean R +0.0812, day-block SE 0.0485, lb95 -0.0139, win 41.6 %, PF 1.133, long 1088 0.0318 / short 1279 0.1231, half-years + 5/5; 0.35 %: return +89.9 %, MTM maxDD -27.4 %
+  P5 A3: n 2348, 98.2 trades/month, mean R +0.0973, day-block SE 0.0481, lb95 +0.0030, win 41.9 %, PF 1.163, long 1083 0.0374 / short 1265 0.1486, half-years + 5/5; 0.35 %: return +116.0 %, MTM maxDD -22.5 %
+  P3 F0 (restricted control): n 2278, 95.2 trades/month, mean R +0.1172, day-block SE 0.0489, lb95 +0.0214, win 42.1 %, PF 1.201, long 1040 0.0532 / short 1238 0.1709, half-years + 5/5; 0.35 %: return +147.4 %, MTM maxDD -17.7 %
+  P3 F10: n 2280, 95.3 trades/month, mean R +0.1195, day-block SE 0.0488, lb95 +0.0239, win 42.2 %, PF 1.205, long 1043 0.0576 / short 1237 0.1717, half-years + 5/5; 0.35 %: return +152.2 %, MTM maxDD -16.7 %
+  P3 F20: n 2265, 94.7 trades/month, mean R +0.1253, day-block SE 0.0491, lb95 +0.0291, win 42.3 %, PF 1.216, long 1038 0.054 / short 1227 0.1856, half-years + 5/5; 0.35 %: return +162.4 %, MTM maxDD -16.6 %
+  P3 F5 (report only): n 2280, 95.3 trades/month, mean R +0.1195, day-block SE 0.0488, lb95 +0.0239, win 42.2 %, PF 1.205, long 1043 0.0576 / short 1237 0.1717, half-years + 5/5; 0.35 %: return +152.2 %, MTM maxDD -16.7 %
+-- STRESS 0.03 R --
+  A0 control (seed 7, 65 features, absolute margin): n 2290, 95.7 trades/month, mean R +0.0946, day-block SE 0.0495, lb95 -0.0023, win 42.1 %, PF 1.157, long 1041 0.0245 / short 1249 0.1531, half-years + 4/5; 0.35 %: return +107.2 %, MTM maxDD -19.7 %
+  P7 S5: n 2274, 95.1 trades/month, mean R +0.0941, day-block SE 0.0501, lb95 -0.0042, win 42.1 %, PF 1.155, long 1010 0.0372 / short 1264 0.1396, half-years + 4/5; 0.35 %: return +105.3 %, MTM maxDD -24.5 %
+  P4 A1: n 2510, 104.9 trades/month, mean R +0.0844, day-block SE 0.0438, lb95 -0.0015, win 42.3 %, PF 1.139, long 1147 0.022 / short 1363 0.1369, half-years + 4/5; 0.35 %: return +103.3 %, MTM maxDD -20.9 %
+  P5 A1: n 2290, 95.7 trades/month, mean R +0.0946, day-block SE 0.0495, lb95 -0.0023, win 42.1 %, PF 1.157, long 1041 0.0245 / short 1249 0.1531, half-years + 4/5; 0.35 %: return +107.2 %, MTM maxDD -19.7 %
+  P5 A2: n 2367, 99.0 trades/month, mean R +0.0644, day-block SE 0.0490, lb95 -0.0315, win 41.6 %, PF 1.103, long 1088 0.0149 / short 1279 0.1066, half-years + 5/5; 0.35 %: return +65.2 %, MTM maxDD -30.7 %
+  P5 A3: n 2348, 98.2 trades/month, mean R +0.0805, day-block SE 0.0486, lb95 -0.0147, win 41.9 %, PF 1.131, long 1083 0.0201 / short 1265 0.1322, half-years + 5/5; 0.35 %: return +88.0 %, MTM maxDD -24.9 %
+  P3 F0 (restricted control): n 2278, 95.2 trades/month, mean R +0.1007, day-block SE 0.0493, lb95 +0.0040, win 42.1 %, PF 1.168, long 1040 0.0362 / short 1238 0.1549, half-years + 4/5; 0.35 %: return +116.8 %, MTM maxDD -18.7 %
+  P3 F10: n 2280, 95.3 trades/month, mean R +0.1031, day-block SE 0.0492, lb95 +0.0066, win 42.2 %, PF 1.172, long 1043 0.0407 / short 1237 0.1557, half-years + 4/5; 0.35 %: return +121.1 %, MTM maxDD -17.8 %
+  P3 F20: n 2265, 94.7 trades/month, mean R +0.1089, day-block SE 0.0495, lb95 +0.0118, win 42.3 %, PF 1.183, long 1038 0.037 / short 1227 0.1697, half-years + 4/5; 0.35 %: return +130.3 %, MTM maxDD -17.6 %
+  P3 F5 (report only): n 2280, 95.3 trades/month, mean R +0.1031, day-block SE 0.0492, lb95 +0.0066, win 42.2 %, PF 1.172, long 1043 0.0407 / short 1237 0.1557, half-years + 4/5; 0.35 %: return +121.1 %, MTM maxDD -17.8 %
+== P7 S5 (5-seed bag) vs S1 (seed 7) (NON-INFERIORITY, PRIMARY) ==
+  base: diff -0.0005 R, paired 7-day-block SE 0.0214, t -0.024, 95 % [-0.0414 .. 0.0421], lb95 of the diff -0.0424; non-inferiority p 0.3285, Holm p (family of 7) 1.0
+    criteria: diff >= -0.01 R: yes | lower end of the 95 % interval >= -0.03 R: NO | non-inferiority Holm p < 0.05: NO | MTM maxDD at 0.35 % not worse by > 1 point: NO | diff >= -0.02 R in >= 4 of 5 half-years: NO | criterion 8: diff >= -0.01 R in >= 6 of 8 windows: yes | stability (a) rho >= control + 0.05, (b) rate spread smaller, (c) every window-to-window rate ratio in 0.5x-2x: NO
+    windows (arm - control): -0.0005 -0.0102 -0.0029 0.0149 0.0035 0.0014 0.0275 0.0105
+  stress: diff -0.0005 R, paired 7-day-block SE 0.0216, t -0.024, 95 % [-0.0417 .. 0.0425], lb95 of the diff -0.0428; non-inferiority p 0.33, Holm p (family of 7) 1.0
+    criteria: diff >= -0.01 R: yes | lower end of the 95 % interval >= -0.03 R: NO | non-inferiority Holm p < 0.05: NO | MTM maxDD at 0.35 % not worse by > 1 point: NO | diff >= -0.02 R in >= 4 of 5 half-years: NO | criterion 8: diff >= -0.01 R in >= 6 of 8 windows: yes | stability (a) rho >= control + 0.05, (b) rate spread smaller, (c) every window-to-window rate ratio in 0.5x-2x: NO
+    windows (arm - control): -0.0005 -0.0104 -0.0028 0.0152 0.0034 0.0016 0.0279 0.0105
+  refit spread of the difference (unstressed): min -0.0102 / median 0.00245 / max 0.0275 -> NOT distinguishable from refit noise
+  VERDICT P7 S5: NO EVIDENCE
+== P4 A1 (no hour / dow) vs A0 (NON-INFERIORITY) ==
+  base: diff -0.01 R, paired 7-day-block SE 0.0342, t -0.294, 95 % [-0.0782 .. 0.0575], lb95 of the diff -0.077; non-inferiority p 0.5, Holm p (family of 7) 1.0
+    criteria: diff >= -0.01 R: yes | lower end of the 95 % interval >= -0.03 R: NO | non-inferiority Holm p < 0.05: NO | MTM maxDD at 0.35 % not worse by > 1 point: NO | diff >= -0.02 R in >= 4 of 5 half-years: NO | criterion 8: diff >= -0.01 R in >= 6 of 8 windows: NO | stability (a) rho >= control + 0.02, (b) rate spread not larger: NO
+    windows (arm - control): -0.01 -0.0358 0.0132 -0.0239 -0.0078 -0.0295 0.0047 -0.0278
+  stress: diff -0.0102 R, paired 7-day-block SE 0.0345, t -0.295, 95 % [-0.0787 .. 0.0578], lb95 of the diff -0.0778; non-inferiority p 0.5023, Holm p (family of 7) 1.0
+    criteria: diff >= -0.01 R: NO | lower end of the 95 % interval >= -0.03 R: NO | non-inferiority Holm p < 0.05: NO | MTM maxDD at 0.35 % not worse by > 1 point: NO | diff >= -0.02 R in >= 4 of 5 half-years: NO | criterion 8: diff >= -0.01 R in >= 6 of 8 windows: NO | stability (a) rho >= control + 0.02, (b) rate spread not larger: NO
+    windows (arm - control): -0.0102 -0.0365 0.0132 -0.0242 -0.0081 -0.0299 0.0046 -0.0282
+  refit spread of the difference (unstressed): min -0.0358 / median -0.01695 / max 0.0132 -> NOT distinguishable from refit noise
+  VERDICT P4 A1: NO EVIDENCE
+== P3 F10 (futures vol24 >= 10M$) vs F0 (IMPROVEMENT) ==
+  base: diff 0.0024 R, paired 7-day-block SE 0.0025, t 0.941, 95 % [-0.0026 .. 0.0074], lb95 of the diff -0.0025; p 0.3467, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: yes
+    windows (arm - control): 0.0023 0.0026 0.0056 0.0006 -0.0006 0.0041 0.0037 0.0001
+  stress: diff 0.0024 R, paired 7-day-block SE 0.0025, t 0.944, 95 % [-0.0026 .. 0.0075], lb95 of the diff -0.0025; p 0.3452, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: yes
+    windows (arm - control): 0.0024 0.0027 0.0057 0.0006 -0.0005 0.0042 0.0038 0.0001
+  refit spread of the difference (unstressed): min -0.0006 / median 0.00245 / max 0.0056 -> NOT distinguishable from refit noise
+  VERDICT P3 F10: NO EVIDENCE
+== P3 F20 (futures vol24 >= 20M$) vs F0 (IMPROVEMENT) ==
+  base: diff 0.0081 R, paired 7-day-block SE 0.0063, t 1.286, 95 % [-0.0041 .. 0.021], lb95 of the diff -0.0042; p 0.1986, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: yes
+    windows (arm - control): 0.0081 0.0161 0.0103 0.016 0.0 0.0083 0.0026 0.0062
+  stress: diff 0.0082 R, paired 7-day-block SE 0.0064, t 1.289, 95 % [-0.0041 .. 0.0212], lb95 of the diff -0.0043; p 0.1973, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: yes
+    windows (arm - control): 0.0082 0.0162 0.0104 0.0162 0.0002 0.0085 0.0026 0.0062
+  refit spread of the difference (unstressed): min 0.0 / median 0.008199999999999999 / max 0.0161 -> NOT distinguishable from refit noise
+== P5 A3 (highest vol24 first) vs A0 (IMPROVEMENT) ==
+  base: diff -0.0138 R, paired 7-day-block SE 0.0193, t -0.713, 95 % [-0.0524 .. 0.0231], lb95 of the diff -0.0516; p 0.4758, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vi return at 0.35 % not lower by > 10 % of itself: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+  VERDICT P3 F20: NO EVIDENCE
+== P5 A1 (relative margin) vs A0 (absolute margin) (IMPROVEMENT) ==
+  base: diff 0.0 R, paired 7-day-block SE 0.0, t None, 95 % [0.0 .. 0.0], lb95 of the diff 0.0; p 1.0, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+    windows (arm - control): 0.0 -0.0019 0.0 0.0 -0.0001 0.0 0.0 0.0006
+  stress: diff 0.0 R, paired 7-day-block SE 0.0, t None, 95 % [0.0 .. 0.0], lb95 of the diff 0.0; p 1.0, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: yes | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: yes | vi return at 0.35 % not lower by > 10 % of itself: yes | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+    windows (arm - control): 0.0 -0.0019 0.0 0.0 -0.0001 0.0 0.0 0.0006
+  refit spread of the difference (unstressed): min -0.0019 / median 0.0 / max 0.0006 -> NOT distinguishable from refit noise
+  VERDICT P5 A1: NO EVIDENCE
+== P5 A2 (lowest ATR% first) vs A0 (IMPROVEMENT) ==
+  base: diff -0.0299 R, paired 7-day-block SE 0.0191, t -1.569, 95 % [-0.0673 .. 0.0077], lb95 of the diff -0.0673; p 0.1167, Holm p (family of 7) 0.8169
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vi return at 0.35 % not lower by > 10 % of itself: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+    windows (arm - control): -0.0299 -0.051 -0.031 -0.0522 -0.0512 -0.0592 -0.0597 -0.0299
+  stress: diff -0.0302 R, paired 7-day-block SE 0.0192, t -1.568, 95 % [-0.0679 .. 0.0078], lb95 of the diff -0.0678; p 0.1169, Holm p (family of 7) 0.8183
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vi return at 0.35 % not lower by > 10 % of itself: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+    windows (arm - control): -0.0302 -0.0514 -0.0312 -0.0526 -0.0517 -0.0597 -0.06 -0.03
+  refit spread of the difference (unstressed): min -0.0597 / median -0.0511 / max -0.0299
+  VERDICT P5 A2: NO EVIDENCE
+    windows (arm - control): -0.0138 -0.0354 -0.027 -0.0375 -0.0419 -0.0351 -0.0077 -0.0465
+  stress: diff -0.0141 R, paired 7-day-block SE 0.0195, t -0.724, 95 % [-0.0532 .. 0.0232], lb95 of the diff -0.0523; p 0.4689, Holm p (family of 7) 1.0
+    criteria: i diff >= +0.02 R: NO | ii t >= 2 and Holm p < 0.05: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vi return at 0.35 % not lower by > 10 % of itself: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO
+    windows (arm - control): -0.0141 -0.0358 -0.0273 -0.0379 -0.0423 -0.0356 -0.0076 -0.0468
+  refit spread of the difference (unstressed): min -0.0465 / median -0.035250000000000004 / max -0.0077 -> NOT distinguishable from refit noise
+  VERDICT P5 A3: NO EVIDENCE
+STABILITY (P7 / P4; rho = median Spearman of consecutive windows, rate = share of probe rows signalled); probe hours: the newest 720 hours (30.0 days, 46067 rows) that every window of every arm predicts out of sample, hour index 27672..28391 (the data ends at 28431; of the newest 150 days 3560 hours are covered by all)
+  A0 / S1: rho median 0.9719 (0.9738 0.9728 0.9695 0.9715 0.9719 0.972 0.9678); rates 0.0723 0.0735 0.0612 0.0658 0.0737 0.0627 0.0535 0.0765; spread 1.43; window-to-window ratios 1.017 0.833 1.074 1.121 0.852 0.853 1.43 (all in 0.5x-2x: True)
+  P7 S5: rho median 0.9934 (0.9946 0.9936 0.9934 0.9929 0.9927 0.9947 0.9908); rates 0.0701 0.0689 0.065 0.0678 0.0671 0.0671 0.0643 0.0755; spread 1.174; window-to-window ratios 0.982 0.944 1.043 0.99 1.0 0.959 1.174 (all in 0.5x-2x: True)
+  P4 A1: rho median 0.9728 (0.9758 0.9747 0.9724 0.9694 0.9728 0.9723 0.9728); rates 0.0718 0.0718 0.0799 0.0685 0.0673 0.0639 0.0567 0.0638; spread 1.409; window-to-window ratios 1.0 1.113 0.857 0.983 0.95 0.888 1.125 (all in 0.5x-2x: True)
+P7 (d) refit spread of the CURRENT cap-5 mean R over the 8 windows (reported, not a gate): S1 0.0813 .. 0.1372, S5 0.0948 .. 0.1386
+P7 (e) taken-trade stability (reported): average pairwise Jaccard of the taken sets over the 8 windows, hours 11424..28392: S1 0.171, S5 0.2739 (P4 A1 0.1725)
+P7 seed check (report only): S1 seed 7 mean R 0.1111 vs seed 11 0.1475; Jaccard of the taken sets 0.1883; Spearman of the probe predictions L / S [0.9756, 0.9768]
+P5 A4 null (seeded random order, 20 seeds): mean R 0.1003; A0 - random 0.0108 R, t 0.61 -> "the margin does not rank" (no change proposed on that alone)
+P5 within-hour rank IC (absolute margin vs CURRENT R, hours with >= 3 tier signals): mean +0.0277 over 4611 hours, day-block t +1.73
+P3 exclusion: 618 of 89035 tier signals have no futures contract at the signal hour (mean R CURRENT -0.785); coins without any futures contract: 8; of the excluded, 2 in the last 48 h of the data (archive tail not published, no REST)
+P3 all tier signals with a contract by futures vol24 bucket (CURRENT R, not the portfolio): 0-5M$: n 604 mean 0.2058 | 5-10M$: n 28 mean 0.0763 | 10-20M$: n 2054 mean 0.0034 | 20-50M$: n 18673 mean 0.0094 | >= 50M$: n 67058 mean 0.0139
+P3 spot vs futures vol24 of the signals: Spearman 0.9082
+P3 F10 vs F0 taken trades: shared (2254, 0.1191), only F10 (26, 0.1614), only F0 (24, -0.0583)
+P3 F20 vs F0 taken trades: shared (2132, 0.1264), only F20 (133, 0.1072), only F0 (146, -0.018)
+  A0 gain share top 10 (window 0): btc_d_ema200 15.52 %, btc_ret168 14.23 %, xs_breadth_ema200 12.39 %, dow 10.51 %, btc_ret24 6.65 %, xs_mkt_ret24 5.97 %, h4_st_age 4.02 %, atrp 3.67 %, atr_ratio 2.65 %, h12_adx 2.56 %
+  P4 gain share top 10 (window 0): btc_d_ema200 18.05 %, btc_ret168 15.24 %, xs_breadth_ema200 11.54 %, btc_ret24 7.84 %, xs_mkt_ret24 6.27 %, h4_st_age 4.87 %, atrp 4.69 %, atr_ratio 3.6 %, h12_adx 2.96 %, h12_st_age 2.25 %
+  P7 gain share top 10 (window 0): btc_d_ema200 15.7 %, btc_ret168 13.63 %, xs_breadth_ema200 11.69 %, dow 10.28 %, btc_ret24 6.8 %, xs_mkt_ret24 6.23 %, h4_st_age 4.21 %, atrp 3.75 %, atr_ratio 2.95 %, h12_adx 2.61 %
+P-SERIES VERDICTS: P7 S5: NO EVIDENCE | P4 A1: NO EVIDENCE | P3 F10: NO EVIDENCE | P3 F20: NO EVIDENCE | P5 A1: NO EVIDENCE | P5 A2: NO EVIDENCE | P5 A3: NO EVIDENCE
+PSERIES_JSON {"P3 F10": "NO EVIDENCE", "P3 F20": "NO EVIDENCE", "P4 A1": "NO EVIDENCE", "P5 A1": "NO EVIDENCE", "P5 A2": "NO EVIDENCE", "P5 A3": "NO EVIDENCE", "P7 S5": "NO EVIDENCE"}
+P-series: 4171 s
+BATCH 2: skipped (MONTHLY_BATCH2=false)
+STABILITY OVER SHIFTED WINDOWS: not run separately (MONTHLY_PSERIES=true: the P-series block refits its control and arms on the same shifted windows; its A0_k are those windows)
+PIT UNIVERSE (point-in-time, rule of PREREG_GATE0_PIT): 706 candidate pairs, 68 excluded bases, 193 pairs ever a member, 25 ended before the end of the window (padded flat), 2 skipped by the data rules
+  2023-07-01: ranked 64, kept 63 members, 21 in today's 64-list; DROPPED by the SV data rules: TOMOUSDT (only 1851 bars)
+  2023-10-01: ranked 64, kept 63 members, 24 in today's 64-list, 20 new / 20 out; DROPPED by the SV data rules: TOMOUSDT (only 1851 bars)
+  2024-01-01: ranked 64, kept 63 members, 23 in today's 64-list, 18 new / 18 out; DROPPED by the SV data rules: STRAXUSDT (0.69 % of the hourly bars are missing)
+  2024-04-01: ranked 64, kept 64 members, 28 in today's 64-list, 16 new / 15 out
+  2024-07-01: ranked 64, kept 64 members, 28 in today's 64-list, 17 new / 17 out
+  2024-10-01: ranked 64, kept 64 members, 32 in today's 64-list, 13 new / 13 out
+  2025-01-01: ranked 64, kept 64 members, 34 in today's 64-list, 13 new / 13 out
+  2025-04-01: ranked 64, kept 64 members, 34 in today's 64-list, 11 new / 11 out
+  2025-07-01: ranked 64, kept 64 members, 34 in today's 64-list, 10 new / 10 out
+  2025-10-01: ranked 64, kept 64 members, 37 in today's 64-list, 9 new / 9 out
+  2026-01-01: ranked 64, kept 64 members, 38 in today's 64-list, 13 new / 13 out
+  2026-04-01: ranked 64, kept 64 members, 41 in today's 64-list, 9 new / 9 out
+  2026-07-01: ranked 64, kept 64 members, 40 in today's 64-list, 10 new / 10 out
+  2026-10-01: ranked 64, kept 64 members, 35 in today's 64-list, 17 new / 17 out
+  ended pairs: AGIXUSDT@2024-07-01, AKROUSDT@2024-12-25, BAKEUSDT@2025-09-17, BLZUSDT@2024-12-25, BNXUSDT@2025-03-18, EOSUSDT@2025-05-26, FTMUSDT@2025-01-13, HIGHUSDT@2026-06-19, HOOKUSDT@2026-04-01, LINAUSDT@2025-03-28, LOOMUSDT@2024-08-26, MATICUSDT@2024-09-10, MKRUSDT@2025-09-15, NFPUSDT@2026-07-10, OMUSDT@2026-03-02, RDNTUSDT@2026-04-01, RNDRUSDT@2024-07-22, STGUSDT@2026-10-06, STMXUSDT@2025-02-24, STORJUSDT@2026-09-03, SXPUSDT@2026-04-01, TONUSDT@2026-06-30, UNFIUSDT@2024-11-06, WAVESUSDT@2024-06-17, XMRUSDT@2024-02-20

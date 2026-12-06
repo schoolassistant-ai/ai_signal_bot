@@ -1,6 +1,6 @@
 # PREREG DRAFT - S1 market-neutral book from the EXISTING S0 models (Lab Step 2; no new model)
 
-**STATUS: DRAFT v1 2026-12-05, on paper, for Ahmed's review. NOT FROZEN. Nothing has been run; no number below is a result except the references quoted from RESULTS files.**
+**STATUS: FROZEN v2 2026-12-06 (Ahmed: freeze S1 + RM1 on the current recipe; open points of section 8 decided as proposed, see the FROZEN block at the end). Nothing has been run; no number below is a result except the references quoted from RESULTS files.**
 Frame: DESIGN_STRATEGY_LAB 13.3 Step 2 and section 1 (S1 = rank coins per hour by the model's cross-sectional score, long top K / short bottom K, balanced exposure). Ahmed 2026-12-05: S1 does NOT need a new model.
 
 ## 1. What is already known (and why this is not T1.7r again)
@@ -48,3 +48,14 @@ Code (trainer, LOW): the all-row predictions of the existing walk-forward and th
  3. K = 1 and 2 (as T1.7r) or K = 1 only (fewer trials).
  4. Run: alone after the P-series (proposal: the P-series' P7 result decides whether S1 is run on the single-seed or the bagged S0), or in the P-series run as a separate family.
  5. Shorts: S1 needs both sides every hour; the live spot setup executes shorts on futures (existing path); no new execution piece for N1-N3 (independent legs), only for pair accounting later.
+
+## FROZEN v2 2026-12-06 - ONE run with RM1, on the recipe the P-series leaves (Ahmed 2026-12-06)
+ * **Recipe (P7 = NO EVIDENCE):** the current single-seed S0 (seed 7), today's label, 65 features, absolute-margin ranking (P5 confirmed it). No bagging.
+ * **Live-tradable baseline (Ahmed's check 3):** EVERY arm and EVERY control below is built on the futures-listed signals only (a signal on a coin with no futures contract at the signal hour is removed BEFORE the cap, exactly as P3's F0). The control N0 / K0 is therefore F0 (RESULTS_PSERIES_PIT: n 2278, +0.1172, lb95 +0.0214, stressed lb95 +0.0040). The unrestricted A0 is printed as a reference row only. Integrity: the control reproduces F0 (n 2278 +-1, mean R +0.1172 +-0.002) or the study stops.
+ * **One run, one job flag `MONTHLY_S1RM1=true` (default off), one Holm per prereg, no shared alpha.** Variables: `MONTHLY_FORCE_RUN=true`, `MONTHLY_REPORT_ONLY=true`, `MONTHLY_END_MS=1796169600000`, `MONTHLY_PIT_UNIVERSE=true`, `MONTHLY_S1RM1=true`, `MONTHLY_STABILITY_WINDOWS=8`, `MONTHLY_STOP_SLIP_R=0.03`, `MAX_RSS_MB=5300`, with `MONTHLY_BATCH2=false`, `MONTHLY_S0L=false`, `MONTHLY_BATCH1_PIT=false`, `MONTHLY_PSERIES=false`, `MONTHLY_EQSTOP_STUDY=false`, `MONTHLY_ATTR_DUMP=false` set EXPLICITLY (lesson 2026-12-05).
+ * **Report-only diagnostics in the same job (no verdict):** the no-futures signals breakdown (pre-first-contract / post-last-contract / never; side; stop-gap share; per-coin top 10) and the edge decomposition (market return over the hold vs coin-specific excess, beta 1 and rolling beta, in R units).
+ * **Stability reporting rule (replaces the P7 absolute +0.05):** where a stability comparison is printed, the rule is the relative one: (1 - rho) reduced by >= 30 %, with the average pairwise Jaccard of the taken sets as the main measure.
+
+### S1 open points, decided (the drafts' proposals, Ahmed's instruction to freeze)
+ 1. Score `s = long margin - short margin` (ONE cross-section). 2. Feasibility gate F first; the trading arms are only read if F passes (F counts 2 trials). 3. K = 1 and K = 2. 4. S1 runs in the SAME job as RM1 (this block); it may reuse the 8 control refits of the job, and does so. 5. Independent legs only; no pair accounting as a trading rule.
+ * The 618-signal question changes nothing in the arms except the control (F0) and the mask above.
