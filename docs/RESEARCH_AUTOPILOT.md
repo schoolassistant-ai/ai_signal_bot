@@ -14,7 +14,7 @@
 | 2 Propose | day 4 | generate candidate ideas (section 3), filter near-duplicates of failed ideas (section 4), rank by value / cost, keep up to the month's budget (section 6) |
 | 3 Freeze | day 4 | for each kept idea: ledger row + auto-frozen prereg (section 5), committed to the bucket and mirrored to the repo by Lane B (a dated record), BEFORE any number exists |
 | 4 Run | days 5-20 | one idea per run, report-only, in queue order, under the time / memory guards (section 6); never on days 1-3 (the normal monthly trainer job, cron `20 3 2,3 * *`, is untouched) |
-| 5 Decide | day 21 | Holm over every idea tested this month (+ DSR with N from the ledger), the standing verdict rules (stressed lb95, >= 3 seeds x 8 windows, refit-noise rule); winners -> one holdout look -> shadow queue |
+| 5 Decide | day 21 | Holm over every idea tested this month (control = F0x, the standing research control since 2026-12-07; its stressed lb95 is -0.0117, so the 2026-12-20 live review is the key check of the real edge) (+ DSR with N from the ledger), the standing verdict rules (stressed lb95, >= 3 seeds x 8 windows, refit-noise rule); winners -> one holdout look -> shadow queue |
 | 6 Report | day 21 | research Telegram channel + the dashboard file (section 8); everything also in the ledger |
 Several ideas per month: proposal = 4-8 (budget-bound, section 6); a month with fewer good candidates runs fewer.
 
@@ -25,7 +25,7 @@ An idea is `{family, parameters}`; the family code is written by Lane B, passes 
 | F-FEAT feature group on S0 or on the R-model | which group (from a fixed catalogue), target model | R-model v2 code + S0 walk-forward; the catalogue needs the archive downloader (S7 data) |
 | F-FILTER filter on the F0 signals by one column at a train-fixed quantile | column, side, quantile {0.1, 0.2, 0.33} | small build (R1's machinery) |
 | F-SIZE sizing overlay | the RM1 components, one or two at a time, grid {0, 0.15, 0.3} | yes (s1rm1_research / lab4) |
-| F-EXIT exit rules / learned reviewer variants | rule cell from a fixed grid, reviewer fire rate {5, 10, 20 %} | yes after lab4 (exit study) |
+| F-EXIT exit rules / learned reviewer variants | - | **PAUSED 2026-12-07 (Ahmed):** exit family closed for the current S0 book after T2.1, B1 and lab4 (RESULTS_LAB4_PIT). May only return as a NEW family with NEW inputs (e.g. futures data), with its own prereg; the proposer may not generate F-EXIT ideas |
 | F-HOR horizons (S5) | H {24, 72}, TP plan {TP1, CURRENT-scaled} | build (relabel + refit) |
 | F-MR mean reversion (S6) | lookback {6, 24 h}, z {2, 3}, exit mean / 24 h | build (own label and model) |
 | F-EVENT risk / event detector | detector (BTC shock, OI flush, funding spike, liquidation burst later), action {skip entries, size 0.5x} for N hours | build |
@@ -41,6 +41,7 @@ An idea is `{family, parameters}`; the family code is written by Lane B, passes 
 ## 4. Learning from failures (no near-duplicates)
  * Every idea has a signature: family, target, the parameter vector, the data columns it uses. A new idea is REJECTED as a near-duplicate when it is in the same family and target as a failed idea and differs by at most one grid step in one parameter, or uses the same column set in the same role.
  * A family with 3 consecutive NO EVIDENCE / NOT PASSED results is frozen for 3 months unless a new data source or a new target enters it (written in the ledger).
+ * F-EXIT is paused by Ahmed's decision of 2026-12-07 (see section 2), independent of the 3-strike rule.
  * Example with today's results: R-model v2 (7 market columns, 48 h) failed the skill gate -> the same model at 48 h with the same columns is blocked; v3 is allowed because it adds a new data source (funding / OI / premium). S1 is dropped entirely.
  * Rejections are logged too (what was proposed and why it was rejected), so the proposer can be audited.
 

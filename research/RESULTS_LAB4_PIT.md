@@ -52,7 +52,16 @@ Note: the 10 % cut is per review ROW; a trade fires when any of its hourly rows 
 * Per window C1 - K0 (base), return points: seed 7 -1.4 -12.9 -5.3 -7.8 -14.0 -9.7 -0.0 -15.0; seed 11 -14.3 -0.0 +0.0 -0.7 +0.0 -5.4 -2.8 -17.9; seed 13 -18.7 -0.0 -5.7 -7.6 -4.4 +2.3 -8.5 -6.6. maxDD points within -1.7 .. +0.8.
 * The RM1-ablation lead (window 0, seed 7, unexcluded universe: +149.1 % / -16.3 % vs +139.2 % / -17.1 %) does not replicate: across 24 windows C1 gives up return for at most ~1 point of drawdown.
 
-## What this means / next step (Ahmed decides)
+## Decisions (Ahmed, 2026-12-07)
+1. **Exit family CLOSED for the current S0 book; F-EXIT PAUSED in the autopilot.** It may only return as a NEW family with NEW inputs (e.g. futures data), with its own prereg.
+2. **F0x is the standing research control** from now on (PIT + E1-E3 exclusion). Pre-check done: none of the removed pairs (CRCLB, MSTRB, MUB, SNDKB, SPCXB, XUSD and the peg-detector hits BTTC, U, KGST, USDS, TRU) was ever traded live or scored by the bot:
+   * live / paper trade history: 17 local daily backups (state.json open + closed, 3035 records, 67 symbols, entries 2026-10-29 .. 2026-12-06) -> 0 hits;
+   * the bot's scored universe (research backup predictions.csv, 157 symbols, 2026-10-30 .. 2026-12-06) and liquidations_hourly.csv -> 0 hits;
+   * the shadow spot challenger spot-20261201-xs1-ref-4ab90986 (64 coins in wf.json) -> 0 hits. Shadow trade records are not in the backups, but a shadow book can only trade coins it scores, and none is in these lists.
+   * Limit: local history starts 2026-10-29; older live history was not checked. No open point for Lane A from this check.
+3. **Key caveat: the F0x stressed lb95 is -0.0117** (95 % lower bound below zero once stop-market slippage is charged). The research book's edge is not established under stress; the **2026-12-20 live review is the key check of the real edge**.
+
+## What this means / next step (as proposed before the decisions)
 * Exit study: per prereg section 4 the study STOPS at Stage F-E (NEEDS DECISION). X1 has no exit skill out of sample (IC t 1.3, wrong-signed fire set), and every early-exit arm - learned or hand rule - costs mean R. Proposal: close the exit family for the current S0 book (ledger), and mark F-EXIT as paused in the autopilot (3-strike rule: T2.1, B1, lab4).
 * I-001: NO EVIDENCE; closed. RM1 component (b) is not carried forward.
 * Exclusion: it removes pairs only from 2026 on and lowers the control (stressed lb95 now -0.0117). Whether F0x replaces F0 as the standing control is a decision; the numbers here are descriptive.
