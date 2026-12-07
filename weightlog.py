@@ -161,3 +161,64 @@ def profile_text(rows):
         w = '-' if p['n'] == 0 else f"{p['med']} / {p['max']}"
         lines.append(f"• :{mm:02d} | {p['n']} | {w} | {p['bans']}")
     return '\n'.join(lines)
+
+
+# ---------------------------------------------------------------- A33: the fetch-time decision read-out (read-only; the rule is fixed here BEFORE the data is read)
+SPOT_LIMIT_1M = 6000                    # Binance spot request weight per minute per IP
+DECISION_EARLY = (0, 1)                 # a fetch starting at ~:00:15 runs in these minutes
+DECISION_LATE = (7, 8)                  # a fetch starting at ~:07 runs in these minutes
+DECISION_P95_MAX = SPOT_LIMIT_1M // 2   # a window whose p95 used weight is above half the limit leaves too little room for our own fetch
+DECISION_MIN_SAMPLES = 24               # per window (2 minutes x 12 hours with the probe on) before any recommendation
+
+
+def _p95(vals):
+    """Nearest-rank 95th percentile of a sorted list (None when empty)."""
+    if not vals:
+        return None
+    return vals[max(0, -(-95 * len(vals) // 100) - 1)]
+
+
+def decision_profile(rows, minutes=PROFILE_MINUTES):
+    """Per minute of the hour: {'n', 'med', 'p95', 'bans'} of the USED weight (X-MBX-USED-WEIGHT-1M, everyone on the IP incl. us). Read-only."""
+    out = {}
+    for mm in minutes:
+        sel = [r for r in rows if r.get('m', '')[-2:] == f'{mm:02d}']
+        used = sorted(int(r['used_max']) for r in sel if r.get('used_max'))
+        out[mm] = dict(n=len(used), med=used[(len(used) - 1) // 2] if used else None, p95=_p95(used),
+                       bans=sum(r.get('c418', 0) + r.get('c429', 0) for r in sel))
+    return out
+
+
+def _window(rows, mins):
+    sel = [r for r in rows if r.get('m', '')[-2:] in {f'{m:02d}' for m in mins}]
+    used = sorted(int(r['used_max']) for r in sel if r.get('used_max'))
+    return dict(n=len(used), p95=_p95(used), bans=sum(r.get('c418', 0) + r.get('c429', 0) for r in sel))
+
+
+def decision(rows):
+    """The pre-registered rule: ('early' | 'late' | 'wait', early window, late window). Early (~:00:15) is the default (fresher signals);
+    late (~:07) only when the early minutes show bans the late ones do not, or a p95 used weight above half the limit the late ones stay under."""
+    e, l = _window(rows, DECISION_EARLY), _window(rows, DECISION_LATE)
+    if e['n'] < DECISION_MIN_SAMPLES or l['n'] < DECISION_MIN_SAMPLES:
+        return 'wait', e, l
+    if e['bans'] > 0 and l['bans'] == 0:
+        return 'late', e, l
+    if e['p95'] > DECISION_P95_MAX and l['p95'] <= DECISION_P95_MAX:
+        return 'late', e, l
+    return 'early', e, l
+
+
+def decision_text(rows):
+    """The /weight decision block (Arabic, exact text tested)."""
+    since = min((r.get('m', '') for r in rows), default='') or '؟'
+    lines = [f'🕐 قرار وقت الجلب - الوزن المستخدم على الـ IP (كله، إحنا وغيرنا) من {since} UTC: الدقيقة | عينات | الوسيط | p95 | 418+429']
+    for mm, p in decision_profile(rows).items():
+        w = '- | -' if p['n'] == 0 else f"{p['med']} | {p['p95']}"
+        lines.append(f"• :{mm:02d} | {p['n']} | {w} | {p['bans']}")
+    verdict, e, l = decision(rows)
+    lines.append(f"بدري (:00-:01): عينات {e['n']} | p95 {e['p95'] if e['p95'] is not None else '-'} | حظر {e['bans']} ; "
+                 f"متأخر (:07-:08): عينات {l['n']} | p95 {l['p95'] if l['p95'] is not None else '-'} | حظر {l['bans']}")
+    lines.append({'early': '➡️ القاعدة بتقول: بدري (:00:15)',
+                  'late': '➡️ القاعدة بتقول: متأخر (:07)',
+                  'wait': f'⏳ عينات أقل من {DECISION_MIN_SAMPLES} في نافذة - لسه بدري على القرار'}[verdict])
+    return '\n'.join(lines)

@@ -162,7 +162,7 @@ def test_profile_text_exact_and_the_weight_command_appends_it(tmp_path, monkeypa
     monkeypatch.setattr(telegram, 'send_long', lambda text, *a, **k: sent.append(text) or 1)
     monkeypatch.setattr(config, 'TELEGRAM_CHAT_ID', '111')
     bot.handle_message({'text': '/weight', 'from': {'id': 111}})
-    assert sent[-1].startswith('📊 <b>وزن طلبات السبوت</b>') and '\n\n⏱ دقايق الساعة' in sent[-1]
+    assert sent[-1].startswith('📊 <b>وزن طلبات السبوت</b>') and '\n\n⏱ دقايق الساعة' in sent[-1] and '\n\n🕐 قرار وقت الجلب' in sent[-1]
 
 
 def test_weight_probe_is_off_by_default_and_listed():
@@ -237,3 +237,38 @@ def test_weight_probe_loop_fires_at_the_offsets_and_stops(monkeypatch):
     P.run(Stop(), clock=lambda: now[0])
     assert fired == [T + 10, T + 30, T + 3610]
     assert isinstance(threading.Event(), object)
+
+
+# ---------------------------------------------------------------- A33: fetch-time decision read-out (median / p95 used weight, bans, pre-registered rule)
+def _hours(minute, used, n=24, **kw):
+    return [_r(f'2026-12-0{1 + h // 24}T{h % 24:02d}:{minute:02d}', used, **kw) for h in range(n)]
+
+
+def test_decision_profile_median_p95_of_used_weight():
+    data = [_r(f'2026-12-01T{h:02d}:00', 100 * (h + 1)) for h in range(20)]          # used 100..2000
+    p = W.decision_profile(data)
+    assert p[0] == dict(n=20, med=1000, p95=1900, bans=0)                             # nearest rank: ceil(0.95*20)=19th value
+    assert p[5] == dict(n=0, med=None, p95=None, bans=0)
+
+
+def test_decision_rule_wait_early_late():
+    assert W.decision(_hours(0, 500) + _hours(7, 500, n=10))[0] == 'wait'             # late window has < 24 samples
+    quiet = _hours(0, 800) + _hours(1, 700) + _hours(7, 900) + _hours(8, 600)
+    assert W.decision(quiet)[0] == 'early'
+    banned_early = quiet + [_r('2026-12-02T05:01', 5900, c429=1)]
+    assert W.decision(banned_early)[0] == 'late'
+    assert W.decision(banned_early + [_r('2026-12-02T05:07', 5900, c418=1)])[0] == 'early'   # bans in both: no reason to move
+    busy_early = _hours(0, 3500) + _hours(1, 3400) + _hours(7, 900) + _hours(8, 600)
+    assert W.decision(busy_early)[0] == 'late'
+    assert W.decision(_hours(0, 3500) + _hours(1, 3400) + _hours(7, 3100) + _hours(8, 3100))[0] == 'early'
+
+
+def test_decision_text_exact():
+    data = _hours(0, 800) + _hours(1, 700) + _hours(7, 900) + _hours(8, 600)
+    t = W.decision_text(data)
+    lines = t.split('\n')
+    assert lines[0] == '🕐 قرار وقت الجلب - الوزن المستخدم على الـ IP (كله، إحنا وغيرنا) من 2026-12-01T00:00 UTC: الدقيقة | عينات | الوسيط | p95 | 418+429'
+    assert lines[1] == '• :00 | 24 | 800 | 800 | 0' and lines[3] == '• :02 | 0 | - | - | 0'
+    assert lines[-2] == 'بدري (:00-:01): عينات 48 | p95 800 | حظر 0 ; متأخر (:07-:08): عينات 48 | p95 900 | حظر 0'
+    assert lines[-1] == '➡️ القاعدة بتقول: بدري (:00:15)'
+    assert W.decision_text([]).split('\n')[-1] == '⏳ عينات أقل من 24 في نافذة - لسه بدري على القرار'
