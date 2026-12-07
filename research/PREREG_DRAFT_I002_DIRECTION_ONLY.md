@@ -31,3 +31,6 @@ After the R-model report (this file is updated then). Trainer (LOW): the simulat
 
 ## 6. Open points (for Ahmed; most wait for the R-model result)
  1. Instruments: BTC, ETH and a 10-coin basket - or only the basket (it is what the decomposition measured)? 2. SL 2 x ATR14 and a 48 h time exit: fixed proposals, not tuned. 3. If F-R fails: park I-002 after D0, or test S0's stance? 4. Should a pass lead to a combined-book study (F0x + a direction book at split risk) instead of a stand-alone shadow?
+
+## Ahmed 2026-12-07
+Agreed as drafted; if the R-model Stage F-R fails, I-002 is PARKED after the report-only D0 check (no S0-stance arm).

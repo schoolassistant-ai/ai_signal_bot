@@ -31,3 +31,6 @@ Trainer (LOW): S0 x 3 seeds x 8 windows = 24 walk-forwards (about 3x the S1RM1 s
  1. Seeds 11 / 13 on all 8 windows (24 runs) instead of window 0 only - OK for the runtime?
  2. Keep RISK REDUCTION as primary (RM1's purpose) even though the lead's DD gain was small, or make IMPROVEMENT primary (the lead's bigger number was return)? [keep RISK REDUCTION primary: choosing the verdict after seeing the peek would be tuning]
  3. Run it alone or in the same job as the exit study (both on F0x)? [same job, separate families]
+
+## Ahmed's answers 2026-12-07
+ 1. 24 runs (seeds 7 / 11 / 13 x 8 windows): OK. 2. (not answered separately; the draft's proposal stands: RISK REDUCTION primary.) 3. Share one job with the exit study ONLY if the memory estimate fits under MAX_RSS_MB = 5300; separate Holm families either way; otherwise run separately. Still a DRAFT until its freeze commit.
