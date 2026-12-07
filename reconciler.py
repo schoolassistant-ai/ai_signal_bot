@@ -2,7 +2,8 @@
 
 Compares exchange truth on the LIVE account with what the bot believes, and REPORTS the differences (/reconcile + one daily summary).
 It never places, cancels or edits an order, never writes the bot's state and never takes an action on a finding: every request goes through
-_get() below, which can only send GET (pinned by tests). The bot's state is read from a snapshot copied under trades.LOCK (bounded wait), and
+_get() below, which can only send GET (pinned by tests), with the READ-ONLY account key (binance_account: a write verb to an order endpoint raises
+there too), and it imports no module that can place or cancel an order (docs/DESIGN_RECONCILE_MONITORS.md section 1). The bot's state is read from a snapshot copied under trades.LOCK (bounded wait), and
 the network reads run with no lock held.
 
 Per run (documented Binance USD-M weights, request weight limit 2,400/min per IP):
@@ -10,16 +11,18 @@ Per run (documented Binance USD-M weights, request weight limit 2,400/min per IP
   GET /fapi/v1/openAlgoOrders?symbol=X        weight 1    once per symbol of interest (exchange positions + bot-tracked + bot closes of the last 24 h)
   GET /fapi/v1/income (all symbols, 24 h+)    weight 30   per page of 1,000 rows (at most RECONCILER_INCOME_MAX_PAGES pages)
 A typical run is 5 + ~5 + 30 = ~40 weight (under 2 % of one minute's limit). The weight actually spent is reported with every run.
+A run with a crit finding re-checks it once (RECONCILER_RECHECK_S later: a second state snapshot, and one more openAlgoOrders read per SL_NONE
+symbol, weight 1 each) so a race with an entry, an SL replace or a close is not reported as crit.
 Fills are seen through the income rows (REALIZED_PNL / COMMISSION per fill); /fapi/v1/userTrades (weight 5 per symbol) is not called.
 
 Checks (severity: crit = money at risk or the bot is blind to a position; warn = a difference to look at; info = for the record):
-  POS_UNTRACKED  crit  a position on the exchange that no bot trade (entering/open) and no account_sync manual position explains
+  POS_UNTRACKED  crit  a position on the exchange that no bot trade (entering/open) and no account_sync manual/matched position explains
   POS_SIDE       crit  the bot's open trade and the exchange position point in opposite directions
   SL_NONE        crit  a bot position with no open closing STOP order on the exchange (warn for a manual position: the bot does not manage it)
   POS_MISSING    warn  the bot holds a trade as 'open' but the exchange has no position on that symbol
   POS_QTY        warn  the exchange size differs from the bot's last seen size by more than RECONCILER_QTY_TOL
   SL_ID          warn  the bot's stored SL id is not among the open algo orders (another closing STOP is there)
-  MULTI          warn  more than one bot trade entering/open on the same symbol
+  MULTI          warn  more than one bot trade entering/open on the same symbol, or two position rows (hedge mode) on one symbol
   ORDER_ORPHAN   warn  a bot-owned open algo order on a symbol with no position
   PNL_DIFF       warn  a live trade closed in the last 24 h whose stored Binance PnL differs from the income rows of its window
   PNL_PENDING    info  a live trade closed more than 2 h ago whose PnL is still an estimate
@@ -28,10 +31,12 @@ Checks (severity: crit = money at risk or the bot is blind to a position; warn =
 import json
 import logging
 import os
+import re
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
-import binance_live_execution as live_be
+import binance_account
 import config
 import telegram
 import trades
@@ -61,10 +66,10 @@ class _Meter:
 
 
 def _get(meter, path, params, weight):
-    """THE only network call of this module: always GET, one try (no retry loop on a ban), through the live client's signed request."""
+    """THE only network call of this module: always GET, one try (no retry loop on a ban), signed with the read-only account key."""
     meter.calls += 1
     meter.weight += weight
-    return live_be._request('GET', path, dict(params or {}), tries=1)
+    return binance_account._request('GET', path, dict(params or {}), tries=1)
 
 
 def _ms(dt):
@@ -89,9 +94,12 @@ def _truthy(v):
     return v is True or str(v).lower() == 'true'
 
 
+_BOT_ID_RE = re.compile(r'^([A-Z0-9]+-\d{10})(?:-|$)')          # = execution._BOT_ID_RE (pinned equal by a test; copied so no order module is imported)
+
+
 def _bot_prefix(client_id):
-    import execution                                              # lazy: the client-id rule lives with the engine that makes the ids
-    return execution._bot_prefix_of(client_id)
+    m = _BOT_ID_RE.match(client_id or '')
+    return m.group(1) if m else None
 
 
 # ------------------------------------------------------------------ snapshot (bot side)
@@ -114,6 +122,8 @@ def snapshot(st, now):
             if stt in ('entering', 'open') or (stt == 'closed' and closed is not None and closed >= cut):
                 sigs.append({k: s.get(k) for k in _FIELDS})
         manual = [dict(m) for m in (st.get('manual_positions') or [])]
+        # review 1: a manual position account_sync matched to a signal (binance_matched, 'SYMBOL|side' keys) is left out of manual_positions on purpose; it is explained too
+        manual += [{'symbol': str(k).split('|')[0], 'matched': True} for k in (st.get('binance_matched') or {})]
     finally:
         if got:
             trades.LOCK.release()
@@ -129,10 +139,12 @@ def _fsym(s):
 def fetch(sigs, manual, now, meter):
     """All reads of one run. Raises on a failed read (the run reports the error; nothing partial is compared)."""
     pos_rows = _get(meter, '/fapi/v2/positionRisk', None, W_POSITION_RISK)
-    positions = {}
+    positions, multi = {}, set()
     for r in pos_rows or []:
         amt = _f(r.get('positionAmt'))
         if amt != 0:
+            if r['symbol'] in positions:
+                multi.add(r['symbol'])                                   # review 3: hedge mode (LONG and SHORT rows): reported, not silently overwritten
             positions[r['symbol']] = {'amt': amt, 'side': r.get('positionSide', 'BOTH'), 'entry': _f(r.get('entryPrice'))}
     others = {_fsym(s) for s in sigs if _fsym(s)} - set(positions)
     syms = (sorted(positions) + sorted(others))[:max(1, int(config.RECONCILER_MAX_SYMBOLS))]   # positions first: their SL check never falls off the cap
@@ -154,7 +166,7 @@ def fetch(sigs, manual, now, meter):
         cursor = last + 1
         if page == int(config.RECONCILER_INCOME_MAX_PAGES) - 1:
             truncated = True
-    return {'positions': positions, 'algos': algos, 'income': income, 'income_truncated': truncated, 'symbols': syms}
+    return {'positions': positions, 'algos': algos, 'income': income, 'income_truncated': truncated, 'symbols': syms, 'multi': multi}
 
 
 def _trade_start(s):
@@ -189,6 +201,8 @@ def compare(sigs, manual, ex, now):
     manual_syms = {m.get('symbol') for m in manual}
     tol = float(config.RECONCILER_QTY_TOL)
 
+    for sym in sorted(ex.get('multi') or ()):
+        add('warn', 'MULTI', sym, f'{sym}: أكتر من مركز على نفس العملة (Hedge mode: LONG و SHORT) - الفحص هنا شاف واحد بس')
     for sym, p in sorted(positions.items()):
         close_side = 'SELL' if p['amt'] > 0 else 'BUY'
         stops = [o for o in algos.get(sym, []) if _is_closing_stop(o, close_side)]
@@ -272,6 +286,38 @@ def compare(sigs, manual, ex, now):
 
 # ------------------------------------------------------------------ run + report
 
+def _live_sig(sigs):
+    out = {}
+    for s in sigs:
+        if s.get('live_status') in ('entering', 'open'):
+            out.setdefault(_fsym(s), set()).add((s.get('id'), s.get('live_status')))
+    return out
+
+
+def recheck(st, sigs, ex, items, meter, now):
+    """Review 2: a crit finding can be a race (an entry filling, an SL being replaced, a close) between the snapshot and the reads. Before it is
+    reported: wait RECONCILER_RECHECK_S, take a second snapshot and drop the crit findings of a symbol whose bot trades changed; then re-read the open
+    algo orders of each remaining SL_NONE symbol once (weight 1 each) and drop it if a closing stop is there now. Read-only like the rest."""
+    wait = float(config.RECONCILER_RECHECK_S)
+    if wait > 0:
+        time.sleep(wait)
+    sigs2, _ = snapshot(st, now)
+    before, after = _live_sig(sigs), _live_sig(sigs2)
+    out = []
+    for i in items:
+        if i['sev'] == 'crit' and before.get(i['sym']) != after.get(i['sym']):
+            log.info('reconcile: %s %s dropped (the bot trade changed during the run)', i['code'], i['sym'])
+            continue
+        if i['sev'] == 'crit' and i['code'] == 'SL_NONE' and i['sym'] in ex['positions']:
+            p = ex['positions'][i['sym']]
+            again = list(_get(meter, '/fapi/v1/openAlgoOrders', {'symbol': i['sym']}, W_OPEN_ALGO_SYMBOL) or [])
+            if any(_is_closing_stop(o, 'SELL' if p['amt'] > 0 else 'BUY') for o in again):
+                log.info('reconcile: SL_NONE %s dropped (a closing stop is there on the second read)', i['sym'])
+                continue
+        out.append(i)
+    return out
+
+
 def run(st, now=None):
     """One reconciliation. Never raises; returns the report dict."""
     now = now or trades.utcnow()
@@ -279,11 +325,15 @@ def run(st, now=None):
     rep = {'at': now.isoformat(timespec='seconds'), 'ok': False, 'error': None, 'items': [], 'calls': 0, 'weight': 0,
            'positions': 0, 'bot_live': 0, 'algo_symbols': 0, 'income_rows': 0, 'income_truncated': False}
     try:
+        if not binance_account.enabled():
+            raise RuntimeError('read-only account key not configured')
         sigs, manual = snapshot(st, now)
         rep['bot_live'] = sum(1 for s in sigs if s.get('live_status') in ('entering', 'open'))
         ex = fetch(sigs, manual, now, meter)
         rep.update(positions=len(ex['positions']), algo_symbols=len(ex['algos']), income_rows=len(ex['income']), income_truncated=ex['income_truncated'])
         rep['items'] = compare(sigs, manual, ex, now)
+        if any(i['sev'] == 'crit' for i in rep['items']):
+            rep['items'] = recheck(st, sigs, ex, rep['items'], meter, now)
         rep['ok'] = True
     except Exception as e:  # noqa: BLE001
         rep['error'] = e.__class__.__name__
@@ -325,9 +375,8 @@ def _send(rep, daily):
     crit = any(i['sev'] == 'crit' for i in rep['items'])
     if daily and not crit:
         with telegram.quiet():
-            telegram.send_long(text)
-    else:
-        telegram.send_long(text)
+            return telegram.send_long(text)
+    return telegram.send_long(text)
 
 
 def run_and_send(st, daily=False):
@@ -336,8 +385,9 @@ def run_and_send(st, daily=False):
         return None
     try:
         rep = run(st)
+        rep['sent'] = False
         try:
-            _send(rep, daily)
+            rep['sent'] = bool(_send(rep, daily))
         except Exception as e:  # noqa: BLE001
             log.warning('reconcile report not sent (%s)', e.__class__.__name__)
         return rep
@@ -385,8 +435,8 @@ def _mark_day(day, rep):
 
 
 def maybe_daily(st, now=None, start_thread=True):
-    """Called every hourly cycle: once per UTC day, at/after RECONCILER_DAILY_HOUR_UTC, runs in the background and sends the summary
-    (silent unless something is crit). The day is marked in DATA_DIR/reconcile_daily.json, never in the bot's state. Never raises."""
+    """Called every hourly cycle: once per UTC day, at/after RECONCILER_DAILY_HOUR_UTC, runs in the background (waiting until minute
+    RECONCILER_DAILY_MINUTE of the hour, out of the :00-:10 request rush) and sends the summary (silent unless something is crit). The day is marked in DATA_DIR/reconcile_daily.json, never in the bot's state. Never raises."""
     try:
         if not config.RECONCILER_ENABLED:
             return None
@@ -397,15 +447,18 @@ def maybe_daily(st, now=None, start_thread=True):
         if _last_day() == day or _RUN_LOCK.locked():
             return None
 
-        def _job():
+        def _job(wait=0.0):
+            if wait > 0:
+                time.sleep(wait)
             rep = run_and_send(st, daily=True)
-            if rep is not None and rep.get('ok'):
-                _mark_day(day, rep)                                  # a failed read is retried next hour
+            if rep is not None and rep.get('ok') and rep.get('sent'):
+                _mark_day(day, rep)                                  # a failed read or a failed send is retried next hour
 
         if not start_thread:
             _job()
             return None
-        th = threading.Thread(target=_job, daemon=True, name='reconcile-daily')
+        wait = max(0.0, int(config.RECONCILER_DAILY_MINUTE) * 60 - (now.minute * 60 + now.second))
+        th = threading.Thread(target=_job, args=(wait,), daemon=True, name='reconcile-daily')
         th.start()
         return th
     except Exception as e:  # noqa: BLE001

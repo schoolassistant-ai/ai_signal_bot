@@ -1676,10 +1676,13 @@ def run_cycle():
             _safe_save()
         for _m in _jmsgs:
             telegram.send_long(_m)
-        import reconciler
-        reconciler.maybe_daily(STATE)                                   # A32: once a UTC day in a background thread; a no-op unless RECONCILER_ENABLED; never raises
     except Exception as e:
         log.warning('journal resolve_pending failed: %s', e)
+    try:
+        import reconciler
+        reconciler.maybe_daily(STATE)                                   # A32: once a UTC day (00:30 UTC) in a background thread; a no-op unless RECONCILER_ENABLED
+    except Exception as e:  # noqa: BLE001
+        log.warning('reconcile daily hook failed (%s)', e.__class__.__name__)
 
     # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
     # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
