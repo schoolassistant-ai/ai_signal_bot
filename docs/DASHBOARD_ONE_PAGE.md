@@ -11,14 +11,17 @@
 ## Panels and their data source
 Legend for the source column:
 - **S** = bot snapshot (copied from the bot state under `trades.LOCK`, no network).
-- **X** = a read-only exchange GET on the export thread, with the READ-ONLY account key (`binance_account`). That is `/fapi/v3/balance` (weight 5) plus `/fapi/v2/positionRisk` (weight 5), so 10 weight per 5 minutes.
+- **X** = a read-only exchange GET on the export thread, with the READ-ONLY account key (`binance_account`), ONE try per request:
+  - `/fapi/v3/balance` (weight 5), `/fapi/v2/positionRisk` (weight 5), and `/fapi/v1/openAlgoOrders` per open bot symbol (weight 1 each). That is about 15 weight per 5 minutes.
+  - No request at all while the bot's Binance ban backoff is running.
+  - After any failed read, no request for 30 minutes, so the export can never make a ban longer.
 - **H** = healthchecks.io read-only API key (`HC_READONLY_API_KEY`), one GET per export.
 - **R** = repo files on the bot's disk (see the format below).
 
 | # | Panel | Shows | Source |
 |---|---|---|---|
 | 1 | **Account** | mode (MANUAL/CONFIRM/AUTO); equity vs baseline and floor as % (dollars only with `STATUS_EXPORT_DOLLARS`, default off); balance-read failure streak | S + X |
-| 2 | **Positions + SL state** | per open live trade: symbol, side, age, SL distance % from entry, SL on exchange yes/no/unknown (stored algo id + the last reconciler finding), unrealised R = position uPnL / `live_risk_usd`; open count vs MAX_OPEN_LIVE | S + X |
+| 2 | **Positions + SL state** | per open live trade: symbol, side, age, SL distance % from entry, open count vs MAX_OPEN_LIVE. **SL on exchange** is "yes" ONLY when an open closing STOP is seen on the exchange in this export. It is "no" when the exchange shows none, or the bot marked the SL missing, or the last reconciler run reported SL_NONE. Otherwise it is "unknown". Unrealised R = position uPnL / `live_risk_usd`, shown only when the exchange position is exactly that one bot trade | S + X |
 | 3 | **P&L and R** | today's R vs DAILY_LOSS_LIMIT_R (the same number as `/s`), trades today, last 10 closed live trades (symbol, side, R, exit reason), rolling-100 R vs its threshold, R by week (last 8 weeks) | S |
 | 4 | **Limits** | daily-limit blocked yes/no, equity stop distance (% to floor), MAX_OPEN_LIVE, RISK_PCT, leverage cap: read-only display of the config values, never changeable from the page | S |
 | 5 | **Flags** | every entry of `config.effective_flags()`: name, value, env/default | S |
@@ -49,8 +52,8 @@ R-MODEL,R-model regime (PIT),S2,DONE,NOT PASSED (Stage F-R),2026-12-05,2026-12-0
 
 `research/lab/brain_queue.csv`: the brain's work list and its proposals
 ```
-id,kind,title,priority,status,created,eta,needs_ahmed,link
-Q-001,run,Exit model X1 seeds 7/11/13,1,RUNNING,2026-12-07,2026-12-09,no,research/PREREG_DRAFT_EXIT_MODEL.md
+id,kind,title,priority,status,created,eta,needs_ahmed
+Q-001,run,Exit model X1 seeds 7/11/13,1,RUNNING,2026-12-07,2026-12-09,no
 ```
 - `kind` is run | proposal.
 - `status` is QUEUED | RUNNING | DONE | WAITING_AHMED | REJECTED.
@@ -68,7 +71,9 @@ month,service,usd,source
 2026-11,ai_signal_bot,4.10,Railway usage page
 ```
 
-Size cap: the exporter takes at most 300 rows per file and 200 characters per cell. It drops anything that looks like a URL query, an e-mail address, or a key (`[A-Za-z0-9]{32,}`) and counts it as "redacted".
+Size cap: the exporter takes at most 300 rows per file and 200 characters per cell.
+- It replaces with "[redacted]" every URL, e-mail address, UUID, Telegram bot token, and 32+ character key-like run.
+- URLs are never exported, because a healthchecks ping URL IS a secret. So there is no link column; put a file path such as `research/RESULTS_X.md` in a text column instead.
 
 ## Where it runs
 - **Bot:** the `status_export` thread (`STATUS_EXPORT_ENABLED`, default off). Every `STATUS_EXPORT_INTERVAL_S` (300 s), it does the following:

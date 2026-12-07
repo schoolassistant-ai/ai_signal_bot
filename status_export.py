@@ -5,7 +5,8 @@ to a private Cloudflare R2 bucket with a credential that can write that one buck
 
 What it reads:
   * the bot's own facts, through facts_fn() that bot.py hands in. bot.py copies them under trades.LOCK (bounded wait), with no network call;
-  * GET /fapi/v3/balance (weight 5) + GET /fapi/v2/positionRisk (weight 5) with the READ-ONLY account key (binance_account), only when that key is set;
+  * GET /fapi/v3/balance (weight 5) + GET /fapi/v2/positionRisk (weight 5) + GET /fapi/v1/openAlgoOrders per open bot symbol (weight 1 each) with the
+    READ-ONLY account key (binance_account), ONE try each, none during a Binance ban backoff and none for ACCOUNT_COOLDOWN_S after any failed read;
   * one GET to healthchecks.io with a READ-ONLY API key (HC_READONLY_API_KEY), only when set. Only check name, status and last-ping age are kept;
   * the research / brain / calendar / cost CSV files from the repo checkout on disk (the bot is built from master).
 What it never does: place, cancel or edit an order (no order module is imported; a test pins it), write the bot's state, hold trades.LOCK during a
@@ -36,13 +37,18 @@ HC_TIMEOUT_S = 10
 MAX_ROWS = 300
 MAX_CELL = 200
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
-_REDACT = re.compile(r'(https?://\S*\?\S*|[\w.+-]+@[\w-]+\.[\w.-]+|\b[A-Za-z0-9]{32,}\b)')
+# review 3: every URL (a healthchecks ping URL IS the secret), e-mails, UUIDs, Telegram bot tokens and long key-like runs are replaced
+_REDACT = re.compile(r'([a-zA-Z][a-zA-Z0-9+.-]*://\S+|www\.\S+|[\w.+-]+@[\w-]+\.[\w.-]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+                     r'|\d{6,}:[\w-]{20,}|(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9]))')
+ACCOUNT_COOLDOWN_S = 1800          # review 1: after ANY failed exchange read the export makes no exchange request for 30 minutes (never feeds a ban)
+MAX_SL_SYMBOLS = 10                # openAlgoOrders reads per export (weight 1 each); MAX_OPEN_LIVE is far below this
+_ACCT = {'until': 0.0}
 
 # the files the research panels read, and the ONLY columns taken from each (any other column is ignored)
 FILES = {
     'studies': ('research/lab/studies.csv', ('id', 'title', 'family', 'status', 'verdict', 'opened', 'decided', 'prereg', 'results', 'next_step')),
     'ledger': ('research/lab/ledger.csv', ('id', 'family', 'date', 'proposed_by', 'holdout_look', 'status')),
-    'brain': ('research/lab/brain_queue.csv', ('id', 'kind', 'title', 'priority', 'status', 'created', 'eta', 'needs_ahmed', 'link')),
+    'brain': ('research/lab/brain_queue.csv', ('id', 'kind', 'title', 'priority', 'status', 'created', 'eta', 'needs_ahmed')),   # no link column: URLs are never exported
     'calendar': ('docs/calendar.csv', ('date', 'item', 'owner', 'status')),
     'costs': ('docs/costs.csv', ('month', 'service', 'usd', 'source')),
 }
@@ -144,17 +150,29 @@ def build(facts, account, hc, files, now, dollars=False):
                as_of=_iso(now))
 
     # positions
-    upnl = (account or {}).get('upnl') or {}
+    acc_ = account or {}
+    upnl, amts, rowcount, stops = acc_.get('upnl') or {}, acc_.get('amt') or {}, acc_.get('rows') or {}, acc_.get('stops') or {}
+    open_live = f.get('open_live') or []
+    per_sym = {}
+    for p in open_live:
+        k = p.get('futures') or p.get('symbol')
+        per_sym[k] = per_sym.get(k, 0) + 1
     positions = []
-    for p in f.get('open_live') or []:
+    for p in open_live:
+        sym = p.get('futures') or p.get('symbol')
         entry, sl, risk = p.get('entry'), p.get('sl'), p.get('risk_usd')
         opened = _parse(p.get('opened_at'))
-        u = upnl.get(p.get('futures') or p.get('symbol'))
-        positions.append(dict(symbol=p.get('futures') or p.get('symbol'), side=p.get('side'),
+        # review 2: 'yes' ONLY from a live exchange read (an open closing STOP seen now); 'no' from the exchange or from the bot's own missing-SL marks; else 'unknown'
+        ex = stops.get(sym)
+        sl_state = 'yes' if ex is True else ('no' if ex is False or p.get('sl_bot') == 'no' else 'unknown')
+        # review 7: uR only when the exchange position is exactly this one bot trade (one row, one bot trade, size within 2 % of what the bot saw)
+        u, seen, amt = upnl.get(sym), _num(p.get('seen_amt'), 8), amts.get(sym)
+        clean = rowcount.get(sym) == 1 and per_sym.get(sym) == 1 and seen and amt is not None and abs(abs(amt) - abs(seen)) <= 0.02 * abs(seen)
+        positions.append(dict(symbol=sym, side=p.get('side'),
                               age_h=_num((now - opened).total_seconds() / 3600, 1) if opened else None,
                               sl_distance_pct=_num((sl - entry) / entry * 100, 2) if entry and sl is not None else None,
-                              sl_on_exchange=p.get('sl_on_exchange'),
-                              unrealised_R=_num(u / risk, 2) if u is not None and risk else None))
+                              sl_on_exchange=sl_state,
+                              unrealised_R=_num(u / risk, 2) if clean and u is not None and risk else None))
 
     # pnl
     closed = [c for c in f.get('closed_live') or [] if _parse(c.get('closed_at')) is not None and c.get('R') is not None]
@@ -227,18 +245,66 @@ def sign(snap, secret):
 
 # ------------------------------------------------------------------ reads (network, no lock held)
 
-def read_account():
-    """(account, error class). READ-ONLY key only; None when it is not configured."""
+def _get(path, params=None):
+    """THE only exchange call of this module: GET, ONE try (no retry into a ban), the READ-ONLY account key."""
+    return binance_account._request('GET', path, dict(params or {}), tries=1)
+
+
+def _banned():
+    """True while the bot's shared Binance backoff (a 418/429 ban seen by the trading client) is running."""
+    try:
+        import binance
+        return binance.backoff_remaining(config.FUTURES_BASE) > 0 or binance.backoff_remaining('spot') > 0
+    except Exception:  # noqa: BLE001
+        return True                                              # unknown = treat as banned: the dashboard can wait, a ban cannot be made longer
+
+
+def _is_closing_stop(o, close_side):
+    """= reconciler._is_closing_stop: an open STOP order on the closing side with closePosition or reduceOnly."""
+    typ = o.get('orderType') or o.get('type')
+    status = o.get('algoStatus')
+    flag = lambda v: v is True or str(v).lower() == 'true'      # noqa: E731
+    return (o.get('side') == close_side and typ in ('STOP_MARKET', 'STOP') and (flag(o.get('closePosition')) or flag(o.get('reduceOnly')))
+            and (status is None or status == 'NEW'))
+
+
+def read_account(symbols=(), now_s=None):
+    """(account, error). READ-ONLY key only, one try per request, no request at all during a ban or for ACCOUNT_COOLDOWN_S after any failed read.
+    Reads: /fapi/v3/balance (weight 5), /fapi/v2/positionRisk (weight 5), /fapi/v1/openAlgoOrders per open bot symbol (weight 1 each, at most
+    MAX_SL_SYMBOLS). account = {'wallet', 'upnl_total', 'upnl', 'amt', 'rows', 'stops'}; 'amt', 'rows' and 'stops' are used by build() and never exported."""
+    now_s = time.time() if now_s is None else now_s
     if not binance_account.enabled():
         return None, 'no read-only key'
+    if now_s < _ACCT['until']:
+        return None, 'paused after a failed read'
+    if _banned():
+        return None, 'binance ban backoff'
     try:
-        bal = binance_account.balance()
-        rows = binance_account.position_risk()
-        upnl = {}
-        for r in rows:
-            upnl[r['symbol']] = upnl.get(r['symbol'], 0.0) + float(r['unrealized_pnl'])
-        return dict(wallet=float(bal['wallet_balance']), upnl_total=sum(upnl.values()), upnl=upnl), None
+        wallet = None
+        for r in _get('/fapi/v3/balance') or []:
+            if r.get('asset') == 'USDT':
+                wallet = float(r['balance'])
+        if wallet is None:
+            raise ValueError('no USDT row')
+        upnl, amt, rows = {}, {}, {}
+        for r in _get('/fapi/v2/positionRisk') or []:
+            a = float(r.get('positionAmt') or 0)
+            if a == 0:
+                continue
+            s = r['symbol']
+            upnl[s] = upnl.get(s, 0.0) + float(r.get('unRealizedProfit') or 0)
+            amt[s] = a
+            rows[s] = rows.get(s, 0) + 1
+        stops = {}
+        for s in sorted(set(x for x in symbols if x))[:MAX_SL_SYMBOLS]:
+            if rows.get(s) != 1:
+                stops[s] = None                                  # no exchange position (or hedge rows): the SL state stays as the bot knows it
+                continue
+            close = 'SELL' if amt[s] > 0 else 'BUY'
+            stops[s] = any(_is_closing_stop(o, close) for o in (_get('/fapi/v1/openAlgoOrders', {'symbol': s}) or []))
+        return dict(wallet=wallet, upnl_total=sum(upnl.values()), upnl=upnl, amt=amt, rows=rows, stops=stops), None
     except Exception as e:  # noqa: BLE001
+        _ACCT['until'] = now_s + ACCOUNT_COOLDOWN_S
         return None, e.__class__.__name__
 
 
@@ -280,7 +346,7 @@ def run_once(facts_fn, now=None, client=None, hc_session=None, root=None):
             facts = facts_fn() or {}
         except Exception as e:  # noqa: BLE001
             facts = {'facts_error': e.__class__.__name__}
-        account, aerr = read_account()
+        account, aerr = read_account([p.get('futures') or p.get('symbol') for p in facts.get('open_live') or []])
         facts['account_error'] = aerr
         hc, herr = read_healthchecks(hc_session)
         facts['hc_error'] = herr
@@ -288,6 +354,8 @@ def run_once(facts_fn, now=None, client=None, hc_session=None, root=None):
         snap = build(facts, account, hc, files, now, dollars=config.STATUS_EXPORT_DOLLARS)
         if facts.get('facts_error'):
             snap['errors']['facts'] = facts['facts_error']
+        elif facts.get('lock_timeout'):
+            snap['errors']['facts'] = 'lock_timeout'             # review 6: read without trades.LOCK after the bounded wait; may be a moment inconsistent
         body = sign(snap, os.environ.get('STATUS_EXPORT_HMAC_SECRET', ''))
         (client or _client()).put(OBJECT_KEY, body)
         return {'ok': True, 'bytes': len(body), 'errors': snap['errors']}

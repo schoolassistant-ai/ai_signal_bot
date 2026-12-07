@@ -6,6 +6,8 @@ import inspect
 import json
 from datetime import datetime
 
+import pytest
+
 
 import config
 import status_export as se
@@ -17,7 +19,7 @@ SECRET = 'test-secret'
 def _facts(**over):
     f = dict(mode='AUTO', baseline=1000.0, equity_stop_pct=15.0, balance_fail_streak=0,
              open_live=[dict(symbol='BTCUSDT', futures='BTCUSDT', side='LONG', opened_at='2026-12-07T06:00:00', entry=100.0, sl=98.0, risk_usd=2.5,
-                             sl_on_exchange='yes')],
+                             seen_amt=0.5, sl_bot='unknown')],
              closed_live=[dict(symbol='ETHUSDT', side='SHORT', R=-1.0, exit='SL', closed_at='2026-12-06T10:00:00'),
                           dict(symbol='SOLUSDT', side='LONG', R=1.5, exit='TP3', closed_at='2026-12-07T09:00:00')],
              today_R=1.5, trades_today=1, daily_limit_R=3.0, rolling_R=None, rolling_window=100, rolling_threshold=-0.1, daily_blocked=False,
@@ -29,7 +31,7 @@ def _facts(**over):
     return f
 
 
-ACCOUNT = dict(wallet=1010.0, upnl_total=5.0, upnl={'BTCUSDT': 5.0})
+ACCOUNT = dict(wallet=1010.0, upnl_total=5.0, upnl={'BTCUSDT': 5.0}, amt={'BTCUSDT': 0.5}, rows={'BTCUSDT': 1}, stops={'BTCUSDT': True})
 HC = [dict(name='futrec', status='up', last_ping='2026-12-07T11:58:00+00:00')]
 
 
@@ -148,7 +150,7 @@ class _Client:
 
 
 def test_run_once_uploads_and_never_raises(monkeypatch):
-    monkeypatch.setattr(se, 'read_account', lambda: (ACCOUNT, None))
+    monkeypatch.setattr(se, 'read_account', lambda syms=(): (ACCOUNT, None))
     monkeypatch.setattr(se, 'read_healthchecks', lambda s=None: (HC, None))
     monkeypatch.setenv('STATUS_EXPORT_HMAC_SECRET', SECRET)
     c = _Client()
@@ -199,7 +201,9 @@ def test_module_is_read_only():
     assert not imported & {'execution', 'binance_live_execution', 'binance_execution', 'account_sync', 'journal', 'trades', 'telegram'}, imported
     acct = {n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
             and isinstance(n.func.value, ast.Name) and n.func.value.id == 'binance_account'}
-    assert acct == {'enabled', 'balance', 'position_risk'}
+    assert acct == {'enabled', '_request'}
+    req = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == '_request']
+    assert len(req) == 1 and req[0].args[0].value == 'GET' and any(k.arg == 'tries' and k.value.value == 1 for k in req[0].keywords)
     idents = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     assert not {i for i in idents if 'cancel' in i.lower() or 'order' in i.lower()}
     assert not idents & {'save', '_safe_save', 'LOCK'}
@@ -219,8 +223,137 @@ def test_bot_facts_shape_and_sl_state(monkeypatch):
     before = json.dumps(st, sort_keys=True)
     f = bot._status_export_facts()
     assert json.dumps(st, sort_keys=True) == before                  # the state is never written
-    sl = {p['symbol']: p['sl_on_exchange'] for p in f['open_live']}
-    assert sl == {'BTCUSDT': 'yes', 'ETHUSDT': 'no'}
-    assert all('sl_id' not in p and 'sl_missing' not in p for p in f['open_live'])
+    sl = {p['symbol']: p['sl_bot'] for p in f['open_live']}
+    assert sl == {'BTCUSDT': 'unknown', 'ETHUSDT': 'no'}               # bot state alone never says 'yes'
+    assert all('sl_missing' not in p for p in f['open_live']) and f['lock_timeout'] is False
     snap = se.build(f, None, None, _files(), NOW)
     assert tuple(snap) == se.TOP_KEYS and 'qty' not in json.dumps(snap)
+
+
+# ------------------------------------------------------------------ review fixes
+
+class _Acct:
+    """Fake binance_account: records every call; raise_on = path that fails."""
+    def __init__(self, raise_on=None, algos=None):
+        self.calls, self.raise_on, self.algos = [], raise_on, algos if algos is not None else []
+
+    def _request(self, method, path, params=None, tries=3):
+        self.calls.append((method, path, dict(params or {}), tries))
+        if path == self.raise_on:
+            raise RuntimeError('HTTP 418')
+        if path == '/fapi/v3/balance':
+            return [{'asset': 'USDT', 'balance': '1000'}]
+        if path == '/fapi/v2/positionRisk':
+            return [{'symbol': 'BTCUSDT', 'positionAmt': '0.5', 'unRealizedProfit': '5'}, {'symbol': 'XUSDT', 'positionAmt': '0', 'unRealizedProfit': '0'}]
+        if path == '/fapi/v1/openAlgoOrders':
+            return self.algos
+        raise AssertionError(path)
+
+
+def _wire(monkeypatch, fake, banned=False):
+    import binance
+    monkeypatch.setattr(se.binance_account, 'enabled', lambda: True)
+    monkeypatch.setattr(se.binance_account, '_request', fake._request)
+    monkeypatch.setattr(binance, 'backoff_remaining', lambda g='spot': 30.0 if banned else 0.0)
+    monkeypatch.setitem(se._ACCT, 'until', 0.0)
+
+
+def test_account_read_one_try_get_only_and_sl_from_exchange(monkeypatch):
+    stop = {'side': 'SELL', 'orderType': 'STOP_MARKET', 'closePosition': 'true', 'algoStatus': 'NEW'}
+    fake = _Acct(algos=[stop])
+    _wire(monkeypatch, fake)
+    acc, err = se.read_account(['BTCUSDT', 'ETHUSDT'], now_s=1000.0)
+    assert err is None and acc['wallet'] == 1000.0 and acc['upnl'] == {'BTCUSDT': 5.0}
+    assert acc['stops'] == {'BTCUSDT': True, 'ETHUSDT': None}           # ETH has no exchange position: no read, stays as the bot knows it
+    assert all(m == 'GET' and t == 1 for m, _, _, t in fake.calls)
+    assert [c[1] for c in fake.calls] == ['/fapi/v3/balance', '/fapi/v2/positionRisk', '/fapi/v1/openAlgoOrders']
+    fake.algos = [dict(stop, side='BUY')]                               # a stop on the wrong side is not a closing stop
+    assert se.read_account(['BTCUSDT'], now_s=1000.0)[0]['stops'] == {'BTCUSDT': False}
+
+
+def test_no_request_during_a_ban(monkeypatch):
+    fake = _Acct()
+    _wire(monkeypatch, fake, banned=True)
+    assert se.read_account(['BTCUSDT'], now_s=1000.0) == (None, 'binance ban backoff')
+    assert fake.calls == []
+
+
+def test_a_failed_read_pauses_all_reads(monkeypatch):
+    """review 1: a 418 costs exactly one request (one try, no retry), then nothing is sent for ACCOUNT_COOLDOWN_S."""
+    fake = _Acct(raise_on='/fapi/v3/balance')
+    _wire(monkeypatch, fake)
+    acc, err = se.read_account(['BTCUSDT'], now_s=1000.0)
+    assert acc is None and err == 'RuntimeError' and len(fake.calls) == 1
+    assert se.read_account(['BTCUSDT'], now_s=1000.0 + se.ACCOUNT_COOLDOWN_S - 1) == (None, 'paused after a failed read')
+    assert len(fake.calls) == 1
+    fake.raise_on = None
+    assert se.read_account(['BTCUSDT'], now_s=1000.0 + se.ACCOUNT_COOLDOWN_S + 1)[1] is None
+
+
+def test_sl_state_yes_only_from_the_exchange():
+    f = _facts()
+    snap = _build(facts=f, account=dict(ACCOUNT, stops={}))
+    assert snap['positions'][0]['sl_on_exchange'] == 'unknown'
+    snap = _build(facts=f, account=dict(ACCOUNT, stops={'BTCUSDT': False}))
+    assert snap['positions'][0]['sl_on_exchange'] == 'no'
+    f['open_live'][0]['sl_bot'] = 'no'
+    assert _build(facts=f, account=None)['positions'][0]['sl_on_exchange'] == 'no'
+
+
+def test_unrealised_R_only_for_a_clean_one_to_one_position():
+    assert _build()['positions'][0]['unrealised_R'] == 2.0
+    assert _build(account=dict(ACCOUNT, amt={'BTCUSDT': 0.8}))['positions'][0]['unrealised_R'] is None      # a manual add on the same symbol
+    f = _facts()
+    f['open_live'].append(dict(f['open_live'][0]))
+    assert all(p['unrealised_R'] is None for p in _build(facts=f)['positions'])                             # two bot trades on one symbol
+
+
+@pytest.mark.parametrize('text', ['see https://hc-ping.com/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b now', 'http://x.example/a',
+                                  'www.example.com/x', '0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b', '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw_x-y',
+                                  'mail a.b@c.io', 'k' + 'A1b2' * 10])
+def test_redaction_patterns(text):
+    out = se.clean_cell(text)
+    assert '[redacted]' in out
+    for frag in ('hc-ping', '0f1e2d3c', 'AAHdq', 'a.b@c.io', 'example', 'A1b2A1b2'):
+        assert frag not in out
+
+
+def test_brain_link_column_is_not_exported():
+    assert 'link' not in se.FILES['brain'][1]
+
+
+def test_bot_facts_return_when_the_lock_is_held(monkeypatch):
+    """review 4/6: another thread holds trades.LOCK: the facts come back after the bounded wait, marked, and nothing blocks."""
+    import threading
+    import time as _t
+    import bot
+    import trades
+    monkeypatch.setattr(bot, 'STATE', {'mode': 'MANUAL', 'open': [], 'closed': []})
+    monkeypatch.setattr(bot, 'STATUS_EXPORT_LOCK_WAIT_S', 0.2)
+    monkeypatch.setattr(config, 'SHADOW_ENABLED', False)
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with trades.LOCK:
+            held.set()
+            release.wait(5)
+    t = threading.Thread(target=hold, daemon=True)
+    t.start()
+    held.wait(5)
+    try:
+        t0 = _t.time()
+        f = bot._status_export_facts()
+        assert _t.time() - t0 < 2 and f['lock_timeout'] is True
+    finally:
+        release.set()
+        t.join(5)
+    assert trades.LOCK.acquire(timeout=1)
+    trades.LOCK.release()
+
+
+def test_reconciler_last_is_rebound_not_mutated(monkeypatch):
+    import reconciler
+    first = reconciler.LAST
+    monkeypatch.setattr(reconciler.binance_account, 'enabled', lambda: False)
+    reconciler.run({'open': [], 'closed': []})
+    assert reconciler.LAST is not first and reconciler.LAST['ok'] is False and set(reconciler.LAST) == {'at', 'ok', 'weight', 'sl_none', 'crit', 'warn', 'info'}

@@ -1990,7 +1990,7 @@ def _status_export_facts():
         rolling = execution.live_rolling_avg_R(st)
         rows = st['open'] + st['closed']
         open_live = [dict(symbol=s.get('symbol'), futures=s.get('futures'), side=s.get('side'), opened_at=s.get('live_opened_at'), entry=s.get('entry'),
-                          sl=s.get('sl'), risk_usd=s.get('live_risk_usd'), sl_id=bool(s.get('live_sl_client_algo_id')), sl_missing=bool(s.get('live_sl_missing')))
+                          sl=s.get('sl'), risk_usd=s.get('live_risk_usd'), seen_amt=s.get('live_seen_amt') or s.get('live_qty'), sl_missing=bool(s.get('live_sl_missing')))
                      for s in rows if s.get('live_status') == 'open']
         closed_live = [dict(symbol=s.get('futures') or s.get('symbol'), side=s.get('side'), R=s.get('live_realized_R'), exit=s.get('live_exit_reason'),
                             closed_at=s.get('live_closed_at')) for s in rows if s.get('live_status') == 'closed' and s.get('live_realized_R') is not None]
@@ -2002,8 +2002,7 @@ def _status_export_facts():
     sl_none = set((recon or {}).get('sl_none') or [])
     for p in open_live:
         sym = p['futures'] or p['symbol']
-        p['sl_on_exchange'] = 'no' if (p.pop('sl_missing') or sym in sl_none) else ('yes' if p.pop('sl_id', False) else 'unknown')
-        p.pop('sl_id', None)
+        p['sl_bot'] = 'no' if (p.pop('sl_missing') or sym in sl_none) else 'unknown'   # review 2: 'yes' only ever comes from a live exchange read (status_export)
     now = time.time()
     books = []
     if config.SHADOW_ENABLED:
@@ -2016,7 +2015,7 @@ def _status_export_facts():
                 rolling_R=rolling, rolling_window=config.LIVE_ROLLING_WINDOW_TRADES, rolling_threshold=config.LIVE_ROLLING_AVG_R_THRESHOLD,
                 daily_blocked=blocked, max_open_live=config.MAX_OPEN_LIVE, risk_pct=config.RISK_PCT, max_leverage=config.LEVERAGE,
                 flags=config.effective_flags(), beats={k: now - v for k, v in dict(watchdog._beats).items()}, uptime_s=now - watchdog._STARTED,
-                reconciler=recon, books=books, model_version=getattr(MODEL, 'model_version', None), active_id=_ACTIVE_MODEL_ID)
+                reconciler=recon, books=books, model_version=getattr(MODEL, 'model_version', None), active_id=_ACTIVE_MODEL_ID, lock_timeout=not got)
 
 
 def _announce_blind(last_ok):
