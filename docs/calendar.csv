@@ -1,20 +1,18 @@
 date,item,owner,status
+2026-12-07,RECONCILER_ENABLED=true (/flags verified; /reconcile all matched),Ahmed,DONE
+2026-12-07,LIVE_RISK_RECONSTRUCT=true (/flags verified),Ahmed,DONE
 2026-12-07,Push rm/train-20261207c (Lane B exit-i001 + lab design),Ahmed,OPEN
 2026-12-08,WEIGHT_PROBE decision from /weight,Ahmed,OPEN
-2026-12-08,Review FLAG_TURN_ON_PLAN.md; RECONCILER_ENABLED=true,Ahmed,OPEN
-2026-12-08,Cloudflare setup steps (A35 dashboard),Ahmed,OPEN
-2026-12-09,LIVE_RISK_RECONSTRUCT=true,Ahmed,OPEN
-2026-12-09,A35 dashboard: review fixes + full matrix into the train,Lane A,OPEN
+2026-12-08,TELEGRAM_ASYNC_LIVE=true (watch one redeploy),Ahmed,OPEN
+2026-12-09,LIVE_DAILY_PROVISIONAL_R=true,Ahmed,OPEN
+2026-12-09,A35 dashboard: safety review fixes + full matrix into the train,Lane A,OPEN
+2026-12-09,Cloudflare setup steps (after the A35 safety review),Ahmed,OPEN
 2026-12-10,STATUS_EXPORT_ENABLED=true; check Access blocks a logged-out visit,Ahmed,OPEN
-2026-12-11,TELEGRAM_ASYNC_LIVE=true (watch one redeploy),Ahmed,OPEN
-2026-12-11,Drift detector build (D1 D2 D4 + /drift),Lane A,OPEN
-2026-12-11,feature_ref.json in the trainer package,Lane B,OPEN
-2026-12-12,Brain v1 writes studies.csv and brain_queue.csv,Lane B,OPEN
-2026-12-13,LIVE_DAILY_PROVISIONAL_R=true,Ahmed,OPEN
-2026-12-15,Drift detector review + full matrix into the train,Lane A,OPEN
-2026-12-16,DRIFT_ENABLED=true,Ahmed,OPEN
-2026-12-17,First weekly checklist on the dashboard,Ahmed,OPEN
-2026-12-18,Fixes from the 12-17 list,Lane A,OPEN
-2026-12-20,AUTOPILOT: all monitors on,Ahmed,OPEN
+2026-12-10,Drift detector: build + safety review + full matrix into the train,Lane A,OPEN
+2026-12-10,feature_ref.json in the trainer package,Lane B,OPEN
+2026-12-10,Brain v1 writes studies.csv and brain_queue.csv,Lane B,OPEN
+2026-12-11,DRIFT_ENABLED=true (after its build is on master),Ahmed,OPEN
+2026-12-12,AUTOPILOT target: all monitors on; checklists + decisions only,Ahmed,OPEN
+2026-12-20,Autopilot review: first full week on the dashboard; fix list,Ahmed + Lane A,OPEN
 2027-01-02,Monthly trainer run 03:20 UTC (no master push 03:00-06:00),trainer,OPEN
 2027-01-03,Monthly checklist,Ahmed,OPEN
