@@ -72,6 +72,9 @@ def make_cfg(env=None, workdir=None):
                 pseries=(e.get('MONTHLY_PSERIES') or '').lower() == 'true',      # report-only run: the P-series on PIT (pseries_research.py, PREREG_DRAFT_P_SERIES v4), default off
                 s1rm1=(e.get('MONTHLY_S1RM1') or '').lower() == 'true',      # report-only run: S1 market-neutral arms + RM1 sizing overlay on PIT (s1rm1_research.py, PREREG_DRAFT_S1 / RM1 FROZEN v2)
                 rmodel=(e.get('MONTHLY_RMODEL') or '').lower() == 'true',      # report-only run: the R-model (48 h market direction) as a filter R1 / size input R2 on PIT (rmodel_research.py, PREREG_DRAFT_R_MODEL_REGIME v2 FINAL); default off
+                pit_exclude=(e.get('MONTHLY_PIT_EXCLUDE') or '').lower() == 'true',      # report-only run: the research-universe exclusion E1-E3 in the PIT ranking (pit_universe.research_exclusion, addendum 2026-12-07); default off
+                exitmodel=(e.get('MONTHLY_EXITMODEL') or '').lower() == 'true',      # report-only run: the exit-model study X1 + H1-H3 (lab4_research.py, PREREG_DRAFT_EXIT_MODEL v1.2 FROZEN); default off
+                i001=(e.get('MONTHLY_I001') or '').lower() == 'true',      # report-only run: I-001 concentration-only sizing (lab4_research.py, PREREG_DRAFT_I001); default off
                 stop_slip_r=min(max(float(e.get('MONTHLY_STOP_SLIP_R') or 0.0), 0.0), 0.5))      # report-only run: STRESS extra stop-market slippage in R on every stop-loss exit of the simulated cells (0 = off)
 
 
@@ -526,6 +529,44 @@ def _rmodel(D, raw, grid0, folds, cfg, slip, guard_fn, st, log):
         import traceback
         where = [x.strip() for x in traceback.format_exc().splitlines() if x.strip().startswith('File') and 'site-packages' not in x][-3:]
         return f'R-model: NOT AVAILABLE / STOPPED ({e.__class__.__name__}): {str(e)[:1500]} | at: {" / ".join(where)[:600]}', None
+
+
+def _lab4(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, pit):
+    """Lab step 4 (report only): the exit-model study and / or I-001 on PIT + the exclusion. Returns (text, results or None). Never raises."""
+    import lab4_research as LB
+    import s1rm1_research as S1
+    import train_futures as T
+    pinned = bool(cfg.get('pit_universe')) and cfg.get('end_ms') == S1.PINNED_END_MS
+    if not pinned and not cfg.get('lab4_test_unpinned'):
+        return f'LAB4: NOT RUN - the pre-registered inputs are MONTHLY_PIT_UNIVERSE=true and MONTHLY_END_MS={S1.PINNED_END_MS}', None
+    if pinned and int(cfg.get('stability_windows', 0)) != S1.N_WINDOWS:
+        return f'LAB4: NOT RUN - the pre-registered run has MONTHLY_STABILITY_WINDOWS={S1.N_WINDOWS} (got {cfg.get("stability_windows")})', None
+    if not cfg.get('pit_exclude') and not cfg.get('lab4_test_unpinned'):
+        return 'LAB4: NOT RUN - the pre-registered universe is PIT WITH the exclusion (MONTHLY_PIT_EXCLUDE=true): the control is F0x', None
+    lo_h = cfg['warmup_days'] * 24
+    end_h = int(D['hidx'].max()) + 1
+
+    def wf_fn(shift_h, seed, keep, s_gate):
+        f = W.make_folds(lo_h + int(shift_h), end_h, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+        if not f:
+            raise JobError('wf', f'not enough data for a shifted walk-forward fold (shift {shift_h} h)')
+        params = dict(T.PARAMS, num_threads=cfg['threads'])
+        if seed is not None:
+            params['seed'] = int(seed)
+        tr, _info = T.run_walk_forward(D, f, lo_h + int(shift_h), params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None, keep=keep, abs_score=True, s_gate=s_gate)
+        return tr, f
+    try:
+        fut = _pseries_futures(D, grid0, cfg, log)
+    except Exception as e:  # noqa: BLE001
+        return f'LAB4: NOT AVAILABLE (the futures listing / volume could not be loaded: {e.__class__.__name__}: {str(e)[:160]})', None
+    try:
+        r, lines = st.run('lab4', LB.run_lab4, D, raw, grid0, folds, cfg, TIER_USD, slip or S1.STRESS_DEFAULT, wf_fn, expected_halves(folds, grid0), fut, lo_h,
+                          (pit or {}).get('research_exclusion'), n_windows=max(int(cfg.get('stability_windows', 0)), 1), do_exit=bool(cfg.get('exitmodel')), do_i001=bool(cfg.get('i001')), log=log)
+        return chr(10).join(lines), r
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        where = [x.strip() for x in traceback.format_exc().splitlines() if x.strip().startswith('File') and 'site-packages' not in x][-3:]
+        return f'LAB4: NOT AVAILABLE / STOPPED ({e.__class__.__name__}): {str(e)[:1500]} | at: {" / ".join(where)[:600]}', None
 
 
 def _s0l(D, raw, grid0, folds, cfg, slip, guard_fn, st, log):
@@ -1183,6 +1224,13 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 finally:
                     XR.STOP_SLIP_R = slip
                 log(text_rm)
+            text_lb, lbr = '', None
+            if cfg.get('exitmodel') or cfg.get('i001'):
+                try:
+                    text_lb, lbr = _lab4(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, pit)
+                finally:
+                    XR.STOP_SLIP_R = slip
+                log(text_lb)
             batch2, text_b2 = {}, ''
             if cfg.get('batch2', True):
                 try:
@@ -1205,6 +1253,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 batch2['s1rm1'] = s1r
             if rmr is not None:
                 batch2['rmodel'] = rmr
+            if lbr is not None:
+                batch2['lab4'] = lbr
             text_attr = ''
             if cfg.get('attr_dump'):
                 try:
@@ -1213,8 +1263,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_attr = f'P2 ATTRIBUTE DUMP: NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_attr)
             text_stab = ''
-            if int(cfg.get('stability_windows', 0)) > 0 and (cfg.get('s0l') or cfg.get('pseries') or cfg.get('s1rm1') or cfg.get('rmodel')):
-                text_stab = ('STABILITY OVER SHIFTED WINDOWS: not run separately (' + ('MONTHLY_S0L=true: the S0L block refits A0 and A1' if cfg.get('s0l') else ('MONTHLY_PSERIES=true: the P-series block refits its control and arms' if cfg.get('pseries') else ('MONTHLY_S1RM1=true: the S1 / RM1 block refits its control' if cfg.get('s1rm1') else 'MONTHLY_RMODEL=true: the R-model block refits its control')))
+            if int(cfg.get('stability_windows', 0)) > 0 and (cfg.get('s0l') or cfg.get('pseries') or cfg.get('s1rm1') or cfg.get('rmodel') or cfg.get('exitmodel') or cfg.get('i001')):
+                text_stab = ('STABILITY OVER SHIFTED WINDOWS: not run separately (' + ('MONTHLY_S0L=true: the S0L block refits A0 and A1' if cfg.get('s0l') else ('MONTHLY_PSERIES=true: the P-series block refits its control and arms' if cfg.get('pseries') else ('MONTHLY_S1RM1=true: the S1 / RM1 block refits its control' if cfg.get('s1rm1') else ('MONTHLY_RMODEL=true: the R-model block refits its control' if cfg.get('rmodel') else 'MONTHLY_EXITMODEL / MONTHLY_I001=true: the lab4 block refits its control'))))
                              + ' on the same shifted windows; its A0_k are those windows)')
                 log(text_stab)
             elif int(cfg.get('stability_windows', 0)) > 0:
@@ -1225,7 +1275,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
+                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + (chr(10) + text_lb if text_lb else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
