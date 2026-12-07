@@ -54,14 +54,15 @@ Each flag date assumes the previous step was clean. One flag a day at most, swit
 | Date | Item | Owner |
 |---|---|---|
 | 12-07 | DONE: `RECONCILER_ENABLED` and `LIVE_RISK_RECONSTRUCT` ON (`/flags` verified, `/reconcile` all matched) | Ahmed |
-| 12-07 | Push `rm/train-20261207c` (Lane B exit-i001 + lab design). If the gate misses today's window: 12-08, first window | Ahmed |
-| 12-08 | WEIGHT_PROBE decision from `/weight` | Ahmed |
+| 12-07 | DONE: push `rm/train-20261207c` (Lane B exit-i001 + lab design) | Ahmed |
+| 12-07 | DONE: fetch timing decided from `/weight`: :01:15, retried at :07 on a 418/429; the weight probe stays on | Ahmed |
+| 12-07 | Push `rm/train-20261207d` (A35 dashboard, A36 docs, A37 drift, A38 fetch timing, Lane B feature_ref + lab decisions). Missed window: 12-08, first window | Ahmed |
+| 12-07 | Cloudflare side of the dashboard (steps A–C); the R2 token, secrets and Railway variables after the train is on master | Ahmed |
+| 12-08 | `FETCH_TIMING=early` (after the A38 train is on master); watch the `/weight` timing line for a day | Ahmed |
 | 12-08 | `TELEGRAM_ASYNC_LIVE=true` (watch one redeploy) | Ahmed |
 | 12-09 | `LIVE_DAILY_PROVISIONAL_R=true` | Ahmed |
-| 12-09 | A35 dashboard: safety review fixes, one full matrix, into the train | Lane A |
-| 12-09 | Cloudflare setup steps (after the A35 safety review) | Ahmed |
+| 12-07 | DONE: A35 dashboard safety review fixes + full matrix; A37 drift build + review | Lane A |
 | 12-10 | `STATUS_EXPORT_ENABLED=true` after the A35 deploy and the Cloudflare setup; open the page logged out to confirm Access blocks it | Ahmed |
-| 12-10 | Drift detector: build, safety review, full matrix, into the train | Lane A |
 | 12-10 | `feature_ref.json` in the trainer package; brain v1 writes `studies.csv` and `brain_queue.csv` | Lane B |
 | 12-11 | `DRIFT_ENABLED=true` (after its build is on master) | Ahmed |
 | 12-12 | AUTOPILOT target: all monitors on; from here only the checklists and decisions | Ahmed |

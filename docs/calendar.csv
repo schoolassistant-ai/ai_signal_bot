@@ -1,15 +1,17 @@
 date,item,owner,status
 2026-12-07,RECONCILER_ENABLED=true (/flags verified; /reconcile all matched),Ahmed,DONE
 2026-12-07,LIVE_RISK_RECONSTRUCT=true (/flags verified),Ahmed,DONE
-2026-12-07,Push rm/train-20261207c (Lane B exit-i001 + lab design),Ahmed,OPEN
-2026-12-08,WEIGHT_PROBE decision from /weight,Ahmed,OPEN
+2026-12-07,Push rm/train-20261207c (Lane B exit-i001 + lab design),Ahmed,DONE
+2026-12-07,Push rm/train-20261207d (A35 dashboard + A36 docs + A37 drift + A38 fetch timing + Lane B feature_ref + lab decisions),Ahmed,OPEN
+2026-12-07,Cloudflare side of the dashboard (steps A-C; R2 token + secrets + Railway after the train is on master),Ahmed,OPEN
+2026-12-07,Fetch-timing decision from /weight: :01:15 with a :07 retry on 418/429; probe stays on,Ahmed,DONE
+2026-12-08,FETCH_TIMING=early (after the A38 train is on master); watch /weight timing line for a day,Ahmed,OPEN
 2026-12-08,TELEGRAM_ASYNC_LIVE=true (watch one redeploy),Ahmed,OPEN
 2026-12-09,LIVE_DAILY_PROVISIONAL_R=true,Ahmed,OPEN
-2026-12-09,A35 dashboard: safety review fixes + full matrix into the train,Lane A,OPEN
-2026-12-09,Cloudflare setup steps (after the A35 safety review),Ahmed,OPEN
+2026-12-09,A35 dashboard: safety review fixes + full matrix into the train,Lane A,DONE
 2026-12-10,STATUS_EXPORT_ENABLED=true; check Access blocks a logged-out visit,Ahmed,OPEN
-2026-12-10,Drift detector: build + safety review + full matrix into the train,Lane A,OPEN
-2026-12-10,feature_ref.json in the trainer package,Lane B,OPEN
+2026-12-10,Drift detector: build + safety review + full matrix into the train,Lane A,DONE
+2026-12-10,feature_ref.json in the trainer package,Lane B,DONE
 2026-12-10,Brain v1 writes studies.csv and brain_queue.csv,Lane B,OPEN
 2026-12-11,DRIFT_ENABLED=true (after its build is on master),Ahmed,OPEN
 2026-12-12,AUTOPILOT target: all monitors on; checklists + decisions only,Ahmed,OPEN
