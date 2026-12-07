@@ -1,0 +1,82 @@
+  [G5] stage s1rm1 started
+/app/s1rm1_research.py:62: RuntimeWarning: Mean of empty slice
+  m = np.nanmean(r, axis=0)
+  S1/RM1 window 1/8 (shift 0 d): N0 +0.1172 | RM1 dd -0.173 vs K0 -0.171 | 88 s
+  S1/RM1 window 2/8 (shift 3 d): N0 +0.1453 | RM1 dd -0.157 vs K0 -0.161 | 83 s
+  S1/RM1 window 3/8 (shift 6 d): N0 +0.1097 | RM1 dd -0.166 vs K0 -0.168 | 91 s
+  S1/RM1 window 4/8 (shift 9 d): N0 +0.1161 | RM1 dd -0.197 vs K0 -0.172 | 88 s
+  S1/RM1 window 5/8 (shift 12 d): N0 +0.1034 | RM1 dd -0.203 vs K0 -0.238 | 88 s
+  S1/RM1 window 6/8 (shift 15 d): N0 +0.1381 | RM1 dd -0.159 vs K0 -0.170 | 83 s
+  S1/RM1 window 7/8 (shift 18 d): N0 +0.0881 | RM1 dd -0.190 vs K0 -0.213 | 92 s
+  S1/RM1 window 8/8 (shift 21 d): N0 +0.1136 | RM1 dd -0.209 vs K0 -0.214 | 86 s
+  S1/RM1 seed 11 window 0: N0 +0.1477 | 83 s
+  S1/RM1 seed 13 window 0: N0 +0.1088 | 85 s
+  [G5] stage s1rm1: 877.8 s, peak RSS 3397 MB, container memory now 4081 (anon 2944 + file cache 1067) / peak 4424 / limit 7629 MB, oom kills 0
+S1 + RM1 ON PIT (pre-registered, research/PREREG_DRAFT_S1_MARKET_NEUTRAL.md and PREREG_DRAFT_RM1_RISK.md, FROZEN v2 2026-12-06; report only): commit 03dfd7f38c62, input hash 293bc454b710af4d, 1786750 rows, 193 coins, 8 folds; every arm and control = the FUTURES-LISTED book F0 (CURRENT, cap 5, one per coin, c2 off, decision risk 0.35 %); 8 paired refit windows + seeds 11, 13 on window 0; STRESS = 0.03 R per stop-loss exit; lb95 = mean - 1.96 day-block SE.
+INTEGRITY S1-0 (the control reproduces F0 of the P-series: n 2278 +-1, mean R +0.1172 +-0.002): n 2278, mean R +0.1172 -> OK
+INTEGRITY RM1-0 (RM1 sizes the control's own taken trades: identical entries and exits, only the weights differ): 2278 trades -> OK
+STAGE F (feasibility, S1 section 3): cohorts of >= 10 futures-listed tier coins per hour; s = (p_L - thr_L) - (p_S - thr_S); gate g = the fold's TRAIN-row q95 of |s|; pairs with BOTH legs passing: K=1 0, K=2 0
+  F1 within-hour rank IC of s vs the label R of a long minus a short on the same coin (report): mean +0.0143 over 17472 hours, day-block t +3.30 (the R0-style 24 h excess-return IC is not computed in this version)
+  STAGE F: NOT PASSED -> S1 = STOP (NEEDS DECISION); the trading arms N1 / N2 / N3 are NOT READ
+-- unstressed --
+  A0 unrestricted S0 (reference only): n 2290, 95.7 trades/month, mean R +0.1111, day-block SE 0.0490, lb95 +0.0150, win 42.1 %, PF 1.189, long 1041 0.0414 / short 1249 0.1692, half-years + 5/5; 0.35 %: return +136.6 %, MTM maxDD -17.7 %
+  N0 = F0 control (futures-listed S0): n 2278, 95.2 trades/month, mean R +0.1172, day-block SE 0.0489, lb95 +0.0214, win 42.1 %, PF 1.201, long 1040 0.0532 / short 1238 0.1709, half-years + 5/5; 0.35 %: return +147.4 %, MTM maxDD -17.7 %
+  N1 net-exposure cap: NOT READ (stage F not passed)
+  N2 hourly pair K=1: NOT READ (stage F not passed)
+  N3 hourly pairs K=2: NOT READ (stage F not passed)
+  K0 flat at RM1's realised mean risk: n 2278, 95.2 trades/month, mean R +0.1172, day-block SE 0.0489, lb95 +0.0214, win 42.1 %, PF 1.201, long 1040 0.0532 / short 1238 0.1709, half-years + 5/5; 0.35 %: return +140.3 %, MTM maxDD -17.2 %; realised mean risk 0.338 %
+  RM1 four-component sizing: n 2278, 95.2 trades/month, mean R +0.1172, day-block SE 0.0489, lb95 +0.0214, win 42.1 %, PF 1.201, long 1040 0.0532 / short 1238 0.1709, half-years + 5/5; 0.35 %: return +144.5 %, MTM maxDD -17.5 %; realised mean risk 0.338 %
+-- STRESS 0.03 R --
+  A0 unrestricted S0 (reference only): n 2290, 95.7 trades/month, mean R +0.0946, day-block SE 0.0495, lb95 -0.0023, win 42.1 %, PF 1.157, long 1041 0.0245 / short 1249 0.1531, half-years + 4/5; 0.35 %: return +107.2 %, MTM maxDD -19.7 %
+  N0 = F0 control (futures-listed S0): n 2278, 95.2 trades/month, mean R +0.1007, day-block SE 0.0493, lb95 +0.0040, win 42.1 %, PF 1.168, long 1040 0.0362 / short 1238 0.1549, half-years + 4/5; 0.35 %: return +116.8 %, MTM maxDD -18.7 %
+  N1 net-exposure cap: NOT READ (stage F not passed)
+  N2 hourly pair K=1: NOT READ (stage F not passed)
+  N3 hourly pairs K=2: NOT READ (stage F not passed)
+  K0 flat at RM1's realised mean risk: n 2278, 95.2 trades/month, mean R +0.1007, day-block SE 0.0493, lb95 +0.0040, win 42.1 %, PF 1.168, long 1040 0.0362 / short 1238 0.1549, half-years + 4/5; 0.35 %: return +111.5 %, MTM maxDD -18.2 %; realised mean risk 0.338 %
+  RM1 four-component sizing: n 2278, 95.2 trades/month, mean R +0.1007, day-block SE 0.0493, lb95 +0.0040, win 42.1 %, PF 1.168, long 1040 0.0362 / short 1238 0.1549, half-years + 4/5; 0.35 %: return +115.4 %, MTM maxDD -18.4 %; realised mean risk 0.338 %
+== RM1 (four-component sizing at equal REALISED mean risk) vs K0 (flat at that mean) ==
+  parameters per fold, chosen on the earlier folds only (alpha confidence, beta concentration, gamma regime, delta drawdown state; flat until 300 earlier trades): fold 0: flat (n_fit 0); fold 1: (0.0, 0.3, 0.3, 0.15) (n_fit 300); fold 2: (0.0, 0.3, 0.3, 0.0) (n_fit 569); fold 3: (0.0, 0.15, 0.3, 0.15) (n_fit 759); fold 4: (0.0, 0.3, 0.0, 0.0) (n_fit 1029); fold 5: (0.0, 0.3, 0.0, 0.0) (n_fit 1363); fold 6: (0.0, 0.3, 0.0, 0.0) (n_fit 1682); fold 7: (0.0, 0.3, 0.3, 0.0) (n_fit 1982)
+  realised mean risk RM1 0.338 % (K0 flat at the same); multiplier min 0.00 / q25 0.80 / median 1.00 / q75 1.16 / max 1.43; sized down by the 1.75 % room: 390 trades (below the 0.25 % floor because of it: 189); mean drawdown-state multiplier 0.9779
+  base: MTM maxDD -17.5 % vs -17.2 %, return +144.5 % vs +140.3 %, Calmar 8.27 vs 8.17; bootstrap maxDD diff median +0.0012, 5 % quantile -0.0267, return diff median +0.0401; Holm p RISK REDUCTION 0.7940, IMPROVEMENT 0.7940
+    RISK REDUCTION criteria: MTM maxDD better by >= 2 points: NO | bootstrap median of the maxDD difference >= 0: yes | bootstrap 5 % quantile of the maxDD difference >= 0: NO | return not lower by > 10 % of itself: yes | Calmar higher: yes | return >= 0 in >= 4 of 5 half-years: yes | criterion 8 (drawdown form): MTM maxDD better in >= 6 of 8 windows: yes
+    IMPROVEMENT criteria: return higher by >= 10 % of the control: NO | MTM maxDD not worse by > 1 point: yes | return higher in >= 4 of 5 half-years: yes | criterion 8: return higher in >= 6 of 8 windows: NO
+  stress: MTM maxDD -18.4 % vs -18.2 %, return +115.4 % vs +111.5 %, Calmar 6.28 vs 6.13; bootstrap maxDD diff median +0.0018, 5 % quantile -0.0284, return diff median +0.0361; Holm p RISK REDUCTION 0.7870, IMPROVEMENT 0.7870
+    RISK REDUCTION criteria: MTM maxDD better by >= 2 points: NO | bootstrap median of the maxDD difference >= 0: yes | bootstrap 5 % quantile of the maxDD difference >= 0: NO | return not lower by > 10 % of itself: yes | Calmar higher: yes | return >= 0 in >= 4 of 5 half-years: yes | criterion 8 (drawdown form): MTM maxDD better in >= 6 of 8 windows: NO
+    IMPROVEMENT criteria: return higher by >= 10 % of the control: NO | MTM maxDD not worse by > 1 point: yes | return higher in >= 4 of 5 half-years: NO | criterion 8: return higher in >= 6 of 8 windows: NO
+    windows (RM1 - K0, realised equity; maxDD: positive = shallower): maxDD -0.0017 +0.0038 +0.0027 -0.0247 +0.0346 +0.0105 +0.0229 +0.0051; return +0.042 -0.090 -0.058 +0.031 -0.010 -0.044 +0.132 -0.077
+  VERDICT RM1 RISK REDUCTION (primary): NO EVIDENCE | IMPROVEMENT (secondary): NO EVIDENCE
+  ablations (report only; each alone, chosen the same way, vs its own flat control at its realised mean risk):
+    alpha confidence: return +140.3 % / maxDD -17.7 % (realised equity) vs flat +142.6 % / -17.3 %, mean risk 0.342 %
+    beta concentration: return +149.1 % / maxDD -16.3 % (realised equity) vs flat +139.2 % / -17.1 %, mean risk 0.337 %
+    gamma regime: return +143.4 % / maxDD -17.8 % (realised equity) vs flat +142.3 % / -17.3 %, mean risk 0.342 %
+  after the coin's last contract bar: n 0
+    delta drawdown state: return +139.4 % / maxDD -16.6 % (realised equity) vs flat +140.6 % / -17.2 %, mean risk 0.339 %
+  inside the contract span (a missing bar): n 0
+EXPOSURE AND EQUITY STOP (report only; the equity stop uses the run's taken trades from each weekly start, not re-selected per start):
+  N0: daily beta to BTC 0.0134, corr to BTC 0.03, corr to N0 None, hours with >= 3 positions on one side 0.731; equity stop (< 85 % within 6 months) from 1 of 78 weekly starts unstressed / 4 of 78 stressed; worst min equity -15.2 % / -16.3 %
+  K0: daily beta to BTC 0.0129, corr to BTC 0.03, corr to N0 1.0, hours with >= 3 positions on one side 0.731; equity stop (< 85 % within 6 months) from 0 of 78 weekly starts unstressed / 2 of 78 stressed; worst min equity -14.8 % / -15.8 %
+  RM1: daily beta to BTC 0.0141, corr to BTC 0.033, corr to N0 0.98, hours with >= 3 positions on one side 0.731; equity stop (< 85 % within 6 months) from 1 of 78 weekly starts unstressed / 3 of 78 stressed; worst min equity -15.1 % / -16.5 %
+NO-FUTURES SIGNALS (the 618 question; every tier signal of window 0 without a futures contract at its signal hour):
+  all without a contract: n 618, mean R -0.785, long 214 (-1.918) / short 404 (-0.185), R <= -0.95: 60 %, R < -1.2 (gapped through the stop): 18 %, median hold 27 h
+  coin never has a futures contract: n 618, mean R -0.785, long 214 (-1.918) / short 404 (-0.185), R <= -0.95: 60 %, R < -1.2 (gapped through the stop): 18 %, median hold 27 h
+  before the coin's first contract bar: n 0
+  top coins: XUSDUSDT n 184 mean -2.34, SNDKBUSDT n 145 mean -0.36, MSTRBUSDT n 84 mean -0.02, CRCLBUSDT n 73 mean +0.02, SPCXBUSDT n 72 mean +0.21, MUBUSDT n 59 mean -0.21, UUSDT n 1 mean -4.81
+  A0 taken trades without a contract: 33 of 2290, mean R -0.368 (the other 2257: +0.118)
+EDGE DECOMPOSITION (N0 = F0, window 0, unstressed; n 2278 taken trades, mean R +0.1172): R-equivalent of the equal-weight universe's return over each trade's hold, in the trade's own direction
+  market, beta 1: mean +0.1827 R (156 % of the mean R), coin-specific remainder -0.0655 R; long +0.0514 / short +0.2929; corr(R, market part) +0.756
+  market, rolling 30-day beta: mean +0.1942 R (166 % of the mean R), coin-specific remainder -0.0770 R; long +0.0748 / short +0.2945; corr(R, market part) +0.785
+  by side (mean R, market beta-1 part): long +0.0532 / +0.0514, short +0.1709 / +0.2929; mean beta 1.05
+MULTI-SEED CHECK (report only; Ahmed 2026-12-06: seed noise is as large as the effects; window 0 refit with each seed; the verdicts above are seed 7 x 8 windows):
+  seed 7: N0 mean R +0.1172 (n 2278, maxDD -17.7 %); RM1 - K0 maxDD -0.2 pts, return +4.2 pts
+  seed 11: N0 mean R +0.1477 (n 2281, maxDD -22.5 %); RM1 - K0 maxDD +0.2 pts, return -1.7 pts
+  seed 13: N0 mean R +0.1088 (n 2367, maxDD -20.5 %); RM1 - K0 maxDD +1.6 pts, return +16.3 pts
+S1RM1 VERDICTS: N1 IMPROVEMENT NOT READ / RISK REDUCTION NOT READ | N2 IMPROVEMENT NOT READ / RISK REDUCTION NOT READ | N3 IMPROVEMENT NOT READ / RISK REDUCTION NOT READ | RM1 RISK REDUCTION NO EVIDENCE / IMPROVEMENT NO EVIDENCE
+BATCH 2: skipped (MONTHLY_BATCH2=false)
+STABILITY OVER SHIFTED WINDOWS: not run separately (MONTHLY_S1RM1=true: the S1 / RM1 block refits its control on the same shifted windows; its A0_k are those windows)
+monthly job finished: report_only REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published) - STRESS: 0.03 R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged): === T1.5 SPOT xs1-ref WALK-FORWARD REPORT ===
+193 coins
+train_q95 thresholds, purge>=48h, quarterly folds, vol24 >= 5M$ tier, portfolio cap 5, risk 0.25%/trade, label cost 0.0008
+PORTFOLIO n=2630 meanR=+0.113 SE=0.027 win=42% PF=1.19 /mo=110.0 maxDD=-15.4% maxDD(MTM)=-15.3% return=+107% Calmar=6.998
+by half: 2024H2: n=97 0.1138 | 2025H1: n=625 0.1038 | 2025H2: n=564 0.1405 | 2026H1: n=768 0.0652 | 2026H2: n=576 0.1594
+long/short: long: n=1206 0.0414 | short: n=1424 0.1735
+folds: 1: thrL 0.274 thrS 0.410 rate 0.1037 | 2: thrL 0.262 thrS 0.407 rate 0.0778 | 3: thrL 0.269 thrS 0.415 rate 0.0901 | 4: thrL 0.262 thrS 0.360 rate 0.107 | 5: thrL 0.237 thrS 0.339 rate 0.148 | 6: thrL 0.180 thrS 0.332 rate 0.0979 | 7: thrL 0.168 thrS 0.320 rate 0.1046 | 8: thrL 0.154 thrS 0.291 rate 0.0942
