@@ -1,0 +1,24 @@
+id,title,family,status,verdict,opened,decided,prereg,results,next_step,log
+T2.0,Exit potential (oracle upper bound),EXIT,DONE,oracle uplift +0.846 R (CURRENT): timing matters; upper bound only,2026-11-17,2026-11-17,PROGRESS.md (T2.0/T2.1 prereg),research/RESULTS_T2_0.md,-,
+T2.1,Exit rules a1-b6 and exposure rules c1-c2,EXIT,DONE,exit rules NO EVIDENCE; c2 (half size 4th/5th same side) IMPROVEMENT,2026-11-17,2026-11-17,PROGRESS.md (T2.0/T2.1 prereg),research/RESULTS_T2_1.md,c2 live (Ahmed),
+B1,SL management s1-s5,EXIT,DONE,NO EVIDENCE (all SL moves worse),2026-11-18,2026-11-18,research/PREREG_B1_SL_MANAGEMENT.md,research/RESULTS_B1.md,-,
+B2,Macro events FOMC/CPI/NFP,EVENT,DONE,NO EVIDENCE,2026-11-18,2026-11-18,research/PREREG_B2_MACRO_EVENTS.md,research/RESULTS_B2.md,-,
+B3,Concentration control h1-h3,RISK,DONE,NO EVIDENCE,2026-11-19,2026-11-19,research/PREREG_B3_CONCENTRATION.md,research/RESULTS_B3.md,-,
+R0,Market-relative model feasibility (T1.7r),SELECTION,DONE,STOP: net decile spread not > 0 with t >= 2,2026-11-19,2026-11-19,research/DESIGN_T1.7r_MARKET_RELATIVE.md,research/RESULTS_R0.md,-,
+L0,Archive listing probe (futures data coverage),DATA,DONE,coverage table (descriptive),2026-12-02,2026-12-02,-,research/RESULTS_L0_LISTING.md,feeds R-model v3 / S7 data,
+GATE0-PIT,Point-in-time universe re-print,BASELINE,DONE,"PARTLY SURVIVORSHIP: PIT +0.111 vs SV +0.153, lb95 +0.015",2026-12-03,2026-12-04,research/PREREG_GATE0_PIT.md,research/RESULTS_GATE0_PIT.md,-,
+S0L,Selection label = live CURRENT plan,SELECTION,DONE,NO EVIDENCE,2026-12-04,2026-12-05,research/PREREG_S0L_LABEL.md,research/RESULTS_S0L_BATCH1_PIT.md,-,
+BATCH1-PIT,B1/B2/B3 re-run on PIT,EXIT/EVENT/RISK,DONE,no pass in any row (base or stressed),2026-12-05,2026-12-05,research/PREREG_BATCH1_PIT.md,research/RESULTS_S0L_BATCH1_PIT.md,-,
+EQSTOP,Equity-stop frequency study (report only),RISK,DONE,descriptive (no prereg; risk changes are Ahmed's),2026-12-05,2026-12-05,-,research/RESULTS_S0L_BATCH1_PIT.md,-,
+P-SERIES,"P7 seed bagging, P4, P3, P5 on PIT",SELECTION,DONE,NO EVIDENCE for all 7 comparisons,2026-11-24,2026-12-05,research/PREREG_DRAFT_P_SERIES.md,research/RESULTS_PSERIES_PIT.md,-,research/logs/pseries_pit_20261205.txt
+S1,Market-neutral books (PIT),S1,DROPPED,NOT READ (0 pairs at both K); dropped 2026-12-07,2026-12-05,2026-12-07,research/PREREG_DRAFT_S1_MARKET_NEUTRAL.md,research/RESULTS_S1RM1_PIT.md,-,research/logs/s1rm1_pit_20261206.txt
+RM1,Unified risk manager sizing overlay,SIZING,DONE,NO EVIDENCE (Holm p 0.79); beta concentration lead -> I-001,2026-12-05,2026-12-07,research/PREREG_DRAFT_RM1_RISK.md,research/RESULTS_S1RM1_PIT.md,I-001,research/logs/s1rm1_pit_20261206.txt
+UNIVERSE-EXCL,Research-universe exclusion E1-E3,BASELINE,FROZEN,report-only effect on F0 pending (lab4 run),2026-12-07,,research/RESULTS_S1RM1_PIT.md (ADDENDUM),,lab4 run (Q-001),
+R-MODEL,"R-model regime, 48 h market direction (PIT)",S2,DONE,"NOT PASSED (Stage F-R: AUC 0.5247, t 1.34); R1/R2 not read",2026-12-05,2026-12-07,research/PREREG_DRAFT_R_MODEL_REGIME.md,research/RESULTS_RMODEL_PIT.md,R-model v3 (new data) via the brain,research/logs/rmodel_pit_20261207.txt
+EXIT-MODEL,Exit model X1 learned reviewer (+H1-H3 report only),EXIT,FROZEN,-,2026-12-06,,research/PREREG_DRAFT_EXIT_MODEL.md,,lab4 run after train 20261207c (Q-001),
+I-001,Concentration-only sizing (beta),SIZING,FROZEN,-,2026-12-06,,research/PREREG_DRAFT_I001_CONCENTRATION_SIZING.md,,lab4 run after train 20261207c (Q-001),
+I-002,Direction-only (BTC/ETH/basket on the market signal),DIRECTION,PARKED,parked: R-model gate failed; report-only D0 check left,2026-12-06,2026-12-07,research/PREREG_DRAFT_I002_DIRECTION_ONLY.md,,D0 check (Q-002),
+S7,Futures-data features and rules (draft),FEATURES,DRAFT,superseded in part by R-model v3 (brain queue),2026-12-02,,research/PREREG_DRAFT_S7_FUTURES_DATA.md,,-,
+S4,Limit-entry model,S4,DROPPED,dropped by Ahmed 2026-12-07 (scope cut),2026-12-01,2026-12-07,research/DESIGN_STRATEGY_LAB.md,,-,
+TOURNAMENT,Shadow tournament plumbing,INFRA,DROPPED,dropped by Ahmed 2026-12-07 (scope cut),2026-12-01,2026-12-07,research/DESIGN_STRATEGY_LAB.md,,-,
+AUTOPILOT,"Research autopilot (""brain"") design",INFRA,DRAFT,-,2026-12-07,,docs/RESEARCH_AUTOPILOT.md,,Ahmed: open points section 11,
