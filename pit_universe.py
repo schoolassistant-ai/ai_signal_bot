@@ -52,6 +52,73 @@ def excluded_bases(bases):
     return out
 
 
+# ------------------------------------------------------------------------------------------------ research-universe exclusion (RESULTS_S1RM1_PIT ADDENDUM 2026-12-07; MONTHLY_PIT_EXCLUDE, default off)
+E1_BASES = frozenset({'USDC', 'FDUSD', 'TUSD', 'BUSD', 'USDP', 'DAI', 'PYUSD', 'USD1', 'RLUSD', 'USDE', 'XUSD', 'EUR', 'AEUR', 'EURI', 'GBP', 'AUD', 'TRY', 'BRL', 'BFUSD'})
+E2_BASES = frozenset({'SNDKB', 'MSTRB', 'CRCLB', 'SPCXB', 'MUB'})
+E2_RULE_FROM_MS = 1796601600000                       # 2026-12-07 00:00 UTC: the E2 DATA rule applies to pairs listed from then on (the fixed list covers the earlier ones)
+E2_DAYS, E2_ZERO_SHARE = 30, 0.40
+E3_DAYS, E3_MED_ABS_RET = 30, 0.0002                  # the peg detector: median |hourly return| over the trailing 30 days < 0.02 %
+
+
+def e1e2_fixed(bases):
+    """{base: reason} for the FIXED part of the exclusion: E1 (pegged / fiat-like base: the list, or a base ending in USD / EUR) and the E2 list (tokenised equities)."""
+    out = {}
+    for b in sorted(set(bases)):
+        if b in E1_BASES or b.endswith('USD') or b.endswith('EUR'):
+            out[b] = 'E1 pegged / fiat-like base'
+        elif b in E2_BASES:
+            out[b] = 'E2 tokenised equity (fixed list)'
+    return out
+
+
+def e2_data_rule(a):
+    """True if the pair is non-crypto by the E2 DATA rule: over its first 30 listed days >= 40 % of the weekend hours have a zero hourly close-to-close return. Only for pairs whose
+    first bar is >= E2_RULE_FROM_MS (listed after the fixed list was made); reads only those first 30 days."""
+    if len(a) < 2 or a[0, 0] < E2_RULE_FROM_MS:
+        return False
+    m = a[:, 0] < a[0, 0] + E2_DAYS * DAY_MS
+    t, c = a[m, 0], a[m, 4]
+    if len(c) < 2:
+        return False
+    wd = ((t[1:] // DAY_MS) + 4) % 7                   # 1970-01-01 was a Thursday: 0 = Monday ... 5 = Saturday, 6 = Sunday
+    wk = wd >= 5
+    if not wk.any():
+        return False
+    zero = c[1:] == c[:-1]
+    return bool(zero[wk].mean() >= E2_ZERO_SHARE)
+
+
+def e3_peg(a, t_ms):
+    """True if the pair looks pegged at instant t_ms: the median |hourly close-to-close return| over the bars that closed in [t - 30 d, t) is < 0.02 %. Past bars only."""
+    m = (a[:, 0] >= t_ms - E3_DAYS * DAY_MS) & (a[:, 0] < t_ms)
+    c = a[m, 4]
+    if len(c) < 48:
+        return False
+    with np.errstate(divide='ignore', invalid='ignore'):
+        r = np.abs(c[1:] / c[:-1] - 1.0)
+    r = r[np.isfinite(r)]
+    return bool(len(r) and float(np.median(r)) < E3_MED_ABS_RET)
+
+
+def research_exclusion(series, qstarts):
+    """The exclusion addendum applied to the ranking inputs: (fixed {symbol: reason}, per quarter {q: {symbol: reason}} of the data rules). E2's data rule and E3 are checked at each
+    quarterly re-rank with past bars only."""
+    fixed = {s: why for s in series for b, why in e1e2_fixed([base_of(s)]).items()}
+    per_q = {}
+    for q in qstarts:
+        d = {}
+        for s, a in series.items():
+            if s in fixed or s == 'BTCUSDT' or not len(a):
+                continue
+            past = a[a[:, 0] < q]
+            if e2_data_rule(past) and past[0, 0] + E2_DAYS * DAY_MS <= q:
+                d[s] = 'E2 data rule (weekend hours without a price change)'
+            elif e3_peg(a, q):
+                d[s] = 'E3 peg detector'
+        per_q[q] = d
+    return fixed, per_q
+
+
 # ------------------------------------------------------------------------------------------------ listing (public S3 listing; `get` is injectable for tests)
 def _list(prefix, get=None, delimiter='/'):
     get = get or FD._http_get
@@ -251,6 +318,19 @@ def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP, order=None):
         if i % 50 == 0:
             log(f'  PIT ranking inputs {i}/{len(cands)} ({s})')
     sched = membership_schedule(series, qstarts, n)
+    excl = None
+    if cfg.get('pit_exclude'):                                              # the research-universe exclusion (addendum 2026-12-07): the schedule is re-ranked WITHOUT the excluded pairs
+        fixed, per_q = research_exclusion(series, qstarts)
+        sched0 = sched
+        sched = {}
+        for q in qstarts:
+            out = set(fixed) | set(per_q[q])
+            sched[q] = population_at({s: (None if s in out else rank_stats(a, q)) for s, a in series.items()}, n)
+            if 'BTCUSDT' not in sched[q]:
+                raise ValueError(f'BTCUSDT not in the PIT population at {q} after the exclusion')
+        excl = dict(fixed=fixed, per_q=per_q, left={q: sorted(set(sched0[q]) - set(sched[q])) for q in qstarts}, entered={q: sorted(set(sched[q]) - set(sched0[q])) for q in qstarts})
+        log(f"  PIT exclusion (addendum 2026-12-07): fixed {len(fixed)} ({', '.join(f'{k} [{v[:2]}]' for k, v in sorted(fixed.items()))}); data-rule hits per quarter "
+            f"{sum(len(v) for v in per_q.values())}; population changes: {sum(len(v) for v in excl['left'].values())} member-quarters left, {sum(len(v) for v in excl['entered'].values())} entered")
     ever = {s for pop in sched.values() for s in pop} - {'BTCUSDT'}
     rank = {s: i for i, s in enumerate(order or [])}                       # the SV coin order (TRAIN_SYMBOLS) where the coin is in it, the rest by name: the final-fit stride and cid tie-breaks see a comparable order
     order = ['BTCUSDT'] + sorted(ever, key=lambda s: (rank.get(s, 10 ** 6), s))
@@ -288,7 +368,7 @@ def fetch_pit(cfg, log, guard_fn=None, get=None, n=N_POP, order=None):
     if near_end:
         log(f'  PIT note: {len(near_end)} padded pairs ended within 7 days of the end of the window: {", ".join(near_end)}')
     member = member_masks({q: [s for s in p if s in raw] for q, p in sched.items()}, last_real, grid0, n_hours)
-    pit = dict(member=member, schedule=sched, ranked={q: list(p) for q, p in sched.items()}, last_bar_ms=last_real, padded=padded, excluded=exc, candidates=len(cands), skipped=skipped, grid0=grid0, n_hours=n_hours)
+    pit = dict(member=member, schedule=sched, ranked={q: list(p) for q, p in sched.items()}, last_bar_ms=last_real, padded=padded, excluded=exc, candidates=len(cands), skipped=skipped, grid0=grid0, n_hours=n_hours, research_exclusion=excl)
     return raw, grid0, skipped, pit
 
 
