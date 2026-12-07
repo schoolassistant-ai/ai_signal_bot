@@ -350,3 +350,52 @@ def test_weight_timing_line(monkeypatch):
 def test_unknown_fetch_timing_value_is_the_default(monkeypatch):
     monkeypatch.setenv('FETCH_TIMING', 'earlyy')
     assert config._mode('FETCH_TIMING', ('default', 'early'), 'default') == 'default'
+
+
+def test_retry_at_7_refreshes_the_universe_again(monkeypatch, ev_clock, hourly):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False), (None, True)])
+    unis = iter([[{'symbol': 'BTCUSDT'}], [{'symbol': 'BTCUSDT'}, {'symbol': 'SOLUSDT'}]])
+    monkeypatch.setattr(bot, 'refresh_universe', lambda: next(unis))
+    seen = []
+    fake = bot._fetch_market
+    monkeypatch.setattr(bot, '_fetch_market', lambda symbols, wait_out=True: (seen.append(list(symbols)), fake(symbols, wait_out))[1])
+    with pytest.raises(_Stop):
+        bot.run_cycle()
+    assert seen == [['BTCUSDT'], ['BTCUSDT', 'SOLUSDT']] and len(calls) == 2
+
+
+def test_retry_at_7_keeps_the_cached_universe_when_the_refresh_fails_again(monkeypatch, ev_clock, hourly):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False), (None, True)])
+    n = {'k': 0}
+
+    def uni():
+        n['k'] += 1
+        if n['k'] == 2:
+            raise binance.RateLimited('spot', time.time() + 30, 429)
+        return [{'symbol': 'BTCUSDT'}]
+    monkeypatch.setattr(bot, 'refresh_universe', uni)
+    with pytest.raises(_Stop):
+        bot.run_cycle()
+    assert len(calls) == 2
+
+
+def test_ban_alert_mentions_the_7_retry_only_in_early_mode(monkeypatch, clock):
+    sent = []
+    monkeypatch.setattr(bot.telegram, 'send', lambda t, *a, **k: sent.append(t))
+    note = ' (الجلب البدري: لو الحظر خلص قبل :07 هنجيب الشموع تاني الساعة :07 والإشارات تكمل عادي)'
+    bot._notify_ban('spot', clock['t'] + 120, 429)
+    assert not sent[-1].endswith(note)
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    bot._HOURLY['on'] = True
+    try:
+        bot._notify_ban('spot', clock['t'] + 120, 429)
+        assert sent[-1].endswith(note)
+        bot._notify_ban('futures', clock['t'] + 120, 429)
+        assert not sent[-1].endswith(note)
+        clock['t'] = 10 * 3600 + 430.0                             # the :07 retry itself was banned: no promise of another retry
+        bot._notify_ban('spot', clock['t'] + 120, 429)
+        assert not sent[-1].endswith(note)
+    finally:
+        bot._HOURLY['on'] = False

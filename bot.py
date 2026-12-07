@@ -336,7 +336,15 @@ def _notify_ban(group, until_epoch, code):
     until_txt = datetime.fromtimestamp(until_epoch, timezone.utc).strftime('%H:%M')
     what = 'السبوت (شموع السوق)' if group == 'spot' else 'بيانات الفيوتشرز'
     telegram.send(f"⚠️ Binance رفض الطلبات ({code}) على {what} - وقفنا كل الطلبات لمدة ~{mins} دقيقة (لحد {until_txt} UTC). "
-                  f"الصفقات المفتوحة والـ SL مش متأثرة، بس مفيش إشارات جديدة لحد ما تخلص.")
+                  f"الصفقات المفتوحة والـ SL مش متأثرة، بس مفيش إشارات جديدة لحد ما تخلص."
+                  + _early_ban_note(group))
+
+
+def _early_ban_note(group):
+    """A38 review: with FETCH_TIMING=early a spot ban before :07 is usually followed by the :07 retry - say so, so an hourly early ban is not read as a lost hour."""
+    if group == 'spot' and _early_timing() and time.time() % 3600 < config.FETCH_FALLBACK_SECOND:
+        return f" (الجلب البدري: لو الحظر خلص قبل :{config.FETCH_FALLBACK_SECOND // 60:02d} هنجيب الشموع تاني الساعة :{config.FETCH_FALLBACK_SECOND // 60:02d} والإشارات تكمل عادي)"
+    return ''
 
 
 # T0.4e: set by fetch_all (reset by run_cycle before each call): True when the fetch was cut short by a Binance
@@ -458,15 +466,17 @@ def _fetch_market(symbols, wait_out=True):
     """The cycle's candles. SPOT_FEED=off: fetch_all (REST) exactly as before. audit: REST drives, the feed's frames are compared. on: the feed serves every coin
     whose cache is current and complete, fetch_all (REST) only the others; the result keeps the order of `symbols`; an abort of the REST remainder is tolerated when
     BTC is there and the coverage stays >= SPOTFEED_MIN_COVERAGE (the coins missing then simply have no frame this cycle)."""
+    def _rest(syms):                       # A38: the default call keeps its old one-argument form
+        return fetch_all(syms) if wait_out else fetch_all(syms, wait_out=False)
     feed = _spot_feed()
     if feed is None:
-        return fetch_all(symbols, wait_out)
+        return _rest(symbols)
     try:
         feed.set_population(symbols)
     except Exception as e:  # noqa: BLE001
         log.warning('spotfeed: population not updated (%s)', e.__class__.__name__)
     if config.SPOT_FEED == 'audit':
-        data = fetch_all(symbols, wait_out)
+        data = _rest(symbols)
         try:
             feed.audit_frames(data, symbols, rest_failed=bool(FETCH_STATE['aborted']))
         except Exception as e:  # noqa: BLE001
@@ -476,8 +486,8 @@ def _fetch_market(symbols, wait_out=True):
         served, missing = feed.frames(symbols)
     except Exception as e:  # noqa: BLE001
         log.warning('spotfeed: frames failed (%s) - REST for everything', e.__class__.__name__)
-        return fetch_all(symbols, wait_out)
-    rest = fetch_all(missing, wait_out) if missing else {}
+        return _rest(symbols)
+    rest = _rest(missing) if missing else {}
     merged = {}
     for s in symbols:                      # the same order the REST path produces
         df = served.get(s)
@@ -1590,7 +1600,7 @@ def run_cycle():
     t0 = time.time()
     FETCH_STATE.update(aborted=False, reason=None)
     early = _early_timing()
-    data = _fetch_market(symbols, wait_out=not early)
+    data = _fetch_market(symbols, wait_out=False) if early else _fetch_market(symbols)   # default: the old one-argument call
     if early and FETCH_STATE['aborted'] and str(FETCH_STATE['reason'] or '').startswith('rate-limited'):
         # A38: the :01:15 fetch hit a 418/429 -> once more at :07 (FETCH_FALLBACK_SECOND), with the normal rules (one short Retry-After wait).
         # A ban still running at :07 is refused locally (no request is sent) and the cycle skips its signals exactly as before.
@@ -1601,6 +1611,14 @@ def run_cycle():
             SHUTDOWN.wait(delay)
         if SHUTDOWN.is_set():
             return None
+        try:                               # A38 review: a universe refresh that was due and failed at :01:15 is tried again (no request when it is not due)
+            rows2 = refresh_universe()
+            if rows2 and rows2 is not rows:
+                rows = rows2
+                info = {r['symbol']: r for r in rows}
+                symbols = list(dict.fromkeys(['BTCUSDT'] + [r['symbol'] for r in rows] + list(open_syms) + train_syms))
+        except Exception as e:  # noqa: BLE001
+            log.warning('universe refresh failed again at the :07 retry (%s) - keeping the cached %d coins', e, len(rows))
         FETCH_STATE.update(aborted=False, reason=None)
         data = _fetch_market(symbols)
         if not FETCH_STATE['aborted'] and 'BTCUSDT' in data:
