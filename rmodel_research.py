@@ -162,7 +162,7 @@ def _half_auc(score, y, hours, grid0_ms, halves):
 
 
 # ------------------------------------------------------------------------------------------------ the walk-forward of the R-model
-def walk_q(hs, Xh, M, folds, lo_h, seed=7, shuffle=False):
+def walk_q(hs, Xh, M, folds, lo_h, seed=7, shuffle=False, threads=None):
     """Out-of-sample q(h) = P(M48 > 0) over the S0 folds. Fold f: train = hours lo_h .. fold start - HORIZON - 1 (the 48 h target purge, expanding); the threshold-like numbers (the train median of q and its
     terciles) come from the fold's own TRAIN predictions. Returns (q over the n_h grid, per-fold dict(m, cuts))."""
     import lightgbm as lgb
@@ -181,7 +181,10 @@ def walk_q(hs, Xh, M, folds, lo_h, seed=7, shuffle=False):
             y = np.random.default_rng(BOOT_SEED + f + 1000 * int(shuffle)).permutation(y)
         if y.min() == y.max():
             continue
-        m = lgb.train(dict(PARAMS, seed=int(seed)), lgb.Dataset(Xh[tr], y), ROUNDS)
+        prm = dict(PARAMS, seed=int(seed))
+        if threads:
+            prm['num_threads'] = int(threads)                         # the job's thread count: LightGBM's default (every core the host reports) oversubscribes a CPU-limited container
+        m = lgb.train(prm, lgb.Dataset(Xh[tr], y), ROUNDS)
         ptr = m.predict(Xh[tr])
         q[hs[te]] = m.predict(Xh[te])
         info[f] = dict(m=float(np.median(ptr)), cuts=(float(np.quantile(ptr, 1 / 3)), float(np.quantile(ptr, 2 / 3))), n_train=int(len(tr)))
@@ -311,6 +314,7 @@ def run_rmodel(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, fu
     if 'btc_d_ema200' not in names:
         raise RStop(f'R-model: the market-level columns detected do not include btc_d_ema200 ({names})')
     hs, Xh, bad = hourly_table(D, cols, n_h)
+    thr = int(cfg.get('threads') or 2)
     M, M_btc, cnt = forward_targets(D, raw, grid0_ms, n_h, tier_usd)
     worst = float(bad.max()) if len(bad) else 0.0
     L = [f"R-MODEL ON PIT (pre-registered, research/PREREG_DRAFT_R_MODEL_REGIME.md v2 FINAL 2026-12-06; report only): commit {os.getenv('RAILWAY_GIT_COMMIT_SHA', 'local')[:12]}, input hash {S0.input_hash(D)}, "
@@ -327,7 +331,9 @@ def run_rmodel(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, fu
         t0 = time.time()
         keep = {c: np.full(n_rows, np.nan) for c in ('pL', 'pS', 'thrL', 'thrS')}
         tr, fk = wf_fn(k * step_h, seed, keep, None)
-        q, info = walk_q(hs, Xh, M, fk, lo_h + k * step_h, seed=7 if seed is None else seed)
+        tm = dict(wf=time.time() - t0)
+        q, info = walk_q(hs, Xh, M, fk, lo_h + k * step_h, seed=7 if seed is None else seed, threads=thr)
+        tm['q'] = time.time() - t0 - tm['wf']
         books, summ, extra = {}, {}, {}
         sims = {a: PS.simulate(coins, tr, raw, grid0_ms, tier_usd, s) for a, s in (('base', 0.0), ('stress', stress))}
         r1_removed = None
@@ -363,7 +369,8 @@ def run_rmodel(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, fu
                 summ[(arm, a)] = S1._summ(books[(arm, a)])
             summ[('K0', a)] = S1._summ(books[('N0', a)], w_r['K0'])
             summ[('R2', a)] = S1._summ(books[('N0', a)], w_r['R2'])
-        out = dict(summ=summ, gate=gate, rinfo=rinfo, seconds=int(time.time() - t0), keys=PS.taken_keys(books[('R1', 'base')]), q=q, info=info,
+        tm['rest'] = time.time() - t0 - tm['wf'] - tm['q']
+        out = dict(summ=summ, gate=gate, rinfo=rinfo, seconds=int(time.time() - t0), parts=' / '.join(f'{k} {v:.0f} s' for k, v in tm.items()), keys=PS.taken_keys(books[('R1', 'base')]), q=q, info=info,
                    r1=dict(removed=r1_removed['removed'], total=r1_removed['total'], n_noq=r1_removed['n_noq']))
         if full:
             kp = r1_removed['kp']
@@ -377,7 +384,7 @@ def run_rmodel(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, fu
             if k == 0:
                 aucs, bsh = [], None
                 for sid in (1, 2, 3):
-                    sh, _ = walk_q(hs, Xh, M, fk, lo_h, seed=7, shuffle=sid)
+                    sh, _ = walk_q(hs, Xh, M, fk, lo_h, seed=7, shuffle=sid, threads=thr)
                     hrs = np.nonzero(np.isfinite(sh) & np.isfinite(M))[0]
                     aucs.append(auc(sh[hrs], M[hrs] > 0) if len(hrs) else None)
                     if bsh is None and len(hrs):
@@ -415,7 +422,7 @@ def run_rmodel(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, fu
         win.append(dict(k=k, summ=c['summ'], seconds=c['seconds'], keys=c['keys'], gate=c['gate'], q=c.get('q'), r1=c['r1']))
         g = c['gate']
         log(f"  R-model window {k + 1}/{n_windows} (shift {k * step_h / 24.0:g} d): AUC {None if g.get('auc') is None else round(g['auc'], 4)} | N0 {c['summ'][('N0', 'base')]['mean']:+.4f} "
-            f"R1 {None if c['summ'][('R1', 'base')] is None else round(c['summ'][('R1', 'base')]['mean'], 4)} | R2 dd {c['summ'][('R2', 'base')]['dd']:+.3f} vs K0 {c['summ'][('K0', 'base')]['dd']:+.3f} | {c['seconds']} s")
+            f"R1 {None if c['summ'][('R1', 'base')] is None else round(c['summ'][('R1', 'base')]['mean'], 4)} | R2 dd {c['summ'][('R2', 'base')]['dd']:+.3f} vs K0 {c['summ'][('K0', 'base')]['dd']:+.3f} | {c['seconds']} s ({c['parts']})")
         if k:
             c.pop('q', None)
             del c

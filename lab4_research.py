@@ -18,7 +18,7 @@ import s1rm1_research as S1
 
 HOUR_MS = 3_600_000
 LEGS = XR.PLANS['CURRENT']
-X_PARAMS = dict(objective='regression', learning_rate=0.03, num_leaves=7, min_data_in_leaf=500, feature_fraction=1.0, bagging_fraction=1.0, bagging_freq=0, verbose=-1, seed=7, num_threads=2)
+X_PARAMS = dict(objective='regression', learning_rate=0.03, num_leaves=7, min_data_in_leaf=500, feature_fraction=1.0, bagging_fraction=1.0, bagging_freq=0, verbose=-1, seed=7)
 X_ROUNDS = 150
 FIRE_RATE = 0.10
 X_MIN_TRADES = 300                                                  # a fold's reviewer needs >= 300 CLOSED earlier trades (RM1's rule); fewer = no reviewer = the control
@@ -234,7 +234,7 @@ def window_signals(ctx, keep, raw, grid0_ms, n0b, n0s, stress, log=None):
 
 
 # ------------------------------------------------------------------------------------------------ X1: fit per fold on the control's CLOSED earlier trades, predict the review rows
-def fit_x1(W, tk_pos, h_sig, fold_of_sig, folds, seed, shuffle=None):
+def fit_x1(W, tk_pos, h_sig, fold_of_sig, folds, seed, shuffle=None, threads=2):
     """W = window_signals; tk_pos = positions (into W lists) of the control's TAKEN trades; h_sig / fold_of_sig per W position. Returns (pred list per W position (or None),
     thr per fold, info). Training rows of fold f: the review rows of taken trades with signal hour < fold start whose control trade closed before the fold start (h + hold < start),
     weighted 1 / (review rows of the trade); target V(m) = R(control) - mark(m). shuffle = an int: the TRAINING targets are permuted (integrity E-0 (iii))."""
@@ -254,7 +254,7 @@ def fit_x1(W, tk_pos, h_sig, fold_of_sig, folds, seed, shuffle=None):
         wt = np.concatenate([np.full(len(W['rows'][p]), 1.0 / len(W['rows'][p])) for p in tr])
         if rng is not None:
             y = rng.permutation(y)
-        mdl = lgb.train(dict(X_PARAMS, seed=int(seed)), lgb.Dataset(X, y, weight=wt), X_ROUNDS)
+        mdl = lgb.train(dict(X_PARAMS, seed=int(seed), num_threads=int(threads)), lgb.Dataset(X, y, weight=wt), X_ROUNDS)
         ptr = mdl.predict(X)
         thr[f] = float(np.quantile(ptr, FIRE_RATE))                         # TRAIN predictions only: the 10 % train fire rate
         Xt = np.concatenate([W['rows'][p] for p in te])
@@ -423,7 +423,7 @@ def run_lab4(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, fut,
         for k in range(n_windows):
             if sd != seeds[0] and not do_i001:
                 break
-            c = _build(k, sd, sd == seeds[0], k == 0 and sd == seeds[0], ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h, coins, n_rows, seeds, do_exit, do_i001, halves)
+            c = _build(k, sd, sd == seeds[0], k == 0 and sd == seeds[0], ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h, coins, n_rows, seeds, do_exit, do_i001, halves, threads=int(cfg.get('threads') or 2))
             if k == 0 and sd == seeds[0]:
                 ctx0 = c
                 L += c['integrity']
@@ -433,7 +433,7 @@ def run_lab4(D, raw, grid0_ms, folds, cfg, tier_usd, stress, wf_fn, halves, fut,
             sm = c['summ']
             log(f"  LAB4 seed {sd} window {k + 1}/{n_windows} (shift {k * step_h / 24.0:g} d): F0x {sm[('N0', 'base')]['mean']:+.4f} n {sm[('N0', 'base')]['n']}"
                 + (''.join(f" | X1s{x} {sm[(f'X1s{x}', 'stress')]['mean'] - sm[('N0', 'stress')]['mean']:+.4f}" for x in seeds if (f'X1s{x}', 'stress') in sm))
-                + (f" | C1 dd {sm[('C1', 'base')]['dd']:+.3f} vs K0 {sm[('K0', 'base')]['dd']:+.3f}" if ('C1', 'base') in sm else '') + f" | {c['seconds']} s")
+                + (f" | C1 dd {sm[('C1', 'base')]['dd']:+.3f} vs K0 {sm[('K0', 'base')]['dd']:+.3f}" if ('C1', 'base') in sm else '') + f" | {c['seconds']} s ({c['parts']})")
             if not (k == 0 and sd == seeds[0]):
                 del c
     res = dict(stress=float(stress), halves=list(halves))
@@ -460,10 +460,11 @@ def exclusion_lines(excl):
     return out
 
 
-def _build(k, sd, main, full, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h, coins, n_rows, seeds, do_exit, do_i001, halves):
+def _build(k, sd, main, full, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h, coins, n_rows, seeds, do_exit, do_i001, halves, threads=2):
     t0 = time.time()
     keep = {c: np.full(n_rows, np.nan) for c in ('pL', 'pS', 'thrL', 'thrS')}
     tr, fk = wf_fn(k * step_h, None if sd == 7 else sd, keep, None)
+    tm = dict(wf=time.time() - t0)
     books, summ, out = {}, {}, {}
     sims = {a: PS.simulate(coins, tr, raw, grid0_ms, tier_usd, s) for a, s in (('base', 0.0), ('stress', stress))}
     for a in sims:
@@ -476,6 +477,7 @@ def _build(k, sd, main, full, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fu
         summ[('N0', a)] = S1._summ(books[('N0', a)])
     integ = []
     ok_all = True
+    tm['sims'] = time.time() - t0 - sum(tm.values())
     if do_i001:
         T = S1.trade_table(books[('N0', 'base')], ctx['r'], ctx['btc_r'], fk)
         R_b = books[('N0', 'base')]['sim']['R'][T['tk']]
@@ -489,9 +491,11 @@ def _build(k, sd, main, full, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fu
             summ[('K0', a)] = S1._summ(books[('N0', a)], wC['K0'])
         if full:
             out.update(T=T, wC=wC, cinfo=info)
+        tm['i001'] = time.time() - t0 - sum(tm.values())
     if do_exit and main:
         n0b, n0s = books[('N0', 'base')], books[('N0', 'stress')]
         Wn = window_signals(ctx, keep, raw, grid0_ms, n0b, n0s, stress)
+        tm['review rows'] = time.time() - t0 - sum(tm.values())
         Wn['side'] = [int(n0b['sig']['side'][k]) for k in Wn['idx']]
         pos_of = {int(k): p for p, k in enumerate(Wn['idx'])}
         tk_pos = [pos_of[int(k)] for k in n0b['tk'] if int(k) in pos_of]
@@ -520,7 +524,7 @@ def _build(k, sd, main, full, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fu
             ok_all = ok1 and ok2
         xr = {}
         for xs in seeds:
-            pred, thr, xinfo = fit_x1(Wn, tk_pos, h_sig, fold_of_sig, fk, xs)
+            pred, thr, xinfo = fit_x1(Wn, tk_pos, h_sig, fold_of_sig, fk, xs, threads=threads)
             fires = [None if pred[p] is None else (pred[p] < thr[int(fold_of_sig[p])]) for p in range(len(Wn['idx']))]
             arm = run_arm(Wn, fires, stress)
             for a in ('base', 'stress'):
@@ -533,7 +537,7 @@ def _build(k, sd, main, full, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fu
         if full:
             sh = []
             for sid in (1, 2, 3):
-                pr, th, _ = fit_x1(Wn, tk_pos, h_sig, fold_of_sig, fk, 7, shuffle=sid)
+                pr, th, _ = fit_x1(Wn, tk_pos, h_sig, fold_of_sig, fk, 7, shuffle=sid, threads=threads)
                 fe = stage_fe(Wn, pr, th, fold_of_sig, h_sig, tk_pos, grid0_ms, halves)
                 sh.append(fe)
             ics = [x.get('ic') for x in sh if x.get('n')]
@@ -541,8 +545,9 @@ def _build(k, sd, main, full, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fu
             mic = float(np.mean(ics)) if ics else None
             tol = max(SHUF_TOL, 3 * (float(np.mean(ses)) if ses else 0.0))
             ok3 = mic is not None and abs(mic) <= tol
-            integ.append(f"INTEGRITY E-0 (iii) (3 shuffled-TRAIN-target refits, same code path: out-of-sample rank IC {', '.join('n/a' if x is None else format(x, '+.4f') for x in ics)}, mean "
-                         f"{'n/a' if mic is None else format(mic, '+.4f')}, tolerance +-{tol:.4f} = max(0.02, 3 x block SE)) -> {'OK' if ok3 else 'FAILED'}")
+            integ.append(f"INTEGRITY E-0 (iii) (3 shuffled-TRAIN-target refits, same code path: raw out-of-sample rank IC {', '.join('n/a' if x is None else format(x, '+.4f') for x in ics)}, mean "
+                         f"{'n/a' if mic is None else format(mic, '+.4f')}; block SE {', '.join(format(x, '.4f') for x in ses)} (mean {float(np.mean(ses)) if ses else float('nan'):.4f}); tolerance used "
+                         f"+-{tol:.4f} = max(0.02, 3 x mean block SE), build addendum item 4 accepted 2026-12-07) -> {'OK' if ok3 else 'FAILED'}")
             ok_all = ok_all and ok3
             hr = {}
             for nm in ('H1', 'H2', 'H3'):
@@ -568,7 +573,9 @@ def _build(k, sd, main, full, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fu
             for a in ('base', 'stress'):
                 books[('X1s7_refill', a)] = refilled_book(books[('N0', a)], Wn, xr[seeds[0]]['arm'], a)
             out.update(W=Wn, xr=xr, hr=hr, tk_pos=tk_pos, h_sig=h_sig, fold_of_sig=fold_of_sig)
-    out.update(summ=summ, books=books if full else None, fk=fk, seconds=int(time.time() - t0), integrity=integ, integrity_ok=ok_all)
+    if do_exit and main:
+        tm['exit'] = time.time() - t0 - sum(tm.values())
+    out.update(summ=summ, books=books if full else None, fk=fk, seconds=int(time.time() - t0), integrity=integ, integrity_ok=ok_all, parts=' / '.join(f'{k} {v:.0f} s' for k, v in tm.items()))
     return out
 
 
