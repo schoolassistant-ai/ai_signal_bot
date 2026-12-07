@@ -1678,6 +1678,11 @@ def run_cycle():
             telegram.send_long(_m)
     except Exception as e:
         log.warning('journal resolve_pending failed: %s', e)
+    try:
+        import reconciler
+        reconciler.maybe_daily(STATE)                                   # A32: once a UTC day (00:30 UTC) in a background thread; a no-op unless RECONCILER_ENABLED
+    except Exception as e:  # noqa: BLE001
+        log.warning('reconcile daily hook failed (%s)', e.__class__.__name__)
 
     # 1.5) futures/spot price-scale + mismatch check (each cycle, independent of the 6h universe
     # cache - uses this cycle's own spot closes + a fresh bulk futures price fetch).
@@ -3248,6 +3253,7 @@ def handle_message(m):
                       '/import_model (ردّ على ملف موديل مرشّح) تسجيله في الظل - بتأكيد، من غير تداول\n'
                       '/spotfeed حالة فيد السبوت (WebSocket) ومعايير التحويل من audit إلى on\n'
                       '/weight وزن طلبات السبوت لكل دقيقة (آخر 48 ساعة) - إحنا ولا غيرنا على نفس الـ IP\n'
+                      '/reconcile مطابقة الحساب الحقيقي (مراكز، أوامر SL، دخل 24 ساعة) مع حالة البوت - قراءة بس\n'
                       '/promote [الاسم] مقارنة المرشّح بالأساسي وترقيته (بتأكيدين، بشروط دنيا) - /rollback_model الرجوع للموديل السابق\n'
                       '/chatid (في أي جروب) رقم الجروب - ليك إنت بس\n'
                       'البوت بيفحص السوق كل ساعة بعد قفل الشمعة.')
@@ -3300,6 +3306,10 @@ def handle_message(m):
         if _sender_is_owner(m):
             _sf = _spot_feed()
             telegram.send_long(_sf.status_text() if _sf is not None else SPOTFEED_OFF_TEXT)
+    elif low.startswith('/reconcile'):
+        if _sender_is_owner(m):
+            import reconciler
+            reconciler.command(STATE)                                   # A32: read-only; answers at once, the reads run in a background thread
     elif low.startswith('/weight'):
         if _sender_is_owner(m):
             import weightlog

@@ -148,6 +148,14 @@ SPOTFEED_BUILD_GRACE_S = _i('SPOTFEED_BUILD_GRACE_S', 45)         # after the ho
 SPOT_WEIGHT_LOG = _b('SPOT_WEIGHT_LOG', True)                   # read-only: per-minute summary of X-MBX-USED-WEIGHT-1M on spot REST responses (DATA_DIR/spot_weight.jsonl, 48 h) - /weight; no behaviour change
 WEIGHT_PROBE = _b('WEIGHT_PROBE', False)                         # A26 (measurement only): one weight-1 spot /api/v3/ping at WEIGHT_PROBE_OFFSETS_S past every hour so /weight has a sample per minute (never inside a ban); default OFF
 WEIGHT_PROBE_OFFSETS_S = os.getenv('WEIGHT_PROBE_OFFSETS_S', '10,30,60,120,420,480')   # seconds past the hour (:00:10, :00:30, :01, :02, :07, :08)
+RECONCILER_ENABLED = _b('RECONCILER_ENABLED', False)            # A32 (read-only report): /reconcile + a daily summary comparing the LIVE account (positions, open algo/SL orders, 24 h income) with the bot's state; GET only with the read-only key, never touches an order; default OFF
+RECONCILER_DAILY_HOUR_UTC = _i('RECONCILER_DAILY_HOUR_UTC', 0)    # the daily summary runs once per UTC day, from the first hourly cycle at/after this UTC hour ...
+RECONCILER_DAILY_MINUTE = _i('RECONCILER_DAILY_MINUTE', 30)       # ... at this minute of that hour (00:30 UTC by default: out of the :00-:10 request rush)
+RECONCILER_RECHECK_S = _f('RECONCILER_RECHECK_S', 10.0)          # a crit finding is re-checked (second snapshot + one more SL read) this long after the first reads
+RECONCILER_MAX_SYMBOLS = _i('RECONCILER_MAX_SYMBOLS', 40)         # cap on the per-symbol openAlgoOrders reads of one run (weight 1 each)
+RECONCILER_INCOME_MAX_PAGES = _i('RECONCILER_INCOME_MAX_PAGES', 3)  # cap on the /fapi/v1/income pages of one run (weight 30 each)
+RECONCILER_QTY_TOL = _f('RECONCILER_QTY_TOL', 0.02)              # relative size difference reported as POS_QTY
+RECONCILER_PNL_TOL_USDT = _f('RECONCILER_PNL_TOL_USDT', 0.5)     # PnL difference (USDT, or 5 % of the income if larger) reported as PNL_DIFF
 MODEL_PROMOTION = _b('MODEL_PROMOTION', False)                  # T1.4a: allow /promote to switch the live ENTRY model to a shadow challenger (two taps, minimums enforced); default OFF. /rollback_model works whenever a switch happened
 LIVE_STARTUP_RECOVERY_BUDGET_S = _f('LIVE_STARTUP_RECOVERY_BUDGET_S', 60.0)       # total time the startup recovery may spend before the rest is handed to the 10 s SL watchdog
 LIVE_STARTUP_ORPHAN_RECOVERY = _b('LIVE_STARTUP_ORPHAN_RECOVERY', False)   # follow-up (a) of 2026-11-11: at startup recover a live signal a crash left 'entering' (adopt + protect, or settle) before the live SL watchdog starts; default OFF
@@ -257,7 +265,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
 FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND',
-                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE', 'BROADCAST_ENABLED', 'SL_ALGO_STATUS_STRICT', 'LIVE_BALANCE_FAIL_BLOCK', 'SIZE_AT_PRICE_NOW', 'TELEGRAM_ASYNC_LIVE', 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'WEIGHT_PROBE', 'HEALTHCHECK_BAN_AS_ALIVE', 'SPOTFEED_PREWARM', 'LIVE_DAILY_PROVISIONAL_R', 'LIVE_RISK_RECONSTRUCT')
+                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE', 'BROADCAST_ENABLED', 'SL_ALGO_STATUS_STRICT', 'LIVE_BALANCE_FAIL_BLOCK', 'SIZE_AT_PRICE_NOW', 'TELEGRAM_ASYNC_LIVE', 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'WEIGHT_PROBE', 'HEALTHCHECK_BAN_AS_ALIVE', 'SPOTFEED_PREWARM', 'LIVE_DAILY_PROVISIONAL_R', 'LIVE_RISK_RECONSTRUCT', 'RECONCILER_ENABLED')
 
 
 def _same_float(raw, v):
