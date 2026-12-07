@@ -127,7 +127,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('LIVE_RISK_RECONSTRUCT', 'true' if config.LIVE_RISK_RECONSTRUCT else 'false', 'default'),
                                         ('RECONCILER_ENABLED', 'true' if config.RECONCILER_ENABLED else 'false', 'default'),
                                         ('STATUS_EXPORT_ENABLED', 'true' if config.STATUS_EXPORT_ENABLED else 'false', 'default'),
-                                        ('STATUS_EXPORT_DOLLARS', 'true' if config.STATUS_EXPORT_DOLLARS else 'false', 'default')]
+                                        ('STATUS_EXPORT_DOLLARS', 'true' if config.STATUS_EXPORT_DOLLARS else 'false', 'default'),
+                                        ('DRIFT_ENABLED', 'true' if config.DRIFT_ENABLED else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -198,6 +199,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• RECONCILER_ENABLED = false (default)\n'
                                          '• STATUS_EXPORT_ENABLED = false (default)\n'
                                          '• STATUS_EXPORT_DOLLARS = false (default)\n'
+                                         '• DRIFT_ENABLED = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 

@@ -159,6 +159,9 @@ RECONCILER_PNL_TOL_USDT = _f('RECONCILER_PNL_TOL_USDT', 0.5)     # PnL differenc
 STATUS_EXPORT_ENABLED = _b('STATUS_EXPORT_ENABLED', False)      # A35 (read-only dashboard): every STATUS_EXPORT_INTERVAL_S an allow-listed, HMAC-signed status.json is PUT to a private R2 bucket (DASH_R2_* variables + STATUS_EXPORT_HMAC_SECRET). Default off
 STATUS_EXPORT_INTERVAL_S = _i('STATUS_EXPORT_INTERVAL_S', 300)
 STATUS_EXPORT_DOLLARS = _b('STATUS_EXPORT_DOLLARS', False)      # A35: also export equity/baseline/floor in $ (default: % only)
+DRIFT_ENABLED = _b('DRIFT_ENABLED', False)                      # A37 (read-only report): /drift + a daily summary of live/shadow performance decay vs the walk-forward reference (D1 mean-R z, D2 CUSUM, D4 trade rate). Never acts; default off
+DRIFT_DAILY_HOUR_UTC = _i('DRIFT_DAILY_HOUR_UTC', 0)
+DRIFT_DAILY_MINUTE = _i('DRIFT_DAILY_MINUTE', 40)                # 00:40 UTC: after the reconciler (00:30), out of the :00-:10 rush
 MODEL_PROMOTION = _b('MODEL_PROMOTION', False)                  # T1.4a: allow /promote to switch the live ENTRY model to a shadow challenger (two taps, minimums enforced); default OFF. /rollback_model works whenever a switch happened
 LIVE_STARTUP_RECOVERY_BUDGET_S = _f('LIVE_STARTUP_RECOVERY_BUDGET_S', 60.0)       # total time the startup recovery may spend before the rest is handed to the 10 s SL watchdog
 LIVE_STARTUP_ORPHAN_RECOVERY = _b('LIVE_STARTUP_ORPHAN_RECOVERY', False)   # follow-up (a) of 2026-11-11: at startup recover a live signal a crash left 'entering' (adopt + protect, or settle) before the live SL watchdog starts; default OFF
@@ -268,7 +271,7 @@ SHADOW_MIN_VOL = _f('SHADOW_MIN_VOL', 10_000_000.0)             # trading univer
 
 # ---- read-only: the effective value of the feature flags (shown by /flags and logged once at startup) ----
 FEATURE_FLAGS = ('FLAT_CHECK', 'SAME_DIR_HALF_SIZE', 'ANNOUNCE_WATCHER', 'SHADOW_ENABLED', 'FUTFEED_ENABLED', 'LIVE_STARTUP_ORPHAN_RECOVERY', 'MODEL_PROMOTION', 'SPOT_WEIGHT_LOG', 'SPOT_FEED', 'UNIVERSE_DISK_CACHE', 'AUTO_TRACKER_MESSAGES', 'TESTNET_NOTIFY', 'TELEGRAM_SEND_LOG', 'LIVE_USER_STREAM', 'LIVE_DUST_SWEEP', 'FINALIZE_DOUBLE_FLAT', 'PANIC_EXTENDED', 'CLOSE_LIVE_COMMAND',
-                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE', 'BROADCAST_ENABLED', 'SL_ALGO_STATUS_STRICT', 'LIVE_BALANCE_FAIL_BLOCK', 'SIZE_AT_PRICE_NOW', 'TELEGRAM_ASYNC_LIVE', 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'WEIGHT_PROBE', 'HEALTHCHECK_BAN_AS_ALIVE', 'SPOTFEED_PREWARM', 'LIVE_DAILY_PROVISIONAL_R', 'LIVE_RISK_RECONSTRUCT', 'RECONCILER_ENABLED', 'STATUS_EXPORT_ENABLED', 'STATUS_EXPORT_DOLLARS')
+                 'RESUME_MODE_AFTER_PLANNED_RESTART', 'DAILY_LOSS_LIMIT_R', 'EQUITY_STOP_PCT', 'RESTORE_VIA_TELEGRAM', 'WATCHDOG_ENABLED', 'LIVE_ENTRY_FAIL_CLOSED', 'JOURNAL_P1', 'ENTRY_FILL_RECORD', 'DAILY_LIMIT_AUTO_RESUME', 'EQUITY_STOP_ISOLATED', 'MANUAL_CLOSE_SPOT_SCALE', 'BROADCAST_ENABLED', 'SL_ALGO_STATUS_STRICT', 'LIVE_BALANCE_FAIL_BLOCK', 'SIZE_AT_PRICE_NOW', 'TELEGRAM_ASYNC_LIVE', 'SPOTFEED_UNIVERSE_AUDIT_WAIT_WARM', 'WEIGHT_PROBE', 'HEALTHCHECK_BAN_AS_ALIVE', 'SPOTFEED_PREWARM', 'LIVE_DAILY_PROVISIONAL_R', 'LIVE_RISK_RECONSTRUCT', 'RECONCILER_ENABLED', 'STATUS_EXPORT_ENABLED', 'STATUS_EXPORT_DOLLARS', 'DRIFT_ENABLED')
 
 
 def _same_float(raw, v):
