@@ -18,7 +18,7 @@ import s1rm1_research as S1
 
 HOUR_MS = 3_600_000
 LEGS = XR.PLANS['CURRENT']
-X_PARAMS = dict(objective='regression', learning_rate=0.03, num_leaves=7, min_data_in_leaf=500, feature_fraction=1.0, bagging_fraction=1.0, bagging_freq=0, verbose=-1, seed=7)
+X_PARAMS = dict(objective='regression', learning_rate=0.03, num_leaves=7, min_data_in_leaf=500, feature_fraction=0.7, bagging_fraction=1.0, bagging_freq=0, verbose=-1, seed=7)
 X_ROUNDS = 150
 FIRE_RATE = 0.10
 X_MIN_TRADES = 300                                                  # a fold's reviewer needs >= 300 CLOSED earlier trades (RM1's rule); fewer = no reviewer = the control
@@ -389,7 +389,7 @@ def stage_fe(W, pred, thr, fold_of_sig, h_sig, tk_pos, grid0_ms, halves):
     for k in halves:
         mk = half == k
         by_half[k] = None if mk.sum() < 50 else float(np.corrcoef(_avg_rank(P[mk]), _avg_rank(V[mk]))[0, 1])
-    pos = sum(1 for v in by_half.values() if v is not None and np.sign(v) == np.sign(ic) and ic != 0)
+    pos = sum(1 for v in by_half.values() if v is not None and v > 0)
     need = XR._need_pos(len(halves))
     mf, mr, d, sd = block_diff(V, FI, B)
     t2 = -d / sd if sd and np.isfinite(sd) and sd > 0 else float('nan')
@@ -607,10 +607,10 @@ def _report_exit(L, res, c, win, seeds, grid0_ms, span_h, halves, stress, n_wind
     fe = xr[s7]['fe']
     L.append(f"STAGE F-E (skill gate, prereg section 4; seed {s7}, window 0): {fe['n']} out-of-sample review rows of the control's taken trades, 7-day blocks over the entry hour")
     if fe.get('n'):
-        L.append(f"  F-E1: rank IC of predicted vs realised V {fe['ic']:+.4f} (block SE {fe['se']:.4f}, t {fe['t']:+.2f}); same sign in {fe['pos']}/{len(halves)} half-years (need {fe['need']}): "
+        L.append(f"  F-E1: rank IC of predicted vs realised V {fe['ic']:+.4f} (block SE {fe['se']:.4f}, t {fe['t']:+.2f}); IC > 0 in {fe['pos']}/{len(halves)} half-years (need {fe['need']}): "
                  + ' '.join(f"{k} {None if v is None else round(v, 3)}" for k, v in fe['by_half'].items()) + f" -> {'yes' if fe['fe1'] else 'NO'}")
         L.append(f"  F-E2: fire set (pred < the fold's train 10 % cut; test share {fe['fire_share']:.3f}) mean realised V {fe['mean_fire']:+.4f} R vs the rest {fe['mean_rest']:+.4f} R, diff "
-                 f"{fe['diff']:+.4f} (block SE {fe['se2']:.4f}, t {fe['t2']:+.2f}) -> {'yes' if fe['fe2'] else 'NO'}")
+                 f"{fe['diff']:+.4f} (block SE {fe['se2']:.4f}, t of 'fire set below the rest' {fe['t2']:+.2f}) -> {'yes' if fe['fe2'] else 'NO'}")
     for xs in seeds[1:]:
         f2 = xr[xs].get('fe') or {}
         if f2.get('n'):

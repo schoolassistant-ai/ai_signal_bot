@@ -180,6 +180,8 @@ def test_x1_trains_only_on_trades_closed_before_the_fold_and_cuts_on_train(monke
     pred2, thr2, _ = LB.fit_x1(W2, tk, h, fos, folds, 7)
     assert thr2[0] == thr[0] and all(np.array_equal(pred[p], pred2[p]) for p in range(len(h)) if fos[p] == 0)
     assert thr2[1] != thr[1]
+    pred11, _, _ = LB.fit_x1(W, tk, h, fos, folds, 11)                    # the seed must matter (feature_fraction < 1), else the >= 3 seeds rule is empty
+    assert any(not np.array_equal(pred[p], pred11[p]) for p in range(len(h)) if fos[p] >= 0)
 
 
 def test_block_ic_and_block_diff():
