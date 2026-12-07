@@ -336,7 +336,15 @@ def _notify_ban(group, until_epoch, code):
     until_txt = datetime.fromtimestamp(until_epoch, timezone.utc).strftime('%H:%M')
     what = 'السبوت (شموع السوق)' if group == 'spot' else 'بيانات الفيوتشرز'
     telegram.send(f"⚠️ Binance رفض الطلبات ({code}) على {what} - وقفنا كل الطلبات لمدة ~{mins} دقيقة (لحد {until_txt} UTC). "
-                  f"الصفقات المفتوحة والـ SL مش متأثرة، بس مفيش إشارات جديدة لحد ما تخلص.")
+                  f"الصفقات المفتوحة والـ SL مش متأثرة، بس مفيش إشارات جديدة لحد ما تخلص."
+                  + _early_ban_note(group))
+
+
+def _early_ban_note(group):
+    """A38 review: with FETCH_TIMING=early a spot ban before :07 is usually followed by the :07 retry - say so, so an hourly early ban is not read as a lost hour."""
+    if group == 'spot' and _early_timing() and time.time() % 3600 < config.FETCH_FALLBACK_SECOND:
+        return f" (الجلب البدري: لو الحظر خلص قبل :{config.FETCH_FALLBACK_SECOND // 60:02d} هنجيب الشموع تاني الساعة :{config.FETCH_FALLBACK_SECOND // 60:02d} والإشارات تكمل عادي)"
+    return ''
 
 
 # T0.4e: set by fetch_all (reset by run_cycle before each call): True when the fetch was cut short by a Binance
@@ -346,6 +354,12 @@ FETCH_STATE = {'aborted': False, 'reason': None}
 
 
 _HOURLY = {'on': False}      # B: set by _run_hourly_cycle only - RUN_NOW/tests/manual calls never wait
+FETCH_TIMING_STATS = {'early_ok': 0, 'fallback': 0, 'fallback_ok': 0}   # A38: since this process started; shown by /weight
+
+
+def _early_timing():
+    """A38: True only for the hourly cycle with FETCH_TIMING=early (RUN_NOW/tests/manual calls keep their old behaviour)."""
+    return _HOURLY['on'] and config.FETCH_TIMING == 'early'
 
 
 def fetch_window_delay(now_epoch, jitter):
@@ -358,13 +372,17 @@ def fetch_window_delay(now_epoch, jitter):
 def _wait_for_fetch_window():
     if not _HOURLY['on']:
         return
-    delay = fetch_window_delay(time.time(), random.uniform(0, config.FETCH_START_JITTER_SECONDS))
+    if _early_timing():                    # A38: :01:15, no jitter (Ahmed 2026-12-07)
+        delay = max(0.0, config.FETCH_EARLY_SECOND - time.time() % 3600)
+    else:
+        delay = fetch_window_delay(time.time(), random.uniform(0, config.FETCH_START_JITTER_SECONDS))
     if delay > 0:
         log.info('hourly cycle: waiting %.0fs before the first market-data request (shared-IP weight)', delay)
         SHUTDOWN.wait(delay)
 
 
-def fetch_all(symbols):
+def fetch_all(symbols, wait_out=True):
+    """wait_out=False (A38, the early :01:15 attempt): a 418/429 is never waited out here - the fetch aborts at once and run_cycle redoes it at :07."""
     out = {}
     FETCH_STATE.update(aborted=False, reason=None)
     deadline = [time.monotonic() + config.FETCH_MAX_SECONDS]   # extended by the one Retry-After wait
@@ -374,6 +392,8 @@ def fetch_all(symbols):
     def _wait_out(e):
         """True when the ban `e` may be waited out: short enough, and either the first wait this cycle or the SAME ban
         another thread is already waiting for. A new ban after a wait aborts, as before."""
+        if not wait_out:
+            return False
         remaining = e.until - time.time()
         if remaining > config.RETRY_AFTER_WAIT_MAX_SECONDS:
             return False
@@ -442,19 +462,21 @@ def _spot_feed():
         return None
 
 
-def _fetch_market(symbols):
+def _fetch_market(symbols, wait_out=True):
     """The cycle's candles. SPOT_FEED=off: fetch_all (REST) exactly as before. audit: REST drives, the feed's frames are compared. on: the feed serves every coin
     whose cache is current and complete, fetch_all (REST) only the others; the result keeps the order of `symbols`; an abort of the REST remainder is tolerated when
     BTC is there and the coverage stays >= SPOTFEED_MIN_COVERAGE (the coins missing then simply have no frame this cycle)."""
+    def _rest(syms):                       # A38: the default call keeps its old one-argument form
+        return fetch_all(syms) if wait_out else fetch_all(syms, wait_out=False)
     feed = _spot_feed()
     if feed is None:
-        return fetch_all(symbols)
+        return _rest(symbols)
     try:
         feed.set_population(symbols)
     except Exception as e:  # noqa: BLE001
         log.warning('spotfeed: population not updated (%s)', e.__class__.__name__)
     if config.SPOT_FEED == 'audit':
-        data = fetch_all(symbols)
+        data = _rest(symbols)
         try:
             feed.audit_frames(data, symbols, rest_failed=bool(FETCH_STATE['aborted']))
         except Exception as e:  # noqa: BLE001
@@ -464,8 +486,8 @@ def _fetch_market(symbols):
         served, missing = feed.frames(symbols)
     except Exception as e:  # noqa: BLE001
         log.warning('spotfeed: frames failed (%s) - REST for everything', e.__class__.__name__)
-        return fetch_all(symbols)
-    rest = fetch_all(missing) if missing else {}
+        return _rest(symbols)
+    rest = _rest(missing) if missing else {}
     merged = {}
     for s in symbols:                      # the same order the REST path produces
         df = served.get(s)
@@ -481,6 +503,16 @@ def _fetch_market(symbols):
     except Exception:  # noqa: BLE001
         pass
     return merged
+
+
+def _fetch_timing_text():
+    """A38: the active fetch timing + the early/fallback counts since this process started (one /weight line, Arabic)."""
+    st = FETCH_TIMING_STATS
+    if config.FETCH_TIMING == 'early':
+        return (f"⏱️ وقت الجلب الحالي: بدري :{config.FETCH_EARLY_SECOND // 60:02d}:{config.FETCH_EARLY_SECOND % 60:02d} "
+                f"(ولو اتحظر نعيد :{config.FETCH_FALLBACK_SECOND // 60:02d}) - من آخر تشغيل: نجح بدري {st['early_ok']} | "
+                f"اتعاد :{config.FETCH_FALLBACK_SECOND // 60:02d} {st['fallback']} (نجح {st['fallback_ok']})")
+    return '⏱️ وقت الجلب الحالي: العادي (:03-:05)'
 
 
 def _must_have_frames():
@@ -1567,7 +1599,32 @@ def run_cycle():
     symbols = list(dict.fromkeys(['BTCUSDT'] + [r['symbol'] for r in rows] + list(open_syms) + train_syms))
     t0 = time.time()
     FETCH_STATE.update(aborted=False, reason=None)
-    data = _fetch_market(symbols)
+    early = _early_timing()
+    data = _fetch_market(symbols, wait_out=False) if early else _fetch_market(symbols)   # default: the old one-argument call
+    if early and FETCH_STATE['aborted'] and str(FETCH_STATE['reason'] or '').startswith('rate-limited'):
+        # A38: the :01:15 fetch hit a 418/429 -> once more at :07 (FETCH_FALLBACK_SECOND), with the normal rules (one short Retry-After wait).
+        # A ban still running at :07 is refused locally (no request is sent) and the cycle skips its signals exactly as before.
+        FETCH_TIMING_STATS['fallback'] += 1
+        delay = max(0.0, config.FETCH_FALLBACK_SECOND - time.time() % 3600)
+        log.warning('early fetch cut short (%s) - retrying at :%02d in %.0fs', FETCH_STATE['reason'], config.FETCH_FALLBACK_SECOND // 60, delay)
+        if delay > 0:
+            SHUTDOWN.wait(delay)
+        if SHUTDOWN.is_set():
+            return None
+        try:                               # A38 review: a universe refresh that was due and failed at :01:15 is tried again (no request when it is not due)
+            rows2 = refresh_universe()
+            if rows2 and rows2 is not rows:
+                rows = rows2
+                info = {r['symbol']: r for r in rows}
+                symbols = list(dict.fromkeys(['BTCUSDT'] + [r['symbol'] for r in rows] + list(open_syms) + train_syms))
+        except Exception as e:  # noqa: BLE001
+            log.warning('universe refresh failed again at the :07 retry (%s) - keeping the cached %d coins', e, len(rows))
+        FETCH_STATE.update(aborted=False, reason=None)
+        data = _fetch_market(symbols)
+        if not FETCH_STATE['aborted'] and 'BTCUSDT' in data:
+            FETCH_TIMING_STATS['fallback_ok'] += 1
+    elif early and not FETCH_STATE['aborted'] and 'BTCUSDT' in data:
+        FETCH_TIMING_STATS['early_ok'] += 1
     if FETCH_STATE['aborted'] or 'BTCUSDT' not in data:
         # T0.4e: no signals this cycle (no follow-up, no no_data_count, no new entries) - but the exchange
         # maintenance already ran above, so closes are still finalized and the SL/TP are still checked.
@@ -3370,7 +3427,7 @@ def handle_message(m):
             import weightlog
             weightlog.flush_current()
             _wrows = weightlog.load()
-            telegram.send_long(weightlog.summary_text(_wrows) + ('\n\n' + weightlog.profile_text(_wrows) + '\n\n' + weightlog.decision_text(_wrows) if _wrows else ''))
+            telegram.send_long(weightlog.summary_text(_wrows) + ('\n\n' + weightlog.profile_text(_wrows) + '\n\n' + weightlog.decision_text(_wrows) if _wrows else '') + '\n\n' + _fetch_timing_text())
     elif low.startswith('/promote'):
         if _sender_is_owner(m):
             _cmd_promote(m)
