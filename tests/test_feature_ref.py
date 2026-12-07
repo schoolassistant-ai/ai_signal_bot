@@ -101,3 +101,37 @@ def test_the_published_package_carries_the_reference_of_its_fit_rows(world, tmp_
     assert fr is not None and [f['name'] for f in fr['features']] == pkg['meta']['features'] and fr['source']['rows'] == pkg['meta']['train_rows']
     assert set(fr['gain_top']) == {'L', 'S'} and all(g['name'] in pkg['meta']['features'] for g in fr['gain_top']['L'])
     json.loads(pkg['files']['feature_ref.json'].decode('utf-8'), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))      # strict JSON: no NaN / Infinity
+
+
+def _pkg_with_raw_ref(ref_bytes):
+    """A package whose manifest correctly lists a feature_ref.json with these bytes (build_package would refuse them, so the members are assembled by hand)."""
+    p_old, _, man = SP.build_package(blobs(), 'v-raw')
+    man = dict(man, files=dict(man['files'], **{'feature_ref.json': {'sha256': SP.sha(ref_bytes), 'size': len(ref_bytes)}}))
+    mem = [(n, b) for n, b in _members(p_old) if n != 'manifest.json']
+    return _retar([('manifest.json', SP.dumps(man))] + mem + [('feature_ref.json', ref_bytes)])
+
+
+@pytest.mark.parametrize('ref_bytes', [b'not json', b'[1, 2]', SP.dumps({'schema': 1, 'kind': 'feature-ref', 'features': [{'name': 'a'}, 'b']}),
+                                       SP.dumps({'schema': 1, 'kind': 'feature-ref', 'features': [{'name': 'a', 'nan_share': 0, 'edges': 'x', 'share': None}, {'name': 'b', 'nan_share': 0}]}),
+                                       SP.dumps(dict(_ref(['a', 'b']), features=[dict(_ref(['a', 'b'])['features'][0], share=[None] * 10), _ref(['a', 'b'])['features'][1]]))])
+def test_a_malformed_reference_is_dropped_with_a_warning_never_rejects_the_package(ref_bytes):
+    with pytest.raises(SP.PackError):                                         # the check itself only ever raises PackError
+        SP.check_feature_ref(ref_bytes, ['a', 'b'])
+    pkg = SP.verify_package(_pkg_with_raw_ref(ref_bytes))
+    assert pkg['feature_ref'] is None and len(pkg['warnings']) == 1 and pkg['warnings'][0].startswith('feature_ref.json ignored')
+    assert SP.entry_fields(pkg)['id'] == 'v-raw'
+    assert SP.verify_package(SP.build_package(blobs(), 'v-ok')[0])['warnings'] == []
+
+
+def test_a_reference_the_strict_check_rejects_is_left_out_and_the_job_still_publishes(world, tmp_path, monkeypatch):
+    import feature_ref as FRm
+    monkeypatch.setattr(M, 'recipe_ok', _ok_block)
+    real = FRm.build
+    monkeypatch.setattr(FRm, 'build', lambda *a, **k: dict(real(*a, **k), features=[]))     # builds fine, but fails check_feature_ref (feature list differs)
+    s3, logged = FakeS3(), []
+    r = M.run_monthly(cfg_for(tmp_path, champion_dir=str(world['cdir']), publish=True), loader=loader_for(world['raw']), s3=s3, notify=lambda t: None, log=lambda *a: logged.append(' '.join(map(str, a))))
+    assert r['status'] == 'published', r
+    blob = dict(s3.puts)
+    pkg = SP.verify_package(blob[SP.read_latest(blob['spot/latest.json'])['package_key']])
+    assert pkg['feature_ref'] is None and 'feature_ref.json' not in pkg['manifest']['files'] and pkg['warnings'] == []
+    assert any('feature_ref.json not written (PackError' in t for t in logged)

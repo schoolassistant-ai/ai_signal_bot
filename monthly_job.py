@@ -1252,8 +1252,11 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                  'wf_report.txt': report.encode('utf-8')}
         try:                                                             # drift detector reference (feature_ref.py): the fit rows of THIS model; a failure leaves it out (the package stays valid) and is reported
             import feature_ref as FR
-            blobs['feature_ref.json'] = SP.dumps(FR.build(D['X'], idx, feats, {'L': fit['L'][0], 'S': fit['S'][0]}, trained_at))
+            fr_blob = SP.dumps(FR.build(D['X'], idx, feats, {'L': fit['L'][0], 'S': fit['S'][0]}, trained_at))
+            SP.check_feature_ref(fr_blob, feats)                         # the SAME strict check build_package applies: a reference it would reject is dropped here, never stops the publish
+            blobs['feature_ref.json'] = fr_blob
         except Exception as e:  # noqa: BLE001
+            blobs.pop('feature_ref.json', None)
             log(f'feature_ref.json not written ({e.__class__.__name__}: {str(e)[:160]})')
         h8 = SP.sha(b''.join(blobs[n] for n in SP.FILES))
         version = version_id(trained_at, h8)

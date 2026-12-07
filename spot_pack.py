@@ -135,10 +135,13 @@ def verify_package(data, expect_sha256=None):
             raise PackError(f'meta.json needs a numeric {k}')
     if not (isinstance(wf, dict) and wf.get('purged') is True and isinstance(wf.get('embargo_hours'), (int, float)) and wf['embargo_hours'] >= 48):
         raise PackError('wf.json must state purged = true and embargo_hours >= 48')
-    fref = None
-    if 'feature_ref.json' in files:
-        fref = check_feature_ref(files['feature_ref.json'], meta.get('features'))
-    return {'manifest': manifest, 'files': files, 'meta': meta, 'wf': wf, 'feature_ref': fref}
+    fref, warnings = None, []
+    if 'feature_ref.json' in files:                     # integrity (manifest sha256 / size) was checked above like every member; a malformed CONTENT is only dropped:
+        try:                                            # the bot does not trade on it (drift detector input), so it never blocks an otherwise valid package
+            fref = check_feature_ref(files['feature_ref.json'], meta.get('features'))
+        except PackError as e:
+            warnings.append(f'feature_ref.json ignored: {e}')
+    return {'manifest': manifest, 'files': files, 'meta': meta, 'wf': wf, 'feature_ref': fref, 'warnings': warnings}
 
 
 def _num(x):
@@ -146,8 +149,17 @@ def _num(x):
 
 
 def check_feature_ref(b, features):
-    """feature_ref.json bytes -> dict, or PackError: schema 1, kind feature-ref, one entry per meta feature IN ORDER, each with 9 finite non-decreasing edges and 10 shares >= 0
-    summing to 1 (or both null when the feature had no finite value), nan_share in [0, 1]."""
+    """feature_ref.json bytes -> dict, or PackError (never any other exception): schema 1, kind feature-ref, one entry per meta feature IN ORDER, each with 9 finite
+    non-decreasing edges and 10 shares >= 0 summing to 1 (or both null when the feature had no finite value), nan_share in [0, 1]."""
+    try:
+        return _check_feature_ref(b, features)
+    except PackError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise PackError(f'feature_ref.json is malformed ({e.__class__.__name__})') from None
+
+
+def _check_feature_ref(b, features):
     try:
         d = json.loads(b)
     except ValueError:
