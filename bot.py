@@ -3315,7 +3315,7 @@ def handle_message(m):
             import weightlog
             weightlog.flush_current()
             _wrows = weightlog.load()
-            telegram.send_long(weightlog.summary_text(_wrows) + ('\n\n' + weightlog.profile_text(_wrows) if _wrows else ''))
+            telegram.send_long(weightlog.summary_text(_wrows) + ('\n\n' + weightlog.profile_text(_wrows) + '\n\n' + weightlog.decision_text(_wrows) if _wrows else ''))
     elif low.startswith('/promote'):
         if _sender_is_owner(m):
             _cmd_promote(m)
