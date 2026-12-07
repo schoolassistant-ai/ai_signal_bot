@@ -3,7 +3,7 @@
 import fs from 'fs';
 import { webcrypto as wc, createHmac } from 'crypto';
 import { onRequestGet } from '../functions/api/status.js';
-import { verifyHmac, resetCertCache } from '../lib/auth.js';
+import { verifyHmac, resetCertCache, _ageCertCacheForTest } from '../lib/auth.js';
 
 const team = 'https://t.cloudflareaccess.com';
 const kp = await wc.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
@@ -66,6 +66,22 @@ if (process.argv[2]) {
   const py = fs.readFileSync(process.argv[2], 'utf8');
   const r = await call(good, env(py));
   check('python-signed body', r.status, 200);
+}
+
+// key rotation through the refetch-on-unknown-kid branch (warm cache, > 60 s old): exactly one extra fetch, then accepted;
+// a second unknown kid within 60 s triggers no further fetch
+{
+  resetCertCache();
+  await call(good, env(fresh));                                  // warms the cache with k1
+  const k3 = await wc.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  published = [{ ...(await wc.subtle.exportKey('jwk', kp.publicKey)), kid: 'k1' }, { ...(await wc.subtle.exportKey('jwk', k3.publicKey)), kid: 'k3' }];
+  _ageCertCacheForTest(120_000);
+  const f0 = certFetches;
+  check('refetch branch: rotated kid accepted', (await call(await jwt({ aud: ['aud1'], iss: team, exp: now + 600 }, { kid: 'k3', key: k3.privateKey }), env(fresh))).status, 200);
+  check('refetch branch: one extra fetch', certFetches - f0, 1);
+  const f1 = certFetches;
+  check('refetch branch: unknown kid within 60 s', (await call(await jwt({ aud: ['aud1'], iss: team, exp: now + 600 }, { kid: 'nope' }), env(fresh))).status, 401);
+  check('refetch branch: no further fetch within 60 s', certFetches - f1, 0);
 }
 
 // key rotation: the new kid is fetched once more, then accepted

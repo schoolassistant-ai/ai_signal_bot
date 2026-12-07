@@ -101,7 +101,7 @@ def _parse(s):
 
 def clean_cell(v):
     """One CSV cell: text, at most MAX_CELL characters, anything that looks like a URL query, an e-mail or a key replaced by '[redacted]'."""
-    s = '' if v is None else str(v).strip()
+    s = ('' if v is None else str(v).strip())[:4 * MAX_CELL]           # re-review N3: cut BEFORE the regex (a huge cell can never stall the GIL)
     s = _REDACT.sub('[redacted]', s)
     return s[:MAX_CELL]
 

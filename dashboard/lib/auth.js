@@ -51,6 +51,10 @@ export async function verifyHmac(payload, sigHex, secret) {
   return crypto.subtle.verify('HMAC', key, sig, enc.encode(payload));   // constant-time compare inside Web Crypto
 }
 
+export function _ageCertCacheForTest(ms) {
+  certCache.at -= ms;
+}
+
 export function resetCertCache() {
   certCache = { at: 0, keys: null };
 }

@@ -318,6 +318,13 @@ def test_redaction_patterns(text):
         assert frag not in out
 
 
+def test_huge_cell_is_cut_before_the_regex():
+    import time as _t
+    t0 = _t.time()
+    out = se.clean_cell('a-' * 60000)
+    assert len(out) <= se.MAX_CELL and _t.time() - t0 < 1.0
+
+
 def test_brain_link_column_is_not_exported():
     assert 'link' not in se.FILES['brain'][1]
 
@@ -353,6 +360,7 @@ def test_bot_facts_return_when_the_lock_is_held(monkeypatch):
 
 def test_reconciler_last_is_rebound_not_mutated(monkeypatch):
     import reconciler
+    monkeypatch.setattr(reconciler, 'LAST', {})                         # restored after the test (re-review N1)
     first = reconciler.LAST
     monkeypatch.setattr(reconciler.binance_account, 'enabled', lambda: False)
     reconciler.run({'open': [], 'closed': []})
