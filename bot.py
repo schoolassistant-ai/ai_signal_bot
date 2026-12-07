@@ -1973,6 +1973,52 @@ def _feature_flags_text():
     return '\n'.join(lines)
 
 
+STATUS_EXPORT_LOCK_WAIT_S = 5.0
+
+
+def _status_export_facts():
+    """A35: the bot's own facts for the dashboard snapshot (status_export). Copies under trades.LOCK with a bounded wait (after that, without it: a
+    read-only snapshot may be a moment stale, it must never block a trading thread). No network call, no state write; runs on the export thread."""
+    got = trades.LOCK.acquire(timeout=STATUS_EXPORT_LOCK_WAIT_S)
+    try:
+        st = {'open': list(STATE.get('open') or []), 'closed': list(STATE.get('closed') or [])}
+        mode = STATE.get('mode', 'MANUAL')
+        baseline = config.LIVE_START_EQUITY if config.LIVE_START_EQUITY is not None else STATE.get('live_equity_baseline')   # no transfer adjustment here (that one reads the exchange)
+        today_R = execution.live_daily_realized_R(st)
+        trades_today = execution.live_daily_trade_count(st)
+        blocked, _ = execution.live_daily_loss_blocked(st)
+        rolling = execution.live_rolling_avg_R(st)
+        rows = st['open'] + st['closed']
+        open_live = [dict(symbol=s.get('symbol'), futures=s.get('futures'), side=s.get('side'), opened_at=s.get('live_opened_at'), entry=s.get('entry'),
+                          sl=s.get('sl'), risk_usd=s.get('live_risk_usd'), sl_id=bool(s.get('live_sl_client_algo_id')), sl_missing=bool(s.get('live_sl_missing')))
+                     for s in rows if s.get('live_status') == 'open']
+        closed_live = [dict(symbol=s.get('futures') or s.get('symbol'), side=s.get('side'), R=s.get('live_realized_R'), exit=s.get('live_exit_reason'),
+                            closed_at=s.get('live_closed_at')) for s in rows if s.get('live_status') == 'closed' and s.get('live_realized_R') is not None]
+    finally:
+        if got:
+            trades.LOCK.release()
+    import reconciler
+    recon = dict(reconciler.LAST) or None
+    sl_none = set((recon or {}).get('sl_none') or [])
+    for p in open_live:
+        sym = p['futures'] or p['symbol']
+        p['sl_on_exchange'] = 'no' if (p.pop('sl_missing') or sym in sl_none) else ('yes' if p.pop('sl_id', False) else 'unknown')
+        p.pop('sl_id', None)
+    now = time.time()
+    books = []
+    if config.SHADOW_ENABLED:
+        try:
+            books = _shadow_book_data().get('books') or []
+        except Exception as e:  # noqa: BLE001
+            log.warning('status export: shadow books unavailable (%s)', e.__class__.__name__)
+    return dict(mode=mode, baseline=baseline, equity_stop_pct=config.EQUITY_STOP_PCT, balance_fail_streak=execution._BAL_FAIL['streak'],
+                open_live=open_live, closed_live=closed_live, today_R=today_R, trades_today=trades_today, daily_limit_R=config.DAILY_LOSS_LIMIT_R,
+                rolling_R=rolling, rolling_window=config.LIVE_ROLLING_WINDOW_TRADES, rolling_threshold=config.LIVE_ROLLING_AVG_R_THRESHOLD,
+                daily_blocked=blocked, max_open_live=config.MAX_OPEN_LIVE, risk_pct=config.RISK_PCT, max_leverage=config.LEVERAGE,
+                flags=config.effective_flags(), beats={k: now - v for k, v in dict(watchdog._beats).items()}, uptime_s=now - watchdog._STARTED,
+                reconciler=recon, books=books, model_version=getattr(MODEL, 'model_version', None), active_id=_ACTIVE_MODEL_ID)
+
+
 def _announce_blind(last_ok):
     hours = int((time.time() - last_ok) / 3600) if last_ok else config.ANNOUNCE_BLIND_H
     telegram.send(f"⚠️ مراقب إعلانات Binance مش شغال بقاله {hours} ساعة - مفيش تحذيرات جديدة بتوصل (التداول مكمل عادي)")
@@ -3487,6 +3533,8 @@ def main():
     watchdog.start()                                  # A3: a no-op unless WATCHDOG_ENABLED + WATCHDOG_URL + the read-only key; never raises, never touches trades.LOCK
     import weightprobe
     weightprobe.start(SHUTDOWN)                       # A26: a no-op unless WEIGHT_PROBE (read-only weight samples for the fetch-time decision); never raises
+    import status_export
+    status_export.start(_status_export_facts, SHUTDOWN)   # A35: a no-op unless STATUS_EXPORT_ENABLED + the DASH_R2_* variables + the HMAC secret (read-only dashboard snapshot); never raises
     if config.LIVE_USER_STREAM:                       # default OFF: with it the live reconcile also runs on every order/account event (TP fills seen in seconds, not at the next hourly cycle)
         try:
             execution.live_start_user_stream(STATE)

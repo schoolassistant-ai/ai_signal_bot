@@ -52,6 +52,7 @@ SETTLE_MINUTES = 45                                              # = journal.INC
 PENDING_INFO_HOURS = 2
 LOCK_WAIT_S = 5.0
 _RUN_LOCK = threading.Lock()                                     # single flight: /reconcile and the daily run never overlap
+LAST = {}                                                        # A35: the last run's summary (at, ok, weight, crit/warn/info counts), read by status_export
 SEV_ORDER = {'crit': 0, 'warn': 1, 'info': 2}
 SEV_ICON = {'crit': '🚨', 'warn': '⚠️', 'info': 'ℹ️'}
 OFF_TEXT = '🧾 المطابقة مقفولة (RECONCILER_ENABLED=false).'
@@ -344,6 +345,8 @@ def run(st, now=None):
              rep['positions'], rep['bot_live'], n['crit'], n['warn'], n['info'], f" error={rep['error']}" if rep['error'] else '')
     for i in rep['items']:
         log.info('reconcile %s %s %s', i['sev'], i['code'], i['sym'])
+    LAST.clear()
+    LAST.update(at=rep['at'], ok=rep['ok'], weight=rep['weight'], sl_none=sorted({i['sym'] for i in rep['items'] if i['code'] == 'SL_NONE'}), **n)   # A35: the dashboard's reconciler panel
     return rep
 
 

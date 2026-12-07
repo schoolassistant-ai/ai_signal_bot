@@ -22,3 +22,6 @@ tools/parity_cache.pkl
 parity_report.json
 prod_models/
 prod_predictions.csv
+
+# A35: the dashboard site is deployed to Cloudflare from the laptop, not part of the bot image
+dashboard/
