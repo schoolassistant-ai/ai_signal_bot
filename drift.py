@@ -85,6 +85,8 @@ def evaluate(rs, ref, ref_src, trades_30d=None, ref_tpm=None):
             break
         m, se = _mean_se(rs[-w:])
         z = (m - ref) / se if se else None
+        if z is None and m < ref:
+            z = float('-inf')                                    # review 2: identical losing trades (SE 0) are the clearest shortfall, not 'no data'
         out['windows'].append(dict(n=w, mean=m, se=se, z=z))
         if z is not None and z < D1_ALERT_Z and w >= D1_ALERT_MIN_N:
             verdict = ALERT
@@ -118,6 +120,14 @@ def _iso(s):
         return None
 
 
+def _finite(x):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
 def live_rs(st):
     """The live closed trades' R (oldest first) and their close times, copied under trades.LOCK (bounded wait, then without it)."""
     got = trades.LOCK.acquire(timeout=LOCK_WAIT_S)
@@ -127,7 +137,7 @@ def live_rs(st):
     finally:
         if got:
             trades.LOCK.release()
-    rows = [(t, float(r)) for t, r in ((_iso(a), b) for a, b in rows) if t is not None]
+    rows = [(t, r) for t, r in ((_iso(a), _finite(b)) for a, b in rows) if t is not None and r is not None]   # review 1/2: bad or NaN R values are skipped
     rows.sort(key=lambda x: x[0])
     return [r for _, r in rows], [t for t, _ in rows]
 
@@ -147,7 +157,9 @@ def shadow_books():
     out = []
     try:
         import shadow
-        runner = shadow.get_runner()
+        runner = shadow._RUNNER                                  # review 4: never BUILD the runner here (building it may rewrite a corrupt registry file)
+        if runner is None:
+            return []
         ents = {e['id']: e for e in runner.registry.entries()}
         ids = ['champion'] + [e['id'] for e in runner.registry.challengers()]
         for b in ids:
@@ -156,10 +168,10 @@ def shadow_books():
                     st = json.load(f)
             except (OSError, ValueError):
                 continue
-            closed = [c for c in st.get('closed') or [] if c.get('net_R') is not None]
+            closed = [c for c in st.get('closed') or [] if _finite(c.get('net_R')) is not None]
             times = [_iso(c.get('closed_at') or c.get('entry_time')) for c in closed]
             champ = next((e for e in ents.values() if e.get('status') == 'champion'), None)
-            out.append((b, [float(c['net_R']) for c in closed], times, champ if b == 'champion' else ents.get(b)))
+            out.append((b, [_finite(c['net_R']) for c in closed], times, champ if b == 'champion' else ents.get(b)))
     except Exception as e:  # noqa: BLE001
         log.warning('drift: shadow books unavailable (%s)', e.__class__.__name__)
     return out
@@ -173,7 +185,9 @@ def _live_entry():
         import promotion
         import shadow
         rid = promotion.load_pointer()[0].get('active')
-        reg = shadow.get_runner().registry                       # the runner's own instance: a second Registry() could quarantine/rewrite a corrupt file
+        if shadow._RUNNER is None:                               # review 4: only an existing runner's registry, never a new one
+            return None
+        reg = shadow._RUNNER.registry
         return reg.get(rid) if rid else reg.champion()
     except Exception:  # noqa: BLE001
         return None
@@ -202,7 +216,7 @@ def run(st, now=None):
         log.warning('drift run failed (%s)', e.__class__.__name__)
     global LAST
     LAST = {'at': rep['at'], 'error': rep['error'],
-            'books': [{k: b[k] for k in ('book', 'n', 'verdict', 'ref_src')} | {'z': (b['windows'][-1]['z'] if b['windows'] else None)} for b in rep['books']]}
+            'books': [{k: b[k] for k in ('book', 'n', 'verdict', 'ref_src')} | {'z': (_finite(b['windows'][-1]['z']) if b['windows'] else None)} for b in rep['books']]}
     return rep
 
 
@@ -223,7 +237,8 @@ def report_text(rep, daily=False):
             lines.append(f"{ICON[THIN]} {name}: {b['n']} صفقة بس - محتاج {MIN_N} على الأقل.")
             continue
         w = b['windows'][-1]
-        lines.append(f"{ICON[b['verdict']]} {name}: آخر {w['n']} صفقة متوسط {w['mean']:+.3f}R (المرجع {ref}) z={w['z']:+.2f}"
+        z = 'n/a' if w['z'] is None else ('-∞' if w['z'] == float('-inf') else f"{w['z']:+.2f}")
+        lines.append(f"{ICON[b['verdict']]} {name}: آخر {w['n']} صفقة متوسط {w['mean']:+.3f}R (المرجع {ref}) z={z}"
                      + (f" | {'، '.join(b['reasons'])}" if b['reasons'] else ''))
     if any(b['verdict'] == ALERT for b in rep['books']):
         lines.append('🚨 تراجع مؤكد: راجع الموديل ده (/shadow، /stats). اقتراح بس - مفيش أي حاجة اتغيرت، والقرار ليك (MANUAL أو /rollback_model لو لازم).')
@@ -271,6 +286,8 @@ def run_and_send(st, daily=False, now=None, day=None):
         return None
     try:
         state = _load_state()
+        if daily and day and state.get('day') == day:
+            return None                                              # review 3: a second daily thread that woke later finds the day already done
         prev = state.get('verdicts') or {}
         rep = run(st, now=now)
         rep['sent'] = False
@@ -278,10 +295,11 @@ def run_and_send(st, daily=False, now=None, day=None):
             rep['sent'] = bool(_send(rep, daily, prev))
         except Exception as e:  # noqa: BLE001
             log.warning('drift report not sent (%s)', e.__class__.__name__)
-        if rep['sent'] and not rep['error']:
-            state['verdicts'] = {b['book']: b['verdict'] for b in rep['books']}
+        if rep['sent']:
+            if not rep['error']:
+                state['verdicts'] = {b['book']: b['verdict'] for b in rep['books']}
             if daily:
-                state['day'] = day or rep['at'][:10]                 # the day maybe_daily ran FOR (marked only after a run AND a send)
+                state['day'] = day or rep['at'][:10]                 # review 1: marked after a successful SEND (an errored run is reported once a day, not hourly)
             _save_state(state)
         return rep
     finally:

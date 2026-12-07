@@ -208,3 +208,73 @@ def test_drift_command_is_owner_only(monkeypatch):
 
 def test_state_file_lives_in_data_dir():
     assert drift._state_path() == os.path.join(config.DATA_DIR, 'drift_state.json')
+
+
+# ------------------------------------------------------------------ review fixes
+
+def test_identical_losses_alert_and_report_does_not_crash():
+    v = drift.evaluate([-1.0] * 70, 0.1, 'wf')
+    assert v['verdict'] == drift.ALERT and v['windows'][-1]['z'] == float('-inf')
+    text = drift.report_text({'at': 'x', 'error': None, 'books': [dict(book='live', **v)]})
+    assert 'z=-∞' in text
+    flat = drift.evaluate([0.5] * 40, 0.1, 'wf')                       # identical WINNING trades: no claim of decay, still printable
+    assert flat['verdict'] == drift.OK and 'z=n/a' in drift.report_text({'at': 'x', 'error': None, 'books': [dict(book='live', **flat)]})
+
+
+def test_bad_and_nan_r_values_are_skipped():
+    st = _state([0.1, float('nan'), 0.2])
+    st['closed'].append(dict(live_status='closed', live_realized_R='oops', live_closed_at=NOW.isoformat()))
+    rs, _ = drift.live_rs(st)
+    assert rs == [0.1, 0.2]
+
+
+def test_an_errored_daily_run_is_sent_once_not_hourly(_env, monkeypatch):
+    sent = _env
+    monkeypatch.setattr(config, 'DRIFT_ENABLED', True)
+    monkeypatch.setattr(drift, 'live_rs', lambda st: 1 / 0)
+    drift.maybe_daily({'open': [], 'closed': []}, now=NOW, start_thread=False)
+    n = len([x for x in sent if x[0] == 'loud'])
+    assert n == 1 and drift._load_state()['day'] == '2026-12-08' and 'verdicts' not in drift._load_state()
+    drift.maybe_daily({'open': [], 'closed': []}, now=NOW + timedelta(hours=1), start_thread=False)
+    assert len([x for x in sent if x[0] == 'loud']) == 1
+
+
+def test_a_second_daily_thread_does_not_send_twice(_env, monkeypatch):
+    sent = _env
+    monkeypatch.setattr(config, 'DRIFT_ENABLED', True)
+    st = _state(_rs(40, 0.1))
+    drift.run_and_send(st, daily=True, day='2026-12-08')
+    k = len(sent)
+    assert drift.run_and_send(st, daily=True, day='2026-12-08') is None and len(sent) == k
+
+
+def test_never_builds_the_shadow_runner(monkeypatch):
+    import shadow
+    monkeypatch.setattr(config, 'SHADOW_ENABLED', True)
+    monkeypatch.setattr(shadow, '_RUNNER', None)
+    monkeypatch.setattr(shadow, 'get_runner', lambda: (_ for _ in ()).throw(AssertionError('built')))
+    assert drift.shadow_books() == [] and drift._live_entry() is None
+
+
+def test_shadow_books_read_from_an_existing_runner(monkeypatch, tmp_path):
+    import shadow
+
+    class Reg:
+        def entries(self):
+            return [{'id': 'c1', 'status': 'challenger', 'wf': {'summary': {'mean_R': 0.05, 'trades_per_month': 20}}},
+                    {'id': 'champ', 'status': 'champion'}]
+
+        def challengers(self):
+            return [{'id': 'c1', 'status': 'challenger'}]
+
+    class Runner:
+        root = str(tmp_path)
+        registry = Reg()
+    for b, rs in (('champion', [0.1] * 3), ('c1', [0.2, float('nan'), 0.3])):
+        os.makedirs(tmp_path / b)
+        (tmp_path / b / 'state.json').write_text(json.dumps({'closed': [{'net_R': r, 'entry_time': '2026-12-01T00:00:00'} for r in rs]}).replace('NaN', 'null'))
+    monkeypatch.setattr(config, 'SHADOW_ENABLED', True)
+    monkeypatch.setattr(shadow, '_RUNNER', Runner())
+    books = {b: (rs, e) for b, rs, _, e in drift.shadow_books()}
+    assert books['champion'][0] == [0.1] * 3 and books['champion'][1]['id'] == 'champ'
+    assert books['c1'][0] == [0.2, 0.3] and books['c1'][1]['wf']['summary']['mean_R'] == 0.05
