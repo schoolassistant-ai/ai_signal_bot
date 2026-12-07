@@ -1,5 +1,5 @@
-# AUTOPILOT: what runs alone, what still needs Ahmed (target 2026-12-20)
-2026-12-07, after Ahmed approved the scope cut: reach "autopilot" by about 12-20. Remaining research moves to the automatic "brain" (Lane B).
+# AUTOPILOT: what runs alone, what still needs Ahmed (target about 2026-12-12, review 2026-12-20)
+2026-12-07, after Ahmed approved the scope cut: reach "autopilot" by about 12-20; corrected the same day: target about 12-12, review on 12-20. Remaining research moves to the automatic "brain" (Lane B).
 - "Autopilot" means the system trades, protects itself, checks itself and reports, without anyone watching. Ahmed spends about 10 minutes a week and 10 minutes a month, plus the decisions only he may take.
 - Nothing in this file changes a risk setting.
 
@@ -15,9 +15,9 @@
 | Shadow runner: champion and challengers scored in shadow, signal-rate drift monitor | hourly | /shadow, daily line | ON (`SHADOW_ENABLED`) |
 | futrec (futures data recorder, its own Railway service) | continuous | its own healthchecks check | ON since 2026-12-07 07:02 UTC |
 | Monthly trainer job: retrain, walk-forward evidence, package publish (never live without /promote) | day 2 03:20 UTC; dead-man check day 3 03:20 | Telegram package + verdict | ON |
-| Reconciler (A32): exchange vs bot, read-only | daily 00:30 UTC + /reconcile | Telegram (loud on crit) | built, flag OFF → on per the plan below |
+| Reconciler (A32): exchange vs bot, read-only | daily 00:30 UTC + /reconcile | Telegram (loud on crit) | ON since 2026-12-07 (/reconcile: all matched) |
 | Dashboard export (A35): signed snapshot to the private page | 5 min | the page | built on rm/A35, flag OFF |
-| Drift detector: live/shadow decay + feature drift | daily 00:40 UTC + /drift | Telegram + Drift panel | design only (`DESIGN_DRIFT_DETECTOR.md`) |
+| Drift detector: live/shadow decay + feature drift (warnings quiet, confirmed decay loud; it recommends, Ahmed decides; no automatic action) | daily 00:40 UTC + /drift | Telegram + Drift panel | being built (rm/A37), flag OFF |
 | Brain (Lane B): runs the research queue, writes results, verdicts and proposals | continuous / per study | `research/lab/*.csv` → dashboard | being set up by Lane B |
 
 ## 2. What still needs Ahmed (never automatic)
@@ -53,23 +53,19 @@
 Each flag date assumes the previous step was clean. One flag a day at most, switched between :10 and :50.
 | Date | Item | Owner |
 |---|---|---|
+| 12-07 | DONE: `RECONCILER_ENABLED` and `LIVE_RISK_RECONSTRUCT` ON (`/flags` verified, `/reconcile` all matched) | Ahmed |
 | 12-07 | Push `rm/train-20261207c` (Lane B exit-i001 + lab design). If the gate misses today's window: 12-08, first window | Ahmed |
 | 12-08 | WEIGHT_PROBE decision from `/weight` | Ahmed |
-| 12-08 | Review `FLAG_TURN_ON_PLAN.md`; `RECONCILER_ENABLED=true` (read-only, day 0) | Ahmed |
-| 12-08 | Cloudflare setup steps (A35) | Ahmed |
-| 12-09 | `LIVE_RISK_RECONSTRUCT=true` | Ahmed |
+| 12-08 | `TELEGRAM_ASYNC_LIVE=true` (watch one redeploy) | Ahmed |
+| 12-09 | `LIVE_DAILY_PROVISIONAL_R=true` | Ahmed |
 | 12-09 | A35 dashboard: safety review fixes, one full matrix, into the train | Lane A |
-| 12-10 | `STATUS_EXPORT_ENABLED=true` after the A35 deploy (read-only); open the page logged out to confirm Access blocks it | Ahmed |
-| 12-11 | `TELEGRAM_ASYNC_LIVE=true` (watch one redeploy) | Ahmed |
-| 12-11 | Drift detector build (D1, D2, D4 + `/drift`) | Lane A |
-| 12-11 | `feature_ref.json` in the trainer package | Lane B |
-| 12-12 | Brain v1 writes `studies.csv` and `brain_queue.csv` | Lane B |
-| 12-13 | `LIVE_DAILY_PROVISIONAL_R=true` | Ahmed |
-| 12-15 | Drift detector: review + full matrix, into the train | Lane A |
-| 12-16 | `DRIFT_ENABLED=true` | Ahmed |
-| 12-17 | First full weekly checklist on the dashboard; list what is missing | Ahmed + Lane A |
-| 12-18 | Fixes from the 12-17 list (LOW / docs where possible) | Lane A |
-| 12-20 | AUTOPILOT: all monitors on; from here only the checklists and decisions | Ahmed |
+| 12-09 | Cloudflare setup steps (after the A35 safety review) | Ahmed |
+| 12-10 | `STATUS_EXPORT_ENABLED=true` after the A35 deploy and the Cloudflare setup; open the page logged out to confirm Access blocks it | Ahmed |
+| 12-10 | Drift detector: build, safety review, full matrix, into the train | Lane A |
+| 12-10 | `feature_ref.json` in the trainer package; brain v1 writes `studies.csv` and `brain_queue.csv` | Lane B |
+| 12-11 | `DRIFT_ENABLED=true` (after its build is on master) | Ahmed |
+| 12-12 | AUTOPILOT target: all monitors on; from here only the checklists and decisions | Ahmed |
+| 12-20 | Autopilot review: the first full week on the dashboard; fix list | Ahmed + Lane A |
 | 2027-01-02 | Monthly trainer run, 03:20 UTC (no master push 03:00–06:00) | trainer |
 | 2027-01-03 | Monthly checklist | Ahmed |
 

@@ -52,6 +52,7 @@ Each book is treated separately: live, champion-shadow, and each challenger.
 2. Lane A: `drift.py` with D1, D2 and D4 on live and shadow, the `/drift` command and the dashboard keys. D3 needs the paired signal ids, which shadow already has. Then PSI with the self-reference, then the package reference.
 3. Turn-on: the same pattern as `FLAG_TURN_ON_PLAN.md`. One flag, watch a week of quiet summaries, then rely on it.
 
-## 6. Open for Ahmed
-- Should an alert be loud (sound) or quiet? The proposal: D1 warn is quiet; a D1 or D2 alert and a feature alert are loud.
-- Should a confirmed live decay ever trigger an action (for example MANUAL)? This is NOT proposed here. If wanted later, it would be its own HIGH-tier item with its own flag.
+## 6. Decided by Ahmed (2026-12-07)
+- **Loudness:** warnings (the D1 warn, moderate PSI) are QUIET. A confirmed decay (a D1 alert at N >= 60, a D2 CUSUM alert, D3) and a feature alert are LOUD.
+- **No automatic action.** The rolling-100 guard stays the ONLY automatic pause. A drift alert RECOMMENDS ("look at X; consider /rollback or MANUAL"), and Ahmed decides.
+- **Next step:** build now on `rm/A37-drift`, with `DRIFT_ENABLED` off.
