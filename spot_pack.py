@@ -32,6 +32,7 @@ import time
 FORMAT = 1
 KIND = 'spot-challenger'
 FILES = ('model_L.txt', 'model_S.txt', 'meta.json', 'wf.json', 'wf_report.txt')
+OPTIONAL = ('feature_ref.json',)                  # drift detector reference (feature_ref.py); packages built before 2026-12-07 do not have it
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_PACKAGE_BYTES = 20 * 1024 * 1024
 _ID = re.compile(r'^[A-Za-z0-9._-]{1,80}$')
@@ -57,18 +58,21 @@ def check_version(v):
 
 
 def build_package(blobs, version, created_at=None, evidence_summary=None, provenance=None):
-    """blobs: {name: bytes} for exactly FILES. Returns (package_bytes, manifest_bytes, manifest dict)."""
+    """blobs: {name: bytes} for exactly FILES plus any of OPTIONAL. Returns (package_bytes, manifest_bytes, manifest dict)."""
     check_version(version)
-    if set(blobs) != set(FILES):
-        raise PackError(f'package needs exactly {FILES}')
+    if not set(FILES) <= set(blobs) <= set(FILES + OPTIONAL):
+        raise PackError(f'package needs exactly {FILES} (+ optional {OPTIONAL})')
+    names = FILES + tuple(n for n in OPTIONAL if n in blobs)
+    if 'feature_ref.json' in blobs:
+        check_feature_ref(blobs['feature_ref.json'], json.loads(blobs['meta.json']).get('features'))
     manifest = {'schema': FORMAT, 'kind': KIND, 'version': version, 'created_at': created_at or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                 'feature_set': json.loads(blobs['meta.json']).get('feature_set'), 'trained_at': str(json.loads(blobs['meta.json']).get('trained_at', '')),
-                'files': {n: {'sha256': sha(blobs[n]), 'size': len(blobs[n])} for n in FILES},
+                'files': {n: {'sha256': sha(blobs[n]), 'size': len(blobs[n])} for n in names},
                 'evidence': evidence_summary or {}, 'provenance': provenance or {}}
     mb = dumps(manifest)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w:gz', format=tarfile.PAX_FORMAT) as tf:
-        for name, b in [('manifest.json', mb)] + [(n, blobs[n]) for n in FILES]:
+        for name, b in [('manifest.json', mb)] + [(n, blobs[n]) for n in names]:
             ti = tarfile.TarInfo(name)
             ti.size, ti.mtime, ti.mode, ti.uid, ti.gid = len(b), 0, 0o644, 0, 0          # mtime 0: the same inputs give the same bytes (the version id carries the hash)
             tf.addfile(ti, io.BytesIO(b))
@@ -89,7 +93,7 @@ def verify_package(data, expect_sha256=None):
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tf:
             for m in tf:
-                if not m.isreg() or m.name not in (('manifest.json',) + FILES) or m.name in files:
+                if not m.isreg() or m.name not in (('manifest.json',) + FILES + OPTIONAL) or m.name in files:
                     raise PackError(f'unexpected archive member {m.name!r}')
                 if m.size > MAX_FILE_BYTES:
                     raise PackError(f'{m.name} too large')
@@ -101,7 +105,7 @@ def verify_package(data, expect_sha256=None):
         raise
     except Exception as e:  # noqa: BLE001
         raise PackError(f'not a valid package ({e.__class__.__name__})') from None
-    if set(files) != set(('manifest.json',) + FILES):
+    if not set(('manifest.json',) + FILES) <= set(files) <= set(('manifest.json',) + FILES + OPTIONAL):
         raise PackError('package members differ from the allow-list')
     try:
         manifest = json.loads(files.pop('manifest.json'))
@@ -111,9 +115,9 @@ def verify_package(data, expect_sha256=None):
         raise PackError('unsupported manifest')
     check_version(manifest.get('version'))
     listed = manifest.get('files')
-    if not isinstance(listed, dict) or set(listed) != set(FILES):
+    if not isinstance(listed, dict) or set(listed) != set(files):
         raise PackError('manifest file list differs from the allow-list')
-    for n in FILES:
+    for n in listed:
         e = listed[n]
         if not (isinstance(e, dict) and _HEX.match(str(e.get('sha256'))) and e.get('size') == len(files[n]) and e['sha256'] == sha(files[n])):
             raise PackError(f'{n}: sha256/size differs from the manifest')
@@ -131,7 +135,38 @@ def verify_package(data, expect_sha256=None):
             raise PackError(f'meta.json needs a numeric {k}')
     if not (isinstance(wf, dict) and wf.get('purged') is True and isinstance(wf.get('embargo_hours'), (int, float)) and wf['embargo_hours'] >= 48):
         raise PackError('wf.json must state purged = true and embargo_hours >= 48')
-    return {'manifest': manifest, 'files': files, 'meta': meta, 'wf': wf}
+    fref = None
+    if 'feature_ref.json' in files:
+        fref = check_feature_ref(files['feature_ref.json'], meta.get('features'))
+    return {'manifest': manifest, 'files': files, 'meta': meta, 'wf': wf, 'feature_ref': fref}
+
+
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and x not in (float('inf'), float('-inf'))
+
+
+def check_feature_ref(b, features):
+    """feature_ref.json bytes -> dict, or PackError: schema 1, kind feature-ref, one entry per meta feature IN ORDER, each with 9 finite non-decreasing edges and 10 shares >= 0
+    summing to 1 (or both null when the feature had no finite value), nan_share in [0, 1]."""
+    try:
+        d = json.loads(b)
+    except ValueError:
+        raise PackError('feature_ref.json is not valid JSON') from None
+    if not isinstance(d, dict) or d.get('schema') != 1 or d.get('kind') != 'feature-ref' or not isinstance(d.get('features'), list):
+        raise PackError('unsupported feature_ref.json')
+    if [f.get('name') if isinstance(f, dict) else None for f in d['features']] != list(features or []):
+        raise PackError('feature_ref.json features differ from meta.json')
+    for f in d['features']:
+        e, s, ns = f.get('edges'), f.get('share'), f.get('nan_share')
+        if not (_num(ns) and 0 <= ns <= 1):
+            raise PackError(f"feature_ref.json: bad nan_share for {f['name']}")
+        if e is None and s is None:
+            continue
+        if not (isinstance(e, list) and len(e) == 9 and all(_num(x) for x in e) and all(e[i] <= e[i + 1] for i in range(8))):
+            raise PackError(f"feature_ref.json: bad edges for {f['name']}")
+        if not (isinstance(s, list) and len(s) == 10 and all(_num(x) and x >= 0 for x in s) and abs(sum(s) - 1.0) < 1e-4):
+            raise PackError(f"feature_ref.json: bad shares for {f['name']}")
+    return d
 
 
 def read_latest(data):
