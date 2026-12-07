@@ -182,3 +182,171 @@ def test_exchange_maintenance_runs_before_the_window_wait(monkeypatch):
     monkeypatch.setattr(bot, 'SHUTDOWN', Set())
     bot.run_cycle()
     assert order == ['maint', 'wait']
+
+
+# ---- A38: FETCH_TIMING=early (Ahmed 2026-12-07): the first spot request at :01:15; a 418/429 there is redone once at :07 ----
+
+class _Stop(Exception):
+    pass
+
+
+def _cycle_stubs(monkeypatch, fetches, ev_cls=None):
+    """run_cycle up to the market fetch: `fetches` is a list of (aborted_reason or None, has_btc) answered in order; each call records its wait_out."""
+    calls = []
+    for n in ('_redispatch_pending_bot_events', '_sync_model', 'run_exchange_maintenance', 'expire_pending', '_retry_pending_edits'):
+        monkeypatch.setattr(bot, n, lambda *a, **k: None)
+    monkeypatch.setattr(bot, 'refresh_universe', lambda: [{'symbol': 'BTCUSDT'}, {'symbol': 'ETHUSDT'}])
+    monkeypatch.setattr(config, 'TRAIN_SYMBOLS', [])
+    monkeypatch.setitem(bot.STATE, 'open', [])
+
+    def fake(symbols, wait_out=True):
+        reason, btc = fetches[len(calls)]
+        calls.append({'wait_out': wait_out, 'at': time.time() % 3600})
+        bot.FETCH_STATE.update(aborted=reason is not None, reason=reason)
+        return {'BTCUSDT': _df()} if btc else {}
+    monkeypatch.setattr(bot, '_fetch_market', fake)
+    monkeypatch.setattr(bot.F, 'btc_frame', lambda df: (_ for _ in ()).throw(_Stop()))   # the cycle got its data: stop here
+    for k in bot.FETCH_TIMING_STATS:
+        monkeypatch.setitem(bot.FETCH_TIMING_STATS, k, 0)
+    return calls
+
+
+@pytest.fixture
+def hourly():
+    bot._HOURLY['on'] = True
+    yield
+    bot._HOURLY['on'] = False
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """time.time() advances by every SHUTDOWN.wait."""
+    now = {'t': 10 * 3600 + 5.0}
+    monkeypatch.setattr(time, 'time', lambda: now['t'])
+    return now
+
+
+@pytest.fixture
+def ev_clock(monkeypatch, clock):
+    e = _Ev()
+
+    def wait(t=None):
+        e.waits.append(t)
+        clock['t'] += t or 0
+        return False
+    e.wait = wait
+    monkeypatch.setattr(bot, 'SHUTDOWN', e)
+    return e
+
+
+def test_default_timing_is_unchanged(monkeypatch, ev_clock, hourly):
+    assert config.FETCH_TIMING == 'default'
+    monkeypatch.setattr(bot.random, 'uniform', lambda a, b: 30.0)
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False)])
+    assert bot.run_cycle().startswith('market data unavailable')
+    assert ev_clock.waits == [pytest.approx(205.0)]               # :03:30 as before, no :07 retry
+    assert [c['wait_out'] for c in calls] == [True]
+    assert bot.FETCH_TIMING_STATS == {'early_ok': 0, 'fallback': 0, 'fallback_ok': 0}
+
+
+def test_early_fetches_at_1_15_without_jitter(monkeypatch, ev_clock, hourly):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    monkeypatch.setattr(bot.random, 'uniform', lambda a, b: (_ for _ in ()).throw(AssertionError('no jitter')))
+    calls = _cycle_stubs(monkeypatch, [(None, True)])
+    with pytest.raises(_Stop):
+        bot.run_cycle()
+    assert ev_clock.waits == [pytest.approx(70.0)]
+    assert calls == [{'wait_out': False, 'at': pytest.approx(75.0)}]
+    assert bot.FETCH_TIMING_STATS == {'early_ok': 1, 'fallback': 0, 'fallback_ok': 0}
+
+
+def test_early_ban_is_redone_once_at_7_with_the_normal_rules(monkeypatch, ev_clock, hourly):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (418) on spot', False), (None, True)])
+    with pytest.raises(_Stop):
+        bot.run_cycle()
+    assert [c['wait_out'] for c in calls] == [False, True]
+    assert [c['at'] for c in calls] == [pytest.approx(75.0), pytest.approx(420.0)]
+    assert bot.FETCH_TIMING_STATS == {'early_ok': 0, 'fallback': 1, 'fallback_ok': 1}
+
+
+def test_early_ban_then_ban_at_7_skips_the_signals_only_once_retried(monkeypatch, ev_clock, hourly):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False), ('rate-limited (418) on spot', False)])
+    assert bot.run_cycle() == 'market data unavailable: rate-limited (418) on spot'
+    assert len(calls) == 2                                          # never a third attempt
+    assert bot.FETCH_TIMING_STATS == {'early_ok': 0, 'fallback': 1, 'fallback_ok': 0}
+
+
+def test_early_non_ban_failure_is_not_retried(monkeypatch, ev_clock, hourly):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    calls = _cycle_stubs(monkeypatch, [('kline fetch exceeded 240s', False)])
+    assert bot.run_cycle().startswith('market data unavailable')
+    calls2 = _cycle_stubs(monkeypatch, [(None, False)])            # no BTC, not a ban
+    assert bot.run_cycle() == 'market data unavailable: no BTC data'
+    assert len(calls) == 1 and len(calls2) == 1
+
+
+def test_early_retry_when_already_past_7_runs_at_once(monkeypatch, ev_clock, hourly, clock):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    clock['t'] = 10 * 3600 + 500.0                                  # a late cycle (e.g. after a restart): no wait at all
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False), (None, True)])
+    with pytest.raises(_Stop):
+        bot.run_cycle()
+    assert ev_clock.waits == [] and len(calls) == 2
+
+
+def test_shutdown_during_the_7_wait_skips_the_retry(monkeypatch, hourly, clock):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+
+    class Ev2(_Ev):
+        def wait(self, t=None):
+            self.waits.append(t)
+            clock['t'] += t or 0
+            if len(self.waits) == 2:
+                self.stopped = True
+            return False
+
+        def is_set(self):
+            return getattr(self, 'stopped', False)
+    monkeypatch.setattr(bot, 'SHUTDOWN', Ev2())
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False), (None, True)])
+    assert bot.run_cycle() is None
+    assert len(calls) == 1
+
+
+def test_early_is_only_for_the_hourly_cycle(monkeypatch, ev_clock):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    bot._HOURLY['on'] = False                                      # RUN_NOW / manual: no wait, normal rules, no :07 retry
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False)])
+    assert bot.run_cycle().startswith('market data unavailable')
+    assert ev_clock.waits == [] and [c['wait_out'] for c in calls] == [True]
+
+
+def test_fetch_all_without_wait_out_aborts_on_a_short_ban(monkeypatch, ev):
+    state, klines, _ = _banned_then_ok(60)
+    monkeypatch.setattr(bot.binance, 'klines', klines)
+    out = bot.fetch_all(['BTCUSDT', 'ETHUSDT'], wait_out=False)
+    assert out == {} and bot.FETCH_STATE['aborted'] and bot.FETCH_STATE['reason'].startswith('rate-limited')
+    assert ev.waits == []
+
+
+def test_fetch_market_passes_wait_out_to_the_rest_fetch(monkeypatch):
+    seen = []
+    monkeypatch.setattr(bot, '_spot_feed', lambda: None)
+    monkeypatch.setattr(bot, 'fetch_all', lambda syms, wait_out=True: seen.append(wait_out) or {})
+    bot._fetch_market(['BTCUSDT'], wait_out=False)
+    bot._fetch_market(['BTCUSDT'])
+    assert seen == [False, True]
+
+
+def test_weight_timing_line(monkeypatch):
+    assert bot._fetch_timing_text() == '⏱️ وقت الجلب الحالي: العادي (:03-:05)'
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    monkeypatch.setattr(bot, 'FETCH_TIMING_STATS', {'early_ok': 20, 'fallback': 2, 'fallback_ok': 1})
+    assert bot._fetch_timing_text() == '⏱️ وقت الجلب الحالي: بدري :01:15 (ولو اتحظر نعيد :07) - من آخر تشغيل: نجح بدري 20 | اتعاد :07 2 (نجح 1)'
+
+
+def test_unknown_fetch_timing_value_is_the_default(monkeypatch):
+    monkeypatch.setenv('FETCH_TIMING', 'earlyy')
+    assert config._mode('FETCH_TIMING', ('default', 'early'), 'default') == 'default'
