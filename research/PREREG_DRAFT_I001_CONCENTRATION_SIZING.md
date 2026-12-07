@@ -1,6 +1,6 @@
 # PREREG DRAFT - I-001: concentration-only sizing (RM1 component (b) alone)
 
-**STATUS: DRAFT v1 2026-12-07 (Lane B). NOT FROZEN. Nothing has been run for this prereg. Research only; live sizing is HIGH tier and Ahmed's decision (flag default off, G2 unchanged at defaults, safety review).**
+**STATUS: v1 FROZEN 2026-12-07 (Ahmed's answers of 2026-12-07 below; build addendum at the end). Nothing has been run for this prereg. Research only; live sizing is HIGH tier and Ahmed's decision (flag default off, G2 unchanged at defaults, safety review).**
 **This is a SCREEN on looked-at data.** The lead comes from the RM1 ablation of the S1RM1 run (RESULTS_S1RM1_PIT: concentration alone +149.1 % / maxDD -16.3 % vs flat +139.2 % / -17.1 %, window 0, seed 7, report-only; the seed noise of the full RM1 was as large as its effect). The ablation was a peek, so this test is counted as a trial in the ledger (I-001) and the deflated-Sharpe N includes it. A pass leads to a shadow, not to live.
 
 ## 1. Question
@@ -33,4 +33,7 @@ Trainer (LOW): S0 x 3 seeds x 8 windows = 24 walk-forwards (about 3x the S1RM1 s
  3. Run it alone or in the same job as the exit study (both on F0x)? [same job, separate families]
 
 ## Ahmed's answers 2026-12-07
- 1. 24 runs (seeds 7 / 11 / 13 x 8 windows): OK. 2. (not answered separately; the draft's proposal stands: RISK REDUCTION primary.) 3. Share one job with the exit study ONLY if the memory estimate fits under MAX_RSS_MB = 5300; separate Holm families either way; otherwise run separately. Still a DRAFT until its freeze commit.
+ 1. 24 runs (seeds 7 / 11 / 13 x 8 windows): OK. 2. (not answered separately; the draft's proposal stands: RISK REDUCTION primary.) 3. Share one job with the exit study ONLY if the memory estimate fits under MAX_RSS_MB = 5300; separate Holm families either way; otherwise run separately. Frozen with these answers (the draft's proposal for point 2 stands).
+
+## BUILD ADDENDUM 2026-12-07 (rm/B-exit-i001, lab4_research.py)
+ * Universe / control: as the exit study's build addendum item 1 (F0x on PIT + the exclusion, same job). C1 = s1rm1_research.fit_and_size with only beta free (the S1RM1 ablation's code path). The consistency condition uses the 8-window MEAN of the unstressed C1 - K0 difference per seed (maxDD for RISK REDUCTION, return for IMPROVEMENT). Holm over {RR, IMP} per stress arm.
