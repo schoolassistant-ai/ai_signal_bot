@@ -1,5 +1,5 @@
 id,kind,title,priority,status,created,eta,needs_ahmed,link,note
-Q-001,run,"Lab4: exclusion E1-E3 + exit model X1 + I-001 (one job, 24 windows)",1,QUEUED,2026-12-07,2026-12-08,yes,research/PREREG_DRAFT_EXIT_MODEL.md,"needs train 20261207c on master, then Ahmed sets the variables"
+Q-001,run,"Lab4: exclusion E1-E3 + exit model X1 + I-001 (one job, 24 windows)",1,DONE,2026-12-07,2026-12-07,yes,research/PREREG_DRAFT_EXIT_MODEL.md,done 11:2x UTC; exit study NEEDS DECISION
 Q-002,run,I-002 report-only D0 check (F0 basket shadow),5,QUEUED,2026-12-07,-,no,research/PREREG_DRAFT_I002_DIRECTION_ONLY.md,small build first
 Q-003,proposal,R-model v3: + funding / OI / premium (public archive),2,WAITING_AHMED,2026-12-07,-,yes,research/NOTE_FUTREC_SERIES.md,needs the archive downloader + a frozen prereg
 Q-004,proposal,S6 mean reversion (own label and model),3,WAITING_AHMED,2026-12-07,-,yes,docs/RESEARCH_AUTOPILOT.md,family build + template prereg
