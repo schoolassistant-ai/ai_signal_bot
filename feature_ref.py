@@ -36,7 +36,7 @@ def column_ref(col):
     return d
 
 
-def build(X, idx, feats, models=None, trained_at=None, chunk=None):
+def build(X, idx, feats, models=None, trained_at=None):
     """X = the job's feature matrix, idx = the fit rows, feats = the column names (model order), models = {'L': booster, 'S': booster} for the gain ranking (optional).
     One column at a time (no copy of the whole fit matrix)."""
     idx = np.asarray(idx, dtype=np.int64)
