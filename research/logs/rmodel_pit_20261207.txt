@@ -1,0 +1,43 @@
+Mounting volume on: /var/lib/containers/railwayapp/bind-mounts/be1ac8d7-f9f4-4c60-98a7-ad476327560d/vol_vnkkvbka2pz4mp6w
+Starting Container
+monthly: champion artifact present, trained_at 2026-10-30 17:00:00; bucket variables set; research chat set
+monthly: start 2026-12-07 06:50:37 UTC, python 3.13.18, code a487100b
+monthly: schedule decision = RUN (MONTHLY_FORCE_RUN=true); MONTHLY_FORCE_RUN='true', MONTHLY_PUBLISH='true' (publish=True)
+monthly: workdir /data/spot (free 41.5 GB, 23486 cached archive files), threads 2, MAX_RSS_MB 5300, years 3.0 + 90 d warm-up
+...
+  [G5] stage rmodel started
+  R-model window 1/8 (shift 0 d): AUC 0.5247 | N0 +0.1172 R1 0.0962 | R2 dd -0.166 vs K0 -0.171 | 664 s
+  R-model window 2/8 (shift 3 d): AUC 0.5216 | N0 +0.1453 R1 0.1378 | R2 dd -0.171 vs K0 -0.167 | 698 s
+  R-model window 3/8 (shift 6 d): AUC 0.5229 | N0 +0.1097 R1 0.1148 | R2 dd -0.169 vs K0 -0.173 | 715 s
+  R-model window 4/8 (shift 9 d): AUC 0.5244 | N0 +0.1161 R1 0.103 | R2 dd -0.190 vs K0 -0.179 | 699 s
+  R-model window 5/8 (shift 12 d): AUC 0.5254 | N0 +0.1034 R1 0.0932 | R2 dd -0.246 vs K0 -0.242 | 704 s
+  R-model window 6/8 (shift 15 d): AUC 0.5236 | N0 +0.1381 R1 0.1376 | R2 dd -0.186 vs K0 -0.181 | 691 s
+  R-model window 7/8 (shift 18 d): AUC 0.519 | N0 +0.0881 R1 0.0816 | R2 dd -0.229 vs K0 -0.223 | 715 s
+  R-model window 8/8 (shift 21 d): AUC 0.5115 | N0 +0.1136 R1 0.1189 | R2 dd -0.218 vs K0 -0.220 | 698 s
+  R-model seed 11 window 0: AUC 0.5254 | N0 +0.1477 | 716 s
+  R-model seed 13 window 0: AUC 0.522 | N0 +0.1088 | 696 s
+  [G5] stage rmodel: 8873.4 s, peak RSS 3411 MB, container memory now 4229 (anon 2979 + file cache 1180) / peak 4557 / limit 7629 MB, oom kills 0
+R-MODEL ON PIT (pre-registered, research/PREREG_DRAFT_R_MODEL_REGIME.md v2 FINAL 2026-12-06; report only): commit a487100bef94, input hash 293bc454b710af4d, 1786750 rows, 193 coins, 8 folds; control = F0 (futures-listed S0 book, CURRENT, cap 5, one per coin, c2 off, decision risk 0.35 %); 8 paired refit windows + seeds 11, 13 on window 0; STRESS = 0.03 R per stop-loss exit.
+R-model inputs: 7 market-level columns (hour, dow, btc_ret24, btc_ret168, btc_d_ema200, xs_breadth_ema200, xs_mkt_ret24); 28132 hours with rows, 28084 with a 48 h target (equal-weight over >= 10 tier coins), P(up) 0.503, median coins per hour 58
+INTEGRITY R-0d (every chosen column is identical across the coins of an hour on ALL hours; share of hours where it is not, worst column) 0.0000 -> OK
+INTEGRITY R-0a (the control reproduces F0 of the P-series: n 2278 +-1, mean R +0.1172 +-0.002): n 2278, mean R +0.1172 -> OK
+INTEGRITY R-0b (the R-model's folds are S0's: 8 folds, same boundaries) -> OK
+INTEGRITY R-0c (3 shuffled-TRAIN-label refits, same code path: out-of-sample AUC 0.5210, 0.5021, 0.5011, mean 0.5081, block SE 0.0155, tolerance +-0.0800; a leak shows as an AUC far from 0.5) -> OK
+STAGE F-R (skill gate, prereg section 3): 17464 out-of-sample hours, 7-day-block bootstrap (2000 draws)
+  F-R1: AUC 0.5247 (SE 0.0184, t +1.34), rank IC vs M48 0.044, half-years with AUC > 0.5: 4/5 (need 4); by half: 2024H2 0.542 2025H1 0.555 2025H2 0.539 2026H1 0.461 2026H2 0.539
+  F-R2 baselines: train prior (constant) AUC 0.5000; sign of btc_d_ema200 (continuous) AUC 0.4700; S0 stance (long - short signals) AUC 0.5267; best = S0 stance (long - short signals), q - best = -0.0020, paired t -0.14
+  STAGE F-R: NOT PASSED -> the R-model STOPS (NEEDS DECISION): that is the answer; the trading arms R1 / R2 are NOT READ
+  AUC per refit window (report): [0.5247, 0.5216, 0.5229, 0.5244, 0.5254, 0.5236, 0.519, 0.5115]
+  calibration by decile of q (mean q -> share up, n): 0.38->0.47 (1747); 0.42->0.45 (1745); 0.44->0.41 (1745); 0.46->0.46 (1749); 0.48->0.48 (1746); 0.50->0.43 (1744); 0.52->0.44 (1749); 0.55->0.47 (1746); 0.61->0.56 (1743); 0.72->0.50 (1750)
+  correlation of q with S0's net stance (long - short signals): +0.555
+  share of out-of-sample hours by the train cut-offs (a value near 0 or 1 = R1 / R2 become a one-sided regime bet; report): fold 0: q >= train median 0.42, top tercile 0.26, bottom 0.36; fold 1: q >= train median 0.50, top tercile 0.29, bottom 0.34; fold 2: q >= train median 0.44, top tercile 0.26, bottom 0.36; fold 3: q >= train median 0.57, top tercile 0.41, bottom 0.25; fold 4: q >= train median 0.53, top tercile 0.38, bottom 0.36; fold 5: q >= train median 0.27, top tercile 0.13, bottom 0.53; fold 6: q >= train median 0.53, top tercile 0.27, bottom 0.35; fold 7: q >= train median 0.46, top tercile 0.30, bottom 0.40
+  BTC-48h direction printed alongside (report only, no gate): AUC of q vs sign(BTC 48 h return) 0.5237
+R1 / R2: NOT READ (stage F-R not passed)
+RMODEL VERDICTS: Stage F-R NOT PASSED | R1 NOT READ | R2 NOT READ
+MULTI-SEED CHECK (report only; the verdicts above are seed 7 x 8 windows; window 0 refit with each seed, S0 and the R-model):
+  seed 7: AUC 0.5247; N0 mean R +0.1172 (n 2278)
+  seed 11: AUC 0.5254; N0 mean R +0.1477 (n 2281)
+  seed 13: AUC 0.522; N0 mean R +0.1088 (n 2367)
+BATCH 2: skipped (MONTHLY_BATCH2=false)
+STABILITY OVER SHIFTED WINDOWS: not run separately (MONTHLY_RMODEL=true: the R-model block refits its control on the same shifted windows; its A0_k are those windows)
+monthly job finished: report_only REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published) - STRESS: 0.03 R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged): === T1.5 SPOT xs1-ref WALK-FORWARD REPORT ===
