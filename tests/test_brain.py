@@ -36,7 +36,7 @@ def test_proposer_blocks_repeats_near_duplicates_of_failures_and_paused_families
     assert got == [_prm('confidence'), _prm('regime'), _prm('drawdown'), _prm('confidence', 'regime'), _prm('confidence', 'drawdown'), _prm('regime', 'drawdown')]
     assert all(x['family'] == 'F-SIZE' for x in ideas)
     fams = {r['family']: r['reason'] for r in rej if r['params'] is None}
-    assert fams['F-EXIT'].startswith('family PAUSED') and fams['F-MKT'].startswith('family HUMAN') and fams['F-FILTER'].startswith('family NO_RUNNER')
+    assert fams['F-EXIT'].startswith('family PAUSED') and fams['F-MKT'].startswith('family HUMAN') and 'F-FILTER' not in fams     # F-FILTER is ACTIVE: its ideas come only from the autopsy
     four, rej4 = BR.propose([], STUDIES, max_ideas=4)
     assert [x['params'] for x in four] == got[:4] and sum('over the month budget' in r['reason'] for r in rej4) == 2
     ok_hist = [dict(id='RM1', status='DONE', verdict='PASS'), dict(id='I-001', status='DONE', verdict='PASS')]
