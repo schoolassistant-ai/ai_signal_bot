@@ -145,6 +145,15 @@ def _t(s):
     return str(s or '')
 
 
+def _realized(closes, t):
+    """(equity, peak) of the overlay's realized R curve using only the trades closed at or before t (in close order)."""
+    eq = peak = 0.0
+    for c_t, _, rm in sorted((c for c in closes if c[0] <= t), key=lambda c: c[0]):
+        eq += rm
+        peak = max(peak, eq)
+    return eq, peak
+
+
 def evaluate(w, trades_closed):
     """Pure: the winner's overlay over the champion book's CLOSED shadow trades (each with 'net_R', 'entry_time', 'brain_closed_t' and 'brain_cap').
     Returns {'n', 'base_R', 'over_R', 'diff', 'dd', 'skipped', 'capped', 'asked_mean', 'applied_mean'}."""
@@ -154,9 +163,8 @@ def evaluate(w, trades_closed):
     r = w['rule']
     base, over, asked, applied = [], [], [], []
     skipped = capped = 0
-    eq = peak = 0.0
     risk = float(config.RISK_PCT)
-    closes = []                                                     # (close time, applied risk pct) of trades taken so far, for the open-risk limit
+    closes = []                                                     # (close time, applied risk pct, R x applied) of the trades taken so far
     for s in rows:
         R = float(s['net_R'])
         base.append(R)
@@ -170,7 +178,8 @@ def evaluate(w, trades_closed):
             m = next((float(x['mult']) for x in r['rules'] if _match(x['when'], cap)), 1.0)
             asked.append(m)
             t_open = _t(s.get('entry_time'))
-            open_risk = sum(p for c_t, p in closes if c_t > t_open)
+            open_risk = sum(p for c_t, p, _ in closes if c_t > t_open)
+            eq, peak = _realized(closes, t_open)                     # no look-ahead: only trades already CLOSED at this open time
             a = m
             if eq < peak:
                 a = min(a, 1.0)                                     # no increase while the overlay book is below its peak
@@ -180,11 +189,9 @@ def evaluate(w, trades_closed):
             if a < m:
                 capped += 1
             applied.append(a)
-            closes.append((_t(s.get('brain_closed_t') or s.get('entry_time')), a * risk))
+            closes.append((_t(s.get('brain_closed_t') or s.get('entry_time')), a * risk, R * a))
             m = a
         over.append(R * m)
-        eq += R * m
-        peak = max(peak, eq)
     dd = 0.0
     e = p = 0.0
     for x in over:

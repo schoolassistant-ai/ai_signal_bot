@@ -119,3 +119,13 @@ def test_shadow_capture_only_for_the_champion_with_the_flag(monkeypatch, tmp_pat
     sig2 = {}
     shadow._brain_capture(sig2, X, 0, 'LONG', pred)                                   # never raises, nothing stored
     assert sig2 == {}
+
+
+def test_below_peak_uses_only_trades_closed_before_the_open(monkeypatch):
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    # t1 wins but closes on day 5; t2 loses and closes on day 2; t3 opens on day 3: realized curve at day 3 = only t2 (-1) -> below peak 0 -> capped to 1.
+    # t4 opens on day 6: realized = t2 -1, then t1 +1.429 -> 0.429 = peak -> 1.429 allowed.
+    trades = [_tr(1, 1.0, {'side': 1, 'ret24': 1}, close_i=5), _tr(2, -1.0, {'side': 1, 'ret24': 1}, close_i=2),
+              _tr(3, 1.0, {'side': 1, 'ret24': 1}, close_i=4), _tr(6, 1.0, {'side': 1, 'ret24': 1}, close_i=7)]
+    ev = BO.evaluate(_w(SIZE), trades)
+    assert ev['capped'] == 1 and ev['applied_mean'] == pytest.approx((1.429 + 1.429 + 1.0 + 1.429) / 4)
