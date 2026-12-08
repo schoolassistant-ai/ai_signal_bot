@@ -24,3 +24,4 @@ TOURNAMENT,Shadow tournament plumbing,INFRA,DROPPED,dropped by Ahmed 2026-12-07 
 AUTOPILOT,"Research autopilot (""brain"") design",INFRA,FROZEN,design v1.1 accepted (Ahmed 2026-12-08),2026-12-07,,docs/RESEARCH_AUTOPILOT.md,,brain v1 (rm/B-brain-v1); F-SIZE template review,
 FUT1,fut1 futures challenger (shadow vs live model),SHADOW,DROPPED,worse than live with evidence: -0.56 R over 528 h; not a promotion candidate,2026-11-11,2026-12-08,-,"/shadow report (Lane A, 2026-12-08)",-,
 R-MODEL-V3,R-model v3: + funding / premium / OI (archive),S2,FROZEN,-,2026-12-08,,research/PREREG_DRAFT_R_MODEL_V3.md,,"download-only job, then the study run",
+S0-PANEL,S0 + BTC / ETH multi-horizon panel (model features),S0,DRAFT,-,2026-12-08,,research/PREREG_DRAFT_S0_BTC_PANEL.md,,Ahmed reviews the draft; after R-model v3,
