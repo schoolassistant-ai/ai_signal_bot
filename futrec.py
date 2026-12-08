@@ -8,13 +8,19 @@ and no config module: its settings come from FUTREC_* environment variables. Eve
 Files: <FUTREC_DATA_DIR>/<series>/dt=YYYY-MM-DD/part-HH.jsonl.gz (gzip JSON lines: parquet needs pyarrow, which is not a dependency; the layout is the design's, the format converts later), written temp ->
 fsync -> rename, plus dt=YYYY-MM-DD/manifest.json (rows, gaps, sha256 per file). Every row carries ts_exchange and ts_received (ms); a failed poll writes an explicit gap row, never an interpolation.
 A 418/429 stops the cycle at once (the rest of the hour is gap rows) and nothing is sent until the ban's Retry-After has passed. Not in this slice: ratios / taker / liquidations / depth, the bucket upload
-and the 14-day volume pruning (nothing is deleted until the upload exists). Never trades, never touches an account."""
+and the 14-day volume pruning (nothing is deleted until the upload exists). Never trades, never touches an account.
+
+A42 (Ahmed 2026-12-08): every hour the volume's use is checked after the cycle and reported through the existing healthchecks check (no Telegram in this
+service): >= FUTREC_DISK_WARN_PCT (80) a normal ping carrying 'disk N%' in its body (quiet: visible in healthchecks' log) + a log warning, >= FUTREC_DISK_FAIL_PCT (90)
+a /fail ping (loud: healthchecks alerts). Optional pruning, OFF by default because deleted research data is lost (there is no upload yet): FUTREC_PRUNE_AT_PCT > 0
+deletes the OLDEST whole days (every series + that day's manifest) while the volume is above that percentage, never today or yesterday."""
 import gzip
 import hashlib
 import json
 import logging
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -43,6 +49,68 @@ def enabled():
 
 def data_dir():
     return _env('FUTREC_DATA_DIR', os.path.join(_env('DATA_DIR', 'data'), 'futrec'))
+
+
+def _pct_env(name, default):
+    try:
+        v = float(_env(name, str(default)))
+        return v if 0 <= v <= 100 else default
+    except ValueError:
+        return default
+
+
+def disk_pct(root, usage=shutil.disk_usage):
+    u = usage(root)
+    return 100.0 * u.used / u.total if u.total else 0.0
+
+
+def day_dirs(root):
+    """{'YYYY-MM-DD': [paths]} of every series' dt= folder plus the day's manifest file."""
+    out = {}
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return out
+    for series in names:
+        sd = os.path.join(root, series)
+        if os.path.islink(sd) or not os.path.isdir(sd):
+            continue
+        for n in os.listdir(sd):
+            if n.startswith('dt=') and re.fullmatch(r'dt=\d{4}-\d{2}-\d{2}(\.json)?', n):
+                if not os.path.islink(os.path.join(sd, n)):
+                    out.setdefault(n[3:13], []).append(os.path.join(sd, n))
+    return out
+
+
+def prune(root, at_pct, now, usage=shutil.disk_usage):
+    """Delete the oldest whole days while the volume is above at_pct (never today / yesterday UTC). Returns the days deleted. Never raises."""
+    gone = []
+    if at_pct < 50:                                   # review: a typo (8 for 80) must never wipe the history; below 50 = off
+        return gone
+    if os.path.abspath(root) in (os.path.abspath(os.sep), os.path.abspath(_env('DATA_DIR', 'data'))):
+        log.warning('futrec: pruning refused (the data root is not a futrec folder)')
+        return gone
+    keep = {_day(now), _day(now - 86400)}
+    try:
+        for day in sorted(day_dirs(root))[:1]:        # at most ONE day per hourly check
+            if disk_pct(root, usage) <= at_pct or day in keep:
+                break
+            for pth in day_dirs(root).get(day, []):
+                if os.path.isdir(pth):
+                    shutil.rmtree(pth, ignore_errors=True)
+                else:
+                    try:
+                        os.remove(pth)
+                    except OSError:
+                        pass
+            if day in day_dirs(root):
+                log.warning('futrec: day %s could not be deleted - pruning stopped', day)
+                break
+            gone.append(day)
+            log.warning('futrec: pruned day %s (volume above %.0f%%)', day, at_pct)
+    except Exception as e:  # noqa: BLE001
+        log.warning('futrec: pruning stopped (%s)', e.__class__.__name__)
+    return gone
 
 
 def min_volume():
@@ -196,6 +264,7 @@ class Recorder:
         self.hc_url = hc_url if hc_url is not None else _env('FUTREC_HEALTHCHECK_URL', '')
         self.last_set = None
         self.stop = threading.Event()
+        self.usage = shutil.disk_usage
 
     def _stamp(self, ts):
         return int(ts * 1000)
@@ -225,11 +294,13 @@ class Recorder:
         except Banned as b:
             self._gap_all(entry, rows_gap, ts, f'banned until {b.until:.0f}')
             self._finish(ts, m, hh, entry)
+            self._ping({'gaps': -1})                  # A42: only a full volume pings (/fail) in an hour that recorded nothing
             return entry
         except Exception as e:  # noqa: BLE001
             log.warning('futrec: universe read failed (%s)', e.__class__.__name__)
             self._gap_all(entry, rows_gap, ts, f'universe read failed: {e.__class__.__name__}')
             self._finish(ts, m, hh, entry)
+            self._ping({'gaps': -1})
             return entry
         rec = set(recorded)
         prem, prem_gap = [], 0
@@ -292,11 +363,36 @@ class Recorder:
         except Exception as e:  # noqa: BLE001
             log.warning('futrec: manifest not written (%s)', e.__class__.__name__)
 
-    def _ping(self, entry):
-        if not self.hc_url or entry.get('gaps', 0) < 0:
-            return                            # a ban / a failed universe read: no 'alive' ping for an hour that recorded nothing
+    def disk_check(self):
+        """A42: (level, pct) with level 'ok' | 'warn' | 'fail'; prunes first when FUTREC_PRUNE_AT_PCT is set. Never raises."""
         try:
-            requests.get(self.hc_url, timeout=10)
+            prune(self.root, _pct_env('FUTREC_PRUNE_AT_PCT', 0), self.clock(), self.usage)
+            pct = disk_pct(self.root, self.usage)
+        except Exception as e:  # noqa: BLE001
+            log.warning('futrec: disk check failed (%s)', e.__class__.__name__)
+            return 'ok', None
+        if pct >= _pct_env('FUTREC_DISK_FAIL_PCT', 90):
+            log.error('futrec: volume %.0f%% full', pct)
+            return 'fail', pct
+        if pct >= _pct_env('FUTREC_DISK_WARN_PCT', 80):
+            log.warning('futrec: volume %.0f%% full', pct)
+            return 'warn', pct
+        return 'ok', pct
+
+    def _ping(self, entry):
+        level, pct = self.disk_check()
+        if not self.hc_url:
+            return
+        try:
+            if level == 'fail':
+                requests.post(self.hc_url.rstrip('/') + '/fail', data=f'futrec disk {pct:.0f}% full'.encode(), timeout=10)
+                return                        # loud even in an hour that recorded nothing: a full volume is why it recorded nothing
+            if entry.get('gaps', 0) < 0:
+                return                        # a ban / a failed universe read: no 'alive' ping for an hour that recorded nothing
+            if level == 'warn':
+                requests.post(self.hc_url, data=f'futrec disk {pct:.0f}% full'.encode(), timeout=10)
+            else:
+                requests.get(self.hc_url, timeout=10)
         except Exception as e:  # noqa: BLE001
             log.warning('futrec: healthcheck ping failed (%s)', e.__class__.__name__)       # the class only: the URL is a capability
 
