@@ -59,6 +59,12 @@ def text(facts, recon, drift_last, hc, hc_err, brain_rows, brain_err, now):
     w = week_stats(f.get('closed'), now)
     need = []
     lines = [f'🗓 <b>ملخص الأسبوع</b> (آخر 7 أيام لحد {now:%Y-%m-%d %H:%M} UTC)', '']
+    blind = False
+    if f.get('facts_error'):                                        # review 1: never an "all clear" built on missing facts
+        blind = True
+        need.append(f"بيانات البوت مش متاحة ({html.escape(str(f['facts_error']))}) - الأرقام تحت ناقصة، شوف /s")
+    elif f.get('lock_timeout'):
+        need.append('بيانات البوت اتقرت من غير القفل - ممكن تكون متأخرة لحظة')
 
     # P&L + trades
     usd = '' if w['usd'] is None else f" | {_f(w['usd'])}$"
@@ -74,13 +80,14 @@ def text(facts, recon, drift_last, hc, hc_err, brain_rows, brain_err, now):
         need.append(f"البوت مش على AUTO ({html.escape(str(f.get('mode')))})")
     if f.get('daily_blocked'):
         need.append('حد الخسارة اليومي واقف')
-    if f.get('sl_missing'):
-        need.append('صفقة مفتوحة من غير SL مسجل: ' + ', '.join(html.escape(s) for s in f['sl_missing'][:MAX_LIST]))
+    sl_bad = sorted(set(f.get('sl_missing') or []) | set((recon or {}).get('sl_none') or []))       # review 5: the reconciler's SL_NONE too
+    if sl_bad:
+        need.append('صفقة مفتوحة من غير SL: ' + ', '.join(html.escape(str(s)) for s in sl_bad[:MAX_LIST]))
 
     # reconciler
     lines.append('')
     if not recon:
-        lines.append('🔎 المطابقة: مفيش تشغيل لسه (RECONCILER_ENABLED؟)')
+        lines.append('🔎 المطابقة: مفيش تشغيل من آخر restart')
     else:
         age = _age_h(recon.get('at'), now)
         stale = age is None or age > STALE_MONITOR_H
@@ -88,12 +95,14 @@ def text(facts, recon, drift_last, hc, hc_err, brain_rows, brain_err, now):
                      + (' - ⚠️ قديم، المطابقة اليومية مش شغالة' if stale else ''))
         if recon.get('crit'):
             need.append('المطابقة لاقت crit - شوف /reconcile')
+        if recon.get('ok') is False:
+            need.append('آخر تشغيل للمطابقة فشل - شوف /reconcile')
         if stale:
             need.append('المطابقة اليومية مش شغالة')
 
     # drift
     if not drift_last:
-        lines.append('📉 التراجع: مفيش تشغيل لسه (DRIFT_ENABLED؟)')
+        lines.append('📉 التراجع: مفيش تشغيل من آخر restart')
     else:
         books = ', '.join(f"{html.escape(str(b.get('book')))}={html.escape(str(b.get('verdict')))}" for b in (drift_last.get('books') or [])[:MAX_LIST]) or '—'
         fe = (drift_last.get('features') or {}).get('verdict', '—')
@@ -102,6 +111,8 @@ def text(facts, recon, drift_last, hc, hc_err, brain_rows, brain_err, now):
                      + (' - ⚠️ قديم' if age is None or age > STALE_MONITOR_H else ''))
         if any(b.get('verdict') == 'ALERT' for b in drift_last.get('books') or []) or fe == 'ALERT':
             need.append('فحص التراجع فيه ALERT - شوف /drift')
+        if drift_last.get('error'):
+            need.append('آخر تشغيل لفحص التراجع فشل - شوف /drift')
 
     # healthchecks
     if hc is None:
@@ -125,7 +136,7 @@ def text(facts, recon, drift_last, hc, hc_err, brain_rows, brain_err, now):
             need.append(f"قرار للعقل: {html.escape(str(r.get('id')))} {html.escape(str(r.get('title'))[:80])}")
 
     lines.append('')
-    if need:
+    if need or blind:
         lines.append('👉 <b>محتاج منك:</b>')
         lines.extend(f'• {n}' for n in need)
     else:
@@ -176,7 +187,7 @@ def run_once(facts_fn, now, hc_fn=None, brain_fn=None):
             facts = facts_fn() or {}
         except Exception as e:  # noqa: BLE001
             log.warning('weekly summary: facts unavailable (%s)', e.__class__.__name__)
-            facts = {}
+            facts = {'facts_error': e.__class__.__name__}
         import drift
         import reconciler
         import status_export

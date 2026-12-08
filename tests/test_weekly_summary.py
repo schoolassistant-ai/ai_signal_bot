@@ -69,11 +69,11 @@ def test_text_lists_everything_that_needs_ahmed_and_survives_missing_parts():
     t = WS.text(_facts(mode='MANUAL', daily_blocked=True, sl_missing=['BTCUSDT'], rolling_R=-0.07), dict(RECON, crit=1, at='2026-12-10T00:30:00'),
                 {'at': '2026-12-13T00:40:00', 'books': [{'book': 'live', 'verdict': 'ALERT'}], 'features': {}},
                 [{'name': 'bot', 'status': 'down'}], None, [], None, NOW)
-    for s in ('البوت مش على AUTO (MANUAL)', 'حد الخسارة اليومي واقف', 'من غير SL مسجل: BTCUSDT', 'قريب من حد الإيقاف', 'المطابقة لاقت crit',
+    for s in ('البوت مش على AUTO (MANUAL)', 'حد الخسارة اليومي واقف', 'من غير SL: BTCUSDT', 'قريب من حد الإيقاف', 'المطابقة لاقت crit',
               'المطابقة اليومية مش شغالة', 'فحص التراجع فيه ALERT', 'فيه check واقف'):
         assert s in t, s
     t = WS.text({}, None, None, None, 'no key', None, 'missing', NOW)
-    assert 'مفيش تشغيل لسه' in t and 'healthchecks: مش متاح (no key)' in t and 'العقل: مش متاح (missing)' in t
+    assert 'مفيش تشغيل من آخر restart' in t and 'healthchecks: مش متاح (no key)' in t and 'العقل: مش متاح (missing)' in t
     assert '✅ مفيش حاجة محتاجاك' in t
     assert '&lt;b&gt;' in WS.text(_facts(mode='<b>'), None, None, None, 'x', [], None, NOW)
 
@@ -112,10 +112,52 @@ def test_module_is_read_only():
 def test_bot_facts_are_read_only_and_need_the_flag(monkeypatch):
     import bot
     st = {'open': [{'live_status': 'open', 'futures': 'ETHUSDT', 'live_sl_missing': True}],
-          'closed': [{'live_status': 'closed', 'live_realized_R': 1.0, 'live_realized_pnl_usdt': 5.0, 'live_closed_at': '2026-12-12T00:00:00'}], 'mode': 'AUTO'}
+          'closed': [{'live_status': 'closed', 'live_realized_R': 1.0, 'live_realized_pnl_usdt': 5.0, 'live_pnl_source': 'binance', 'live_closed_at': '2026-12-12T00:00:00'},
+                     {'live_status': 'closed', 'live_realized_R': 0.5, 'live_realized_pnl_usdt': 9.0, 'live_pnl_source': 'estimate', 'live_closed_at': '2026-12-12T01:00:00'}],
+          'mode': 'AUTO'}
     monkeypatch.setattr(bot, 'STATE', st)
     before = json.dumps(st, sort_keys=True)
     f = bot._weekly_summary_facts()
-    assert f['open_n'] == 1 and f['sl_missing'] == ['ETHUSDT'] and f['closed'][0]['usd'] == 5.0 and f['mode'] == 'AUTO'
+    assert f['open_n'] == 1 and f['sl_missing'] == ['ETHUSDT'] and f['closed'][0]['usd'] == 5.0 and f['closed'][1]['usd'] is None and f['mode'] == 'AUTO'
+    assert f['lock_timeout'] is False
     assert json.dumps(st, sort_keys=True) == before
     assert 'if config.WEEKLY_SUMMARY:' in inspect.getsource(bot.run_cycle)
+
+
+def test_missing_facts_are_never_an_all_clear(_env):
+    t = WS.text({'facts_error': 'RuntimeError'}, RECON, DRIFT, HC, None, [], None, NOW)
+    assert '• بيانات البوت مش متاحة (RuntimeError) - الأرقام تحت ناقصة، شوف /s' in t and '✅' not in t
+    assert 'من غير القفل' in WS.text(_facts(lock_timeout=True), RECON, DRIFT, HC, None, [], None, NOW)
+    WS.run_once(lambda: (_ for _ in ()).throw(RuntimeError()), NOW, lambda: (HC, None), lambda: ([], None))
+    assert 'بيانات البوت مش متاحة (RuntimeError)' in _env[-1]
+
+
+def test_failed_monitor_runs_and_reconciler_sl_none_need_ahmed():
+    t = WS.text(_facts(), dict(RECON, ok=False, sl_none=['SOLUSDT']), dict(DRIFT, error='KeyError'), HC, None, [], None, NOW)
+    for s in ('آخر تشغيل للمطابقة فشل', 'آخر تشغيل لفحص التراجع فشل', 'صفقة مفتوحة من غير SL: SOLUSDT'):
+        assert s in t, s
+
+
+def test_names_and_titles_are_escaped():
+    t = WS.text(_facts(), RECON, DRIFT, [{'name': '<x>', 'status': 'down'}], None,
+                [{'id': 'Q<1', 'title': '<i>t', 'status': 'queued', 'needs_ahmed': 'yes'}], None, NOW)
+    assert '&lt;x&gt;' in t and 'Q&lt;1 &lt;i&gt;t' in t and '<x>' not in t
+
+
+def test_a_text_error_sends_nothing_and_does_not_mark(monkeypatch, _env):
+    monkeypatch.setattr(WS, 'text', lambda *a: (_ for _ in ()).throw(ValueError()))
+    assert WS.run_once(_facts, NOW, lambda: (HC, None), lambda: ([], None)) is None and _env == []
+    assert not os.path.exists(os.path.join(config.DATA_DIR, 'weekly_summary.json'))
+
+
+def test_thread_path_and_second_thread_guard(monkeypatch, _env):
+    monkeypatch.setattr(config, 'WEEKLY_SUMMARY', True)
+    monkeypatch.setattr(WS, 'run_once', lambda facts_fn, now: None)
+    th = WS.maybe_weekly(_facts, now=NOW)
+    th.join(5)
+    assert th.name == 'weekly-summary'
+    WS._LOCK.acquire()
+    try:
+        assert WS.maybe_weekly(_facts, now=NOW) is None
+    finally:
+        WS._LOCK.release()

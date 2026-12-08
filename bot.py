@@ -2134,13 +2134,14 @@ def _weekly_summary_facts():
     try:
         rows = list(STATE.get('open') or []) + list(STATE.get('closed') or [])
         st = {'open': list(STATE.get('open') or []), 'closed': list(STATE.get('closed') or [])}
-        closed = [dict(R=s.get('live_realized_R'), usd=s.get('live_realized_pnl_usdt'), closed_at=s.get('live_closed_at'), exit=s.get('live_exit_reason'))
+        closed = [dict(R=s.get('live_realized_R'), usd=(s.get('live_realized_pnl_usdt') if s.get('live_pnl_source') == 'binance' else None),   # review 3: as the daily report
+                       closed_at=s.get('live_closed_at'), exit=s.get('live_exit_reason'))
                   for s in rows if s.get('live_status') == 'closed' and s.get('live_realized_R') is not None]
         live_open = [s for s in rows if s.get('live_status') == 'open']
         blocked, _ = execution.live_daily_loss_blocked(st)
         return dict(closed=closed, open_n=len(live_open), sl_missing=[str(s.get('futures') or s.get('symbol')) for s in live_open if s.get('live_sl_missing')],
                     mode=STATE.get('mode', 'MANUAL'), daily_blocked=blocked, rolling_R=execution.live_rolling_avg_R(st),
-                    rolling_window=config.LIVE_ROLLING_WINDOW_TRADES, rolling_threshold=config.LIVE_ROLLING_AVG_R_THRESHOLD)
+                    rolling_window=config.LIVE_ROLLING_WINDOW_TRADES, rolling_threshold=config.LIVE_ROLLING_AVG_R_THRESHOLD, lock_timeout=not got)
     finally:
         if got:
             trades.LOCK.release()
