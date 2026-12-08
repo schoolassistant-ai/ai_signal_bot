@@ -308,6 +308,8 @@ def refresh_universe(force=False):
             except Exception as e:  # noqa: BLE001
                 log.warning('spotfeed universe failed (%s) - REST', e.__class__.__name__)
         if rows is None:
+            if _feed_only_release('the universe'):         # A45: never a spot REST call from a :01 feed-only cycle
+                raise RuntimeError('shutdown during the feed fallback wait')
             try:
                 rows = binance.universe()
             except Exception as e:  # noqa: BLE001
@@ -361,7 +363,9 @@ FETCH_STATE = {'aborted': False, 'reason': None}
 
 
 _HOURLY = {'on': False}      # B: set by _run_hourly_cycle only - RUN_NOW/tests/manual calls never wait
-FETCH_TIMING_STATS = {'early_ok': 0, 'fallback': 0, 'fallback_ok': 0}   # A38: since this process started; shown by /weight
+FETCH_TIMING_STATS = {'early_ok': 0, 'fallback': 0, 'fallback_ok': 0, 'feed_ok': 0, 'feed_fallback': 0}   # A38/A45: since this process started; shown by /weight
+_FEED_ONLY = {'on': False, 'shutdown': False, 'fetched': False}       # A45: True while the hourly cycle runs at :01 on feed data alone - NO spot REST call may be sent; a path that needs one first waits
+                                 # for the normal :03-:05 window (_feed_only_release). Cleared by _run_hourly_cycle too.
 _EARLY_ATTEMPT = {'on': False}   # A39: True from the :01:15 window until that first fetch returns (a ban alert then promises the :07 retry); cleared by _run_hourly_cycle too
 
 
@@ -377,8 +381,80 @@ def fetch_window_delay(now_epoch, jitter):
     return max(0.0, config.FETCH_START_MIN_SECOND + jitter - into_hour)
 
 
+def _feed_timing():
+    """A45: True only for the hourly cycle with FETCH_TIMING=feed and SPOT_FEED=on (any other mode keeps its own timing)."""
+    return _HOURLY['on'] and config.FETCH_TIMING == 'feed' and config.SPOT_FEED == 'on'
+
+
+def _feed_ready():
+    """A45: (ok, why). Reads of the feed and of the bot's own state, NO spot request (a universe older than 6 h is built by the feed, whose futures map may
+    read /fapi exchangeInfo - never spot): the universe (the cached one while fresh, else the feed's), every coin's
+    closed candle for this hour (>= SPOTFEED_MIN_COVERAGE of the coins, and every must-have coin: BTC, open positions, TRAIN coins) and the feed's prices for
+    every coin the price check needs. Never raises."""
+    try:
+        feed = _spot_feed()
+        if feed is None:
+            return False, 'no feed'
+        feed.flush_pending()                                         # review 5: WS candles queued in the last seconds count, as in frames()
+        fresh = UNIVERSE['rows'] and time.time() - UNIVERSE['ts'] <= 6 * 3600
+        rows = UNIVERSE['rows'] if fresh else feed.universe()
+        if not rows:
+            return False, 'universe'
+        with trades.LOCK:
+            open_syms = [o['symbol'] for o in STATE['open']]
+        train_syms = [s.strip().upper() + 'USDT' for s in config.TRAIN_SYMBOLS if s.strip()]
+        symbols = list(dict.fromkeys(['BTCUSDT'] + [r['symbol'] for r in rows] + open_syms + train_syms))
+        target = feed.target_t()
+        served = {s for s in symbols if feed._feed_frame(s, target) is not None}
+        if not _must_have_frames() <= served:
+            return False, 'must-have coins'
+        if len(served) < config.SPOTFEED_MIN_COVERAGE * len(symbols):
+            return False, f'coverage {len(served)}/{len(symbols)}'
+        info = {r['symbol']: r for r in rows}
+        if feed.prices([s for s in served if (info.get(s) or {}).get('futures')]) is None:
+            return False, 'prices'
+        return True, None
+    except Exception as e:  # noqa: BLE001
+        return False, e.__class__.__name__
+
+
+def _feed_only_release(why):
+    """A45: a path of a :01 feed-only cycle needs spot REST after all -> wait for the normal :03-:05 window first (never a REST call in the rush minutes),
+    then allow REST for the rest of this cycle. A no-op outside a feed-only cycle."""
+    if not _FEED_ONLY['on']:
+        return False
+    _FEED_ONLY['on'] = False
+    FETCH_TIMING_STATS['feed_fallback'] += 1
+    delay = fetch_window_delay(time.time(), random.uniform(0, config.FETCH_START_JITTER_SECONDS))
+    log.warning('fetch timing feed: %s needs spot REST - waiting %.0fs for the normal window', why, delay)
+    if delay > 0:
+        SHUTDOWN.wait(delay)
+    if SHUTDOWN.is_set():                                            # review 2: SIGTERM during the wait -> no REST, no fetch, no new entries
+        _FEED_ONLY['shutdown'] = True
+        return True
+    return False
+
+
 def _wait_for_fetch_window():
     if not _HOURLY['on']:
+        return
+    if _feed_timing():                     # A45 (Ahmed 2026-12-08)
+        delay = max(0.0, config.FETCH_FEED_SECOND - time.time() % 3600)
+        if delay > 0:
+            log.info('hourly cycle: waiting %.0fs for the feed check (:%02d)', delay, config.FETCH_FEED_SECOND // 60)
+            SHUTDOWN.wait(delay)
+        if SHUTDOWN.is_set():
+            return
+        ok, why = _feed_ready()
+        if ok:
+            _FEED_ONLY['on'] = True
+            log.info('fetch timing feed: the feed covers this cycle - running now, no spot REST')
+            return
+        FETCH_TIMING_STATS['feed_fallback'] += 1
+        delay = fetch_window_delay(time.time(), random.uniform(0, config.FETCH_START_JITTER_SECONDS))
+        log.info('fetch timing feed: not ready (%s) - waiting %.0fs for the normal window', why, delay)
+        if delay > 0:
+            SHUTDOWN.wait(delay)
         return
     if _early_timing():                    # A38: :01:15, no jitter (Ahmed 2026-12-07)
         _EARLY_ATTEMPT['on'] = True
@@ -479,6 +555,9 @@ def _fetch_market(symbols, wait_out=True):
         return fetch_all(syms) if wait_out else fetch_all(syms, wait_out=False)
     feed = _spot_feed()
     if feed is None:
+        if _feed_only_release('the candles'):                       # review 1
+            FETCH_STATE.update(aborted=True, reason='shutdown')
+            return {}
         return _rest(symbols)
     try:
         feed.set_population(symbols)
@@ -495,7 +574,18 @@ def _fetch_market(symbols, wait_out=True):
         served, missing = feed.frames(symbols)
     except Exception as e:  # noqa: BLE001
         log.warning('spotfeed: frames failed (%s) - REST for everything', e.__class__.__name__)
+        if _feed_only_release('the candles'):                       # review 1
+            FETCH_STATE.update(aborted=True, reason='shutdown')
+            return {}
         return _rest(symbols)
+    if missing and _FEED_ONLY['on']:
+        have = set(served)
+        if _must_have_frames() <= have and len(have) >= config.SPOTFEED_MIN_COVERAGE * len(symbols):
+            log.info('fetch timing feed: %d coin(s) not in the feed this hour - no frame for them (no spot REST at :01)', len(missing))
+            missing = []
+        elif _feed_only_release('the candles'):
+            FETCH_STATE.update(aborted=True, reason='shutdown')
+            return {}
     rest = _rest(missing) if missing else {}
     merged = {}
     for s in symbols:                      # the same order the REST path produces
@@ -522,6 +612,11 @@ def _fetch_timing_text():
         return (f"⏱️ وقت الجلب الحالي: بدري :{config.FETCH_EARLY_SECOND // 60:02d}:{config.FETCH_EARLY_SECOND % 60:02d} "
                 f"(ولو اتحظر نعيد {at}) - من آخر تشغيل: نجح بدري {st['early_ok']} | "
                 f"اتعاد {at} {st['fallback']} (نجح {st['fallback_ok']})")
+    if config.FETCH_TIMING == 'feed':
+        if config.SPOT_FEED != 'on':
+            return '⏱️ وقت الجلب الحالي: feed - مش شغال لأن SPOT_FEED مش on، فالعادي (:03-:05)'
+        return (f"⏱️ وقت الجلب الحالي: feed {_mmss(config.FETCH_FEED_SECOND)} من غير أي طلب spot لو الـ feed مغطي كله، وإلا العادي (:03-:05) - "
+                f"من آخر تشغيل: من الـ feed {st['feed_ok']} | رجع للعادي {st['feed_fallback']}")
     return '⏱️ وقت الجلب الحالي: العادي (:03-:05)'
 
 
@@ -546,6 +641,8 @@ def _spot_prices(required=None):
                 return p
         except Exception:  # noqa: BLE001
             pass
+    if _feed_only_release('the price check'):              # A45
+        raise RuntimeError('shutdown during the feed fallback wait')     # -> price_check_failed: no new signals
     return binance.spot_prices()
 
 
@@ -568,8 +665,13 @@ def _price_scale_and_mismatches(info, data):
     Never changes entry/SL/TP/edge math (still computed off the closed candle), only which coins
     can get a signal and how prices are displayed."""
     try:
-        fut_prices = binance.futures_prices()
-        spot_prices = _spot_prices([s for s, i in info.items() if i.get('futures') and data.get(s) is not None])
+        req = [s for s, i in info.items() if i.get('futures') and data.get(s) is not None]
+        if _FEED_ONLY['on']:                                         # A45 review 3: spot first, so a fallback wait never leaves the futures prices minutes old
+            spot_prices = _spot_prices(req)
+            fut_prices = binance.futures_prices()
+        else:
+            fut_prices = binance.futures_prices()
+            spot_prices = _spot_prices(req)
     except Exception as e:
         log.warning('futures/spot prices unavailable this cycle (%s) - cannot verify contract '
                     'scales, no new signals this cycle', e)
@@ -1619,6 +1721,8 @@ def run_cycle():
         log.warning('universe refresh failed (%s) - %s', e, f'using the cached {len(rows)} coins' if rows else 'no cached universe, skipping signals')
         if not rows:
             return 'no universe (market data unavailable)'
+    if _FEED_ONLY['shutdown']:
+        return None                                                  # A45 review 2: SIGTERM during a feed fallback wait - no fetch, no new entries
     info = {r['symbol']: r for r in rows}
     open_syms = {o['symbol'] for o in STATE['open']}
     # TRAIN_SYMBOLS: fetched every cycle too (reference only, never a signal candidate) so the
@@ -1656,6 +1760,10 @@ def run_cycle():
             FETCH_TIMING_STATS['fallback_ok'] += 1
     elif early and not FETCH_STATE['aborted'] and 'BTCUSDT' in data:
         FETCH_TIMING_STATS['early_ok'] += 1
+    elif _FEED_ONLY['on'] and not FETCH_STATE['aborted'] and 'BTCUSDT' in data:
+        _FEED_ONLY['fetched'] = True                      # A45: counted as a feed hour at the end, only if no later path needed spot REST (review 6)
+    if _FEED_ONLY['shutdown']:
+        return None                                                  # A45 review 2
     if FETCH_STATE['aborted'] or 'BTCUSDT' not in data:
         # T0.4e: no signals this cycle (no follow-up, no no_data_count, no new entries) - but the exchange
         # maintenance already ran above, so closes are still finalized and the SL/TP are still checked.
@@ -3654,6 +3762,9 @@ def _run_hourly_cycle():
     finally:
         _HOURLY['on'] = False
         _EARLY_ATTEMPT['on'] = False
+        if _FEED_ONLY['on'] and _FEED_ONLY['fetched']:
+            FETCH_TIMING_STATS['feed_ok'] += 1
+        _FEED_ONLY.update(on=False, shutdown=False, fetched=False)
         _CYCLE_RUNNING['v'] = False
 
 
