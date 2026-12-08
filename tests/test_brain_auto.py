@@ -126,9 +126,9 @@ def _tpl(tmp_path, filt_frozen=True):
     for f in ('F-SIZE', 'F-FILTER'):
         src = open(os.path.join(BR.TEMPLATES, f + '.md'), encoding='utf-8').read()
         if f == 'F-FILTER':
-            assert 'TEMPLATE STATUS: DRAFT' in src                                               # the repo template waits for Ahmed's OK
-            if filt_frozen:
-                src = src.replace('TEMPLATE STATUS: DRAFT', BR.FROZEN_MARK + ' (test copy)')
+            assert BR.FROZEN_MARK + ' 2026-12-08' in src                                         # frozen by Ahmed's OK 2026-12-08
+            if not filt_frozen:
+                src = src.replace(BR.FROZEN_MARK, 'TEMPLATE STATUS: DRAFT')
         (d / (f + '.md')).write_text(src, encoding='utf-8')
     return str(d)
 
