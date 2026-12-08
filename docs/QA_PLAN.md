@@ -77,7 +77,7 @@ Never drilled on live: SL removal, a forced close, the equity stop, a ban. Those
 
 ### 5. Monthly refit dry run before 2027-01-02 (LB runs it, LA checks the alert path)
 - **Run:** one forced run of the NORMAL monthly path on the trainer service with all the new code (brain v1, `feature_ref.json`, the PIT exclusion), set up exactly as on 01-02 but with publish OFF.
-  - Settings: `MONTHLY_FORCE_RUN=true`, `MONTHLY_PUBLISH=false`, `MONTHLY_BRAIN=true`. Lane B lists the full set in its report.
+  - Settings: `MONTHLY_FORCE_RUN=true`, `MONTHLY_PUBLISH=false`; the brain part runs as its own report-only run (`MONTHLY_BRAIN=true` + `MONTHLY_BRAIN_MONTH`). Lane B sends the exact variable set (pending).
   - Time it between :10 and :50, never on the 2nd of the month 03:00–06:00.
   - After the run: `MONTHLY_FORCE_RUN` back to false.
 - **Pass when:**
@@ -91,13 +91,15 @@ Never drilled on live: SL removal, a forced close, the equity stop, a ban. Those
   - If the trainer has no healthchecks check of its own yet, that is a FAIL to fix on 12-11.
 
 ### 6. The brain every month by itself (LB)
-- **Variable that stays on permanently:** `MONTHLY_BRAIN=true` on the trainer service (report-only, never publishes a model, never touches the bot).
+- **Variable that stays on permanently:** `MONTHLY_BRAIN_AUTO=true` on the trainer service (Lane B, being built; report-only, never publishes a model, never touches the bot). `MONTHLY_BRAIN=true` alone does nothing in the normal path.
+  - **Ahmed's decisions:** set `MONTHLY_BRAIN_AUTO=true`, and change the trainer cron to `20 3 2,3,4,5 * *`. Day 4: the brain proposes, freezes (preregs uploaded before any number), runs and uploads. Day 5: the brain's dead-man check.
+  - **Push rule that follows:** no master push 03:00–06:00 UTC on days 2, 3, 4 and 5 of each month.
   - `MONTHLY_FUTARCHIVE_FETCH` stays as Lane B recommends in its report.
   - `MONTHLY_DRIFT_CALIB` runs once for the calibration, then goes off.
 - **Alert path:**
   - the monthly Telegram digest carries a `BRAIN:` line (OK / NOT RUN + reason / FAILED);
   - `BRAIN UPLOAD: FAILED` shows in the same message;
-  - a whole-run failure is caught by the day-3 dead-man.
+  - a whole-run failure is caught by the day-3 dead-man; a failed or missing brain month by the day-5 brain dead-man (research-channel alert).
 - **On the dashboard:** the Brain panel shows the month (after `STATUS_EXPORT_BRAIN`), with `errors.brain_bucket` if the read failed.
 - **Pass:** the dry run in section 5 shows the `BRAIN:` line, and the files are in the bucket.
 
