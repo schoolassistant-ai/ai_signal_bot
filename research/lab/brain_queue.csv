@@ -7,8 +7,8 @@ Q-005,proposal,"Risk / event detector (BTC shock, OI flush, funding spike)",3,WA
 Q-006,proposal,24 h / 72 h horizons (S5),4,WAITING_AHMED,2026-12-07,-,yes,relabel + refit; docs/RESEARCH_AUTOPILOT.md
 Q-007,proposal,"Autopilot design: budget, holdout, Holm scope, LLM (open points)",1,DONE,2026-12-07,-,no,answered 2026-12-08; docs/RESEARCH_AUTOPILOT.md
 Q-008,run,12-20 live review: the real-edge check (F0x stressed lb95 -0.0117),1,QUEUED,2026-12-07,2026-12-20,yes,key check of the edge; research/RESULTS_LAB4_PIT.md
-Q-009,run,"Entry checks 1-3 (re-entry after SL, BTC shock / turn, HTF alignment): one report-only run, MONTHLY_ENTRY_CHECKS",2,QUEUED,2026-12-08,after the futarchive download run,yes,ledger I-003 / I-004 / I-005; 36 cells counted as looks; code on rm/B-brain-v12 33dc633
+Q-009,run,"Entry checks 1-3 (re-entry after SL, BTC shock / turn, HTF alignment): one report-only run, MONTHLY_ENTRY_CHECKS",2,QUEUED,2026-12-08,first report-only run after the next train,no,ledger I-003 / I-004 / I-005; 36 cells counted as looks; code on rm/B-brain-v12 33dc633
 Q-010,proposal,Cooldown after SL on the same coin + side (F-FILTER),3,WAITING_RESULT,2026-12-08,-,yes,only if I-003 is CLEARLY WORSE; needs a new rule column in the bot winner format (Lane A)
 Q-011,proposal,BTC shock / turn and HTF-alignment entry filters,3,WAITING_RESULT,2026-12-08,-,yes,only if I-004 / I-005 are CLEARLY WORSE; BTC short-horizon columns built + reviewed first
-Q-012,proposal,S0 + BTC / ETH multi-horizon panel as model features (G-PANEL),1,WAITING_AHMED,2026-12-08,after R-model v3,yes,prereg draft research/PREREG_DRAFT_S0_BTC_PANEL.md (section 7 open points); ledger I-006
+Q-012,proposal,S0 + BTC / ETH multi-horizon panel as model features (G-PANEL),1,QUEUED,2026-12-08,after R-model v3,no,"prereg v1 (answers 2026-12-08); build + no-lookahead review, then freeze; after R-model v3"
 Q-013,proposal,Structure-based exits (swing SL / targets) vs CURRENT,5,QUEUED,2026-12-08,-,yes,ledger I-007; prereg later; low priority

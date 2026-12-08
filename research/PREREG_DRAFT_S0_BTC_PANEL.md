@@ -1,6 +1,6 @@
 # PREREG DRAFT - S0 + BTC / ETH multi-horizon panel as MODEL features (Ahmed's idea, 2026-12-08)
 
-**STATUS: DRAFT v0 2026-12-08 (Lane B), for Ahmed's review; NOT frozen. Nothing has been built or run; no number below is a result except those quoted from RESULTS files. Ledger I-006, queue Q-012. Priority: right after R-model v3, as a separate test.**
+**STATUS: DRAFT v1 2026-12-08 - Ahmed's answers to section 7 recorded below (2026-12-08); NOT frozen yet: it is frozen by a dated commit AFTER the no-lookahead review of the G-PANEL builder (Ahmed). Nothing has been built or run; no number below is a result except those quoted from RESULTS files. Ledger I-006, queue Q-012. Priority: right after R-model v3, as a separate test.**
 Frame: a new model family (S0 retrained with more inputs), so it is a NEW TRIAL under the no-near-duplicate rule (new information: short-horizon BTC / ETH returns, daily-timeframe BTC trend, short-horizon breadth). It is not a re-run of R-model v2 / v3 (those predict the market direction as a separate model and use it as a filter or size input); here the columns go INTO S0's own L / S models and change which signals exist.
 
 ## 1. What changes vs the current S0 recipe (the only differences)
@@ -28,7 +28,8 @@ Market-level columns are identical for every coin in the hour (as the existing b
 * Primary, per stress arm (base and stress 0.03 R): the paired difference arm - control in mean R per trade, on the full walk-forward span of window 0 / seed 7:
   (i) difference >= +0.02 R; (ii) **stressed lb95 of the difference > 0** (7-day block bootstrap, 2000 draws, seed 20261205); (iii) MTM maxDD at 0.35 % not worse by > 1 point; (iv) difference > 0 in all but one half-year; (v) not negative on longs and on shorts; (vi) trades per month not reduced by > 30 %; (vii) the arm beats the control in >= 6 of 8 windows; seeds 11 / 13: the 8-window mean difference has seed 7's sign.
 * PASS needs base AND stress; base only = FRAGILE (not a pass); a significantly negative difference = WORSE. One trial (Holm over the two stress arms of this test only).
-* Report only: gain share of the G-PANEL columns in both models; the arm's own stressed lb95 of mean R next to the control's (the 12-20 live-review metric); the signal-count change per month.
+* Printed NEXT TO the verdict (not a criterion, Ahmed 2026-12-08): the arm's own stressed lb95 of mean R and the control's (the 12-20 live-review metric).
+* Report only: gain share of the G-PANEL columns in both models; the signal-count change per month.
 
 ## 5. Cost (estimate, not measured)
 * 8 windows x 3 seeds x 2 arms = 48 S0 walk-forwards; lab4 measured ~80-110 s per walk-forward with pinned threads -> **~65-90 min**, plus fetch (~6 min) and the panel build (< 5 min). MAX_RSS_MB 5300 (12 more float32 columns on ~1.5 M rows ~ +70 MB).
@@ -42,3 +43,10 @@ A SCREEN. A pass goes to the sealed forward holdout and SHADOW (the arm's model 
 2. Control = the same recipe refitted without G-PANEL in the same windows / seeds (not the live champion file) - OK?
 3. Primary gate = the stressed lb95 of the paired DIFFERENCE > 0 plus (i), (iii)-(vii) - OK, or do you want the gate on the arm's own stressed lb95 of mean R (> 0) as the 12-20 review uses?
 4. Order: after R-model v3's study run (which needs the futarchive download now running) - OK?
+
+## Ahmed's answers 2026-12-08 (section 7)
+1. The 12 columns of section 2: OK (exactly these; any other set = a new counted trial).
+2. Control = the same S0 recipe refitted without G-PANEL in the same windows / seeds: OK.
+3. Gate on the PAIRED DIFFERENCE: stressed lb95 of the paired difference > 0 plus the usual improvement criteria (i), (iii)-(vii) and the seeds rule; the arm's own stressed lb95 of mean R is printed next to it.
+4. Order: after R-model v3's study run.
+Freeze: after the no-lookahead review of the G-PANEL builder (built on an rm/B branch, flag default off), by a dated commit; no number of this test exists before it.
