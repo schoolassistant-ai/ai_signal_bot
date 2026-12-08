@@ -598,6 +598,149 @@ def live_cluster(live, prm):
     return dict(n=len(sel), mean_R=round(float(np.mean(sel)), 4) if sel else None)
 
 
+# ------------------------------------------------------------------------------------------------ entry checks (descriptive looks, Ahmed 2026-12-08)
+EC_REENTRY_H = (6, 12, 24, 48)
+EC_SHOCK_K = (1, 2, 3)
+EC_TURN = ((4, 24), (4, 168), (6, 24), (6, 168))
+EC_CLEAR = (-0.05, -2.0, 50)                                    # what the report calls CLEARLY WORSE: diff <= -0.05 R AND day-clustered t <= -2 AND n >= 50 (a look, never a verdict)
+
+
+def _ema_days(x, n):
+    """EMA (alpha 2 / (n + 1)) of a daily series with NaN gaps carried forward; NaN until n days exist."""
+    out = np.full(len(x), np.nan)
+    a, v, seen = 2.0 / (n + 1), np.nan, 0
+    for i, xi in enumerate(x):
+        if np.isfinite(xi):
+            v = xi if not np.isfinite(v) else a * xi + (1 - a) * v
+            seen += 1
+        if seen >= n:
+            out[i] = v
+    return out
+
+
+def btc_entry_columns(ctx, h):
+    """BTC columns at the signal hour h (the bar of hour h is CLOSED; entry is at the open of h + 1): nothing after h is read. The daily EMAs use COMPLETED days only (day of h excluded)."""
+    bc, ba = np.asarray(ctx['btc_c'], np.float64), np.asarray(ctx['btc_atr'], np.float64)
+    n_h = len(bc)
+    h = np.asarray(h, np.int64)
+
+    def at(k):
+        k = np.asarray(k, np.int64)
+        return np.where((k >= 0) & (k < n_h), bc[np.clip(k, 0, n_h - 1)], np.nan)
+
+    c = at(h)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        out = dict(move1=c - at(h - 1), atr_prev=np.where(h >= 1, ba[np.clip(h - 1, 0, n_h - 1)], np.nan), ret168=c / at(h - 168) - 1)
+        for w, L in EC_TURN:
+            out[f'r{w}'] = c / at(h - w) - 1
+            out[f'pre{w}_{L}'] = at(h - w) / at(h - w - L) - 1
+    n_d = n_h // 24
+    dclose = np.array([bc[24 * d + 23] for d in range(n_d)]) if n_d else np.zeros(0)
+    for n in (50, 200):
+        e = _ema_days(dclose, n)
+        d_prev = h // 24 - 1
+        out[f'ema{n}d'] = np.where((d_prev >= 0) & (d_prev < len(e)), e[np.clip(d_prev, 0, max(len(e) - 1, 0))] if len(e) else np.nan, np.nan)
+    out['c'] = c
+    return out
+
+
+def entry_checks(c0, ctx, split_h, scan_months):
+    """Ahmed's quick checks 1-3 (2026-12-08), DESCRIPTIVE LOOKS on the control F0x book (window 0 / seed 7, PIT + exclusion) entered BEFORE split_h (the autopsy's scan segment, so a
+    later F-FILTER verdict on the confirmation segment stays clean). Per cell: n, mean R (base), mean R (stressed), win rate, and the difference to all OTHER scan trades with a
+    day-clustered t. A stop-loss exit = the stressed R is below the base R (the stress is charged only when the stop fires). Returns (lines, cells)."""
+    import attr_dump as AD
+    bb, bs = c0['books']['base'], c0['books']['stress']
+    tk = np.asarray(bb['tk'], np.int64)
+    h = np.asarray(bb['sig']['h'], np.int64)[tk]
+    o = np.argsort(h, kind='stable')
+    tk, h = tk[o], h[o]
+    cid = np.asarray(bb['sig']['cid'], np.int64)[tk]
+    side = np.asarray(bb['sig']['side'], np.int64)[tk]
+    hold = np.asarray(bb['sim']['hold'], np.int64)[tk]
+    Rb = np.asarray(bb['sim']['R'], np.float64)[tk]
+    Rs = np.asarray(bs['sim']['R'], np.float64)[tk]
+    sl = Rs < Rb - 1e-9
+    scan = h < split_h
+    day = h // 24
+    cells = []
+
+    def cell(name, m, base=None):
+        base = scan if base is None else base
+        m = m & base
+        r = base & ~m
+        n = int(m.sum())
+        row = dict(cell=name, n=n)
+        if n:
+            mi, sei, _ = AD.cluster_mean_se(Rb[m], day[m])
+            mo, seo, _ = AD.cluster_mean_se(Rb[r], day[r]) if r.any() else (np.nan, np.nan, 0)
+            d = mi - mo
+            se = float(np.sqrt((sei if np.isfinite(sei) else 0) ** 2 + (seo if np.isfinite(seo) else 0) ** 2))
+            t = d / se if se > 0 else np.nan
+            row.update(mean=round(float(mi), 4), mean_stress=round(float(Rs[m].mean()), 4), win=round(float((Rb[m] > 0).mean()), 3),
+                       others=round(float(mo), 4), diff=round(float(d), 4), t=None if not np.isfinite(t) else round(float(t), 2))
+            row['clear'] = bool(row['diff'] <= EC_CLEAR[0] and row['t'] is not None and row['t'] <= EC_CLEAR[1] and n >= EC_CLEAR[2])
+        cells.append(row)
+        return row
+
+    def fmt(r):
+        if not r['n']:
+            return f"  {r['cell']:<44} n 0"
+        return (f"  {r['cell']:<44} n {r['n']:>5}  mean {r['mean']:+.3f}  stress {r['mean_stress']:+.3f}  win {r['win']:.0%}  vs others {r['others']:+.3f}: "
+                f"diff {r['diff']:+.3f} t {r['t'] if r['t'] is not None else '-'}{'  << CLEARLY WORSE' if r.get('clear') else ''}")
+
+    n_scan = int(scan.sum())
+    L = [f"ENTRY CHECKS (descriptive looks, Ahmed 2026-12-08): control F0x, window 0 / seed 7, PIT + exclusion; scan segment only (entries before hour {split_h}: {n_scan} trades, "
+         f"{scan_months:.1f} months); 'others' = all other scan trades; t = day-clustered; CLEARLY WORSE = diff <= {EC_CLEAR[0]} R and t <= {EC_CLEAR[1]:g} and n >= {EC_CLEAR[2]}. "
+         'Every cell below is counted as a look in the ledger; a rule from it needs its own frozen F-FILTER prereg, judged on the confirmation segment.',
+         f"  scan book: mean {Rb[scan].mean():+.3f} R, stressed {Rs[scan].mean():+.3f} R, win {(Rb[scan] > 0).mean():.0%}, SL exits {int((sl & scan).sum())}" if n_scan else '  scan book: no trade']
+    # 1. re-entry on the same coin + side after a stop-loss exit
+    gap = np.full(len(h), np.inf)
+    last = {}
+    for i in range(len(h)):
+        k = (int(cid[i]), int(side[i]))
+        if k in last:
+            gap[i] = h[i] - last[k]
+        if sl[i]:
+            last[k] = int(h[i] + hold[i])                              # the hour the stopped trade stopped occupying its slot (the live 'open' test)
+    L.append('1. RE-ENTRY on the same coin and side after a stop-loss exit of the book (gap = entry hour - the stopped trade\'s exit hour)')
+    for W in EC_REENTRY_H:
+        L.append(fmt(cell(f're-entry within {W} h', (gap >= 0) & (gap <= W))))
+    L.append(fmt(cell('re-entry within 6 h, shorts', (gap >= 0) & (gap <= 6) & (side < 0))))
+    L.append(fmt(cell('re-entry within 6 h, longs', (gap >= 0) & (gap <= 6) & (side > 0))))
+    b = btc_entry_columns(ctx, h)
+    with np.errstate(invalid='ignore'):
+        L.append('2a. ENTRY in the hour after a large BTC 1 h move (|close - previous close| > k x BTC 1 h ATR14 of the previous bar)')
+        for k in EC_SHOCK_K:
+            big = np.abs(b['move1']) > k * b['atr_prev']
+            L.append(fmt(cell(f'|BTC 1 h move| > {k} ATR, both sides', big)))
+            for nm, sd in (('longs', 1), ('shorts', -1)):
+                L.append(fmt(cell(f'|BTC 1 h move| > {k} ATR, {nm}', big & (side == sd))))
+            L.append(fmt(cell(f'  ... move AGAINST the trade, > {k} ATR', big & (np.sign(b['move1']) == -side))))
+        L.append('2b. BTC TURN against the trade: shorts while BTC w h return > 0 after a drop over the L h before it (longs: the mirror)')
+        for w, L_ in EC_TURN:
+            r, p = b[f'r{w}'], b[f'pre{w}_{L_}']
+            s_ = (side < 0) & (r > 0) & (p < 0)
+            l_ = (side > 0) & (r < 0) & (p > 0)
+            L.append(fmt(cell(f'turn {w} h after {L_} h: shorts', s_)))
+            L.append(fmt(cell(f'turn {w} h after {L_} h: longs', l_)))
+            L.append(fmt(cell(f'turn {w} h after {L_} h: both', s_ | l_)))
+        L.append('3. HIGHER-TIMEFRAME ALIGNMENT with BTC (daily EMAs on completed days, weekly = 168 h return)')
+        for nm, up, dn in (('EMA200d only', b['c'] > b['ema200d'], b['c'] < b['ema200d']),
+                           ('EMA50d + EMA200d + weekly', (b['c'] > b['ema50d']) & (b['c'] > b['ema200d']) & (b['ret168'] > 0),
+                            (b['c'] < b['ema50d']) & (b['c'] < b['ema200d']) & (b['ret168'] < 0))):
+            al = ((side > 0) & up) | ((side < 0) & dn)
+            co = ((side > 0) & dn) | ((side < 0) & up)
+            ra = cell(f'{nm}: ALIGNED', al)
+            L.append(fmt(ra))
+            L.append(fmt(cell(f'{nm}: COUNTER-trend', co)))
+            L.append(fmt(cell(f'{nm}: neither', ~al & ~co & np.isfinite(b['ema200d']))))
+            lost = (n_scan - ra['n']) / scan_months if scan_months > 0 else float('nan')
+            L.append(f"  {nm}: an aligned-only rule would drop {n_scan - ra['n']} of {n_scan} scan trades = {lost:.1f} trades / month")
+    L.append(f'ENTRY CHECKS: {len(cells)} cells looked at (ledger: count them as looks; none is a test)')
+    return L, cells
+
+
+
 def run_month(month, ideas, D, raw, grid0_ms, folds, tier_usd, stress, wf_fn, halves, fut, n_windows, step_h, seeds=SEEDS, log=print, clock=time.time,
               idea_limit_s=IDEA_LIMIT_S, month_limit_s=MONTH_LIMIT_S, prebuilt=None, ctx=None):
     """Runs the verified ideas (F-SIZE, F-FILTER). Returns (results dict, text lines). An idea over its time guard is NOT COMPLETED (counted); the month guard stops the rest.
