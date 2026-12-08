@@ -132,7 +132,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('DRIFT_ENABLED', 'true' if config.DRIFT_ENABLED else 'false', 'default'),
                                         ('FETCH_TIMING', config.FETCH_TIMING, 'default'),
                                         ('PROMOTE_READY_NOTICE', 'true' if config.PROMOTE_READY_NOTICE else 'false', 'default'),
-                                        ('WEEKLY_SUMMARY', 'true' if config.WEEKLY_SUMMARY else 'false', 'default')]
+                                        ('WEEKLY_SUMMARY', 'true' if config.WEEKLY_SUMMARY else 'false', 'default'),
+                                        ('BRAIN_SHADOW', 'true' if config.BRAIN_SHADOW else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -208,6 +209,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• FETCH_TIMING = default (default)\n'
                                          '• PROMOTE_READY_NOTICE = false (default)\n'
                                          '• WEEKLY_SUMMARY = false (default)\n'
+                                         '• BRAIN_SHADOW = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 

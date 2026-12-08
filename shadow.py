@@ -241,6 +241,19 @@ def _rss_mb():
 
 
 # ---------------------------------------------------------------------------- the runner
+def _brain_capture(sig, X, idx, side, pred):
+    """A48 (BRAIN_SHADOW): store on the champion's hypothetical trade only the feature values the loaded brain winners name. Never raises; the champion
+    book itself is unchanged (an extra field only)."""
+    try:
+        import brain_overlay
+        needs = sorted({f for w in brain_overlay.load(list(X.columns)) if not w['invalid'] for f in w['needs']})
+        if needs:
+            prob = float(pred.at[idx, 'pL'] if side == 'LONG' else pred.at[idx, 'pS'])
+            sig['brain_cap'] = brain_overlay.capture(X.loc[idx], side, prob, needs)
+    except Exception as e:  # noqa: BLE001
+        log.warning('shadow: brain capture skipped (%s)', e.__class__.__name__)
+
+
 class Runner:
     def __init__(self, registry=None, root=None, model_loader=None, budget_s=None, fail_limit=None, max_rss_mb=None, rss_fn=None):
         self.registry = registry if registry is not None else R.Registry()
@@ -646,6 +659,8 @@ class Runner:
             if sig['remaining'] <= 0:
                 sig['cost_R'] = cost_r(sig)
                 sig['net_R'] = net_r(sig)
+                if 'brain_cap' in sig:
+                    sig['brain_closed_t'] = c['last_closed'].isoformat()    # A48: the close hour, for the overlay's open-risk limit
                 st['closed'].append(sig)
             else:
                 still.append(sig)
@@ -673,6 +688,8 @@ class Runner:
                                     float(X.at[idx, 'atr']), edge, i.get('futures'), i.get('min_notional'), i.get('step_size'),
                                     1, c.get('model_version'), entry_fut=None, exit_plan='CURRENT')
             sig['book'], sig['rank'] = bid, rank
+            if bid == CHAMPION and config.BRAIN_SHADOW:
+                _brain_capture(sig, X, idx, side, pred)                       # A48: the values the frozen brain winners need (never raises)
             thr = float(pred.at[idx, 'pL'] - pred.at[idx, 'eL']) if side == 'LONG' else float(pred.at[idx, 'pS'] - pred.at[idx, 'eS'])
             st['open'].append(sig)
             open_syms.add(sym)

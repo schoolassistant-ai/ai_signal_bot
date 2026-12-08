@@ -762,7 +762,25 @@ def _cmd_shadow():
     except Exception as e:  # noqa: BLE001
         log.warning('/shadow failed: %s', e)
         text = shadow_report.LABEL + 'مقدرتش أقرا بيانات الظل دلوقتي.'
+    if config.BRAIN_SHADOW:
+        block = _brain_shadow_block()
+        if block:
+            text += chr(10) * 2 + block
     telegram.send_long(text)
+
+
+def _brain_shadow_block():
+    """A48: the brain winners' shadow overlay over the champion book's closed hypothetical trades (read-only). '' when none; never raises."""
+    try:
+        import brain_overlay
+        import shadow
+        runner = shadow.get_runner()
+        st, _ = runner._load(shadow.CHAMPION)
+        features = list(getattr(MODEL, 'features', None) or [])
+        return brain_overlay.report_lines(brain_overlay.load(features), list(st.get('closed') or []))
+    except Exception as e:  # noqa: BLE001
+        log.warning('brain shadow block skipped (%s)', e.__class__.__name__)
+        return ''
 
 
 def maybe_send_daily_report():
