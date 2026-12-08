@@ -1,6 +1,6 @@
 # PREREG (auto-frozen by the research brain) - {{id}}: F-FILTER entry filter, {{filter}}
 
-TEMPLATE STATUS: DRAFT - written by Lane B 2026-12-08; the brain refuses to freeze any idea from it until a human (Ahmed) replaces this line by the frozen marker.
+TEMPLATE STATUS: FROZEN 2026-12-08 - written by Lane B, reviewed by Claude, OK by Ahmed 2026-12-08. Any change = a new template version (new dated commit), never an edit of a month already frozen from this one.
 Month {{month}}; parameters {{params}}. Generated from research/autopilot/templates/F-FILTER.md; nothing below is chosen after any number of this idea exists.
 
 ## 1. Question
