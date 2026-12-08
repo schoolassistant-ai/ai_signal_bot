@@ -40,9 +40,11 @@ def compute(df):
         out = dict.fromkeys(KEYS)
         out['as_of'] = (t.iloc[-1] + np.timedelta64(1, 'h')).isoformat()
         out['price'] = round(float(c[-1]), 8)
+        by_t = dict(zip(t.to_numpy(), c))                    # by timestamp: a missing hour leaves that return empty, never a longer span (review)
         for k, n in RET_HOURS:
-            if len(c) > n and c[-1 - n] > 0:
-                out[k] = round((c[-1] / c[-1 - n] - 1) * 100, 3)
+            ref = by_t.get((t.iloc[-1] - np.timedelta64(n, 'h')).to_datetime64())
+            if ref is not None and np.isfinite(ref) and ref > 0:
+                out[k] = round((c[-1] / ref - 1) * 100, 3)
         day = t.dt.floor('D')
         last_per_day = df.assign(_d=day.to_numpy()).groupby('_d', sort=True)['close'].last().astype(float)
         today = day.iloc[-1]

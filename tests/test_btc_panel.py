@@ -89,3 +89,10 @@ def test_bot_hook_is_flag_gated():
     import bot
     assert "if config.STATUS_EXPORT_BTC and 'BTCUSDT' in data:" in inspect.getsource(bot.run_cycle)
     assert bot._btc_panel_facts() is None
+
+
+def test_a_missing_hour_leaves_its_return_empty():
+    d = _df(np.linspace(100.0, 200.0, 200))
+    d = d.drop(index=len(d) - 7).reset_index(drop=True)                 # the candle 6 h before the last one is missing
+    p = BP.compute(d)
+    assert p['ret_6h'] is None and p['ret_1h'] is not None and p['ret_24h'] is not None
