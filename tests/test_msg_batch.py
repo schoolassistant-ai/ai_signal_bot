@@ -128,6 +128,7 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('RECONCILER_ENABLED', 'true' if config.RECONCILER_ENABLED else 'false', 'default'),
                                         ('STATUS_EXPORT_ENABLED', 'true' if config.STATUS_EXPORT_ENABLED else 'false', 'default'),
                                         ('STATUS_EXPORT_DOLLARS', 'true' if config.STATUS_EXPORT_DOLLARS else 'false', 'default'),
+                                        ('STATUS_EXPORT_BRAIN', 'true' if config.STATUS_EXPORT_BRAIN else 'false', 'default'),
                                         ('DRIFT_ENABLED', 'true' if config.DRIFT_ENABLED else 'false', 'default'),
                                         ('FETCH_TIMING', config.FETCH_TIMING, 'default'),
                                         ('PROMOTE_READY_NOTICE', 'true' if config.PROMOTE_READY_NOTICE else 'false', 'default')]
@@ -201,6 +202,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• RECONCILER_ENABLED = false (default)\n'
                                          '• STATUS_EXPORT_ENABLED = false (default)\n'
                                          '• STATUS_EXPORT_DOLLARS = false (default)\n'
+                                         '• STATUS_EXPORT_BRAIN = false (default)\n'
                                          '• DRIFT_ENABLED = false (default)\n'
                                          '• FETCH_TIMING = default (default)\n'
                                          '• PROMOTE_READY_NOTICE = false (default)\n'
