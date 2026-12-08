@@ -376,9 +376,26 @@ def test_retry_at_7_keeps_the_cached_universe_when_the_refresh_fails_again(monke
             raise binance.RateLimited('spot', time.time() + 30, 429)
         return [{'symbol': 'BTCUSDT'}]
     monkeypatch.setattr(bot, 'refresh_universe', uni)
+    seen = []
+    fake = bot._fetch_market
+    monkeypatch.setattr(bot, '_fetch_market', lambda symbols, wait_out=True: (seen.append(list(symbols)), fake(symbols, wait_out))[1])
     with pytest.raises(_Stop):
         bot.run_cycle()
     assert len(calls) == 2
+    assert seen == [['BTCUSDT'], ['BTCUSDT']]                       # A39 review: the second fetch reuses the cached coins
+
+
+def test_retry_at_7_with_a_refresh_not_due_keeps_the_same_coins(monkeypatch, ev_clock, hourly):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False), (None, True)])
+    rows = [{'symbol': 'BTCUSDT'}, {'symbol': 'ETHUSDT'}]
+    monkeypatch.setattr(bot, 'refresh_universe', lambda: rows)     # not due: the SAME object comes back, nothing is rebuilt
+    seen = []
+    fake = bot._fetch_market
+    monkeypatch.setattr(bot, '_fetch_market', lambda symbols, wait_out=True: (seen.append(list(symbols)), fake(symbols, wait_out))[1])
+    with pytest.raises(_Stop):
+        bot.run_cycle()
+    assert seen == [['BTCUSDT', 'ETHUSDT'], ['BTCUSDT', 'ETHUSDT']] and len(calls) == 2
 
 
 def test_ban_alert_mentions_the_7_retry_only_in_early_mode(monkeypatch, clock):
@@ -391,11 +408,34 @@ def test_ban_alert_mentions_the_7_retry_only_in_early_mode(monkeypatch, clock):
     bot._HOURLY['on'] = True
     try:
         bot._notify_ban('spot', clock['t'] + 120, 429)
+        assert not sent[-1].endswith(note)                          # A39: no early attempt running (e.g. it already succeeded) -> no promise
+        bot._EARLY_ATTEMPT['on'] = True
+        bot._notify_ban('spot', clock['t'] + 120, 429)
         assert sent[-1].endswith(note)
         bot._notify_ban('futures', clock['t'] + 120, 429)
         assert not sent[-1].endswith(note)
         clock['t'] = 10 * 3600 + 430.0                             # the :07 retry itself was banned: no promise of another retry
         bot._notify_ban('spot', clock['t'] + 120, 429)
         assert not sent[-1].endswith(note)
+        clock['t'] = 10 * 3600 + 100.0
+        monkeypatch.setattr(config, 'FETCH_FALLBACK_SECOND', 450)
+        bot._notify_ban('spot', clock['t'] + 120, 429)
+        assert sent[-1].endswith(' (الجلب البدري: لو الحظر خلص قبل :07:30 هنجيب الشموع تاني الساعة :07:30 والإشارات تكمل عادي)')
     finally:
         bot._HOURLY['on'] = False
+        bot._EARLY_ATTEMPT['on'] = False
+
+
+def test_early_attempt_flag_is_set_by_the_window_and_cleared_after_the_first_fetch(monkeypatch, ev_clock, hourly):
+    monkeypatch.setattr(config, 'FETCH_TIMING', 'early')
+    flags = []
+    calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False), (None, True)])
+    fake = bot._fetch_market
+    monkeypatch.setattr(bot, '_fetch_market', lambda symbols, wait_out=True: (flags.append(bot._EARLY_ATTEMPT['on']), fake(symbols, wait_out))[1])
+    with pytest.raises(_Stop):
+        bot.run_cycle()
+    assert flags == [True, False] and len(calls) == 2 and not bot._EARLY_ATTEMPT['on']
+
+
+def test_mmss():
+    assert bot._mmss(420) == ':07' and bot._mmss(450) == ':07:30' and bot._mmss(75) == ':01:15'
