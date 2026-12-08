@@ -52,8 +52,9 @@ BRAIN_REFRESH_S = 3600             # the brain writes once a month: one latest.j
 BRAIN_COOLDOWN_S = 1800
 BRAIN_MAX_LATEST = 64 * 1024
 BRAIN_MAX_FILE = 1024 * 1024
+BRAIN_DEADLINE_S = 30             # review 4: a whole download, not only one socket read
 BRAIN_ENV = ('BRAIN_BUCKET_ENDPOINT', 'BRAIN_BUCKET_NAME', 'BRAIN_BUCKET_ACCESS_KEY_ID', 'BRAIN_BUCKET_SECRET_ACCESS_KEY')
-_BRAIN = {'at': 0.0, 'until': 0.0, 'files': None, 'month': None, 'error': None}
+_BRAIN = {'at': 0.0, 'until': 0.0, 'files': None, 'error': None}
 
 # the files the research panels read, and the ONLY columns taken from each (any other column is ignored)
 FILES = {
@@ -133,7 +134,8 @@ def read_rows(rel_path, cols, root=None):
 def _brain_client():
     import s3sigv4
     e = os.environ
-    return s3sigv4.S3Client(e.get(BRAIN_ENV[0], ''), e.get(BRAIN_ENV[1], ''), e.get(BRAIN_ENV[2], ''), e.get(BRAIN_ENV[3], ''), timeout=10)
+    return s3sigv4.S3Client(e.get(BRAIN_ENV[0], ''), e.get(BRAIN_ENV[1], ''), e.get(BRAIN_ENV[2], ''), e.get(BRAIN_ENV[3], ''), timeout=10,
+                            region=e.get('BRAIN_BUCKET_REGION') or 'auto', addressing=e.get('BRAIN_BUCKET_ADDRESSING') or 'path')   # review 3
 
 
 def brain_configured():
@@ -142,6 +144,18 @@ def brain_configured():
 
 def _brain_key_ok(k):
     return isinstance(k, str) and k.startswith(BRAIN_PREFIX) and '..' not in k and '//' not in k and len(k) < 200
+
+
+def _get_capped(c, key, cap):
+    """review 1: the bot process never downloads more than `cap` bytes (a huge object can not push the container out of memory)."""
+    import s3sigv4
+    try:
+        data = c.get_capped(key, cap, BRAIN_DEADLINE_S)
+    except s3sigv4.S3TooBig:
+        raise ValueError('too_big') from None
+    if data is not None and len(data) > cap:
+        raise ValueError('too_big')
+    return data
 
 
 def _parse_rows(data, cols):
@@ -159,27 +173,25 @@ def read_brain(client=None, now_s=None):
         return _BRAIN['files'], _BRAIN['error'] or 'cooldown'
     try:
         c = client or _brain_client()
-        raw = c.get(BRAIN_PREFIX + 'latest.json')
+        raw = _get_capped(c, BRAIN_PREFIX + 'latest.json', BRAIN_MAX_LATEST)
         if raw is None:
             raise ValueError('no_latest')
-        if len(raw) > BRAIN_MAX_LATEST:
-            raise ValueError('latest_too_big')
         latest = json.loads(raw.decode('utf-8'))
         if not isinstance(latest, dict) or latest.get('schema') != 1 or latest.get('kind') != 'brain-month' or not isinstance(latest.get('files'), dict):
             raise ValueError('latest_schema')
         out = {}
         for panel, name in BRAIN_FILES.items():
             meta = latest['files'].get(name)
-            if not isinstance(meta, dict) or not _brain_key_ok(meta.get('key')):
+            if not isinstance(meta, dict) or not _brain_key_ok(meta.get('key')) or meta.get('key') == BRAIN_PREFIX + 'latest.json':
                 raise ValueError(f'bad_entry_{panel}')
             size = meta.get('size')
             if not isinstance(size, int) or isinstance(size, bool) or not 0 <= size <= BRAIN_MAX_FILE:
                 raise ValueError(f'bad_size_{panel}')
-            data = c.get(meta['key'])
+            data = _get_capped(c, meta['key'], size)
             if data is None or len(data) != size or hashlib.sha256(data).hexdigest() != str(meta.get('sha256', '')).lower():
                 raise ValueError(f'integrity_{panel}')
             out[panel] = (_parse_rows(data, FILES[panel][1]), None)
-        _BRAIN.update(at=now_s, files=out, month=clean_cell(latest.get('month'))[:7], error=None, until=0.0)
+        _BRAIN.update(at=now_s, files=out, error=None, until=0.0)
         return out, None
     except Exception as e:  # noqa: BLE001
         err = str(e) if isinstance(e, ValueError) and re.fullmatch(r'[a-z_]+', str(e) or '') else e.__class__.__name__

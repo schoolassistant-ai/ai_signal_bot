@@ -22,13 +22,17 @@ def _latest(files, **over):
 
 class _C:
     def __init__(self, objs, fail=None):
-        self.objs, self.fail, self.calls = objs, fail, []
+        self.objs, self.fail, self.calls, self.caps = objs, fail, [], []
 
-    def get(self, key):
+    def get_capped(self, key, max_bytes, deadline_s):
         self.calls.append(('GET', key))
         if self.fail:
             raise self.fail
-        return self.objs.get(key)
+        self.caps.append(max_bytes)
+        return self.objs.get(key)                      # returns everything: the reader's own length check must still refuse it
+
+    def get(self, key):
+        raise AssertionError('the brain reader only uses the capped GET')
 
     def put(self, *a):
         raise AssertionError('the brain reader never writes')
@@ -45,7 +49,7 @@ def _bucket(**over):
 
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch):
-    monkeypatch.setattr(SE, '_BRAIN', {'at': 0.0, 'until': 0.0, 'files': None, 'month': None, 'error': None})
+    monkeypatch.setattr(SE, '_BRAIN', {'at': 0.0, 'until': 0.0, 'files': None, 'error': None})
 
 
 def test_reads_verifies_and_keeps_only_the_allowed_columns():
@@ -74,7 +78,7 @@ def test_hourly_cache_and_cooldown_after_a_failure():
 
 @pytest.mark.parametrize('objs,err', [
     ({}, 'no_latest'),
-    ({'research/brain/latest.json': b'x' * (SE.BRAIN_MAX_LATEST + 1)}, 'latest_too_big'),
+    ({'research/brain/latest.json': b'x' * (SE.BRAIN_MAX_LATEST + 1)}, 'too_big'),
     ({'research/brain/latest.json': json.dumps({'schema': 2, 'kind': 'brain-month', 'files': {}}).encode()}, 'latest_schema'),
     ({'research/brain/latest.json': b'not json'}, 'JSONDecodeError'),
 ])
@@ -85,7 +89,7 @@ def test_bad_latest(objs, err):
 def test_keys_outside_the_prefix_tampered_or_resized_files_are_refused():
     objs = _bucket()
     lat = json.loads(objs['research/brain/latest.json'])
-    for key in ('spot/latest.json', 'research/brain/../spot/x', 'research/brain//x'):
+    for key in ('spot/latest.json', 'research/brain/../spot/x', 'research/brain//x', 'research/brain/latest.json', 7, None):
         lat2 = json.loads(json.dumps(lat))
         lat2['files']['studies_rows.csv']['key'] = key
         objs2 = dict(objs, **{'research/brain/latest.json': json.dumps(lat2).encode()})
@@ -93,7 +97,7 @@ def test_keys_outside_the_prefix_tampered_or_resized_files_are_refused():
         c = _C(objs2)
         assert SE.read_brain(c, now_s=1.0)[1] == 'bad_entry_studies' and all(k.startswith('research/brain/') for _, k in c.calls)
     SE._BRAIN.update(until=0.0)
-    tampered = dict(objs, **{'research/brain/2026-12/brain_queue_rows.csv': QUEUE.replace(b'queued', b'running')})
+    tampered = dict(objs, **{'research/brain/2026-12/brain_queue_rows.csv': QUEUE.replace(b'queued', b'paused')})
     assert SE.read_brain(_C(tampered), now_s=1.0)[1] == 'integrity_brain'
     SE._BRAIN.update(until=0.0)
     lat['files']['brain_queue_rows.csv']['size'] = SE.BRAIN_MAX_FILE + 1
@@ -133,3 +137,67 @@ def test_run_once_reports_a_missing_configuration(monkeypatch, tmp_path):
         monkeypatch.delenv(k, raising=False)
     SE.run_once(lambda: {}, client=_Up(), root=str(tmp_path))
     assert puts[-1]['errors']['brain_bucket'] == 'not_configured'
+
+
+def test_caps_are_passed_and_a_longer_body_than_declared_is_refused():
+    c = _C(_bucket())
+    SE.read_brain(c, now_s=1.0)
+    assert c.caps == [SE.BRAIN_MAX_LATEST, len(STUDIES), len(QUEUE)]
+    objs = _bucket()
+    objs['research/brain/2026-12/studies_rows.csv'] = STUDIES + b'S-2,x,F,open,,,,,,,\n'     # more bytes than latest.json declares
+    SE._BRAIN.update(until=0.0, files=None, at=0.0)
+    assert SE.read_brain(_C(objs), now_s=1.0)[1] == 'too_big'
+
+
+def test_capped_get_error_maps_to_too_big_and_bad_utf8_by_class():
+    import s3sigv4
+    SE._BRAIN.update(until=0.0)
+    assert SE.read_brain(_C({}, fail=s3sigv4.S3TooBig('GET x: larger than the cap')), now_s=1.0)[1] == 'too_big'
+    bad = b'id,kind\n\xff\xfe,x\n'
+    files = {'studies_rows.csv': bad, 'brain_queue_rows.csv': QUEUE}
+    objs = {f'research/brain/2026-12/{n}': b for n, b in files.items()}
+    objs['research/brain/latest.json'] = _latest(files)
+    SE._BRAIN.update(until=0.0)
+    assert SE.read_brain(_C(objs), now_s=1.0)[1] == 'UnicodeDecodeError'
+
+
+def test_a_latest_without_month_still_reads():
+    objs = _bucket()
+    lat = json.loads(objs['research/brain/latest.json'])
+    del lat['month']
+    objs['research/brain/latest.json'] = json.dumps(lat).encode()
+    assert SE.read_brain(_C(objs), now_s=1.0)[1] is None
+
+
+class _Resp:
+    def __init__(self, body, status=200, cl=True):
+        self.status_code, self.body, self.closed = status, body, False
+        self.headers = {'Content-Length': str(len(body))} if cl else {}
+
+    def iter_content(self, n):
+        for i in range(0, len(self.body), 4):
+            yield self.body[i:i + 4]
+
+    def close(self):
+        self.closed = True
+
+
+class _Sess:
+    def __init__(self, resp):
+        self.resp, self.kw = resp, None
+
+    def request(self, method, url, data=None, headers=None, timeout=None, stream=False):
+        self.kw = dict(method=method, stream=stream)
+        return self.resp
+
+
+@pytest.mark.parametrize('cl', [True, False])
+def test_s3_get_capped_stops_at_the_cap(cl):
+    import s3sigv4
+    r = _Resp(b'x' * 100, cl=cl)
+    c = s3sigv4.S3Client('https://h', 'b', 'a', 's', session=_Sess(r), clock=lambda: 0)
+    with pytest.raises(s3sigv4.S3TooBig):
+        c.get_capped('k', 10)
+    assert r.closed and c.session.kw == {'method': 'GET', 'stream': True}
+    assert s3sigv4.S3Client('https://h', 'b', 'a', 's', session=_Sess(_Resp(b'abc')), clock=lambda: 0).get_capped('k', 10) == b'abc'
+    assert s3sigv4.S3Client('https://h', 'b', 'a', 's', session=_Sess(_Resp(b'', 404)), clock=lambda: 0).get_capped('k', 10) is None

@@ -12,7 +12,7 @@ About 20 minutes. Do it between :10 and :50 UTC. Train 20261207d (the export cod
    - **Specify bucket: `smartbot-dash` only.**
    - TTL forever, or 1 year with a calendar reminder.
    - Create. Keep the tab open: it shows the **Access Key ID**, the **Secret Access Key** and the **S3 endpoint** ONCE.
-4. **HMAC secret.** On the laptop, in the repo folder, run:
+4. **HMAC secret.** On the laptop, in the repo folder, in YOUR OWN terminal (not through Claude, so it never lands in a chat transcript), run:
    ```
    .venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
    ```
@@ -53,11 +53,14 @@ About 20 minutes. Do it between :10 and :50 UTC. Train 20261207d (the export cod
 - **Leaked R2 key:** R2 → Manage API tokens → roll or delete the token, then put the new one into Railway.
 
 ## Later (not on 12-10): the brain panels from the trainer bucket (A41, flag `STATUS_EXPORT_BRAIN`, off)
-After the brain's first monthly run has written `research/brain/latest.json`:
-- **Railway variables on `ai_signal_bot`:** copy the trainer bucket's credentials (Railway → the bucket → Credentials) into these 4 variables:
-  - `BRAIN_BUCKET_ENDPOINT`
-  - `BRAIN_BUCKET_NAME`
-  - `BRAIN_BUCKET_ACCESS_KEY_ID`
-  - `BRAIN_BUCKET_SECRET_ACCESS_KEY`
+**Decide first (Ahmed).** The trainer bucket is `smartbot-models`. It holds `spot/latest.json` and the model packages that `/promote` can make live. Railway gives ONE full-access key pair per bucket, so this key in the bot service could overwrite the model supply chain if the bot service were ever compromised. Today the bot has no credentials for that bucket at all. The bot's code only does capped GETs under `research/brain/` (tests check it); the risk is the key, not the code.
+Safer options, to choose before turning it on:
+- (a) the trainer also writes the brain files into the dashboard R2 bucket with its own scoped token (Lane B + Lane A change), so the bot never holds a `smartbot-models` key; or
+- (b) a separate Railway bucket for the brain files only; or
+- (c) accept the shared key.
+
+If (b) or (c), after the brain's first monthly run has written `research/brain/latest.json`:
+- **Railway variables on `ai_signal_bot`:** use Railway variable references to the bucket (`${{<bucket>.AWS_ACCESS_KEY_ID}}` style) instead of copying values by hand:
+  - `BRAIN_BUCKET_ENDPOINT`, `BRAIN_BUCKET_NAME`, `BRAIN_BUCKET_ACCESS_KEY_ID`, `BRAIN_BUCKET_SECRET_ACCESS_KEY`
+  - and, the same as the trainer's `AWS_DEFAULT_REGION` / `S3_ADDRESSING`: `BRAIN_BUCKET_REGION`, `BRAIN_BUCKET_ADDRESSING` (optional; default `auto` / `path`).
 - **Then:** set `STATUS_EXPORT_BRAIN=true` and Deploy.
-- **Note:** Railway gives one full-access key pair per bucket. The bot's code only GETs files under `research/brain/` (a test checks this), but the key itself could write. Decide whether that is acceptable before adding it.
