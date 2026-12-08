@@ -1,4 +1,4 @@
-# Dashboard go-live, 2026-12-10: Ahmed's checklist
+# Dashboard go-live, 2026-12-09 (moved from 12-10): Ahmed's checklist
 About 20 minutes. Do it between :10 and :50 UTC. Train 20261207d (the export code, A35) has been on master since 12-07, and the Cloudflare side (page, Access, TEAM_DOMAIN, ACCESS_AUD) was set up on 12-07.
 **Never paste a key or a secret into chat.** Copy each one straight from the page that shows it into Cloudflare or Railway.
 
@@ -52,7 +52,7 @@ About 20 minutes. Do it between :10 and :50 UTC. Train 20261207d (the export cod
 - **Banner red "signature"**: the two HMAC values differ. Make a new secret (step 4), put it in Cloudflare first (step 6, then Lane A redeploys), then in Railway, then Deploy.
 - **Leaked R2 key:** R2 → Manage API tokens → roll or delete the token, then put the new one into Railway.
 
-## Later (not on 12-10): the brain panels from the trainer bucket (A41, flag `STATUS_EXPORT_BRAIN`, off)
+## Later (not with the go-live): the brain panels from the trainer bucket (A41, flag `STATUS_EXPORT_BRAIN`, off)
 **Decide first (Ahmed).** The trainer bucket is `smartbot-models`. It holds `spot/latest.json` and the model packages that `/promote` can make live. Railway gives ONE full-access key pair per bucket, so this key in the bot service could overwrite the model supply chain if the bot service were ever compromised. Today the bot has no credentials for that bucket at all. The bot's code only does capped GETs under `research/brain/` (tests check it); the risk is the key, not the code.
 Safer options, to choose before turning it on:
 - (a) the trainer also writes the brain files into the dashboard R2 bucket with its own scoped token (Lane B + Lane A change), so the bot never holds a `smartbot-models` key; or
