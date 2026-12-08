@@ -1778,6 +1778,12 @@ def run_cycle():
     except Exception as e:  # noqa: BLE001
         log.warning('promote notice hook failed (%s)', e.__class__.__name__)
     try:
+        import weekly_summary
+        if config.WEEKLY_SUMMARY:
+            weekly_summary.maybe_weekly(_weekly_summary_facts)          # A43: Sunday 18:xx UTC, once per ISO week, background thread, quiet, read-only
+    except Exception as e:  # noqa: BLE001
+        log.warning('weekly summary hook failed (%s)', e.__class__.__name__)
+    try:
         import drift
         drift.maybe_daily(STATE)                                        # A37: once a UTC day (00:40 UTC) in a background thread; read-only; a no-op unless DRIFT_ENABLED
     except Exception as e:  # noqa: BLE001
@@ -2119,6 +2125,26 @@ def _status_export_facts():
                 daily_blocked=blocked, max_open_live=config.MAX_OPEN_LIVE, risk_pct=config.RISK_PCT, max_leverage=config.LEVERAGE,
                 flags=config.effective_flags(), beats={k: now - v for k, v in dict(watchdog._beats).items()}, uptime_s=now - watchdog._STARTED,
                 reconciler=recon, books=books, model_version=getattr(MODEL, 'model_version', None), active_id=_ACTIVE_MODEL_ID, lock_timeout=not got)
+
+
+def _weekly_summary_facts():
+    """A43: the bot's own facts for the weekly summary. Copied under trades.LOCK with a bounded wait (after that, without it: a read-only summary
+    may be a moment stale, it must never block a trading thread). No network call, no state write; runs on the weekly-summary thread."""
+    got = trades.LOCK.acquire(timeout=STATUS_EXPORT_LOCK_WAIT_S)
+    try:
+        rows = list(STATE.get('open') or []) + list(STATE.get('closed') or [])
+        st = {'open': list(STATE.get('open') or []), 'closed': list(STATE.get('closed') or [])}
+        closed = [dict(R=s.get('live_realized_R'), usd=(s.get('live_realized_pnl_usdt') if s.get('live_pnl_source') == 'binance' else None),   # review 3: as the daily report
+                       closed_at=s.get('live_closed_at'), exit=s.get('live_exit_reason'))
+                  for s in rows if s.get('live_status') == 'closed' and s.get('live_realized_R') is not None]
+        live_open = [s for s in rows if s.get('live_status') == 'open']
+        blocked, _ = execution.live_daily_loss_blocked(st)
+        return dict(closed=closed, open_n=len(live_open), sl_missing=[str(s.get('futures') or s.get('symbol')) for s in live_open if s.get('live_sl_missing')],
+                    mode=STATE.get('mode', 'MANUAL'), daily_blocked=blocked, rolling_R=execution.live_rolling_avg_R(st),
+                    rolling_window=config.LIVE_ROLLING_WINDOW_TRADES, rolling_threshold=config.LIVE_ROLLING_AVG_R_THRESHOLD, lock_timeout=not got)
+    finally:
+        if got:
+            trades.LOCK.release()
 
 
 def _announce_blind(last_ok):

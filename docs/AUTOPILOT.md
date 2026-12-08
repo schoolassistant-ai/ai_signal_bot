@@ -16,15 +16,19 @@
 | futrec (futures data recorder, its own Railway service) | continuous | its own healthchecks check | ON since 2026-12-07 07:02 UTC |
 | Monthly trainer job: retrain, walk-forward evidence, package publish (never live without /promote) | day 2 03:20 UTC; dead-man check day 3 03:20 | Telegram package + verdict | ON |
 | Reconciler (A32): exchange vs bot, read-only | daily 00:30 UTC + /reconcile | Telegram (loud on crit) | ON since 2026-12-07 (/reconcile: all matched) |
-| Dashboard export (A35): signed snapshot to the private page | 5 min | the page | built on rm/A35, flag OFF |
-| Drift detector: live/shadow decay + feature drift (warnings quiet, confirmed decay loud; it recommends, Ahmed decides; no automatic action) | daily 00:40 UTC + /drift | Telegram + Drift panel | being built (rm/A37), flag OFF |
-| Brain (Lane B): runs the research queue, writes results, verdicts and proposals | continuous / per study | `research/lab/*.csv` → dashboard | being set up by Lane B |
+| Dashboard export (A35): signed snapshot to the private page | 5 min | the page | on master since 12-07, flag OFF; go-live 12-09 (`docs/DASHBOARD_GOLIVE.md`). Brain panels from the trainer bucket: A41, `STATUS_EXPORT_BRAIN` OFF |
+| Drift detector: live/shadow decay + feature drift (warnings quiet, confirmed decay loud; it recommends, Ahmed decides; no automatic action) | daily 00:40 UTC + /drift | Telegram + Drift panel | A37 books part on master (12-07); A39 feature part in train 20261208; `DRIFT_ENABLED` OFF. The feature PSI finding stays QUIET until Lane B's calibration passes (Ahmed 12-08) |
+| Brain (Lane B): runs the research queue, writes results, verdicts and proposals | monthly trainer stage (`MONTHLY_BRAIN`, off) | `research/brain/` in the trainer bucket → dashboard | v1 in train 20261208, off |
+| Spot feed (A33): the hourly cycle's candles from the spot websocket feed | hourly | `/spotfeed`, `/s` | `SPOT_FEED=on` since 2026-12-08 07:1x UTC |
+| "Ready for /promote" notice (A40): one quiet message when a challenger passes every model gate | daily 01:xx UTC | Telegram (quiet) | in train 20261208, `PROMOTE_READY_NOTICE` OFF (needs `SHADOW_ENABLED`) |
 
 ## 2. What still needs Ahmed (never automatic)
 - **Master pushes:** the ONE push command per train, between :10 and :50, never on the 2nd of the month 03:00–06:00 UTC.
 - **Any Railway Variable:** turning a flag on or off, keys, the dashboard secrets.
 - **Risk settings:** RISK_PCT, MAX_OPEN_LIVE, leverage, loss limits, equity stop. No one else changes them.
 - **Model changes:** `/promote` or `/rollback` of a model. Any live use of a brain result is a HIGH-tier change behind a flag.
+  - **Refit policy (Ahmed 2026-12-08: option (a)):** every monthly refit runs in shadow as a challenger; it goes live only when Ahmed runs `/promote <id>` after the gate table passes. Nothing promotes itself. `MODEL_PROMOTION` stays off until Ahmed decides; gate 7 (walk-forward +0.02R, ≥2 SE in ≥4/5 half-years) stays strict.
+  - **Model choice (2026-12-08):** fut1 (futures-trained) is dropped as a candidate: it is worse than the champion in shadow. The 12-01 spot refit stays in shadow until it has about 14 days (near 12-16) and 60 scored trades.
 - **Brain proposals** marked `needs_ahmed = yes`: accept or reject.
 - **Money:** deposits, withdrawals, `/reset_baseline`.
 - **Answering a loud alert:** an SL problem, the equity stop, a reconciler crit, a drift alert, or a service down.
@@ -50,22 +54,34 @@
 7. **Calendar:** add next month's dated items.
 
 ## 5. Dated items to 12-20 (proposed: Ahmed confirms or moves them; mirrored in `docs/calendar.csv`)
-Each flag date assumes the previous step was clean. One flag a day at most, switched between :10 and :50.
+Each flag date assumes the previous step was clean. Ahmed 2026-12-08: every remaining flag moves to 12-08/12-09 so building ends 12-09 and 12-10/12-11 are QA (`docs/QA_PLAN.md`). So on 12-09 there is ONE flag per hourly window (:10–:50), in the order below, each checked on the next cycle before the next one.
 | Date | Item | Owner |
 |---|---|---|
 | 12-07 | DONE: `RECONCILER_ENABLED` and `LIVE_RISK_RECONSTRUCT` ON (`/flags` verified, `/reconcile` all matched) | Ahmed |
 | 12-07 | DONE: push `rm/train-20261207c` (Lane B exit-i001 + lab design) | Ahmed |
 | 12-07 | DONE: fetch timing decided from `/weight`: :01:15, retried at :07 on a 418/429; the weight probe stays on | Ahmed |
-| 12-07 | Push `rm/train-20261207d` (A35 dashboard, A36 docs, A37 drift, A38 fetch timing, Lane B feature_ref + lab decisions). Missed window: 12-08, first window | Ahmed |
-| 12-07 | Cloudflare side of the dashboard (steps A–C); the R2 token, secrets and Railway variables after the train is on master | Ahmed |
-| 12-08 | `FETCH_TIMING=early` (after the A38 train is on master); watch the `/weight` timing line for a day | Ahmed |
-| 12-08 | `TELEGRAM_ASYNC_LIVE=true` (watch one redeploy) | Ahmed |
-| 12-09 | `LIVE_DAILY_PROVISIONAL_R=true` | Ahmed |
+| 12-07 | DONE: push `rm/train-20261207d` (A35 dashboard, A36 docs, A37 drift, A38 fetch timing, Lane B feature_ref + lab decisions). Missed window: 12-08, first window | Ahmed |
+| 12-07 | DONE: Cloudflare side of the dashboard (page, Access, TEAM_DOMAIN, ACCESS_AUD); the logged-out check is blocked | Ahmed + Lane A |
+| 12-08 | DONE: `SPOT_FEED=on` (07:1x UTC); check `/spotfeed` and `/s` after the 08:00 cycle. Rollback: `SPOT_FEED=audit` + Deploy | Ahmed |
+| 12-08 | DONE: decisions: refit policy (a) shadow + `/promote`; fut1 dropped; drift PSI stays quiet until calibrated; gate 7 strict | Ahmed |
+| 12-08 | `TELEGRAM_ASYNC_LIVE=true` at 08:10 UTC if the 08:00 cycle is clean (watch one redeploy) | Ahmed |
+| 12-08 | Push `rm/train-20261208` 09:10–09:50 UTC (A39 drift features, A40 promote notice, Lane B brain v1 + lab docs) | Ahmed |
+| 12-08 | Push `rm/train-20261208b` 10:10–10:50 UTC (A41 brain reader, this file, Lane B 7676287) | Ahmed |
+| 12-09 08:10 | `LIVE_DAILY_PROVISIONAL_R=true` | Ahmed |
+| 12-09 09:10 | `FETCH_TIMING=early` (after one clean day of `SPOT_FEED=on`; QA_PLAN section 10); watch `/weight` and `/spotfeed` | Ahmed |
+| 12-09 10:10 | `DRIFT_ENABLED=true` (A39 on master after train 20261208; PSI findings stay quiet) | Ahmed |
+| 12-09 11:10 | `PROMOTE_READY_NOTICE=true` (needs `SHADOW_ENABLED`, which is on) | Ahmed |
+| 12-09 12:10 | Dashboard go-live: R2 token, HMAC secret, healthchecks read-only key, Railway variables, `STATUS_EXPORT_ENABLED=true`, logged-out check (`docs/DASHBOARD_GOLIVE.md`) | Ahmed (+ Lane A redeploys the page) |
+| 12-09 13:10 | `WEEKLY_SUMMARY=true` (A43, if on master) | Ahmed |
+| 12-09 14:10 | `STATUS_EXPORT_BRAIN=true` ONLY after Ahmed's key decision (go-live doc, options a/b/c); otherwise it waits with a reason | Ahmed |
+| 12-09 | Brain-winner shadow book flag: only if built, reviewed and gated on 12-09; otherwise after QA | Ahmed |
 | 12-07 | DONE: A35 dashboard safety review fixes + full matrix; A37 drift build + review | Lane A |
-| 12-10 | `STATUS_EXPORT_ENABLED=true` after the A35 deploy and the Cloudflare setup; open the page logged out to confirm Access blocks it | Ahmed |
-| 12-10 | `feature_ref.json` in the trainer package; brain v1 writes `studies.csv` and `brain_queue.csv` | Lane B |
-| 12-11 | `DRIFT_ENABLED=true` (after its build is on master) | Ahmed |
-| 12-12 | AUTOPILOT target: all monitors on; from here only the checklists and decisions | Ahmed |
+| 12-10 | DONE: `feature_ref.json` in the trainer package | Lane B |
+| 12-10 | Brain v1 on master (train 20261208); its first run writes `research/brain/latest.json` + rows | Lane B |
+| open | Drift PSI calibration (`docs/DRIFT_PSI_CALIBRATION.md`, trainer stage `MONTHLY_DRIFT_CALIB`); then Ahmed decides `PSI_LOUD` | Lane B → Ahmed |
+| ~12-16 | Spot refit decision: 14 days + 60 scored trades in shadow, then `/promote` table | Ahmed |
+| 12-10 – 12-11 | Full-project QA (`docs/QA_PLAN.md`); no building, fixes only | Ahmed + Lane A + Lane B |
+| 12-12 | AUTOPILOT: QA handover done (QA_PLAN section 12); from here only the checklists and decisions | Ahmed |
 | 12-20 | Autopilot review: the first full week on the dashboard; fix list | Ahmed + Lane A |
 | 2027-01-02 | Monthly trainer run, 03:20 UTC (no master push 03:00–06:00) | trainer |
 | 2027-01-03 | Monthly checklist | Ahmed |

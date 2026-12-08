@@ -2,18 +2,29 @@ date,item,owner,status
 2026-12-07,RECONCILER_ENABLED=true (/flags verified; /reconcile all matched),Ahmed,DONE
 2026-12-07,LIVE_RISK_RECONSTRUCT=true (/flags verified),Ahmed,DONE
 2026-12-07,Push rm/train-20261207c (Lane B exit-i001 + lab design),Ahmed,DONE
-2026-12-07,Push rm/train-20261207d (A35 dashboard + A36 docs + A37 drift + A38 fetch timing + Lane B feature_ref + lab decisions),Ahmed,OPEN
-2026-12-07,Cloudflare side of the dashboard (steps A-C; R2 token + secrets + Railway after the train is on master),Ahmed,OPEN
+2026-12-07,Push rm/train-20261207d (A35 dashboard + A36 docs + A37 drift + A38 fetch timing + Lane B feature_ref + lab decisions),Ahmed,DONE
+2026-12-07,Cloudflare side of the dashboard (page + Access + TEAM_DOMAIN + ACCESS_AUD; logged-out check blocked),Ahmed,DONE
 2026-12-07,Fetch-timing decision from /weight: :01:15 with a :07 retry on 418/429; probe stays on,Ahmed,DONE
-2026-12-08,FETCH_TIMING=early (after the A38 train is on master); watch /weight timing line for a day,Ahmed,OPEN
-2026-12-08,TELEGRAM_ASYNC_LIVE=true (watch one redeploy),Ahmed,OPEN
-2026-12-09,LIVE_DAILY_PROVISIONAL_R=true,Ahmed,OPEN
+2026-12-08,SPOT_FEED=on (07:1x UTC; rollback SPOT_FEED=audit),Ahmed,DONE
+2026-12-08,Decisions: refit policy (a) shadow + /promote; fut1 dropped; drift PSI quiet until calibrated; gate 7 strict,Ahmed,DONE
+2026-12-08,TELEGRAM_ASYNC_LIVE=true at 08:10 UTC if the 08:00 cycle is clean (watch one redeploy),Ahmed,OPEN
+2026-12-08,Push rm/train-20261208 09:10-09:50 UTC (A39 + A40 + Lane B brain v1 + lab docs),Ahmed,OPEN
+2026-12-08,Push rm/train-20261208b 10:10-10:50 UTC (A41 brain reader + AUTOPILOT + Lane B 7676287),Ahmed,OPEN
+2026-12-09,08:10 LIVE_DAILY_PROVISIONAL_R=true,Ahmed,OPEN
+2026-12-09,09:10 FETCH_TIMING=early (after one clean SPOT_FEED=on day),Ahmed,OPEN
+2026-12-09,10:10 DRIFT_ENABLED=true (PSI findings stay quiet until Lane B's calibration),Ahmed,OPEN
+2026-12-09,11:10 PROMOTE_READY_NOTICE=true,Ahmed,OPEN
+2026-12-09,12:10 Dashboard go-live (docs/DASHBOARD_GOLIVE.md): R2 token + HMAC + HC read-only key + Railway variables + STATUS_EXPORT_ENABLED=true + logged-out check,Ahmed,OPEN
+2026-12-09,13:10 WEEKLY_SUMMARY=true (if A43 is on master),Ahmed,OPEN
+2026-12-09,14:10 STATUS_EXPORT_BRAIN=true only after the bucket-key decision (a/b/c),Ahmed,OPEN
+2026-12-09,End of building: last train pushed,Lane A,OPEN
 2026-12-09,A35 dashboard: safety review fixes + full matrix into the train,Lane A,DONE
-2026-12-10,STATUS_EXPORT_ENABLED=true; check Access blocks a logged-out visit,Ahmed,OPEN
+2026-12-10,QA day 1 (docs/QA_PLAN.md sections 1-4),Ahmed + Lane A,OPEN
+2026-12-11,QA day 2 (docs/QA_PLAN.md sections 5-12) + handover,Ahmed + Lane A + Lane B,OPEN
 2026-12-10,Drift detector: build + safety review + full matrix into the train,Lane A,DONE
 2026-12-10,feature_ref.json in the trainer package,Lane B,DONE
-2026-12-10,Brain v1 writes studies.csv and brain_queue.csv,Lane B,OPEN
-2026-12-11,DRIFT_ENABLED=true (after its build is on master),Ahmed,OPEN
+2026-12-10,Brain v1 on master; first run writes research/brain/latest.json + rows,Lane B,OPEN
+2026-12-16,Spot refit decision (14 days + 60 scored trades in shadow; /promote table),Ahmed,OPEN
 2026-12-12,AUTOPILOT target: all monitors on; checklists + decisions only,Ahmed,OPEN
 2026-12-20,Autopilot review: first full week on the dashboard; fix list,Ahmed + Lane A,OPEN
 2027-01-02,Monthly trainer run 03:20 UTC (no master push 03:00-06:00),trainer,OPEN

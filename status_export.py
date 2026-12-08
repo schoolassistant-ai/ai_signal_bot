@@ -8,7 +8,10 @@ What it reads:
   * GET /fapi/v3/balance (weight 5) + GET /fapi/v2/positionRisk (weight 5) + GET /fapi/v1/openAlgoOrders per open bot symbol (weight 1 each) with the
     READ-ONLY account key (binance_account), ONE try each, none during a Binance ban backoff and none for ACCOUNT_COOLDOWN_S after any failed read;
   * one GET to healthchecks.io with a READ-ONLY API key (HC_READONLY_API_KEY), only when set. Only check name, status and last-ping age are kept;
-  * the research / brain / calendar / cost CSV files from the repo checkout on disk (the bot is built from master).
+  * the research / brain / calendar / cost CSV files from the repo checkout on disk (the bot is built from master);
+  * A41 (STATUS_EXPORT_BRAIN, default OFF): the brain's monthly files from the trainer's bucket - GET research/brain/latest.json, then ONLY its
+    studies_rows.csv / brain_queue_rows.csv, each checked against the sha256 + size latest.json lists; at most once per BRAIN_REFRESH_S, one try,
+    BRAIN_COOLDOWN_S after a failure; GET only, only keys under research/brain/. They replace the repo copies of the studies / brain panels.
 What it never does: place, cancel or edit an order (no order module is imported; a test pins it), write the bot's state, hold trades.LOCK during a
 network call, or export qty, $ (unless STATUS_EXPORT_DOLLARS), order/client/chat/account ids, URLs or environment values (the key set is pinned by a test).
 Every failure is logged by exception CLASS only and retried at the next tick; nothing here can reach trading.
@@ -43,6 +46,15 @@ _REDACT = re.compile(r'([a-zA-Z][a-zA-Z0-9+.-]*://\S+|www\.\S+|[\w.+-]+@[\w-]+\.
 ACCOUNT_COOLDOWN_S = 1800          # review 1: after ANY failed exchange read the export makes no exchange request for 30 minutes (never feeds a ban)
 MAX_SL_SYMBOLS = 10                # openAlgoOrders reads per export (weight 1 each); MAX_OPEN_LIVE is far below this
 _ACCT = {'until': 0.0}
+BRAIN_PREFIX = 'research/brain/'
+BRAIN_FILES = {'studies': 'studies_rows.csv', 'brain': 'brain_queue_rows.csv'}
+BRAIN_REFRESH_S = 3600             # the brain writes once a month: one latest.json read an hour is plenty
+BRAIN_COOLDOWN_S = 1800
+BRAIN_MAX_LATEST = 64 * 1024
+BRAIN_MAX_FILE = 1024 * 1024
+BRAIN_DEADLINE_S = 30             # review 4: a whole download, not only one socket read
+BRAIN_ENV = ('BRAIN_BUCKET_ENDPOINT', 'BRAIN_BUCKET_NAME', 'BRAIN_BUCKET_ACCESS_KEY_ID', 'BRAIN_BUCKET_SECRET_ACCESS_KEY')
+_BRAIN = {'at': 0.0, 'until': 0.0, 'files': None, 'error': None}
 
 # the files the research panels read, and the ONLY columns taken from each (any other column is ignored)
 FILES = {
@@ -117,6 +129,75 @@ def read_rows(rel_path, cols, root=None):
     except Exception as e:  # noqa: BLE001
         return [], e.__class__.__name__
     return [{c: clean_cell(r.get(c)) for c in cols} for r in rows[-MAX_ROWS:]], None
+
+
+def _brain_client():
+    import s3sigv4
+    e = os.environ
+    return s3sigv4.S3Client(e.get(BRAIN_ENV[0], ''), e.get(BRAIN_ENV[1], ''), e.get(BRAIN_ENV[2], ''), e.get(BRAIN_ENV[3], ''), timeout=10,
+                            region=e.get('BRAIN_BUCKET_REGION') or 'auto', addressing=e.get('BRAIN_BUCKET_ADDRESSING') or 'path')   # review 3
+
+
+def brain_configured():
+    return all(os.environ.get(k, '').strip() for k in BRAIN_ENV)
+
+
+def _brain_key_ok(k):
+    return isinstance(k, str) and k.startswith(BRAIN_PREFIX) and '..' not in k and '//' not in k and len(k) < 200
+
+
+def _get_capped(c, key, cap):
+    """review 1: the bot process never downloads more than `cap` bytes (a huge object can not push the container out of memory)."""
+    import s3sigv4
+    try:
+        data = c.get_capped(key, cap, BRAIN_DEADLINE_S)
+    except s3sigv4.S3TooBig:
+        raise ValueError('too_big') from None
+    if data is not None and len(data) > cap:
+        raise ValueError('too_big')
+    return data
+
+
+def _parse_rows(data, cols):
+    rows = list(csv.DictReader(data.decode('utf-8').splitlines()))
+    return [{c: clean_cell(r.get(c)) for c in cols} for r in rows[-MAX_ROWS:]]
+
+
+def read_brain(client=None, now_s=None):
+    """({'studies': (rows, None), 'brain': (rows, None)} or None, error or None). Cached BRAIN_REFRESH_S; after a failure nothing is requested
+    for BRAIN_COOLDOWN_S and the last good result (if any) is kept. GET only, keys under research/brain/ only, sha256 + size checked. Never raises."""
+    now_s = time.time() if now_s is None else now_s
+    if _BRAIN['files'] is not None and now_s - _BRAIN['at'] < BRAIN_REFRESH_S:
+        return _BRAIN['files'], None
+    if now_s < _BRAIN['until']:
+        return _BRAIN['files'], _BRAIN['error'] or 'cooldown'
+    try:
+        c = client or _brain_client()
+        raw = _get_capped(c, BRAIN_PREFIX + 'latest.json', BRAIN_MAX_LATEST)
+        if raw is None:
+            raise ValueError('no_latest')
+        latest = json.loads(raw.decode('utf-8'))
+        if not isinstance(latest, dict) or latest.get('schema') != 1 or latest.get('kind') != 'brain-month' or not isinstance(latest.get('files'), dict):
+            raise ValueError('latest_schema')
+        out = {}
+        for panel, name in BRAIN_FILES.items():
+            meta = latest['files'].get(name)
+            if not isinstance(meta, dict) or not _brain_key_ok(meta.get('key')) or meta.get('key') == BRAIN_PREFIX + 'latest.json':
+                raise ValueError(f'bad_entry_{panel}')
+            size = meta.get('size')
+            if not isinstance(size, int) or isinstance(size, bool) or not 0 <= size <= BRAIN_MAX_FILE:
+                raise ValueError(f'bad_size_{panel}')
+            data = _get_capped(c, meta['key'], size)
+            if data is None or len(data) != size or hashlib.sha256(data).hexdigest() != str(meta.get('sha256', '')).lower():
+                raise ValueError(f'integrity_{panel}')
+            out[panel] = (_parse_rows(data, FILES[panel][1]), None)
+        _BRAIN.update(at=now_s, files=out, error=None, until=0.0)
+        return out, None
+    except Exception as e:  # noqa: BLE001
+        err = str(e) if isinstance(e, ValueError) and re.fullmatch(r'[a-z_]+', str(e) or '') else e.__class__.__name__
+        _BRAIN.update(until=now_s + BRAIN_COOLDOWN_S, error=err)
+        log.warning('status export: brain files not read (%s)', err)
+        return _BRAIN['files'], err
 
 
 def _week(dt):
@@ -338,7 +419,7 @@ def configured():
 
 # ------------------------------------------------------------------ one run + the thread
 
-def run_once(facts_fn, now=None, client=None, hc_session=None, root=None):
+def run_once(facts_fn, now=None, client=None, hc_session=None, root=None, brain_client=None):
     """Build, sign, upload. Returns {'ok', 'bytes', 'errors'}; never raises."""
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     try:
@@ -351,7 +432,17 @@ def run_once(facts_fn, now=None, client=None, hc_session=None, root=None):
         hc, herr = read_healthchecks(hc_session)
         facts['hc_error'] = herr
         files = {name: read_rows(p, cols, root) for name, (p, cols) in FILES.items()}
+        brain_err = None
+        if config.STATUS_EXPORT_BRAIN:
+            if brain_configured() or brain_client is not None:
+                bfiles, brain_err = read_brain(brain_client)
+                if bfiles:
+                    files.update(bfiles)                         # the bucket's monthly rows replace the repo copies (the last good ones on a failure)
+            else:
+                brain_err = 'not_configured'
         snap = build(facts, account, hc, files, now, dollars=config.STATUS_EXPORT_DOLLARS)
+        if brain_err:
+            snap['errors']['brain_bucket'] = brain_err
         if facts.get('facts_error'):
             snap['errors']['facts'] = facts['facts_error']
         elif facts.get('lock_timeout'):

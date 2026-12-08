@@ -54,6 +54,10 @@ class S3Error(RuntimeError):
     pass
 
 
+class S3TooBig(S3Error):
+    """get_capped: the object is larger than the caller's cap, or the download took longer than its deadline (nothing more is read)."""
+
+
 class S3Client:
     """endpoint: https://host[:port]; addressing 'path' (endpoint/bucket/key) or 'virtual' (bucket.host/key). session: a requests-like object (tests inject one)."""
 
@@ -85,7 +89,7 @@ class S3Client:
             return f'{scheme}://{self.bucket}.{host}/{quote(key, safe="/~")}', f'{self.bucket}.{host}', '/' + key
         return f'{scheme}://{host}/{self.bucket}/{quote(key, safe="/~")}', host, f'/{self.bucket}/{key}'
 
-    def _request(self, method, key, body=b''):
+    def _request(self, method, key, body=b'', stream=False):
         sess = self.session
         if sess is None:
             import requests
@@ -98,6 +102,8 @@ class S3Client:
         send = {k: v for k, v in hdr.items() if k != 'host'}
         send['Authorization'] = s['authorization']
         try:
+            if stream:
+                return sess.request(method, url, data=None, headers=send, timeout=self.timeout, stream=True)
             return sess.request(method, url, data=body if body else None, headers=send, timeout=self.timeout)
         except Exception as e:  # noqa: BLE001
             raise S3Error(f'{method} {key}: network error {e.__class__.__name__}') from None
@@ -118,6 +124,31 @@ class S3Client:
         if r.status_code != 200:
             raise S3Error(f'GET {key}: HTTP {r.status_code}')
         return r.content
+
+    def get_capped(self, key, max_bytes, deadline_s=30.0):
+        """GET that never holds more than max_bytes in memory and never runs longer than deadline_s: Content-Length is checked first, then the
+        body is streamed and the read stops (S3TooBig) once it passes the cap or the deadline. None on 404."""
+        r = self._request('GET', key, stream=True)
+        try:
+            if r.status_code == 404:
+                return None
+            if r.status_code != 200:
+                raise S3Error(f'GET {key}: HTTP {r.status_code}')
+            cl = str((getattr(r, 'headers', None) or {}).get('Content-Length', '')).strip()
+            if cl.isdigit() and int(cl) > max_bytes:
+                raise S3TooBig(f'GET {key}: larger than the cap')
+            buf, t0 = bytearray(), time.monotonic()
+            for chunk in r.iter_content(65536):
+                buf += chunk
+                if len(buf) > max_bytes:
+                    raise S3TooBig(f'GET {key}: larger than the cap')
+                if time.monotonic() - t0 > deadline_s:
+                    raise S3TooBig(f'GET {key}: slower than the deadline')
+            return bytes(buf)
+        finally:
+            close = getattr(r, 'close', None)
+            if close:
+                close()
 
     def head(self, key):
         r = self._request('HEAD', key)
