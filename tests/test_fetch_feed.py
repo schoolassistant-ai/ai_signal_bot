@@ -1,5 +1,7 @@
 """A45: FETCH_TIMING=feed. At :01 the cycle runs on feed data alone with NO spot REST call when the feed covers it; anything short -> the normal :03-:05
 window first. Default modes unchanged. No network."""
+import inspect
+
 import pandas as pd
 import pytest
 
@@ -39,6 +41,9 @@ class _Feed:
     def set_population(self, s):
         pass
 
+    def flush_pending(self):
+        self.flushed = True
+
     def frames(self, symbols, now=None):
         return ({s: pd.DataFrame({'close': [1.0]}) for s in symbols if s in self.served}, [s for s in symbols if s not in self.served])
 
@@ -57,6 +62,8 @@ def env(monkeypatch):
     monkeypatch.setattr(bot.time, 'time', lambda: 1_000_000 * 3600 + 10.0)        # :00:10
     monkeypatch.setitem(bot._HOURLY, 'on', True)
     monkeypatch.setitem(bot._FEED_ONLY, 'on', False)
+    monkeypatch.setitem(bot._FEED_ONLY, 'shutdown', False)
+    monkeypatch.setitem(bot._FEED_ONLY, 'fetched', False)
     for k in bot.FETCH_TIMING_STATS:
         monkeypatch.setitem(bot.FETCH_TIMING_STATS, k, 0)
     monkeypatch.setattr(bot.binance, 'spot_prices', lambda: (_ for _ in ()).throw(AssertionError('spot REST')))
@@ -170,3 +177,83 @@ def test_parser_accepts_feed_and_defaults_to_default(monkeypatch):
     monkeypatch.setenv('FETCH_TIMING', 'feed')
     assert config._mode('FETCH_TIMING', allowed, 'default') == 'feed'
     assert config.FETCH_FEED_SECOND == 60
+
+
+class _Stop(_Ev):
+    def wait(self, s):
+        self.waits.append(round(s))
+        self.stopped = True
+
+    def is_set(self):
+        return getattr(self, 'stopped', False)
+
+
+@pytest.mark.parametrize('feed', [None, 'raises'])
+def test_no_feed_or_a_failing_frames_waits_before_rest(env, monkeypatch, feed):
+    class _Bad(_Feed):
+        def frames(self, symbols, now=None):
+            raise OSError('disk')
+    monkeypatch.setattr(bot, '_spot_feed', lambda: None if feed is None else _Bad())
+    monkeypatch.setitem(bot._FEED_ONLY, 'on', True)
+    calls = []
+    monkeypatch.setattr(bot, 'fetch_all', lambda syms, **k: calls.append(list(syms)) or {})
+    bot._fetch_market(SYMS)
+    assert env.waits == [200] and calls == [SYMS] and bot._FEED_ONLY['on'] is False
+
+
+def test_sigterm_during_the_fallback_wait_sends_nothing(env, monkeypatch):
+    stop = _Stop()
+    monkeypatch.setattr(bot, 'SHUTDOWN', stop)
+    monkeypatch.setattr(bot, '_spot_feed', lambda: None)
+    monkeypatch.setitem(bot._FEED_ONLY, 'on', True)
+    bot.FETCH_STATE.update(aborted=False, reason=None)
+    assert bot._fetch_market(SYMS) == {} and bot.FETCH_STATE['reason'] == 'shutdown' and bot._FEED_ONLY['shutdown'] is True
+    monkeypatch.setitem(bot._FEED_ONLY, 'on', True)
+    with pytest.raises(RuntimeError):
+        bot._spot_prices(['BTCUSDT'])
+    monkeypatch.setitem(bot._FEED_ONLY, 'on', True)
+    with pytest.raises(RuntimeError):
+        bot.refresh_universe()
+    src = inspect.getsource(bot.run_cycle)
+    assert src.count("if _FEED_ONLY['shutdown']:") == 2
+
+
+def test_an_open_positions_coin_missing_means_rest_not_a_dropped_frame(env, monkeypatch):
+    monkeypatch.setattr(bot, 'STATE', {'open': [{'symbol': 'SOLUSDT'}], 'closed': []})
+    monkeypatch.setattr(config, 'SPOTFEED_MIN_COVERAGE', 0.5)
+    monkeypatch.setattr(bot, '_spot_feed', lambda: _Feed(served=['BTCUSDT', 'ETHUSDT']))
+    assert bot._feed_ready() == (False, 'must-have coins')
+    monkeypatch.setitem(bot._FEED_ONLY, 'on', True)
+    calls = []
+    monkeypatch.setattr(bot, 'fetch_all', lambda syms, **k: calls.append(list(syms)) or {'SOLUSDT': pd.DataFrame({'close': [1.0]})})
+    data = bot._fetch_market(SYMS)
+    assert calls == [['SOLUSDT']] and 'SOLUSDT' in data and env.waits == [200]
+
+
+def test_feed_only_price_check_reads_spot_before_futures(env, monkeypatch):
+    order = []
+    monkeypatch.setitem(bot._FEED_ONLY, 'on', True)
+    monkeypatch.setattr(bot, '_spot_prices', lambda req=None: order.append('spot') or {})
+    monkeypatch.setattr(bot.binance, 'futures_prices', lambda: order.append('fut') or {})
+    bot._price_scale_and_mismatches({'BTCUSDT': {'futures': 'BTCUSDT'}}, {'BTCUSDT': pd.DataFrame({'close': [1.0]})})
+    monkeypatch.setitem(bot._FEED_ONLY, 'on', False)
+    bot._price_scale_and_mismatches({'BTCUSDT': {'futures': 'BTCUSDT'}}, {'BTCUSDT': pd.DataFrame({'close': [1.0]})})
+    assert order == ['spot', 'fut', 'fut', 'spot']                     # default order unchanged
+
+
+def test_feed_ok_counts_only_cycles_that_stayed_feed_only(monkeypatch):
+    monkeypatch.setattr(bot.healthcheck, 'ping_ok', lambda *a, **k: None)
+    for k in bot.FETCH_TIMING_STATS:
+        monkeypatch.setitem(bot.FETCH_TIMING_STATS, k, 0)
+    monkeypatch.setattr(bot, 'run_cycle', lambda: bot._FEED_ONLY.update(on=True, fetched=True))
+    bot._run_hourly_cycle()
+    monkeypatch.setattr(bot, 'run_cycle', lambda: bot._FEED_ONLY.update(on=False, fetched=True))    # released later in the cycle
+    bot._run_hourly_cycle()
+    assert bot.FETCH_TIMING_STATS['feed_ok'] == 1 and bot._FEED_ONLY == {'on': False, 'shutdown': False, 'fetched': False}
+
+
+def test_ready_flushes_the_ws_queue_first(env, monkeypatch):
+    f = _Feed()
+    monkeypatch.setattr(bot, '_spot_feed', lambda: f)
+    bot._feed_ready()
+    assert f.flushed
