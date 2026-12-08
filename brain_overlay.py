@@ -106,7 +106,7 @@ def load(features, root=None):
     try:
         all_files = sorted(glob.glob(os.path.join(d, '*.json')))
         files = all_files[:MAX_WINNERS]
-        key = (d, tuple((f, os.path.getmtime(f)) for f in files), tuple(sorted(features)))
+        key = (d, len(all_files), tuple((f, os.path.getmtime(f)) for f in files), tuple(sorted(features)))
         if _CACHE['key'] == key:
             return _CACHE['winners']
         out = []
@@ -119,6 +119,8 @@ def load(features, root=None):
                     with open(f, encoding='utf-8') as fh:
                         w = json.load(fh)
                     why = validate(w, set(features))
+                    if not why and any(x['w'] and x['w']['id'] == w['id'] for x in out):
+                        why = 'duplicate id'
             except (OSError, ValueError) as e:
                 w, why = None, e.__class__.__name__
             out.append(dict(id=name if why else w['id'], w=None if why else w, invalid=why, needs=[] if why else needed(w),

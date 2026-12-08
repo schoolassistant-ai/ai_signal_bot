@@ -181,3 +181,10 @@ def test_shadow_block_never_quarantines_the_champion_state(monkeypatch, tmp_path
     monkeypatch.setattr(shadow, 'get_runner', lambda: _R())
     monkeypatch.setattr(BO, 'load', lambda f: [dict(id='W-1', w=_w(FILTER), invalid=None, needs=['atrp'], sha=STAMP['W-1'])])
     assert 'W-1' in bot._brain_shadow_block() and bad.exists()
+
+
+def test_duplicate_id_is_invalid(tmp_path):
+    (tmp_path / 'A.json').write_text(json.dumps(_w(FILTER)), encoding='utf-8')
+    (tmp_path / 'B.json').write_text(json.dumps(_w(SIZE)), encoding='utf-8')
+    out = BO.load(FEATS, root=str(tmp_path))
+    assert [(x['id'], x['invalid']) for x in out] == [('W-1', None), ('B', 'duplicate id')]
