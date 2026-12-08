@@ -864,7 +864,26 @@ def _cmd_shadow():
     except Exception as e:  # noqa: BLE001
         log.warning('/shadow failed: %s', e)
         text = shadow_report.LABEL + 'مقدرتش أقرا بيانات الظل دلوقتي.'
+    if config.BRAIN_SHADOW:
+        block = _brain_shadow_block()
+        if block:
+            text += chr(10) * 2 + block
     telegram.send_long(text)
+
+
+def _brain_shadow_block():
+    """A48: the brain winners' shadow overlay over the champion book's closed hypothetical trades (read-only). '' when none; never raises."""
+    try:
+        import brain_overlay
+        import shadow
+        import shadow_report
+        runner = shadow.get_runner()
+        st = shadow_report._load(runner.root, shadow.CHAMPION) or {}          # a pure read: never the worker's _load (it quarantines a bad file)
+        features = list(getattr(MODEL, 'features', None) or [])
+        return brain_overlay.report_lines(brain_overlay.load(features), list(st.get('closed') or []))
+    except Exception as e:  # noqa: BLE001
+        log.warning('brain shadow block skipped (%s)', e.__class__.__name__)
+        return ''
 
 
 def maybe_send_daily_report():
@@ -2321,7 +2340,8 @@ def _run_shadow_hour(X, data, info, last_closed, stale, blocked, cycle_id):
             log.warning('futures feed unavailable for shadow: %s', e.__class__.__name__)
         shadow.run_hour(dict(cycle_id=cycle_id, last_closed=last_closed, X=X.copy(), data=dict(data), info=dict(info), stale=bool(stale),
                              blocked=bool(blocked), max_open=config.MAX_OPEN, alert_fn=_shadow_alert,
-                             model_version=MODEL.model_version, champion_meta=_shadow_champion_meta(), fut_take=fut_take, fut_poll=fut_poll, fut_data=fut_data))
+                             model_version=MODEL.model_version, champion_meta=_shadow_champion_meta(),
+                             champion_features=list(getattr(MODEL, 'features', None) or []), fut_take=fut_take, fut_poll=fut_poll, fut_data=fut_data))
     except Exception as e:  # noqa: BLE001
         log.warning('shadow hook failed: %s', e.__class__.__name__)
 
