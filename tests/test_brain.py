@@ -103,7 +103,7 @@ def test_time_guard_marks_an_idea_not_completed_and_the_report_counts_it(monkeyp
     tg, summ, studies, queue = BR.report(res, ideas, [dict(family='F-EXIT', params=None, reason='family PAUSED')], '2026-12-20')
     assert summ['ideas'][0]['status'] == 'not_completed' and summ['rejected'][0]['reason'] == 'family PAUSED' and studies[0]['status'] == 'DROPPED'
     assert set(studies[0]) == {'id', 'title', 'family', 'status', 'verdict', 'opened', 'decided', 'prereg', 'results', 'next_step', 'log'}
-    assert set(queue[0]) >= {'id', 'kind', 'title', 'priority', 'status', 'created', 'eta', 'needs_ahmed', 'link'} and queue[0]['kind'] == 'run'
+    assert set(queue[0]) == {'id', 'kind', 'title', 'priority', 'status', 'created', 'eta', 'needs_ahmed', 'note'} and queue[0]['kind'] == 'run' and queue[0]['note'].endswith('; p1')
     assert BR.rows_csv(studies).splitlines()[0].startswith('id,title,family,status,verdict')
 
 

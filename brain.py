@@ -372,7 +372,7 @@ def run_month(month, ideas, D, raw, grid0_ms, folds, tier_usd, stress, wf_fn, ha
 
 # ------------------------------------------------------------------------------------------------ report
 def report(res, ideas, rejected, today, hours_cap=MONTH_LIMIT_S / 3600):
-    """-> (telegram text, summary.json dict, studies rows, brain_queue rows). Rows use the columns of docs/DASHBOARD_ONE_PAGE.md (+ log / note)."""
+    """-> (telegram text, summary.json dict, studies rows, brain_queue rows). Rows use the columns of docs/DASHBOARD_ONE_PAGE.md v2 (+ log / note; brain_queue has NO link column - the prereg path goes into note)."""
     month = res['month']
     summ = dict(schema=1, month=month, budget=dict(hours_used=round(res['seconds'] / 3600, 2), hours_cap=hours_cap), ideas=[], rejected=[dict(proposal=r.get('params'), family=r['family'],
                 reason=r['reason']) for r in rejected])
@@ -391,7 +391,7 @@ def report(res, ideas, rejected, today, hours_cap=MONTH_LIMIT_S / 3600):
                             verdict=verdict[:80], opened=month + '-01', decided=today, prereg=it['prereg'], results=f'research/autopilot/{month}/RESULTS.md',
                             next_step='shadow (Ahmed)' if win else '-', log=''))
         queue.append(dict(id=f'B-{month}-{n:02d}', kind='run', title=f"{i} {it['family']}"[:200], priority=str(n), status='DONE', created=month + '-01', eta=today,
-                          needs_ahmed='yes' if win else 'no', link=it['prereg'], note=verdict[:200]))
+                          needs_ahmed='yes' if win else 'no', note=f"{verdict}; {it['prereg']}"[:200]))      # no link column: the A35 export's allow-list has none (DASHBOARD_ONE_PAGE v2)
     return '\n'.join(tg), summ, studies, queue
 
 
