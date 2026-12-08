@@ -85,9 +85,13 @@ def test_prune_oldest_first_until_below_and_never_today_or_yesterday(tmp_path):
         n = len(futrec.day_dirs(root))
         left['n'] = n
         return U(100, 60 + 5 * n, 0)                    # 5 days -> 85 %, each day 5 %
-    assert futrec.prune(root, 75, NOW, usage) == ['2025-12-01', '2025-12-02']
+    assert futrec.prune(root, 75, NOW, usage) == ['2025-12-01']             # one day per check
+    assert futrec.prune(root, 75, NOW, usage) == ['2025-12-02']
+    assert futrec.prune(root, 75, NOW, usage) == []                          # 75 % reached
     assert sorted(futrec.day_dirs(root)) == ['2025-12-03', '2025-12-07', '2025-12-08']
-    assert futrec.prune(root, 1, NOW, usage) == ['2025-12-03']             # stops at yesterday
+    assert futrec.prune(root, 8, NOW, usage) == []                           # a threshold below 50 is off
+    assert futrec.prune(root, 50, NOW, usage) == ['2025-12-03']
+    assert futrec.prune(root, 50, NOW, usage) == []                          # never yesterday / today
     assert sorted(futrec.day_dirs(root)) == ['2025-12-07', '2025-12-08']
     assert not os.path.exists(os.path.join(root, 'manifest', 'dt=2025-12-01.json'))
     assert futrec.prune(root, 0, NOW, usage) == []

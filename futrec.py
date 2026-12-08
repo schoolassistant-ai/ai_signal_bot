@@ -73,22 +73,26 @@ def day_dirs(root):
         return out
     for series in names:
         sd = os.path.join(root, series)
-        if not os.path.isdir(sd):
+        if os.path.islink(sd) or not os.path.isdir(sd):
             continue
         for n in os.listdir(sd):
             if n.startswith('dt=') and re.fullmatch(r'dt=\d{4}-\d{2}-\d{2}(\.json)?', n):
-                out.setdefault(n[3:13], []).append(os.path.join(sd, n))
+                if not os.path.islink(os.path.join(sd, n)):
+                    out.setdefault(n[3:13], []).append(os.path.join(sd, n))
     return out
 
 
 def prune(root, at_pct, now, usage=shutil.disk_usage):
     """Delete the oldest whole days while the volume is above at_pct (never today / yesterday UTC). Returns the days deleted. Never raises."""
     gone = []
-    if at_pct <= 0:
+    if at_pct < 50:                                   # review: a typo (8 for 80) must never wipe the history; below 50 = off
+        return gone
+    if os.path.abspath(root) in (os.path.abspath(os.sep), os.path.abspath(_env('DATA_DIR', 'data'))):
+        log.warning('futrec: pruning refused (the data root is not a futrec folder)')
         return gone
     keep = {_day(now), _day(now - 86400)}
     try:
-        for day in sorted(day_dirs(root)):
+        for day in sorted(day_dirs(root))[:1]:        # at most ONE day per hourly check
             if disk_pct(root, usage) <= at_pct or day in keep:
                 break
             for pth in day_dirs(root).get(day, []):
@@ -99,6 +103,9 @@ def prune(root, at_pct, now, usage=shutil.disk_usage):
                         os.remove(pth)
                     except OSError:
                         pass
+            if day in day_dirs(root):
+                log.warning('futrec: day %s could not be deleted - pruning stopped', day)
+                break
             gone.append(day)
             log.warning('futrec: pruned day %s (volume above %.0f%%)', day, at_pct)
     except Exception as e:  # noqa: BLE001
@@ -287,11 +294,13 @@ class Recorder:
         except Banned as b:
             self._gap_all(entry, rows_gap, ts, f'banned until {b.until:.0f}')
             self._finish(ts, m, hh, entry)
+            self._ping({'gaps': -1})                  # A42: only a full volume pings (/fail) in an hour that recorded nothing
             return entry
         except Exception as e:  # noqa: BLE001
             log.warning('futrec: universe read failed (%s)', e.__class__.__name__)
             self._gap_all(entry, rows_gap, ts, f'universe read failed: {e.__class__.__name__}')
             self._finish(ts, m, hh, entry)
+            self._ping({'gaps': -1})
             return entry
         rec = set(recorded)
         prem, prem_gap = [], 0

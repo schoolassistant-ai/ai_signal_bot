@@ -172,7 +172,7 @@ The brain never runs in the normal monthly path, so this section is TWO separate
 - **A42 built 12-08 (rm/A42-futrec-disk):** after every hour futrec checks the volume and reports it through FUTREC_HEALTHCHECK_URL (futrec has no Telegram).
   - At >= 80 % (FUTREC_DISK_WARN_PCT) it sends a normal ping with 'futrec disk N% full' in the body. This is quiet: it only shows in the healthchecks log.
   - At >= 90 % (FUTREC_DISK_FAIL_PCT) it sends a /fail ping. This is loud: healthchecks alerts Ahmed.
-  - Pruning stays OFF until Ahmed decides. Setting FUTREC_PRUNE_AT_PCT=70 would delete the oldest whole days while the volume is above 70 %, never today or yesterday. That data is lost, because there is no upload.
+  - Pruning stays OFF until Ahmed decides. Setting FUTREC_PRUNE_AT_PCT=70 (values below 50 count as off) would delete at most ONE oldest day per hour while the volume is above 70 %, never today or yesterday. That data is lost, because there is no upload.
   - QA check: FUTREC_HEALTHCHECK_URL is set on the futrec service.
 - **Original plan (kept for reference):**
   - a disk check every hour;
