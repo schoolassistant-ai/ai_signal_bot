@@ -83,24 +83,27 @@ def run_once(challenger_ids_fn, eval_fn, day):
         st = _load()
         if st.get('day') == day:
             return None
-        evals = {}
+        notified = list(st.get('notified', []))
+        evals, errored = {}, []
         for rid in challenger_ids_fn():
             try:
                 evals[rid] = eval_fn(rid)
             except Exception as e:  # noqa: BLE001
                 log.warning('promote notice: %s not evaluated (%s)', rid, e.__class__.__name__)
-                evals[rid] = None
-        announce, keep = step(evals, st.get('notified', []))
+                errored.append(rid)                                  # review: a failed read is not "fell below a gate"
+        announce, keep = step(evals, notified)
+        keep = sorted(set(keep) - set(announce) | {r for r in errored if r in notified})
         sent = []
         for rid in announce:
             try:
                 with telegram.quiet():
                     if telegram.send_long(text(rid, config.MODEL_PROMOTION)):
                         sent.append(rid)
+                        keep = sorted(set(keep) | {rid})
+                        _save({'day': st.get('day'), 'notified': keep})     # review: saved right after each send (a crash before the day mark cannot repeat it)
             except Exception as e:  # noqa: BLE001
                 log.warning('promote notice not sent (%s)', e.__class__.__name__)
-        keep = [r for r in keep if r not in announce or r in sent]   # an unsent notice is retried tomorrow
-        _save({'day': day, 'notified': keep})
+        _save({'day': day, 'notified': keep})                          # an unsent notice is not in keep: retried tomorrow
         return sent
     except Exception as e:  # noqa: BLE001
         log.warning('promote notice failed (%s)', e.__class__.__name__)

@@ -125,3 +125,43 @@ def test_bot_light_eval_reads_no_live_facts(monkeypatch):
     assert PN.is_ready(bot._promotion_eval_light('c1'))
     assert seen['facts']['in_flight'] == 0 and seen['facts']['live_version'] == bot.MODEL.model_version
     assert bot._promotion_eval_light('nope') is None and bot._promo_challenger_ids() == ['c1']
+
+
+def test_a_failed_read_keeps_an_announced_challenger(_env):
+    evs = {'c1': _ev()}
+    PN.run_once(lambda: ['c1'], evs.get, '2026-12-20')
+
+    def boom(rid):
+        raise OSError('registry busy')
+    assert PN.run_once(lambda: ['c1'], boom, '2026-12-21') == []
+    assert json.load(open(os.path.join(config.DATA_DIR, 'promote_ready.json')))['notified'] == ['c1']
+    assert PN.run_once(lambda: ['c1'], evs.get, '2026-12-22') == []            # no second notice
+
+
+def test_the_notice_is_recorded_right_after_the_send(monkeypatch, _env):
+    seen = []
+
+    def send(t, **k):
+        seen.append(t)
+        return [1]
+    monkeypatch.setattr(PN.telegram, 'send_long', send)
+    real_save = PN._save
+    saves = []
+    monkeypatch.setattr(PN, '_save', lambda d: (saves.append(dict(d)), real_save(d)))
+    PN.run_once(lambda: ['c1'], {'c1': _ev()}.get, '2026-12-20')
+    assert saves[0] == {'day': None, 'notified': ['c1']} and saves[-1] == {'day': '2026-12-20', 'notified': ['c1']}
+
+
+def test_bot_hook_needs_both_flags(monkeypatch):
+    import bot
+    import promote_notice
+    calls = []
+    monkeypatch.setattr(promote_notice, 'maybe_daily', lambda *a, **k: calls.append(1))
+    src = inspect.getsource(bot.run_cycle)
+    assert 'config.PROMOTE_READY_NOTICE and config.SHADOW_ENABLED' in src
+    for notice, shadow_on in ((False, False), (True, False), (False, True)):
+        monkeypatch.setattr(config, 'PROMOTE_READY_NOTICE', notice)
+        monkeypatch.setattr(config, 'SHADOW_ENABLED', shadow_on)
+        if config.PROMOTE_READY_NOTICE and config.SHADOW_ENABLED:
+            promote_notice.maybe_daily(None, None)
+    assert calls == []
