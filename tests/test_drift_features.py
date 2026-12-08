@@ -72,13 +72,16 @@ def test_package_reference_is_used_and_binned_with_the_shared_rule(tmp_path):
     assert d['days']['2026-12-01']['f1'] == {'n': 2, 'nan': 1, 'bins': list(np.bincount(FR.bin_of(edges, [0.0]), minlength=10))}
 
 
-def test_package_reference_bins_only_the_train_coin_rows_but_counts_nan_for_all(tmp_path):
+def test_package_reference_bins_and_counts_nan_only_on_the_train_coins(tmp_path):
     rng = np.random.default_rng(11)
     mdir = _model_dir(tmp_path, rng)
     v = np.array([[0.0] * 4, [1.0] * 4, [np.nan] * 4])
     DF.note_hour(v, FEATS, 'v1', mdir, [], train_mask=[True, False, False], now=T0)
     c = DF._load()['days']['2026-12-01']['f1']
-    assert sum(c['bins']) == 1 and c['n'] == 3 and c['nan'] == 1
+    assert sum(c['bins']) == 1 and c['n'] == 1 and c['nan'] == 0                # only the train row: the NaN row is a scanned coin
+    DF.note_hour(v, FEATS, 'v1', mdir, [], train_mask=[False, False, True], dropped_nan={'rows': 5, 'f1': 5, 't:rows': 1, 't:f1': 1}, now=T0)
+    c = DF._load()['days']['2026-12-01']['f1']
+    assert c['n'] == 1 + 1 + 1 and c['nan'] == 0 + 1 + 1
 
 
 def test_invalid_package_reference_falls_back_to_building_and_a_later_valid_one_is_picked_up(tmp_path):
@@ -342,9 +345,9 @@ def test_dropped_coin_counter():
     import bot
     acc = {'rows': 0}
     bot._drift_note_dropped(acc, pd.DataFrame({'a': [np.nan], 'b': [1.0]}), ['a', 'b'])
-    bot._drift_note_dropped(acc, pd.DataFrame({'a': [np.nan], 'b': [np.nan]}), ['a', 'b'])
+    bot._drift_note_dropped(acc, pd.DataFrame({'a': [np.nan], 'b': [np.nan]}), ['a', 'b'], True)
     bot._drift_note_dropped(acc, 'garbage', ['a'])                         # never raises
-    assert acc == {'rows': 3, 'a': 2, 'b': 1}
+    assert acc == {'rows': 2, 'a': 2, 'b': 1, 't:rows': 1, 't:a': 1, 't:b': 1}
 
 
 def test_import_keeps_only_a_validated_feature_ref(tmp_path):
@@ -354,3 +357,27 @@ def test_import_keeps_only_a_validated_feature_ref(tmp_path):
     d2 = CP.write_artifacts({'files': dict(base, **{'feature_ref.json': b'{}'}), 'feature_ref': None}, str(tmp_path / 'b'))     # malformed: dropped by spot_pack
     d3 = CP.write_artifacts({'files': dict(base)}, str(tmp_path / 'c'))                                                           # futures / old package
     assert not os.path.exists(os.path.join(d2, 'feature_ref.json')) and not os.path.exists(os.path.join(d3, 'feature_ref.json'))
+
+
+def test_a_package_ref_arriving_after_the_self_freeze_clears_the_old_bins(tmp_path):
+    rng = np.random.default_rng(20)
+    _hours(32, 6, rng, mdir=str(tmp_path / 'model'))
+    d = DF._load()
+    assert d['ref_src'] == 'self' and any(sum(c['bins']) for c in d['days'][max(d['days'])].values())
+    _model_dir(tmp_path, rng)
+    DF.note_hour(rng.normal(size=(5, 4)), FEATS, 'v1', str(tmp_path / 'model'), [], now=T0 + timedelta(days=32, hours=1))
+    d = DF._load()
+    today = (T0 + timedelta(days=32)).date().isoformat()
+    assert d['ref_src'] == 'package'
+    assert all(sum(c['bins']) == 0 for k, day in d['days'].items() if k != today for c in day.values())
+    assert d['hours'][today] == 1 and all(h == 0 for k, h in d['hours'].items() if k != today)
+
+
+def test_a_partial_day_does_not_count(tmp_path):
+    rng = np.random.default_rng(21)
+    mdir = _model_dir(tmp_path, rng, gain=['f1', 'f2', 'f3'])
+    _hours(3, 20, rng, shift={0: 1.5, 1: 1.5, 2: 1.5}, mdir=mdir)
+    d = DF._load()
+    d['hours'][(T0 + timedelta(days=1)).date().isoformat()] = 12                 # e.g. the bot was down half that day
+    r = DF.evaluate(T0.replace(hour=0, minute=0) + timedelta(days=3, minutes=40))
+    assert r['reason'] == 'psi_day' and r['verdict'] == DF.WARN                  # not 'psi': only 2 of the last 3 days are complete

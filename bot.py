@@ -1778,7 +1778,7 @@ def run_cycle():
             log.warning('features %s: %s', s, e); continue
         if Xi[base_features].isna().any(axis=1).iloc[0]:
             if config.DRIFT_ENABLED:
-                _drift_note_dropped(drift_dropped, Xi, base_features)
+                _drift_note_dropped(drift_dropped, Xi, base_features, s in train_syms)
             continue
         per_coin[s] = Xi.assign(symbol=s, close=df.close.iloc[-1])
     if not per_coin:
@@ -2100,13 +2100,18 @@ def _announce_blind(last_ok):
     telegram.send(f"⚠️ مراقب إعلانات Binance مش شغال بقاله {hours} ساعة - مفيش تحذيرات جديدة بتوصل (التداول مكمل عادي)")
 
 
-def _drift_note_dropped(acc, Xi, base_features):
-    """A39: counts a coin the cycle drops for a NaN base feature (those never reach X, so a broken feed is only visible here). Never raises."""
+def _drift_note_dropped(acc, Xi, base_features, is_train=False):
+    """A39: counts a coin the cycle drops for a NaN base feature (those never reach X, so a broken feed is only visible here); 't:'-keys count the
+    TRAIN_SYMBOLS coins separately (the package reference's population). Never raises."""
     try:
-        acc['rows'] += 1
-        for f in base_features:
-            if Xi[f].isna().iloc[0]:
-                acc[f] = acc.get(f, 0) + 1
+        nan = [f for f in base_features if Xi[f].isna().iloc[0]]
+        acc['rows'] = acc.get('rows', 0) + 1
+        for f in nan:
+            acc[f] = acc.get(f, 0) + 1
+        if is_train:
+            acc['t:rows'] = acc.get('t:rows', 0) + 1
+            for f in nan:
+                acc['t:' + f] = acc.get('t:' + f, 0) + 1
     except Exception:  # noqa: BLE001
         pass
 

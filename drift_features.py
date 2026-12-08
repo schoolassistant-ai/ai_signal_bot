@@ -11,6 +11,9 @@ Reference, in this order:
      TRAIN_SYMBOLS rows are binned against it (the scanned universe is a different, more volatile population).
   2. else a SELF reference: a reservoir sample (RES_K values per feature) of ALL live rows over the first SELFREF_DAYS days after the model went live,
      frozen once (feature_ref.column_ref). Until then NOT_ENOUGH. All live rows are binned against it (same population it was built on).
+     A package reference that appears later replaces it and the stored bins are cleared (never two references in one window).
+Days with fewer than MIN_DAY_HOURS noted hours do not count. Known blind spot: coins the cycle skips BEFORE the features (too few bars, stale candle,
+price mismatch) are visible only as fewer rows, not as NaN.
 A model change (model_version + model directory) starts everything again.
 
 Verdicts (reviewed 2026-12-08):
@@ -44,6 +47,8 @@ PSI_LOUD = False                    # a PSI finding is a quiet WARN until the ru
 NAN_ALERT = 0.05                    # live NaN share minus the reference NaN share
 MIN_ROWS = 300                      # binned live values per feature (7-day window) before a PSI is shown
 MIN_DAY_ROWS = 300                  # ... and per single day for the 3-day rule
+MIN_DAY_HOURS = 20                  # a day enters the PSI window / the 3-day rule only with >= this many noted hours (downtime, a skipped hour, the
+                                    # partial day of a freeze, a reference switch or a model change would skew intraday-seasonal features)
 SELFREF_DAYS = 30
 SELFREF_MIN_VALUES = 2 * N_BINS
 RES_K = 500
@@ -156,19 +161,23 @@ def note_hour(values, features, version, model_dir, top, train_mask=None, droppe
             ref = package_ref(model_dir, features)
             if ref:
                 d.update(ref=ref, ref_src='package', res=None)
+                _clear_bins(d)                                         # re-review: bins counted against the self edges must never mix with the package edges
         d['top'] = list(top)
         if d['start'] is None:
             d['start'] = day
         day_d = d['days'].setdefault(day, {})
+        hours = d.setdefault('hours', {})
+        hours[day] = hours.get(day, 0) + 1
         fin = np.isfinite(v)
         rows = tm if d['ref_src'] == 'package' else np.ones(v.shape[0], dtype=bool)
         ref = {x['name']: x for x in (d['ref'] or {}).get('features', [])}
         dn = dropped_nan or {}
+        pre = 't:' if d['ref_src'] == 'package' else ''                 # package: NaN on the TRAIN coins only (its nan_share's population); else every row
         for j, f in enumerate(features):
             col, ok = v[:, j], fin[:, j]
             c = day_d.setdefault(f, {'n': 0, 'nan': 0, 'bins': [0] * N_BINS})
-            c['n'] += int(len(col)) + int(dn.get('rows', 0))
-            c['nan'] += int((~ok).sum()) + int(dn.get(f, 0))
+            c['n'] += int(rows.sum()) + int(dn.get(pre + 'rows', 0))
+            c['nan'] += int((~ok & rows).sum()) + int(dn.get(pre + f, 0))
             e = ref.get(f, {}).get('edges')
             if e is not None:
                 b = np.bincount(FR.bin_of(e, col[ok & rows]), minlength=N_BINS)
@@ -177,11 +186,11 @@ def note_hour(values, features, version, model_dir, top, train_mask=None, droppe
             _reservoir(d, v, fin, features, rng or random)
             if (now - datetime.fromisoformat(d['start'])).days >= SELFREF_DAYS:
                 _freeze_self_ref(d)
-                for k in d['days']:                                     # no bins existed before the freeze (no edges): the PSI window starts clean
-                    for c in d['days'][k].values():
-                        c['bins'] = [0] * N_BINS
+                _clear_bins(d)                                          # no bins existed before the freeze (no edges): the PSI window starts clean
         for k in sorted(d['days'])[:-KEEP_DAYS]:
             d['days'].pop(k, None)
+        for k in [k for k in hours if k not in d['days']]:
+            hours.pop(k, None)
         _save(d)
         return True
     except Exception as e:  # noqa: BLE001
@@ -189,6 +198,14 @@ def note_hour(values, features, version, model_dir, top, train_mask=None, droppe
         return False
     finally:
         _LOCK.release()
+
+
+def _clear_bins(d):
+    """Zero every stored day's bins and mark those days as partial (their hours no longer count), so the PSI window starts clean."""
+    for k in d['days']:
+        for c in d['days'][k].values():
+            c['bins'] = [0] * N_BINS
+    d['hours'] = {k: 0 for k in d['days']}
 
 
 def _reservoir(d, v, fin, features, rng):
@@ -238,7 +255,12 @@ def _top(d):
     return names or list(d.get('top') or [])
 
 
+def _full_hours(d, k):
+    return d.get('hours', {}).get(k, 0) >= MIN_DAY_HOURS
+
+
 def _window_psi(d, ref, days, min_rows):
+    days = [k for k in days if _full_hours(d, k)]
     out = {}
     for f in d['features']:
         counts = np.zeros(N_BINS)
@@ -279,7 +301,7 @@ def evaluate(now=None):
             vals = _window_psi(d, ref, full, MIN_ROWS)
             top = [f for f in _top(d) if not is_market(f)]
             daily = [_window_psi(d, ref, [k], MIN_DAY_ROWS) for k in full[:PSI_ALERT_DAYS]]
-            sustained_feats = [f for f in top if all(h.get(f, 0) > PSI_LARGE for h in daily)]
+            sustained_feats = [f for f in top if all(h.get(f, 0) > PSI_LARGE for h in daily)]     # a partial day has no PSI -> the rule cannot fire
             res['top_psi'] = sorted(vals.items(), key=lambda x: -x[1])[:5]
             res['large_top'] = [f for f in top if daily[0].get(f, 0) > PSI_LARGE]
             sustained = len(sustained_feats) >= PSI_ALERT_FEATURES
