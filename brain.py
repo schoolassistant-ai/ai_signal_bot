@@ -4,9 +4,12 @@ An IDEA is a configuration {family, params} of a reviewed family that is already
   propose()      ledger / studies + the family registry -> ranked ideas + logged rejections (near-duplicates of failed ideas, paused families, repeats)
   freeze()       renders the family's FROZEN template per idea, writes research/autopilot/YYYY-MM/<id>.md + month.json, appends ledger rows (sha256 in `note`)
   verify_month() the trainer refuses an idea whose prereg file is missing, changed after the freeze, or whose sha256 is not in the ledger
+  autopsy()      the loss autopsy (v1.1): clusters of the control's losing trades on the FIRST half-years of the search window -> F-FILTER proposals (counted as a trial batch)
   run_month()    all of the month's ideas on ONE shared walk-forward per (window, seed), each under its time guard; Holm across EVERY idea of the month
   report()       the research Telegram text, summary.json (RESEARCH_AUTOPILOT section 8) and the rows for research/lab/studies.csv / brain_queue.csv
-Local use (Lane B): `python brain.py propose --month 2026-12` / `python brain.py freeze --month 2026-12 --max 4`; the trainer runs a frozen month with MONTHLY_BRAIN=true."""
+Local use (Lane B): `python brain.py propose --month 2026-12` / `python brain.py freeze --month 2026-12 --max 4`; the trainer runs a frozen month with MONTHLY_BRAIN=true,
+or proposes + freezes + runs by itself on day 4 with MONTHLY_BRAIN_AUTO=true (monthly_job._brain_auto: the frozen preregs go to the bucket BEFORE any number of an idea exists)."""
+import calendar
 import csv
 import hashlib
 import io
@@ -28,7 +31,7 @@ LEDGER_COLS = ('id', 'family', 'parameters', 'date', 'proposed_by', 'search_wind
 FROZEN_MARK = 'TEMPLATE STATUS: FROZEN'
 SEEDS = (7, 11, 13)
 ALPHA = 0.05
-MAX_IDEAS = 4
+MAX_IDEAS = 6                             # Ahmed 2026-12-08: 4-8 ideas a month
 IDEA_LIMIT_S = 90 * 60                    # RESEARCH_AUTOPILOT section 6: <= 90 min per idea (its own share; the shared walk-forward is counted once for the month)
 MONTH_LIMIT_S = 8 * 3600
 FAILED_WORDS = ('NO EVIDENCE', 'NOT PASSED', 'NOT READ', 'WORSE', 'FRAGILE', 'STOP', 'CLOSED', 'DROPPED', 'NOT COMPLETED')
@@ -36,8 +39,9 @@ FAILED_WORDS = ('NO EVIDENCE', 'NOT PASSED', 'NOT READ', 'WORSE', 'FRAGILE', 'ST
 SIZE_COMPONENTS = ('confidence', 'concentration', 'regime', 'drawdown')       # RM1 (a, b, c, d) = s1rm1_research.fit_and_size(free=...)
 FAMILIES = {
     'F-SIZE': dict(status='ACTIVE', runner='size', target='F0x sizing overlay (RM1 components, equal realised mean risk vs flat K0)',
-                   grid={c: (0, 1) for c in SIZE_COMPONENTS}, max_on=2, cost_s=10),
-    'F-FILTER': dict(status='NO_RUNNER', why='family code not built (brain v1.1)'),
+                   grid={c: (0, 1) for c in SIZE_COMPONENTS}, max_on=2, cost_s=10, tests=('RR', 'IMP')),
+    'F-FILTER': dict(status='ACTIVE', runner='filter', target='F0x minus the signals that match ONE entry-time rule (the portfolio re-ranked, freed slots refilled) vs F0x',
+                     grid=None, cost_s=20, tests=('IMP',)),                 # ideas come ONLY from the loss autopsy (evidence first), never from a blind grid
     'F-EXIT': dict(status='PAUSED', why='Ahmed 2026-12-07: exit family closed for the current S0 book (RESULTS_LAB4_PIT); only a NEW family with NEW inputs'),
     'F-MKT': dict(status='HUMAN', why='R-model v3 is human-preregistered (PREREG_DRAFT_R_MODEL_V3); needs the archive downloader'),
     'F-FEAT': dict(status='NO_RUNNER', why='needs the archive downloader + family code'),
@@ -48,6 +52,19 @@ FAMILIES = {
 # studies decided before the brain, as signatures (studies.csv decides whether they failed)
 HISTORY = {'RM1': ('F-SIZE', dict(confidence=1, concentration=1, regime=1, drawdown=1)),
            'I-001': ('F-SIZE', dict(confidence=0, concentration=1, regime=0, drawdown=0))}
+
+
+# F-FILTER / loss autopsy (v1.1). Every feature is a column of the champion's own feature list, read from the trainer's float32 X row of the signal (coin, hour): the bot's shadow
+# book reads the SAME value from that cycle's X row (interface agreed with Lane A 2026-12-08; research/brain/winners/<id>.json reaches the bot only through a gated train).
+FILTER_FEATURES = ('btc_ret24', 'btc_ret168', 'btc_d_ema200', 'ret24', 'ret168', 'atrp', 'd_ema200', 'rsi14', 'adx', 'bbw_rank')
+FILTER_LEVELS = ('bottom', 'top')                 # the bottom / top tercile; cuts fitted per fold on the EARLIER folds' candidate signals (no outcome is used)
+HOUR_BLOCKS = (0, 1, 2, 3)                        # UTC hour // 6
+SIDES = ('both', 'L', 'S')
+MIN_FILTER_FIT = 300                              # earlier candidates needed before a fold's cut exists (else the fold is unfiltered)
+AUTOPSY_SCAN_HALVES = 2                           # the autopsy reads only the first 2 half-years of the search window; F-FILTER verdicts read only the half-years after them
+AUTOPSY_MIN_N = 50
+AUTOPSY_T = -2.0                                  # a cluster is flagged when its mean R is below the book's by a day-clustered t <= -2
+AUTOPSY_MAX_IDEAS = 3
 
 
 class BrainStop(RuntimeError):
@@ -63,8 +80,9 @@ def read_csv(path):
 
 
 def _failed(text):
+    """Failed = a failure word and NO test passed (an idea with RR PASS / IMP NO EVIDENCE is not a failure; 'FRAGILE (passes unstressed ...)' still is)."""
     t = (text or '').upper()
-    return any(w in t for w in FAILED_WORDS)
+    return any(w in t for w in FAILED_WORDS) and not re.search(r"(?<![A-Z])PASS(?![A-Z])", t)
 
 
 def sig_key(family, params):
@@ -93,6 +111,8 @@ def history(ledger_rows, studies_rows):
 # ------------------------------------------------------------------------------------------------ propose
 def candidates(family):
     f = FAMILIES[family]
+    if not f.get('grid'):
+        return
     names = list(f['grid'])
     for combo in itertools.product(*(f['grid'][n] for n in names)):
         prm = dict(zip(names, combo))
@@ -102,31 +122,66 @@ def candidates(family):
 
 
 def grid_distance(family, a, b):
+    if family == 'F-FILTER':                      # another feature = another idea; the same rule on another side or the next hour block = one step; bottom vs top tercile = 2 (opposite tails)
+        if a.get('feature') != b.get('feature'):
+            return 99
+        la, lb = a.get('level'), b.get('level')
+        lv = 0 if la == lb else (abs(int(la) - int(lb)) if isinstance(la, int) and isinstance(lb, int) else 2)
+        return lv + int(a.get('side') != b.get('side'))
     g = FAMILIES[family]['grid']
     return sum(abs(g[n].index(a[n]) - g[n].index(b[n])) for n in g)
 
 
-def propose(ledger_rows, studies_rows, max_ideas=MAX_IDEAS, families=None):
-    """Returns (ideas, rejections). An idea is REJECTED when its family is not ACTIVE, when it repeats an idea already tested or frozen, or when it is within ONE grid step of a
-    FAILED idea of the same family (RESEARCH_AUTOPILOT section 4). Ranking: fewer active components first (the simplest change), then the family's component order (deterministic)."""
+def template_frozen(family, templates_dir=TEMPLATES):
+    p = os.path.join(templates_dir, family + '.md')
+    return os.path.exists(p) and FROZEN_MARK in open(p, encoding='utf-8').read()
+
+
+def propose(ledger_rows, studies_rows, max_ideas=MAX_IDEAS, families=None, extra=None, templates_dir=None):
+    """Returns (ideas, rejections). An idea is REJECTED when its family is not ACTIVE, when its family template is not frozen yet (templates_dir given), when it repeats an idea
+    already tested or frozen, or when it is within ONE grid step of a FAILED idea of the same family (RESEARCH_AUTOPILOT section 4).
+    `extra` = evidence-based proposals (the loss autopsy, strongest first; at most AUTOPSY_MAX_IDEAS kept); they rank before the grid ideas. Grid ranking: fewer active components
+    first (the simplest change), then the family's component order (deterministic)."""
+    fams = families or FAMILIES
     hist = history(ledger_rows, studies_rows)
     seen = {sig_key(f, p) for f, p, _, _ in hist}
-    ideas, rej = [], []
-    for fam, f in (families or FAMILIES).items():
+    ideas, rej, ev = [], [], []
+
+    def check(fam, prm, source, more):
+        if templates_dir is not None and not template_frozen(fam, templates_dir):
+            rej.append(dict(family=fam, params=prm, reason="template not frozen yet (Claude review, then Ahmed's OK)"))
+            return
+        k = sig_key(fam, prm)
+        if k in seen:
+            rej.append(dict(family=fam, params=prm, reason='already tested or frozen'))
+            return
+        near = [sid for hf, hp, failed, sid in hist if failed and hf == fam and grid_distance(fam, prm, hp) <= 1]
+        if near:
+            rej.append(dict(family=fam, params=prm, reason=f"near-duplicate of failed {', '.join(near)} (<= 1 grid step)"))
+            return
+        seen.add(k)
+        more.append(dict(family=fam, params=prm, source=source, cost_s=fams[fam]['cost_s']))
+
+    for x in extra or []:
+        f = fams.get(x['family'])
+        if f is None or f['status'] != 'ACTIVE':
+            rej.append(dict(family=x['family'], params=x['params'], reason='family not ACTIVE'))
+            continue
+        n0 = len(ev)
+        check(x['family'], dict(x['params']), x.get('source', 'autopsy'), ev)
+        if len(ev) > n0:
+            ev[-1]['evidence'] = x.get('evidence', '')
+    for x in ev[AUTOPSY_MAX_IDEAS:]:
+        rej.append(dict(family=x['family'], params=x['params'], reason=f'over the autopsy share ({AUTOPSY_MAX_IDEAS} ideas)'))
+    ev = ev[:AUTOPSY_MAX_IDEAS]
+    for fam, f in fams.items():
         if f['status'] != 'ACTIVE':
             rej.append(dict(family=fam, params=None, reason=f"family {f['status']}: {f.get('why', '')}"))
             continue
         for prm in candidates(fam):
-            k = sig_key(fam, prm)
-            if k in seen:
-                rej.append(dict(family=fam, params=prm, reason='already tested or frozen'))
-                continue
-            near = [sid for hf, hp, failed, sid in hist if failed and hf == fam and grid_distance(fam, prm, hp) <= 1]
-            if near:
-                rej.append(dict(family=fam, params=prm, reason=f"near-duplicate of failed {', '.join(near)} (<= 1 grid step)"))
-                continue
-            ideas.append(dict(family=fam, params=prm, source='ledger', cost_s=f['cost_s']))
+            check(fam, prm, 'ledger', ideas)
     ideas.sort(key=lambda x: (sum(x['params'].values()), x['family'], tuple(i for i, n in enumerate(FAMILIES[x['family']]['grid']) if x['params'][n])))
+    ideas = ev + ideas
     for x in ideas[max_ideas:]:
         rej.append(dict(family=x['family'], params=x['params'], reason=f'over the month budget ({max_ideas} ideas)'))
     return ideas[:max_ideas], rej
@@ -137,12 +192,32 @@ def _sha(text):
     return hashlib.sha256(text.replace('\r\n', '\n').encode('utf-8')).hexdigest()
 
 
-def render(template, idea, month, n_ideas):
+def filter_text(prm):
+    sd = {'both': 'LONG and SHORT', 'L': 'LONG', 'S': 'SHORT'}[prm['side']]
+    f, lv = prm['feature'], prm['level']
+    if f == 'hour':
+        what = f'whose signal hour is in UTC {6 * int(lv):02d}:00-{6 * int(lv) + 5:02d}:59'
+    elif f == 'dow':
+        what = 'on Saturday / Sunday (dow >= 5)'
+    else:
+        what = f"whose {f} is in the {lv.upper()} tercile (cut fitted per fold on the earlier folds' candidate signals, >= {MIN_FILTER_FIT} of them, else the fold is unfiltered)"
+    return f'skip {sd} signals {what}'
+
+
+def idea_label(it):
+    if it['family'] == 'F-FILTER':
+        p = it['params']
+        return f"{p['feature']} {p['level']} {p['side']}"
+    return '+'.join(c for c, x in it['params'].items() if x)
+
+
+def render(template, idea, month, n_ideas, n_tests=None):
     if FROZEN_MARK not in template:
         raise BrainStop(f"the {idea['family']} template is not frozen (needs the line '{FROZEN_MARK}', set by a human)")
     on = [n for n, v in idea['params'].items() if v]
     rep = {'{{id}}': idea['id'], '{{family}}': idea['family'], '{{month}}': month, '{{params}}': json.dumps(idea['params'], sort_keys=True),
-           '{{components}}': ', '.join(on) or '-', '{{n_ideas}}': str(n_ideas), '{{holm_size}}': str(2 * n_ideas), '{{target}}': FAMILIES[idea['family']]['target']}
+           '{{components}}': ', '.join(on) or '-', '{{n_ideas}}': str(n_ideas), '{{holm_size}}': str(n_tests or 2 * n_ideas), '{{target}}': FAMILIES[idea['family']]['target'],
+           '{{filter}}': filter_text(idea['params']) if idea['family'] == 'F-FILTER' else '-', '{{evidence}}': idea.get('evidence') or '-'}
     out = template
     for a, b in rep.items():
         out = out.replace(a, b)
@@ -151,7 +226,7 @@ def render(template, idea, month, n_ideas):
     return out
 
 
-def freeze(ideas, month, today, ledger_path=LEDGER, months_dir=MONTHS, templates_dir=TEMPLATES):
+def freeze(ideas, month, today, ledger_path=LEDGER, months_dir=MONTHS, templates_dir=TEMPLATES, rel_fmt='research/autopilot/{month}/{id}.md'):
     """Writes one prereg per idea + month.json and appends one ledger row per idea (existing columns; the sha256 goes into `note`). Refuses an existing month."""
     if not re.match(r'^\d{4}-\d{2}$', month):
         raise BrainStop('month must be YYYY-MM')
@@ -161,15 +236,16 @@ def freeze(ideas, month, today, ledger_path=LEDGER, months_dir=MONTHS, templates
     os.makedirs(d, exist_ok=True)
     man = dict(schema=1, month=month, frozen_at=today, holm='all ideas of the month: RISK REDUCTION and IMPROVEMENT per idea, base and stress separately', ideas=[])
     rows = []
+    n_tests = sum(len(FAMILIES[x['family']].get('tests', ('RR', 'IMP'))) for x in ideas)
     for i, idea in enumerate(ideas, 1):
         idea = dict(idea, id=f'A-{month}-{i:02d}')
         with open(os.path.join(templates_dir, idea['family'] + '.md'), encoding='utf-8') as f:
-            text = render(f.read(), idea, month, len(ideas))
-        rel = f"research/autopilot/{month}/{idea['id']}.md"
+            text = render(f.read(), idea, month, len(ideas), n_tests)
+        rel = rel_fmt.format(month=month, id=idea['id'])
         with open(os.path.join(d, idea['id'] + '.md'), 'w', encoding='utf-8', newline='\n') as f:
             f.write(text)
         h = _sha(text)
-        man['ideas'].append(dict(id=idea['id'], family=idea['family'], params=idea['params'], prereg=rel, sha256=h, source=idea.get('source')))
+        man['ideas'].append(dict(id=idea['id'], family=idea['family'], params=idea['params'], prereg=rel, sha256=h, source=idea.get('source'), evidence=idea.get('evidence')))
         rows.append(dict(id=idea['id'], family=idea['family'], parameters='brain ' + json.dumps(idea['params'], sort_keys=True), date=today,
                          proposed_by=f"brain v1 ({idea.get('source')})", search_window_result='', holdout_look='no', status='FROZEN', note=f'prereg sha256 {h}; {rel}'))
     with open(os.path.join(d, 'month.json'), 'w', encoding='utf-8', newline='\n') as f:
@@ -244,21 +320,23 @@ def size_window(c, ideas, stress_arms=('base', 'stress')):
 
 
 def build_window(k, sd, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h):
-    """The shared part of a window: the S0 walk-forward (seed sd), the F0x book base / stress and its trade table (s1rm1_research.trade_table). Built ONCE for all ideas."""
+    """The shared part of a window: the S0 walk-forward (seed sd), the F0x book base / stress and its trade table (s1rm1_research.trade_table), and the simulated candidate
+    signals (sims: F-FILTER re-ranks them). Built ONCE for all ideas."""
     import pseries_research as PS
     import s1rm1_research as S1
     coins = D['coins']
     keep = {x: np.full(len(D['hidx']), np.nan) for x in ('pL', 'pS', 'thrL', 'thrS')}
     tr, fk = wf_fn(k * step_h, None if sd == SEEDS[0] else sd, keep, None)
-    books = {}
+    books, sims = {}, {}
     for a, s in (('base', 0.0), ('stress', stress)):
         sA, mA = PS.simulate(coins, tr, raw, grid0_ms, tier_usd, s)
         sA['fvol'], sA['fok'] = PS.fut_lookup(fut, coins, sA['cid'], sA['h'])
+        sims[a] = (sA, mA)
         books[a] = PS.variant(sA, mA, mask=sA['fok'], score=sA['score_abs'])
     if not np.array_equal(books['stress']['tk'], books['base']['tk']):
         raise BrainStop('BRAIN: the stressed control took a different set of trades than the unstressed one')
     T = S1.trade_table(books['base'], ctx['r'], ctx['btc_r'], fk)
-    return dict(books=books, T=T, R_b=books['base']['sim']['R'][T['tk']], P_b=[books['base']['sim']['path'][i] for i in T['tk']], fk=fk)
+    return dict(books=books, T=T, R_b=books['base']['sim']['R'][T['tk']], P_b=[books['base']['sim']['path'][i] for i in T['tk']], fk=fk, sims=sims)
 
 
 def size_verdict(it, c0, res0, win, grid0_ms, span_h, halves):
@@ -299,58 +377,303 @@ def size_verdict(it, c0, res0, win, grid0_ms, span_h, halves):
     return lines, dict(rr=cr, imp=cm), pv
 
 
+# ------------------------------------------------------------------------------------------------ F-FILTER + loss autopsy (v1.1)
+def feature_values(D, ctx, name, cid, h):
+    """The champion's own feature `name` at each signal's (coin, hour) row, float32 as the trainer's matrix (NaN where the row does not exist)."""
+    j = list(D['feats']).index(name)
+    rows = ctx['rowmat'][np.asarray(cid, dtype=np.int64), np.asarray(h, dtype=np.int64)]
+    out = np.full(len(rows), np.nan)
+    ok = rows >= 0
+    out[ok] = np.asarray(D['X'][rows[ok], j], dtype=np.float32).astype(np.float64)
+    return out
+
+
+def needs_cuts(prm):
+    return prm['feature'] not in ('hour', 'dow')
+
+
+def tercile_cuts(v):
+    v = v[np.isfinite(v)]
+    return (float(np.quantile(v, 1 / 3)), float(np.quantile(v, 2 / 3))) if len(v) else None
+
+
+def filter_match(v, side, prm, cuts):
+    """True where the rule matches (the signal is SKIPPED). cuts = (lo, hi) tercile cuts for a tercile rule."""
+    f, lv = prm['feature'], prm['level']
+    fin = np.isfinite(v)
+    if f == 'hour':
+        m = (v >= 6 * int(lv)) & (v <= 6 * int(lv) + 5)
+    elif f == 'dow':
+        m = v >= 5
+    elif cuts is None:
+        m = np.zeros(len(v), bool)
+    else:
+        m = v >= cuts[1] if lv == 'top' else v <= cuts[0]
+    if prm['side'] == 'L':
+        m = m & (np.asarray(side) == 1)
+    elif prm['side'] == 'S':
+        m = m & (np.asarray(side) == -1)
+    return m & fin
+
+
+def filter_clauses(prm, cuts):
+    """The rule as the bot's shadow book reads it (Lane A interface v1, 2026-12-08): an AND of {f, op, v} on live X-row features / signal fields; skip when all are true."""
+    f, lv = prm['feature'], prm['level']
+    if f == 'hour':
+        cl = [dict(f='hour', op='>=', v=6 * int(lv)), dict(f='hour', op='<=', v=6 * int(lv) + 5)]
+    elif f == 'dow':
+        cl = [dict(f='dow', op='>=', v=5)]
+    else:
+        cl = [dict(f=f, op='>=', v=round(cuts[1], 6)) if lv == 'top' else dict(f=f, op='<=', v=round(cuts[0], 6))]
+    if prm['side'] != 'both':
+        cl.append(dict(f='side', op='==', v=1 if prm['side'] == 'L' else -1))
+    return cl
+
+
+def filter_drop(D, ctx, sA, folds, prm):
+    """Per candidate signal: skipped by the rule? A tercile cut of fold q is fitted on the candidates (futures-listed) of the folds BEFORE q only; < MIN_FILTER_FIT of them = unfiltered fold."""
+    v = feature_values(D, ctx, prm['feature'], sA['cid'], sA['h'])
+    h = np.asarray(sA['h'], dtype=np.int64)
+    if not needs_cuts(prm):
+        return filter_match(v, sA['side'], prm, None), 0
+    lows = np.array([f[0] for f in folds], dtype=np.int64)
+    fold = np.searchsorted(lows, h, side='right') - 1
+    drop = np.zeros(len(h), bool)
+    unf = 0
+    for q in range(len(folds)):
+        sel = fold == q
+        early = np.asarray(sA['fok'], bool) & (h < lows[q]) & np.isfinite(v)
+        if early.sum() < MIN_FILTER_FIT:
+            unf += int(sel.sum())
+            continue
+        drop[sel] = filter_match(v[sel], np.asarray(sA['side'])[sel], prm, tercile_cuts(v[early]))
+    return drop, unf
+
+
+def seg(b, split_h):
+    """The book restricted to trades entered at or after split_h (the F-FILTER confirmation segment)."""
+    tk = b['tk']
+    return dict(b, tk=tk[np.asarray(b['sig']['h'])[tk] >= split_h])
+
+
+def split_of(halves, folds, grid0_ms):
+    """(split hour, confirmation half-years): the autopsy scans the first AUTOPSY_SCAN_HALVES half-years, F-FILTER is judged on the rest. Fewer than 4 half-years: the midpoint."""
+    if len(halves) >= AUTOPSY_SCAN_HALVES + 2:
+        k = halves[AUTOPSY_SCAN_HALVES]
+        ms = calendar.timegm((int(k[:4]), 1 if k.endswith('H1') else 7, 1, 0, 0, 0)) * 1000
+        return int((ms - int(grid0_ms)) // 3_600_000), list(halves[AUTOPSY_SCAN_HALVES:])
+    sp = int((folds[0][0] + folds[-1][1]) // 2)
+    import s0l_research as S0
+    lab = set(S0._day_half(np.arange(sp, int(folds[-1][1]), 24), grid0_ms)[1].tolist())
+    return sp, [k for k in halves if k in lab]
+
+
+def filter_window(c, ideas, D, ctx, split_h, keep_books=False):
+    """One window's F-FILTER arms -> {idea id: dict(diff {arm: mean R (filter) - mean R (F0x)} on the confirmation segment, ...)}."""
+    import pseries_research as PS
+    out = {}
+    for it in ideas:
+        t0 = time.time()
+        sA0 = c['sims']['base'][0]
+        drop, unf = filter_drop(D, ctx, sA0, c['fk'], it['params'])          # the candidate set and its features are the same in both stress arms
+        res = dict(diff={}, removed=int((np.asarray(sA0['fok'], bool) & drop).sum()), unfiltered=unf)
+        for a in ('base', 'stress'):
+            sA, mA = c['sims'][a]
+            arm = PS.variant(sA, mA, mask=np.asarray(sA['fok'], bool) & ~drop, score=sA['score_abs'])
+            A, C = seg(arm, split_h), seg(c['books'][a], split_h)
+            ra, rc = A['sim']['R'][A['tk']], C['sim']['R'][C['tk']]
+            res['diff'][a] = None if not len(ra) or not len(rc) else float(ra.mean() - rc.mean())
+            if keep_books:
+                res.setdefault('arm', {})[a] = arm
+        if keep_books:
+            v = feature_values(D, ctx, it['params']['feature'], sA0['cid'], sA0['h'])
+            res['frozen_cuts'] = tercile_cuts(v[np.asarray(sA0['fok'], bool)]) if needs_cuts(it['params']) else None    # ONE cut on the whole search window (the winner file's v)
+        res['seconds'] = time.time() - t0
+        out[it['id']] = res
+    return out
+
+
+def filter_pre(it, c0, r0, win, grid0_ms, split_h, span_c, halves_c):
+    """Window 0 / seed 7 statistics on the confirmation segment + the raw p-values (Holm later)."""
+    import s0l_research as S0
+    import s1rm1_research as S1
+    st, bt, pv = {}, {}, {}
+    for a in ('base', 'stress'):
+        A, C = seg(r0['arm'][a], split_h), seg(c0['books'][a], split_h)
+        st[a] = (S1.book_stats(A, grid0_ms, span_c, halves_c), S1.book_stats(C, grid0_ms, span_c, halves_c))
+        bt[a] = S0.paired_block_boot(A, C, span_c, seed=S1.BOOT_SEED)
+        pv[(it['id'], 'IMP', a)] = 1.0 if bt[a]['p'] is None else float(bt[a]['p'])
+    return dict(st=st, bt=bt), pv
+
+
+def filter_verdict(it, pre, r0, win, adj, halves_c):
+    import pseries_research as PS
+    seeds = list(win)
+    w7 = {a: [x['diff'][a] for x in win[seeds[0]][it['id']]] for a in ('base', 'stress')}
+    mean = {sd: (lambda v: float(np.mean(v)) if v else None)([x['diff']['base'] for x in win[sd][it['id']] if x['diff']['base'] is not None]) for sd in seeds}
+    cons = mean[seeds[0]] is not None and all(mean.get(x) is not None and np.sign(mean[x]) == np.sign(mean[seeds[0]]) for x in seeds[1:])
+    ci, L = {}, []
+    for a in ('base', 'stress'):
+        sa, sc = pre['st'][a]
+        if sa is None or sc is None:
+            return [f'  {a}: no trade in the confirmation segment'], 'NO TRADE'
+        ci[a], _ = PS.crit_imp(sa, sc, pre['bt'][a], float(adj[(it['id'], 'IMP', a)]), halves_c, [None if d is None else round(d, 4) for d in w7[a]])
+        ci[a]["seeds 11 / 13: mean R difference has seed 7's sign (8-window mean)"] = cons
+        b = pre['bt'][a]
+        L.append(f"  {a} (confirmation segment {', '.join(halves_c)}): mean R {sa['mean_R']:+.4f} (n {sa['n']}) vs F0x {sc['mean_R']:+.4f} (n {sc['n']}); diff {b['diff']} "
+                 f"(paired 7-day-block SE {b['se']}, t {b['t']}), month-Holm p {float(adj[(it['id'], 'IMP', a)]):.4f}")
+        L.append('    IMPROVEMENT criteria: ' + ' | '.join(f"{n}: {'yes' if ok else 'NO'}" for n, ok in ci[a].items()))
+    for sd in seeds:
+        L.append(f"  seed {sd} per window (filter - F0x mean R, base, confirmation segment): " + ' '.join('n/a' if x['diff']['base'] is None else f"{x['diff']['base']:+.4f}" for x in win[sd][it['id']]))
+    L.insert(0, f"  rule: {filter_text(it['params'])}; removed {r0['removed']} futures-listed candidate signals (window 0 / seed 7; {r0['unfiltered']} in folds without a cut)")
+    v = PS.verdict('imp', ci['base'], ci['stress'], pre['bt']['base'])
+    return L, ('PASS' if v.startswith('PASS') else v.split(' (')[0])
+
+
+def _day_t(dev, day):
+    """t of the sum of deviations with day clusters: sum / sqrt(sum over days of the day sum squared)."""
+    if not len(dev):
+        return None
+    _, inv = np.unique(day, return_inverse=True)
+    s = np.bincount(inv, weights=dev)
+    q = float(np.sqrt((s ** 2).sum()))
+    return float(dev.sum() / q) if q > 0 else None
+
+
+def autopsy(c0, D, ctx, split_h, live=None, feats=FILTER_FEATURES):
+    """LOSS AUTOPSY on the control's walk-forward trades (window 0 / seed 7, base) entered BEFORE split_h (the scan segment): every cluster {feature tercile or hour block or
+    weekend} x {both / long / short} with >= AUTOPSY_MIN_N trades whose mean R is below the scan book's by a day-clustered t <= AUTOPSY_T is flagged and becomes an F-FILTER
+    proposal (its verdict is read only AFTER split_h). Every cluster scanned is counted (ledger note). live = closed live / shadow trades (rank evidence only, never a verdict)."""
+    T, R = c0['T'], np.asarray(c0['R_b'], dtype=np.float64)
+    h, side = np.asarray(T['h'], dtype=np.int64), np.asarray(T['side'])
+    scan = h < split_h
+    m = float(R[scan].mean()) if scan.any() else 0.0
+    day = h // 24
+    rows, n_tested = [], 0
+    names = [f for f in feats if f in list(D['feats'])] + [f for f in ('hour', 'dow') if f in list(D['feats'])]
+    for f in names:
+        v = feature_values(D, ctx, f, T['cid'], h)
+        levels = HOUR_BLOCKS if f == 'hour' else (('weekend',) if f == 'dow' else FILTER_LEVELS)
+        cuts = tercile_cuts(v[scan]) if f not in ('hour', 'dow') else None
+        for lv in levels:
+            for sd in SIDES:
+                prm = dict(feature=f, level=lv, side=sd)
+                mk = scan & filter_match(v, side, prm, cuts)
+                n_tested += 1
+                if mk.sum() < AUTOPSY_MIN_N:
+                    continue
+                t = _day_t(R[mk] - m, day[mk])
+                rows.append(dict(params=prm, n=int(mk.sum()), mean_R=round(float(R[mk].mean()), 4), book_mean_R=round(m, 4), t=None if t is None else round(t, 2)))
+    flagged = sorted([x for x in rows if x['t'] is not None and x['t'] <= AUTOPSY_T], key=lambda x: x['t'])
+    for x in flagged:
+        x['live'] = live_cluster(live, x['params']) if live is not None else None
+    ideas = [dict(family='F-FILTER', params=x['params'], source='autopsy',
+                  evidence=f"loss autopsy scan segment: n {x['n']}, mean R {x['mean_R']:+.4f} vs book {x['book_mean_R']:+.4f}, day-clustered t {x['t']:+.2f}; "
+                           f"{n_tested} clusters scanned" + ('' if not x.get('live') else f"; live/shadow n {x['live']['n']} mean R {x['live']['mean_R']}")) for x in flagged]
+    return dict(n_scan=int(scan.sum()), book_mean_R=round(m, 4), tested=n_tested, rows=rows, flagged=flagged, ideas=ideas)
+
+
+def parse_closed_trades(data):
+    """research/live/closed_trades.csv (Lane A interface v1: source, symbol, side, entry_ms, exit_ms, R, exit_reason; R only) -> list of dicts. Bad rows are skipped."""
+    out = []
+    for r in csv.DictReader(io.StringIO(data.decode('utf-8', 'replace') if isinstance(data, bytes) else data)):
+        try:
+            out.append(dict(source=r['source'], symbol=r['symbol'], side=1 if r['side'].strip().upper() in ('L', 'LONG', '1') else -1, entry_ms=int(float(r['entry_ms'])),
+                            R=float(r['R'])))
+        except (KeyError, ValueError, AttributeError):
+            continue
+    return out
+
+
+def live_cluster(live, prm):
+    """n and mean R of the closed live / shadow trades in the cluster, for the rules that need no X row (side, UTC hour block, weekend); None otherwise. Ranking evidence only."""
+    if prm['feature'] not in ('hour', 'dow'):
+        return None
+    sel = []
+    for x in live:
+        g = time.gmtime(x['entry_ms'] / 1000)
+        v = np.array([float(g.tm_hour if prm['feature'] == 'hour' else g.tm_wday)])
+        if filter_match(v, np.array([x['side']]), prm, None)[0]:
+            sel.append(x['R'])
+    return dict(n=len(sel), mean_R=round(float(np.mean(sel)), 4) if sel else None)
+
+
 def run_month(month, ideas, D, raw, grid0_ms, folds, tier_usd, stress, wf_fn, halves, fut, n_windows, step_h, seeds=SEEDS, log=print, clock=time.time,
-              idea_limit_s=IDEA_LIMIT_S, month_limit_s=MONTH_LIMIT_S):
-    """Runs the verified ideas (F-SIZE in v1). Returns (results dict, text lines). An idea over its time guard is NOT COMPLETED (counted); the month guard stops the rest."""
+              idea_limit_s=IDEA_LIMIT_S, month_limit_s=MONTH_LIMIT_S, prebuilt=None, ctx=None):
+    """Runs the verified ideas (F-SIZE, F-FILTER). Returns (results dict, text lines). An idea over its time guard is NOT COMPLETED (counted); the month guard stops the rest.
+    prebuilt {(seed, window): build_window output} reuses a window already built (the day-4 run builds window 0 / seed 7 for the autopsy before the freeze)."""
     import lab4_research as LB
     import s1rm1_research as S1
     t_start = clock()
     span_h = int(folds[-1][1] - folds[0][0])
     n_h = int(D['hidx'].max()) + 1
-    ctx = LB.context(D, raw, grid0_ms, n_h)
-    size = [it for it in ideas if FAMILIES[it['family']]['runner'] == 'size']
+    ctx = ctx or LB.context(D, raw, grid0_ms, n_h)
+    prebuilt = prebuilt or {}
+    size = [it for it in ideas if FAMILIES[it['family']].get('runner') == 'size']
+    filt = [it for it in ideas if FAMILIES[it['family']].get('runner') == 'filter']
+    split_h, halves_c = split_of(halves, folds, grid0_ms)
     status = {it['id']: 'running' for it in ideas}
     spent = {it['id']: 0.0 for it in ideas}
-    win = {sd: {it['id']: [] for it in size} for sd in seeds}
+    win = {sd: {it['id']: [] for it in size + filt} for sd in seeds}
     c0, r0 = None, {}
-    L = [f"BRAIN v1 {month} (report only; docs/RESEARCH_AUTOPILOT.md section 12): {len(ideas)} frozen ideas, {n_windows} windows x seeds {', '.join(map(str, seeds))}, control F0x "
+    L = [f"BRAIN v1.1 {month} (report only; docs/RESEARCH_AUTOPILOT.md section 12): {len(ideas)} frozen ideas, {n_windows} windows x seeds {', '.join(map(str, seeds))}, control F0x "
          f"(PIT + exclusion), stress {stress:g} R; Holm across ALL ideas of the month; time guard {idea_limit_s / 60:.0f} min per idea, {month_limit_s / 3600:.0f} h per month"]
+    if filt:
+        L.append(f"F-FILTER confirmation segment: entries from hour {split_h} ({', '.join(halves_c)}); the loss autopsy read only the hours before it")
     for sd in seeds:
         for k in range(n_windows):
-            live = [it for it in size if status[it['id']] == 'running']
-            if not live:
+            live_s = [it for it in size if status[it['id']] == 'running']
+            live_f = [it for it in filt if status[it['id']] == 'running']
+            if not live_s and not live_f:
                 break
             if clock() - t_start > month_limit_s:
-                for it in live:
+                for it in live_s + live_f:
                     status[it['id']] = 'not_completed (month time guard)'
                 break
             t0 = clock()
-            c = build_window(k, sd, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h)
+            c = prebuilt.get((sd, k)) or build_window(k, sd, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h)
             shared = clock() - t0
-            out = size_window(c, live)
-            for it in live:
+            first = k == 0 and sd == seeds[0]
+            out = size_window(c, live_s) if live_s else {}
+            if live_f:
+                out.update(filter_window(c, live_f, D, ctx, split_h, keep_books=first))
+            for it in live_s + live_f:
                 win[sd][it['id']].append(out[it['id']])
-                spent[it['id']] += out[it['id']]['seconds'] + shared / len(live)
+                spent[it['id']] += out[it['id']]['seconds'] + shared / len(live_s + live_f)
                 if spent[it['id']] > idea_limit_s:
                     status[it['id']] = 'not_completed (idea time guard)'
-            if k == 0 and sd == seeds[0]:
+            if first:
                 c0, r0 = c, out
             log(f"  BRAIN seed {sd} window {k + 1}/{n_windows}: F0x n {len(c['T']['tk'])} | shared {shared:.0f} s | " + ' | '.join(f"{i} {out[i]['seconds']:.0f} s" for i in out))
     for it in ideas:
         if status[it['id']] == 'running':
-            status[it['id']] = 'completed' if it in size else 'skipped (no runner)'
-    crit, pv, blocks = {}, {}, {}
+            status[it['id']] = 'completed' if it in size or it in filt else 'skipped (no runner)'
+    crit, pv, blocks, fpre = {}, {}, {}, {}
     for it in size:
         if status[it['id']] != 'completed':
             continue
         lines, crit[it['id']], p = size_verdict(it, c0, r0[it['id']], win, grid0_ms, span_h, halves)
         pv.update(p)
         blocks[it['id']] = lines
-    adj = holm_month(pv)
-    verdicts = {}
+    span_c = max(int(folds[-1][1]) - split_h, 1)
+    for it in filt:
+        if status[it['id']] != 'completed':
+            continue
+        fpre[it['id']], p = filter_pre(it, c0, r0[it['id']], win, grid0_ms, split_h, span_c, halves_c)
+        pv.update(p)
+    adj = holm_month(pv) if pv else {}
+    verdicts, rules = {}, {}
     for it in ideas:
         i = it['id']
         L.append(f"== {i} {it['family']} {json.dumps(it['params'], sort_keys=True)} (prereg {it['prereg']}, sha256 {it['sha256'][:16]}) - {status[i]} ==")
+        if i in fpre:
+            lines, v = filter_verdict(it, fpre[i], r0[i], win, adj, halves_c)
+            L += lines
+            verdicts[i] = dict(RR='-', IMP=v)
+            if r0[i].get('frozen_cuts') is not None or not needs_cuts(it['params']):
+                rules[i] = filter_clauses(it['params'], r0[i].get('frozen_cuts'))
+            L.append(f"  VERDICT {i}: IMPROVEMENT {v}")
+            continue
         if i not in crit:
             verdicts[i] = dict(RR='NOT COMPLETED' if status[i].startswith('not_completed') else 'NOT RUN', IMP='-')
             continue
@@ -366,7 +689,7 @@ def run_month(month, ideas, D, raw, grid0_ms, folds, tier_usd, stress, wf_fn, ha
         L.append(f"  VERDICT {i}: RISK REDUCTION {v['RR']} | IMPROVEMENT {v['IMP']}")
     L.append('BRAIN VERDICTS: ' + ' | '.join(f"{i} RR {v['RR']} IMP {v['IMP']}" for i, v in verdicts.items()))
     res = dict(month=month, status=status, verdicts=verdicts, holm_p={f'{k[0]} {k[1]} {k[2]}': float(x) for k, x in adj.items()}, raw_p={f'{k[0]} {k[1]} {k[2]}': float(x) for k, x in pv.items()},
-               runtime_s={i: round(spent[i]) for i in spent}, seconds=int(clock() - t_start))
+               runtime_s={i: round(spent[i]) for i in spent}, seconds=int(clock() - t_start), filter_rules=rules, split_h=split_h)
     return res, L
 
 
@@ -383,16 +706,66 @@ def report(res, ideas, rejected, today, hours_cap=MONTH_LIMIT_S / 3600):
         win = v.get('RR') == 'PASS' or v.get('IMP') == 'PASS'
         hp = {k: res['holm_p'].get(f'{i} {k}') for k in ('RR base', 'RR stress', 'IMP base', 'IMP stress')}
         verdict = f"RR {v.get('RR')} / IMP {v.get('IMP')}"
+        if it['family'] == 'F-FILTER':
+            verdict = f"IMP {v.get('IMP')}"
+        metric = 'mean R vs F0x (confirmation segment)' if it['family'] == 'F-FILTER' else 'maxDD / return vs K0'
         summ['ideas'].append(dict(id=i, family=it['family'], params=it['params'], source=it.get('source'), prereg_sha256=it['sha256'],
-                                  status=s.split(' ')[0], primary=dict(metric='maxDD / return vs K0', holm_p=hp), verdict=verdict,
-                                  next='shadow' if win else 'none', runtime_s=res['runtime_s'].get(i)))
-        tg.append(f"{i} {it['family']} {'+'.join(c for c, x in it['params'].items() if x)}: {verdict} ({s})")
-        studies.append(dict(id=i, title=f"brain {it['family']}: {'+'.join(c for c, x in it['params'].items() if x)}"[:200], family=it['family'], status='DONE' if s == 'completed' else 'DROPPED',
+                                  status=s.split(' ')[0], primary=dict(metric=metric, holm_p=hp), verdict=verdict,
+                                  next='forward holdout + shadow' if win else 'none', runtime_s=res['runtime_s'].get(i)))
+        tg.append(f"{i} {it['family']} {idea_label(it)}: {verdict} ({s})")
+        studies.append(dict(id=i, title=f"brain {it['family']}: {idea_label(it)}"[:200], family=it['family'], status='DONE' if s == 'completed' else 'DROPPED',
                             verdict=verdict[:80], opened=month + '-01', decided=today, prereg=it['prereg'], results=f'research/autopilot/{month}/RESULTS.md',
-                            next_step='shadow (Ahmed)' if win else '-', log=''))
+                            next_step='forward holdout + shadow before Ahmed' if win else '-', log=''))
         queue.append(dict(id=f'B-{month}-{n:02d}', kind='run', title=f"{i} {it['family']}"[:200], priority=str(n), status='DONE', created=month + '-01', eta=today,
                           needs_ahmed='yes' if win else 'no', note=f"{verdict}; {it['prereg']}"[:200]))      # no link column: the A35 export's allow-list has none (DASHBOARD_ONE_PAGE v2)
     return '\n'.join(tg), summ, studies, queue
+
+
+def winners(res, ideas):
+    """winners.json (Lane A interface v1, 2026-12-08) or None when no idea passed. A winner reaches the bot only as a REPO file research/brain/winners/<id>.json, committed by
+    Lane B on an rm/B branch and pushed in a gated train; the bot never reads this bucket file. It must still pass the forward holdout AND shadow before Ahmed sees it as a result.
+    Rules the bot cannot reproduce from a live X row (F-SIZE: concentration, drawdown, regime, and the margin terciles) are marked 'not shadowable (v1)' (no rule)."""
+    out = []
+    for it in ideas:
+        v = res['verdicts'].get(it['id'], {})
+        if 'PASS' not in (v.get('RR'), v.get('IMP')):
+            continue
+        hp = {k: res['holm_p'].get(f"{it['id']} {k}") for k in ('RR base', 'RR stress', 'IMP base', 'IMP stress') if f"{it['id']} {k}" in res['holm_p']}
+        w = dict(id=it['id'], family=it['family'], prereg_sha256=it['sha256'], verdict=v, holm_p=hp, rule=None)
+        if it['family'] == 'F-FILTER' and it['id'] in res.get('filter_rules', {}):
+            w['rule'] = dict(kind='filter', when=res['filter_rules'][it['id']], skip=True,
+                             definition=filter_text(it['params']) + '; features = the champion own X-row columns at the signal (coin, hour), float32; side +1 long / -1 short; '
+                                        'the frozen v = the tercile cut over ALL futures-listed candidate signals of the search window (window 0 / seed 7)')
+        else:
+            w['note'] = 'not shadowable (v1): the rule needs state the live X row does not carry'
+        out.append(w)
+    return dict(schema=1, kind='brain-winners', month=res['month'], winners=out) if out else None
+
+
+def result_rows(ideas, res, today):
+    """The ledger rows of the month AFTER the run (status DONE, the verdict in search_window_result): next month's proposer reads them from the bucket (near-duplicate block)."""
+    out = []
+    for it in ideas:
+        v = res['verdicts'].get(it['id'], {})
+        st = res['status'].get(it['id'], '')
+        out.append(dict(id=it['id'], family=it['family'], parameters='brain ' + json.dumps(it['params'], sort_keys=True), date=today, proposed_by=f"brain v1.1 ({it.get('source')})",
+                        search_window_result=('NOT COMPLETED' if st.startswith('not_completed') else f"RR {v.get('RR')} / IMP {v.get('IMP')}"), holdout_look='no',
+                        status='DONE' if st == 'completed' else 'NOT COMPLETED', note=f"prereg sha256 {it['sha256']}; {it['prereg']}"))
+    return out
+
+
+def bucket_history(get, prefix):
+    """Ledger rows of every earlier brain month in the bucket (research/brain/index.json -> <month>/ledger_rows.csv). get(key) -> bytes or None. Missing files = no rows."""
+    raw = get(prefix + 'index.json')
+    if not raw:
+        return [], []
+    months = json.loads(raw.decode('utf-8')).get('months', [])
+    rows = []
+    for m in months:
+        b = get(f'{prefix}{m}/ledger_rows.csv')
+        if b:
+            rows += list(csv.DictReader(io.StringIO(b.decode('utf-8'))))
+    return rows, months
 
 
 def rows_csv(rows):

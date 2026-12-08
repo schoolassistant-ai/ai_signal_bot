@@ -1,0 +1,253 @@
+"""Research brain v1.1: F-FILTER, the loss autopsy, winners / bucket history and MONTHLY_BRAIN_AUTO (day 4 + day-5 dead-man). Synthetic data, no network."""
+import csv
+import io
+import json
+import os
+
+import numpy as np
+import pytest
+
+import brain as BR
+import futures_data as FD
+import monthly_job as M
+import s1rm1_research as S1
+from test_monthly_job import (cfg_for, FakeS3, loader_for, small_leaves, world)  # noqa: F401
+
+DAY = 86400
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    monkeypatch.setattr(FD, '_http_get', lambda url, **k: None)
+
+
+class StoreS3(FakeS3):
+    """FakeS3 that also keeps the objects (get / head)."""
+    def __init__(self, fail_on=None):
+        super().__init__(fail_on)
+        self.store = {}
+
+    def put(self, key, data):
+        h = super().put(key, data)
+        self.store[key] = bytes(data)
+        return h
+
+    def get(self, key):
+        return self.store.get(key)
+
+
+def _world(n=600, feats=('btc_ret24', 'hour', 'dow')):
+    """Two coins x n hours; X columns = feats; rowmat maps (coin, hour) -> row."""
+    rng = np.random.default_rng(1)
+    rows = 2 * n
+    X = np.zeros((rows, len(feats)), np.float32)
+    cid = np.repeat([0, 1], n)
+    h = np.tile(np.arange(n), 2)
+    X[:, 0] = rng.normal(size=rows)
+    X[:, 1] = h % 24
+    X[:, 2] = (h // 24) % 7
+    rowmat = np.full((2, n), -1, np.int64)
+    rowmat[cid, h] = np.arange(rows)
+    return dict(X=X, feats=list(feats)), dict(rowmat=rowmat)
+
+
+# ------------------------------------------------------------------------------------------------ F-FILTER rules
+def test_filter_rules_match_the_bot_clauses_and_cuts_use_only_earlier_folds():
+    v = np.array([-2.0, 0.0, 2.0, np.nan])
+    side = np.array([1, 1, -1, 1])
+    top = dict(feature='btc_ret24', level='top', side='both')
+    assert BR.filter_match(v, side, top, (-1.0, 1.0)).tolist() == [False, False, True, False]                 # NaN never matches
+    assert BR.filter_match(v, side, dict(top, side='L'), (-1.0, 1.0)).tolist() == [False, False, False, False]
+    assert BR.filter_match(v, side, dict(top, level='bottom', side='L'), (-1.0, 1.0)).tolist() == [True, False, False, False]
+    hr = np.array([5.0, 6.0, 11.0, 12.0])
+    assert BR.filter_match(hr, side, dict(feature='hour', level=1, side='both'), None).tolist() == [False, True, True, False]
+    assert BR.filter_match(np.array([4.0, 5.0, 6.0, 0.0]), side, dict(feature='dow', level='weekend', side='both'), None).tolist() == [False, True, True, False]
+    assert BR.filter_clauses(dict(top, side='S'), (-1.0, 1.0)) == [dict(f='btc_ret24', op='>=', v=1.0), dict(f='side', op='==', v=-1)]
+    assert BR.filter_clauses(dict(feature='hour', level=2, side='both'), None) == [dict(f='hour', op='>=', v=12), dict(f='hour', op='<=', v=17)]
+    D, ctx = _world()
+    n = 600
+    sA = dict(cid=np.repeat([0, 1], n), h=np.tile(np.arange(n), 2), side=np.ones(2 * n, int), fok=np.ones(2 * n, bool))
+    folds = [(0, 300), (300, 450), (450, 600)]
+    old = BR.MIN_FILTER_FIT
+    try:
+        BR.MIN_FILTER_FIT = 300
+        drop, unf = BR.filter_drop(D, ctx, sA, folds, top)
+        assert unf == 600 and not drop[sA['h'] < 300].any()                                     # fold 0: no earlier candidates -> unfiltered
+        v_all = BR.feature_values(D, ctx, 'btc_ret24', sA['cid'], sA['h'])
+        cut1 = BR.tercile_cuts(v_all[sA['h'] < 300])[1]                                          # fold 1's cut = the candidates BEFORE hour 300 only
+        f1 = (sA['h'] >= 300) & (sA['h'] < 450)
+        assert np.array_equal(drop[f1], v_all[f1] >= cut1)
+        D['X'][ctx['rowmat'][0, 500], 0] = 99.0                                                  # a later value never moves an earlier fold's cut
+        assert np.array_equal(BR.filter_drop(D, ctx, sA, folds, top)[0][f1], drop[f1])
+    finally:
+        BR.MIN_FILTER_FIT = old
+
+
+def test_split_puts_the_autopsy_on_the_first_two_half_years_only():
+    import calendar
+    g0 = calendar.timegm((2023, 1, 1, 0, 0, 0)) * 1000
+    halves = ['2023H1', '2023H2', '2024H1', '2024H2', '2025H1']
+    sp, hc = BR.split_of(halves, [(0, 100), (100, 21000)], g0)
+    assert hc == ['2024H1', '2024H2', '2025H1'] and sp == (calendar.timegm((2024, 1, 1, 0, 0, 0)) * 1000 - g0) // 3_600_000
+
+
+def test_autopsy_flags_a_losing_cluster_in_the_scan_segment_and_counts_every_cluster():
+    D, ctx = _world()
+    n = 600
+    rng = np.random.default_rng(3)
+    h = np.sort(rng.choice(np.arange(n), 400, replace=False))
+    cid = rng.integers(0, 2, 400)
+    side = np.where(rng.random(400) < 0.5, 1, -1)
+    v = BR.feature_values(D, ctx, 'btc_ret24', cid, h)
+    R = rng.normal(0.05, 0.3, 400)
+    bad = v >= np.quantile(v[h < 300], 2 / 3)
+    R[bad & (h < 300)] -= 1.0                                                                    # a losing cluster in the scan segment
+    R[(v <= np.quantile(v, 1 / 3)) & (h >= 300)] -= 5.0                                           # a loss AFTER the split is never seen
+    c0 = dict(T=dict(h=h, side=side, cid=cid), R_b=R)
+    old = BR.AUTOPSY_MIN_N
+    try:
+        BR.AUTOPSY_MIN_N = 10
+        aut = BR.autopsy(c0, D, ctx, 300, live=[dict(source='live', symbol='X', side=1, entry_ms=3 * 3600 * 1000, R=-1.0)])
+    finally:
+        BR.AUTOPSY_MIN_N = old
+    assert aut['tested'] == (2 * 3) + (4 * 3) + 3 and aut['n_scan'] == int((h < 300).sum())
+    got = [x['params'] for x in aut['flagged']]
+    assert dict(feature='btc_ret24', level='top', side='both') in got
+    assert dict(feature='btc_ret24', level='bottom', side='both') not in got
+    assert aut['ideas'][0]['family'] == 'F-FILTER' and 'clusters scanned' in aut['ideas'][0]['evidence']
+    assert BR.live_cluster([dict(side=1, entry_ms=3 * 3600 * 1000, R=-1.0)], dict(feature='hour', level=0, side='L')) == dict(n=1, mean_R=-1.0)
+    rows = BR.parse_closed_trades(b'source,symbol,side,entry_ms,exit_ms,R,exit_reason\nlive,BTCUSDT,L,1000,2000,-0.5,sl\nshadow:x,ETHUSDT,S,bad,2,1,tp\n')
+    assert rows == [dict(source='live', symbol='BTCUSDT', side=1, entry_ms=1000, R=-0.5)]
+
+
+def _tpl(tmp_path, filt_frozen=True):
+    d = tmp_path / 'tpl'
+    d.mkdir(exist_ok=True)
+    for f in ('F-SIZE', 'F-FILTER'):
+        src = open(os.path.join(BR.TEMPLATES, f + '.md'), encoding='utf-8').read()
+        if f == 'F-FILTER':
+            assert 'TEMPLATE STATUS: DRAFT' in src                                               # the repo template waits for Ahmed's OK
+            if filt_frozen:
+                src = src.replace('TEMPLATE STATUS: DRAFT', BR.FROZEN_MARK + ' (test copy)')
+        (d / (f + '.md')).write_text(src, encoding='utf-8')
+    return str(d)
+
+
+def test_proposer_puts_autopsy_ideas_first_blocks_unfrozen_templates_and_filter_neighbours(tmp_path):
+    st = [dict(id='RM1', status='DONE', verdict='NO EVIDENCE'), dict(id='I-001', status='DONE', verdict='NO EVIDENCE')]
+    ex = [dict(family='F-FILTER', params=dict(feature='btc_ret24', level='top', side='both'), evidence='e1'),
+          dict(family='F-FILTER', params=dict(feature='hour', level=1, side='L'), evidence='e2')]
+    ideas, rej = BR.propose([], st, 6, extra=ex, templates_dir=_tpl(tmp_path, filt_frozen=False))
+    assert all(x['family'] == 'F-SIZE' for x in ideas) and sum('template not frozen' in r['reason'] for r in rej) == 2
+    ideas, rej = BR.propose([], st, 6, extra=ex, templates_dir=_tpl(tmp_path))
+    assert [x['family'] for x in ideas[:2]] == ['F-FILTER', 'F-FILTER'] and ideas[0]['evidence'] == 'e1' and len(ideas) == 6
+    failed = [dict(id='A-2026-12-01', family='F-FILTER', parameters='brain ' + json.dumps(dict(feature='btc_ret24', level='top', side='L'), sort_keys=True),
+                   status='DONE', search_window_result='RR - / IMP NO EVIDENCE')]
+    ideas, rej = BR.propose(failed, st, 6, extra=ex + [dict(family='F-FILTER', params=dict(feature='btc_ret24', level='bottom', side='L'))], templates_dir=_tpl(tmp_path))
+    got = [x['params'] for x in ideas if x['family'] == 'F-FILTER']
+    assert dict(feature='btc_ret24', level='top', side='both') not in got                     # one step (side) from the failed filter
+    assert dict(feature='btc_ret24', level='bottom', side='L') in got                          # the opposite tail is another hypothesis
+    m = BR.freeze(ideas[:1], '2027-01', '2027-01-04', ledger_path=str(tmp_path / 'l.csv'), months_dir=str(tmp_path / 'm'), templates_dir=_tpl(tmp_path), rel_fmt='bucket x/{month}/{id}.md')
+    text = open(tmp_path / 'm' / '2027-01' / 'A-2027-01-01.md', encoding='utf-8').read()
+    assert m['ideas'][0]['prereg'] == 'bucket x/2027-01/A-2027-01-01.md' and 'skip LONG signals' in text and '{{' not in text
+
+
+def test_winners_result_rows_and_bucket_history():
+    ideas = [dict(id='A-1', family='F-FILTER', params=dict(feature='hour', level=0, side='both'), sha256='a' * 64, prereg='p1', source='autopsy'),
+             dict(id='A-2', family='F-SIZE', params=dict(confidence=1, concentration=0, regime=0, drawdown=0), sha256='b' * 64, prereg='p2'),
+             dict(id='A-3', family='F-SIZE', params=dict(confidence=0, concentration=0, regime=1, drawdown=0), sha256='c' * 64, prereg='p3')]
+    res = dict(month='2027-01', verdicts={'A-1': dict(RR='-', IMP='PASS'), 'A-2': dict(RR='PASS', IMP='NO EVIDENCE'), 'A-3': dict(RR='NO EVIDENCE', IMP='NO EVIDENCE')},
+               holm_p={'A-1 IMP base': 0.01, 'A-1 IMP stress': 0.02}, filter_rules={'A-1': BR.filter_clauses(ideas[0]['params'], None)},
+               status={'A-1': 'completed', 'A-2': 'completed', 'A-3': 'not_completed (idea time guard)'})
+    w = BR.winners(res, ideas)
+    assert w['kind'] == 'brain-winners' and [x['id'] for x in w['winners']] == ['A-1', 'A-2']
+    assert w['winners'][0]['rule']['kind'] == 'filter' and w['winners'][0]['rule']['skip'] is True and w['winners'][0]['rule']['when'][0] == dict(f='hour', op='>=', v=0)
+    assert w['winners'][1]['rule'] is None and 'not shadowable' in w['winners'][1]['note']
+    assert BR.winners(dict(res, verdicts={}), ideas) is None
+    rows = BR.result_rows(ideas, res, '2027-01-20')
+    assert [r['status'] for r in rows] == ['DONE', 'DONE', 'NOT COMPLETED'] and rows[2]['search_window_result'] == 'NOT COMPLETED'
+    hist = BR.history(rows, [])
+    assert [(x[3], x[2]) for x in hist] == [('A-1', False), ('A-2', False), ('A-3', True)]   # a failed / not completed idea blocks its neighbours next month
+    store = {'research/brain/index.json': json.dumps(dict(months=['2027-01'])).encode(), 'research/brain/2027-01/ledger_rows.csv': BR.rows_csv(rows).encode()}
+    got, months = BR.bucket_history(store.get, 'research/brain/')
+    assert months == ['2027-01'] and [r['id'] for r in got] == ['A-1', 'A-2', 'A-3']
+    assert BR.bucket_history({}.get, 'research/brain/') == ([], [])
+
+
+# ------------------------------------------------------------------------------------------------ schedule / alerts
+def test_brain_schedule_cfg_main_and_dead_man(tmp_path):
+    import calendar
+    import time as _t
+    t4 = calendar.timegm((2027, 1, 4, 3, 20, 0))
+    assert _t.strftime('%Y-%m-%d %H:%M', _t.gmtime(t4)) == '2027-01-04 03:20'
+    wd = str(tmp_path)
+    assert M.brain_schedule(wd, env={}, now=t4) == (False, 'MONTHLY_BRAIN_AUTO is not true')
+    on = {'MONTHLY_BRAIN_AUTO': 'true'}
+    assert M.brain_schedule(wd, env=on, now=t4)[0] is True
+    assert M.brain_schedule(wd, env=on, now=t4 - DAY)[0] is False                              # day 3 = the normal job's dead-man day
+    assert M.brain_schedule(wd, env=dict(on, MONTHLY_FORCE_RUN='true'), now=t4)[0] is False   # a forced run is the normal path
+    assert M.brain_schedule(wd, env=dict(on, MONTHLY_BRAIN_AUTO_NOW='true'), now=t4 - 9 * DAY)[0] is True
+    c = M.brain_cfg(cfg_for(tmp_path, publish=True, pseries=True, batch2=True), env={}, now=t4)
+    assert c['report_only'] and not c['publish'] and c['pit_universe'] and c['pit_exclude'] and c['end_ms'] == S1.PINNED_END_MS and c['stability_windows'] == S1.N_WINDOWS
+    assert not c['pseries'] and not c['batch2'] and c['brain_auto'] and c['brain_month'] == '2027-01' and c['max_rss_mb'] == 5300
+    sent = []
+    assert M.brain_main(cfg_for(tmp_path), sent.append, now=t4, run=lambda c, **k: dict(status='report_only', digest='BRAIN: STOPPED - x', batch2={'brain': None})) == 1
+    assert 'BRAIN 2027-01 FAILED' in sent[-1] and 'BRAIN: STOPPED - x' in sent[-1]
+    assert M.brain_main(cfg_for(tmp_path), sent.append, now=t4, run=lambda c, **k: (_ for _ in ()).throw(MemoryError('rss'))) == 1 and 'MemoryError' in sent[-1]
+    t5 = t4 + DAY
+    assert 'BRAIN DEAD-MAN' in M.brain_deadman(wd, env=on, now=t5) and M.brain_deadman(wd, env=on, now=t5) is None    # once per month
+    assert M.brain_main(cfg_for(tmp_path), sent.append, now=t4, run=lambda c, **k: dict(status='report_only', batch2={'brain': dict(upload_ok=True)})) == 0
+    assert json.load(open(os.path.join(wd, M.BRAIN_MARKER)))['month'] == '2027-01' and M.brain_schedule(wd, env=on, now=t4)[0] is False
+    assert M.brain_schedule(wd, env=dict(on, MONTHLY_BRAIN_AUTO_NOW='true'), now=t4)[0] is False     # a forgotten by-hand switch does not rerun a completed month
+    assert M.brain_deadman(str(tmp_path / 'x'), env={}, now=t5) is None
+
+
+def test_closed_trades_reader_never_needs_the_variables(tmp_path):
+    rows, txt = M._closed_trades({}, env={})
+    assert rows is None and 'not set' in txt
+    rows, txt = M._closed_trades({'closed_trades_get': lambda k: None})
+    assert rows is None and 'not found' in txt
+    rows, txt = M._closed_trades({'closed_trades_get': lambda k: b'source,symbol,side,entry_ms,exit_ms,R,exit_reason\nlive,A,L,1,2,0.5,tp\n'})
+    assert len(rows) == 1 and '1 rows' in txt
+    assert M._bucket_from_env({}) is None
+
+
+# ------------------------------------------------------------------------------------------------ the auto month end to end
+def test_the_auto_month_freezes_to_the_bucket_before_running_and_a_retry_reuses_it(world, tmp_path, monkeypatch):
+    raw = world['raw']
+    src = (list(raw), lambda s: raw.get(s))
+    import rmodel_research as RM
+    monkeypatch.setattr(RM, 'CHECK_MIN_ROWS', 2)
+    monkeypatch.setattr(S1, 'MIN_FIT_TRADES', 10)
+    monkeypatch.setattr(BR, 'AUTOPSY_MIN_N', 1)
+    monkeypatch.setattr(BR, 'AUTOPSY_T', 1e9)                      # flag every cluster: the filter runner must run end to end on the tiny world
+    monkeypatch.setattr(BR, 'MIN_FILTER_FIT', 5)
+    monkeypatch.setattr(BR, 'MAX_IDEAS', 3)
+    led = tmp_path / 'ledger.csv'
+    led.write_text(','.join(BR.LEDGER_COLS) + '\n', encoding='utf-8')
+    (tmp_path / 'a').mkdir()
+    cfg = cfg_for(tmp_path / 'a', champion_dir=str(world['cdir']), report_only=True, brain=True, brain_auto=True, brain_month='2027-01', brain_ledger=str(led),
+                  brain_studies=str(tmp_path / 'none.csv'), brain_templates=_tpl(tmp_path), brain_test_unpinned=True, pseries_fut_source=src, batch2=False,
+                  stability_windows=2, stop_slip_r=0.03, closed_trades_get=lambda k: None)
+    s3 = StoreS3()
+    r = M.run_monthly(cfg, loader=loader_for(raw), s3=s3, notify=lambda t: None, log=lambda *a: None)
+    d = r['digest']
+    assert 'BRAIN FROZEN 2027-01' in d, '\n'.join(x[:1500] for x in d.splitlines() if 'BRAIN' in x)
+    keys = [k for k, _ in s3.puts]
+    first_result = min(i for i, k in enumerate(keys) if not k.startswith('research/brain/2027-01/frozen/'))
+    assert keys[first_result - 1] == 'research/brain/2027-01/frozen/month.json'                 # the whole frozen record is in the bucket before any result
+    for s in ('BRAIN LOSS AUTOPSY', 'clusters scanned', 'BRAIN 2027-01: 3 idea(s) verified', 'F-FILTER confirmation segment', 'BRAIN VERDICTS', 'BRAIN WINNERS'):
+        assert s in d, (s, d[d.index('BRAIN AUTO'):][:6000])
+    assert r['batch2']['brain']['upload_ok'] is True and keys[-1] == 'research/brain/index.json' and keys[-2] == 'research/brain/latest.json'
+    assert not any(k.startswith('spot/') for k in keys)
+    summ = json.loads(s3.store['research/brain/2027-01/summary.json'])
+    assert summ['autopsy']['tested'] > 0 and [x['family'] for x in summ['ideas']].count('F-FILTER') >= 1
+    lr = list(csv.DictReader(io.StringIO(s3.store['research/brain/2027-01/ledger_rows.csv'].decode())))
+    assert len(lr) == 3 and all(x['status'] in ('DONE', 'NOT COMPLETED') for x in lr)
+    r2 = M.run_monthly(dict(cfg, workdir=str(tmp_path / 'b')), loader=loader_for(raw), s3=s3, notify=lambda t: None, log=lambda *a: None)
+    assert 'already has results in the bucket' in r2['digest']                                  # a month runs once
+    del s3.store['research/brain/2027-01/summary.json']                                         # a crash after the freeze: the retry reuses the frozen month
+    n_frozen = sum(1 for k, _ in s3.puts if '/frozen/' in k)
+    r3 = M.run_monthly(dict(cfg, workdir=str(tmp_path / 'c')), loader=loader_for(raw), s3=s3, notify=lambda t: None, log=lambda *a: None)
+    assert 'reused unchanged, nothing re-proposed' in r3['digest'] and sum(1 for k, _ in s3.puts if '/frozen/' in k) == n_frozen
+    assert r3['batch2']['brain']['upload_ok'] is True

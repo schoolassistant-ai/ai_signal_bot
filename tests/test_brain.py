@@ -36,7 +36,7 @@ def test_proposer_blocks_repeats_near_duplicates_of_failures_and_paused_families
     assert got == [_prm('confidence'), _prm('regime'), _prm('drawdown'), _prm('confidence', 'regime'), _prm('confidence', 'drawdown'), _prm('regime', 'drawdown')]
     assert all(x['family'] == 'F-SIZE' for x in ideas)
     fams = {r['family']: r['reason'] for r in rej if r['params'] is None}
-    assert fams['F-EXIT'].startswith('family PAUSED') and fams['F-MKT'].startswith('family HUMAN') and fams['F-FILTER'].startswith('family NO_RUNNER')
+    assert fams['F-EXIT'].startswith('family PAUSED') and fams['F-MKT'].startswith('family HUMAN') and 'F-FILTER' not in fams     # F-FILTER is ACTIVE: its ideas come only from the autopsy
     four, rej4 = BR.propose([], STUDIES, max_ideas=4)
     assert [x['params'] for x in four] == got[:4] and sum('over the month budget' in r['reason'] for r in rej4) == 2
     ok_hist = [dict(id='RM1', status='DONE', verdict='PASS'), dict(id='I-001', status='DONE', verdict='PASS')]
@@ -132,7 +132,7 @@ def test_the_brain_stage_is_opt_in_refuses_unverified_months_and_runs_end_to_end
     s3 = FakeS3()
     r = M.run_monthly(cfg, loader=loader_for(raw), s3=s3, notify=lambda t: None, log=lambda *a: None)
     d = r['digest']
-    assert 'BRAIN v1 2026-12' in d, '\n'.join(x[:1500] for x in d.splitlines() if 'BRAIN' in x)
+    assert 'BRAIN v1.1 2026-12' in d, '\n'.join(x[:1500] for x in d.splitlines() if 'BRAIN' in x)
     for s in ('BRAIN 2026-12: 2 idea(s) verified', '== A-2026-12-01 F-SIZE', '== A-2026-12-02 F-SIZE', 'month-Holm p', 'VERDICT A-2026-12-01', 'BRAIN VERDICTS',
               'BRAIN DASHBOARD ROWS (studies.csv):', 'MONTHLY_BRAIN=true: the brain refits its control'):
         assert s in d, (s, d[d.index('BRAIN v1'):][:5000])
