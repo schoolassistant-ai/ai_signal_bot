@@ -624,6 +624,7 @@ def _bucket_from_env(env=None):
 
 DASH_R2_VARS = ('MONTHLY_DASH_R2_ENDPOINT', 'MONTHLY_DASH_R2_BUCKET', 'MONTHLY_DASH_R2_READ_' + 'KEY_ID', 'MONTHLY_DASH_R2_READ_' + 'SECRET')
 CLOSED_TRADES_KEY = 'research/live/closed_trades.csv'
+CLOSED_TRADES_MAX = 20_000_000                                      # bytes; the bot caps its own reads the same way (Lane A review 2026-12-08)
 
 
 def _closed_trades(cfg, env=None):
@@ -637,10 +638,19 @@ def _closed_trades(cfg, env=None):
             if not all(e.get(k) for k in DASH_R2_VARS):
                 return None, 'closed live / shadow trades: not read (the dashboard read-only variables are not set) - walk-forward trades only'
             import s3sigv4
-            get = s3sigv4.S3Client(e[DASH_R2_VARS[0]], e[DASH_R2_VARS[1]], e[DASH_R2_VARS[2]], e[DASH_R2_VARS[3]]).get
+            cl = s3sigv4.S3Client(e[DASH_R2_VARS[0]], e[DASH_R2_VARS[1]], e[DASH_R2_VARS[2]], e[DASH_R2_VARS[3]])
+            hd = cl.head(CLOSED_TRADES_KEY)
+            if hd is None:
+                return None, f'closed live / shadow trades: {CLOSED_TRADES_KEY} not found - walk-forward trades only'
+            size = int({k.lower(): v for k, v in hd.items()}.get('content-length') or 0)
+            if size > CLOSED_TRADES_MAX:
+                return None, f'closed live / shadow trades: NOT read ({size} bytes > the {CLOSED_TRADES_MAX} cap) - walk-forward trades only'
+            get = cl.get
         b = get(CLOSED_TRADES_KEY)
         if not b:
             return None, f'closed live / shadow trades: {CLOSED_TRADES_KEY} not found - walk-forward trades only'
+        if len(b) > CLOSED_TRADES_MAX:
+            return None, f'closed live / shadow trades: NOT read ({len(b)} bytes > the {CLOSED_TRADES_MAX} cap) - walk-forward trades only'
         rows = BR.parse_closed_trades(b)
         return rows, f'closed live / shadow trades: {len(rows)} rows (rank evidence only, never a verdict)'
     except Exception as e:  # noqa: BLE001
@@ -1917,11 +1927,45 @@ def brain_deadman(workdir, env=None, now=None):
         return None
 
 
+HC_VAR = 'TRAINER_HEALTHCHECK_URL'                            # the TRAINER's own healthchecks check (never the bot's HEALTHCHECK_URL, which check_env refuses); unset = no ping
+
+
+def hc_ping(suffix='', env=None, get=None):
+    """One best-effort ping of the trainer's healthchecks check: '/start', '' (success) or '/fail'. Returns 'off' | 'ok' | 'failed'. The URL is never printed or put in a message."""
+    e = os.environ if env is None else env
+    url = (e.get(HC_VAR) or '').strip()
+    if not url:
+        return 'off'
+    try:
+        if get is None:
+            import requests
+            get = lambda u: requests.get(u, timeout=10)          # noqa: E731
+        r = get(url.rstrip('/') + suffix)
+        return 'ok' if getattr(r, 'status_code', 200) < 400 else 'failed'
+    except Exception:  # noqa: BLE001  (a ping must never be the thing that fails)
+        return 'failed'
+
+
+def deadman_test(notify, env=None, ping=None):
+    """MONTHLY_DEADMAN_TEST=true (one-off, QA 5): sends a page clearly marked TEST through the same research-chat path as the real dead-man, plus a healthchecks /fail, and
+    nothing else: no training, no bucket write, no marker or deadman.json change. Turned off by REMOVING the variable. Returns True when it ran."""
+    e = os.environ if env is None else env
+    if (e.get('MONTHLY_DEADMAN_TEST') or '').lower() != 'true':
+        return False
+    hc = (ping or hc_ping)('/fail', env=e)
+    notify('TEST - monthly retrain DEAD-MAN page (MONTHLY_DEADMAN_TEST=true). This is what a real page looks like: "monthly retrain DEAD-MAN: no finished run for <month> on day 3 ..." '
+           f'Nothing ran, nothing was uploaded. Healthchecks /fail ping: {hc}. REMOVE the variable MONTHLY_DEADMAN_TEST now (the next healthy monthly run turns the check green again).')
+    return True
+
+
 def main(workdir=None, now=None):
     import train_futures as T
     T.check_env()                                              # the same refusal as train_futures.main: never start where the bot's secrets exist
     if os.getenv('JOB_ENABLED', '').lower() != 'true':
         print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
+        return 0
+    if deadman_test(telegram_notifier()):
+        print('monthly: MONTHLY_DEADMAN_TEST=true - TEST page sent, nothing else done; remove the variable', flush=True)
         return 0
     cfg = make_cfg(workdir=workdir)
     bgo, bwhy = brain_schedule(cfg['workdir'], now=now)
@@ -1941,9 +1985,14 @@ def main(workdir=None, now=None):
             telegram_notifier()(btxt)
             print('monthly: brain dead-man alert sent', flush=True)
         return 0
+    real = not cfg.get('report_only')                          # the healthchecks check watches the monthly retrain only, never a research (report-only) run
+    if real:
+        print(f"monthly: healthchecks /start ping: {hc_ping('/start')}", flush=True)
     r = run_monthly(cfg, notify=telegram_notifier(), log=lambda *a: print(*a, flush=True))
     print(f"monthly job finished: {r.get('status')} {r.get('digest', r.get('error', ''))}", flush=True)
     finished = r.get('status') in ('published', 'dry_run_ok', 'unpublished_worse', 'no_champion')
+    if real:
+        print(f"monthly: healthchecks {'success' if finished else '/fail'} ping: {hc_ping('' if finished else '/fail')}", flush=True)
     if finished:                                               # the marker only after a finished run: a failed run may be retried inside the window
         t = time.gmtime(time.time() if now is None else now)
         _atomic(os.path.join(cfg['workdir'], MARKER), json.dumps({'month': f'{t.tm_year:04d}-{t.tm_mon:02d}', 'status': r.get('status'), 'version': r.get('version'), 'at': time.time()}))

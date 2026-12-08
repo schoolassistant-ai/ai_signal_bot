@@ -214,6 +214,25 @@ def test_brain_schedule_cfg_main_and_dead_man(tmp_path):
     assert M.brain_deadman(str(tmp_path / 'x'), env={}, now=t5) is None
 
 
+def test_trainer_healthchecks_ping_and_the_dead_man_test(tmp_path):
+    seen = []
+
+    class R:
+        status_code = 200
+    get = lambda u: seen.append(u) or R()                                                       # noqa: E731
+    assert M.hc_ping('/start', env={}, get=get) == 'off' and not seen                          # unset = no ping at all
+    env = {M.HC_VAR: 'https://hc.example/abc/'}
+    assert M.hc_ping('/start', env=env, get=get) == 'ok' and seen[-1] == 'https://hc.example/abc/start'
+    assert M.hc_ping('', env=env, get=get) == 'ok' and seen[-1] == 'https://hc.example/abc'
+    assert M.hc_ping('/fail', env=env, get=lambda u: (_ for _ in ()).throw(OSError('down'))) == 'failed'
+    assert M.HC_VAR not in __import__('train_futures').FORBIDDEN_ENV and 'HEALTHCHECK_URL' in __import__('train_futures').FORBIDDEN_ENV
+    sent, pings = [], []
+    assert M.deadman_test(sent.append, env={}) is False and not sent
+    assert M.deadman_test(sent.append, env={'MONTHLY_DEADMAN_TEST': 'true'}, ping=lambda s, env=None: pings.append(s) or 'ok') is True
+    assert sent[0].startswith('TEST - monthly retrain DEAD-MAN page') and 'REMOVE the variable MONTHLY_DEADMAN_TEST' in sent[0] and pings == ['/fail']
+    assert 'hc.example' not in sent[0] and not os.listdir(tmp_path)                             # no URL in the text, nothing written
+
+
 def test_closed_trades_reader_never_needs_the_variables(tmp_path):
     rows, txt = M._closed_trades({}, env={})
     assert rows is None and 'not set' in txt
@@ -221,6 +240,8 @@ def test_closed_trades_reader_never_needs_the_variables(tmp_path):
     assert rows is None and 'not found' in txt
     rows, txt = M._closed_trades({'closed_trades_get': lambda k: b'source,symbol,side,entry_ms,exit_ms,R,exit_reason\nlive,A,L,1,2,0.5,tp\n'})
     assert len(rows) == 1 and '1 rows' in txt
+    rows, txt = M._closed_trades({'closed_trades_get': lambda k: b'x' * (M.CLOSED_TRADES_MAX + 1)})
+    assert rows is None and 'cap' in txt
     assert M._bucket_from_env({}) is None
 
 
