@@ -246,7 +246,7 @@ def test_default_timing_is_unchanged(monkeypatch, ev_clock, hourly):
     assert bot.run_cycle().startswith('market data unavailable')
     assert ev_clock.waits == [pytest.approx(205.0)]               # :03:30 as before, no :07 retry
     assert [c['wait_out'] for c in calls] == [True]
-    assert bot.FETCH_TIMING_STATS == {'early_ok': 0, 'fallback': 0, 'fallback_ok': 0}
+    assert bot.FETCH_TIMING_STATS == {'early_ok': 0, 'fallback': 0, 'fallback_ok': 0, 'feed_ok': 0, 'feed_fallback': 0}
 
 
 def test_early_fetches_at_1_15_without_jitter(monkeypatch, ev_clock, hourly):
@@ -257,7 +257,7 @@ def test_early_fetches_at_1_15_without_jitter(monkeypatch, ev_clock, hourly):
         bot.run_cycle()
     assert ev_clock.waits == [pytest.approx(70.0)]
     assert calls == [{'wait_out': False, 'at': pytest.approx(75.0)}]
-    assert bot.FETCH_TIMING_STATS == {'early_ok': 1, 'fallback': 0, 'fallback_ok': 0}
+    assert bot.FETCH_TIMING_STATS == {'early_ok': 1, 'fallback': 0, 'fallback_ok': 0, 'feed_ok': 0, 'feed_fallback': 0}
 
 
 def test_early_ban_is_redone_once_at_7_with_the_normal_rules(monkeypatch, ev_clock, hourly):
@@ -267,7 +267,7 @@ def test_early_ban_is_redone_once_at_7_with_the_normal_rules(monkeypatch, ev_clo
         bot.run_cycle()
     assert [c['wait_out'] for c in calls] == [False, True]
     assert [c['at'] for c in calls] == [pytest.approx(75.0), pytest.approx(420.0)]
-    assert bot.FETCH_TIMING_STATS == {'early_ok': 0, 'fallback': 1, 'fallback_ok': 1}
+    assert bot.FETCH_TIMING_STATS == {'early_ok': 0, 'fallback': 1, 'fallback_ok': 1, 'feed_ok': 0, 'feed_fallback': 0}
 
 
 def test_early_ban_then_ban_at_7_skips_the_signals_only_once_retried(monkeypatch, ev_clock, hourly):
@@ -275,7 +275,7 @@ def test_early_ban_then_ban_at_7_skips_the_signals_only_once_retried(monkeypatch
     calls = _cycle_stubs(monkeypatch, [('rate-limited (429) on spot', False), ('rate-limited (418) on spot', False)])
     assert bot.run_cycle() == 'market data unavailable: rate-limited (418) on spot'
     assert len(calls) == 2                                          # never a third attempt
-    assert bot.FETCH_TIMING_STATS == {'early_ok': 0, 'fallback': 1, 'fallback_ok': 0}
+    assert bot.FETCH_TIMING_STATS == {'early_ok': 0, 'fallback': 1, 'fallback_ok': 0, 'feed_ok': 0, 'feed_fallback': 0}
 
 
 def test_early_non_ban_failure_is_not_retried(monkeypatch, ev_clock, hourly):

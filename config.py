@@ -177,9 +177,10 @@ BAN_DEFAULT_418_SECONDS = _i('BAN_DEFAULT_418_SECONDS', 120)
 BAN_ALERT_MIN_GAP_SECONDS = _i('BAN_ALERT_MIN_GAP_SECONDS', 1800)  # at most one Telegram ban alert per group per this long
 FETCH_START_MIN_SECOND = _i('FETCH_START_MIN_SECOND', 180)       # B: the hourly cycle's first spot market-data request waits until this many seconds past the hour (Binance's shared-IP weight is exhausted at :00)
 FETCH_START_JITTER_SECONDS = _i('FETCH_START_JITTER_SECONDS', 120)  # ...plus a random 0..this (so :03:00-:05:00)
-FETCH_TIMING = _mode('FETCH_TIMING', ('default', 'early'), 'default')   # A38 (Ahmed 2026-12-07, /weight data): default = the :03-:05 window above, unchanged | early = the first spot request at :01:15 (FETCH_EARLY_SECOND); if that fetch is cut short by a 418/429 it is NOT waited out but redone once at :07 (FETCH_FALLBACK_SECOND)
+FETCH_TIMING = _mode('FETCH_TIMING', ('default', 'early', 'feed'), 'default')   # A38 (Ahmed 2026-12-07, /weight data): default = the :03-:05 window above, unchanged | early = the first spot request at :01:15 (FETCH_EARLY_SECOND); if that fetch is cut short by a 418/429 it is NOT waited out but redone once at :07 (FETCH_FALLBACK_SECOND)
 FETCH_EARLY_SECOND = _i('FETCH_EARLY_SECOND', 75)              # A38: :01:15
 FETCH_FALLBACK_SECOND = _i('FETCH_FALLBACK_SECOND', 420)       # A38: :07:00
+FETCH_FEED_SECOND = _i('FETCH_FEED_SECOND', 60)                # A45 (FETCH_TIMING=feed, SPOT_FEED=on only): at :01:00 the cycle checks, with no request, whether the feed alone covers it; if so it runs at once with NO spot REST call (coins the feed lacks get no frame this hour), else it waits for the normal :03-:05 window (Ahmed 2026-12-08)
 RETRY_AFTER_WAIT_MAX_SECONDS = _i('RETRY_AFTER_WAIT_MAX_SECONDS', 300)  # B: a ban whose Retry-After is at most this is waited out ONCE per cycle instead of aborting
 FETCH_MAX_SECONDS = _i('FETCH_MAX_SECONDS', 240)                 # total wall-clock budget for one cycle's kline fetch
 SL_LISTING_FAILURE_ALERT_SECONDS = _i('SL_LISTING_FAILURE_ALERT_SECONDS', 300)  # alert once (never force-closes) if a gating call (open_algo_orders/position_risk) itself keeps failing this long
