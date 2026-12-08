@@ -261,22 +261,26 @@ def _feature_lines(fe):
     """A39: the input-distribution lines of the report (Arabic; exact text tested)."""
     out = []
     reason = fe.get('reason') or ''
-    if fe['verdict'] == THIN or reason.startswith('building'):
-        if reason.startswith('building'):
-            out.append(f"{ICON[THIN]} توزيع المدخلات: مفيش مرجع من التدريب - بنبني مرجع من البيانات الحية (يوم {reason.split(':', 1)[1]}).")
-        elif fe['ref_src'] is None:
-            out.append(f"{ICON[THIN]} توزيع المدخلات: لسه مفيش بيانات.")
-        else:
-            out.append(f"{ICON[THIN]} توزيع المدخلات: صفوف قليلة لسه (محتاج {drift_features.MIN_ROWS} في آخر {drift_features.PSI_DAYS} أيام).")
+    DF = drift_features
+    if reason == 'error':
+        out.append('❌ توزيع المدخلات: الفحص ما كملش (خطأ في الحساب - شوف اللوج).')
+    elif reason.startswith('building'):
+        out.append(f"{ICON[THIN]} توزيع المدخلات: مفيش مرجع من التدريب - بنبني مرجع من البيانات الحية (يوم {reason.split(':', 1)[1]}).")
+    elif fe['ref_src'] is None:
+        out.append(f"{ICON[THIN]} توزيع المدخلات: لسه مفيش بيانات.")
+    elif reason == 'few_rows' or (fe['verdict'] == THIN):
+        out.append(f"{ICON[THIN]} توزيع المدخلات: صفوف قليلة لسه (محتاج {DF.MIN_ROWS} في آخر {DF.PSI_DAYS} أيام كاملة).")
     else:
         top = '، '.join(f"{n} {p:.2f}" for n, p in fe['top_psi']) or '-'
-        out.append(f"{ICON[fe['verdict']]} توزيع المدخلات (المرجع {FEAT_REF_AR.get(fe['ref_src'], fe['ref_src'])}): أعلى PSI آخر {drift_features.PSI_DAYS} أيام: {top}")
+        out.append(f"{ICON[fe['verdict']]} توزيع المدخلات (المرجع {FEAT_REF_AR.get(fe['ref_src'], fe['ref_src'])}): أعلى PSI آخر {DF.PSI_DAYS} أيام كاملة: {top}")
         if reason == 'psi':
-            out.append(f"🚨 تغيّر كبير (PSI > {drift_features.PSI_LARGE}) في {len(fe['large_top'])} من أهم المدخلات {drift_features.PSI_ALERT_DAYS} أيام ورا بعض: {'، '.join(fe['large_top'])}")
+            out.append(f"{'🚨' if fe['verdict'] == ALERT else '⚠️'} تغيّر كبير (PSI > {DF.PSI_LARGE}) في {len(fe['large_top'])} من أهم المدخلات "
+                       f"{DF.PSI_ALERT_DAYS} أيام ورا بعض: {'، '.join(fe['large_top'])}"
+                       + ('' if DF.PSI_LOUD else ' (القاعدة لسه مش متعايرة - للمتابعة بس)'))
         elif fe['large_top']:
-            out.append(f"⚠️ تغيّر كبير النهارده في: {'، '.join(fe['large_top'])} (التنبيه لو استمر {drift_features.PSI_ALERT_DAYS} أيام في {drift_features.PSI_ALERT_FEATURES} مدخلات)")
+            out.append(f"⚠️ تغيّر كبير امبارح في: {'، '.join(fe['large_top'])} (التنبيه لو استمر {DF.PSI_ALERT_DAYS} أيام في {DF.PSI_ALERT_FEATURES} مدخلات)")
     if fe['nan_bad']:
-        out.append(f"🚨 قيم ناقصة (NaN) أكتر من {drift_features.NAN_ALERT * 100:.0f}% امبارح: " + '، '.join(f"{n} {v * 100:.1f}%" for n, v in fe['nan_bad'][:5])
+        out.append(f"🚨 قيم ناقصة (NaN) امبارح أكتر من المرجع بـ {DF.NAN_ALERT * 100:.0f} نقط: " + '، '.join(f"{n} +{v * 100:.1f}%" for n, v in fe['nan_bad'][:5])
                    + ' - غالبا مشكلة في مصدر البيانات.')
     return out
 
@@ -335,8 +339,8 @@ def run_and_send(st, daily=False, now=None, day=None):
         if rep['sent']:
             if not rep['error']:
                 state['verdicts'] = {b['book']: b['verdict'] for b in rep['books']}
-                if rep.get('features'):
-                    state['verdicts']['features'] = rep['features']['verdict']
+            if rep.get('features') and rep['features'].get('reason') != 'error':
+                state.setdefault('verdicts', {})['features'] = rep['features']['verdict']     # A39 review: saved even when the books part errored
             if daily:
                 state['day'] = day or rep['at'][:10]                 # review 1: marked after a successful SEND (an errored run is reported once a day, not hourly)
             _save_state(state)

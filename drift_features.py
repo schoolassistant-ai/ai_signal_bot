@@ -1,18 +1,25 @@
 """A39 drift detector, FEATURE part (READ-ONLY, under DRIFT_ENABLED, default OFF). docs/DESIGN_DRIFT_DETECTOR.md section 3.
 
-Every hourly cycle the bot hands a COPY of the live feature matrix (the model's columns, BEFORE the NaN-row filter, so a broken feed shows up as NaN) to
-note_hour(); a worker thread bins it against the reference decile edges and keeps per-UTC-day integer counts (no raw rows). The daily drift run calls
-evaluate(): PSI per feature over the last 7 days vs the reference, and the NaN share of the last complete day.
+Every hourly cycle the bot hands note_hour() a COPY of the model's feature columns (cast through float32 like the trainer's matrix, so values on a decile
+edge land in the same bin on both sides), a mask of the TRAIN_SYMBOLS rows, and the per-feature NaN counts of the coins the cycle DROPPED for a missing base
+feature (those never reach X, so a broken feed is only visible through them). A worker thread bins the values against the reference decile edges and keeps
+per-UTC-day integer counts (no raw rows). evaluate() (the daily drift run) reads COMPLETE days only.
 
 Reference, in this order:
   1. feature_ref.json of the model the bot trades (its model directory), written by the trainer (Lane B, feature_ref.py) and validated with
-     spot_pack.check_feature_ref against the model's feature list. Same bin rule: feature_ref.bin_of.
-  2. else a SELF reference: a reservoir sample (RES_K values per feature) of the first SELFREF_DAYS days of live rows after the model went live, frozen
-     once into edges/shares with feature_ref.column_ref. Until then the result is NOT_ENOUGH.
-A model change (model_version) starts everything again.
+     spot_pack.check_feature_ref against the model's feature list. Same bin rule (feature_ref.bin_of). Its rows are the TRAIN coins, so only the live
+     TRAIN_SYMBOLS rows are binned against it (the scanned universe is a different, more volatile population).
+  2. else a SELF reference: a reservoir sample (RES_K values per feature) of ALL live rows over the first SELFREF_DAYS days after the model went live,
+     frozen once (feature_ref.column_ref). Until then NOT_ENOUGH. All live rows are binned against it (same population it was built on).
+A model change (model_version + model directory) starts everything again.
 
-Alert (fixed in the design note): >= 3 of the model's top features by gain have PSI > 0.25 on each of the last 3 days, OR any feature's NaN share > 5 %
-on the last complete day. WARN: any top feature with PSI > 0.25 today. It reports, it never acts. No network, no order code, no trading state.
+Verdicts (reviewed 2026-12-08):
+  * NaN: a feature's live NaN share on yesterday's rows exceeds the reference NaN share by more than 5 points -> ALERT (a data-source problem; loud once).
+  * PSI: each of the last 3 complete days, separately (non-overlapping), has >= 3 of the model's top-gain PER-COIN features with a one-day PSI > 0.25.
+    Market-wide features (btc_*, hour, dow) are shown but never counted: a trending week moves them for every coin at once. Until this rule is calibrated
+    on a replay of the training rows (Lane B), a PSI finding is a QUIET WARN, never a loud ALERT (PSI_LOUD).
+  * The 7-day PSI of every feature (complete days) is shown, top 5.
+It reports, it never acts. No network, no order code, no trading state.
 """
 import json
 import logging
@@ -33,16 +40,22 @@ PSI_DAYS = 7
 PSI_LARGE = 0.25
 PSI_ALERT_FEATURES = 3
 PSI_ALERT_DAYS = 3
-NAN_ALERT = 0.05
-MIN_ROWS = 300                      # finite live values per feature over the PSI window before a PSI is computed
+PSI_LOUD = False                    # a PSI finding is a quiet WARN until the rule is calibrated on a training-row replay (no-lookahead review 2026-12-08)
+NAN_ALERT = 0.05                    # live NaN share minus the reference NaN share
+MIN_ROWS = 300                      # binned live values per feature (7-day window) before a PSI is shown
+MIN_DAY_ROWS = 300                  # ... and per single day for the 3-day rule
 SELFREF_DAYS = 30
+SELFREF_MIN_VALUES = 2 * N_BINS
 RES_K = 500
 KEEP_DAYS = 14
 EPS = 1e-4
+MARKET_PREFIXES = ('btc_',)
+MARKET_NAMES = ('hour', 'dow')
 OK, WARN, ALERT, THIN = 'OK', 'WARN', 'ALERT', 'NOT_ENOUGH'
+_KEYS = ('key', 'features', 'top', 'ref_src', 'ref', 'res', 'res_seen', 'start', 'days')
 
 _LOCK = threading.Lock()            # one note / evaluate at a time (file + memory state)
-_STATE = {'loaded': False, 'd': None}
+_STATE = {'loaded': False, 'd': None, 'path': None}
 
 
 def _path():
@@ -56,8 +69,8 @@ def _load():
     try:
         with open(_path(), encoding='utf-8') as f:
             d = json.load(f)
-        if not isinstance(d, dict):
-            d = None
+        if not isinstance(d, dict) or not all(k in d for k in _KEYS) or not isinstance(d['days'], dict):
+            d = None                                               # another schema / a partial file: start again rather than fail every hour
     except (OSError, ValueError):
         d = None
     _STATE.update(loaded=True, d=d, path=_path())
@@ -71,6 +84,8 @@ def _save(d):
         tmp = p + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(d, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, p)
     except OSError as e:
         log.warning('drift feature state not written (%s)', e.__class__.__name__)
@@ -78,7 +93,11 @@ def _save(d):
 
 def reset_cache():
     """Tests: forget the in-memory copy."""
-    _STATE.update(loaded=False, d=None)
+    _STATE.update(loaded=False, d=None, path=None)
+
+
+def is_market(name):
+    return name in MARKET_NAMES or any(name.startswith(p) for p in MARKET_PREFIXES)
 
 
 # ------------------------------------------------------------------ reference
@@ -92,70 +111,84 @@ def package_ref(model_dir, features):
         import spot_pack as SP
         with open(p, 'rb') as f:
             ref = SP.check_feature_ref(f.read(), list(features))
-        return {'features': [{'name': x['name'], 'edges': x['edges'], 'share': x['share']} for x in ref['features']],
+        return {'features': [{'name': x['name'], 'edges': x['edges'], 'share': x['share'], 'nan_share': x.get('nan_share', 0.0)} for x in ref['features']],
                 'gain_top': ref.get('gain_top') or {}}
     except Exception as e:  # noqa: BLE001  (PackError, OSError ...)
         log.warning('drift: feature_ref.json not used (%s)', e.__class__.__name__)
         return None
 
 
-def _new_state(version, features, ref, top):
-    return {'version': version, 'features': list(features), 'top': list(top), 'ref_src': 'package' if ref else 'building', 'ref': ref,
-            'res': None if ref else {f: [] for f in features}, 'res_seen': 0, 'start': None, 'days': {}, 'psi_hist': {}}
+def _new_state(key, features, ref, top):
+    return {'key': key, 'features': list(features), 'top': list(top), 'ref_src': 'package' if ref else 'building', 'ref': ref,
+            'res': None if ref else {f: [] for f in features}, 'res_seen': 0, 'start': None, 'days': {}}
 
 
 def _freeze_self_ref(d):
     feats = []
     for f in d['features']:
-        c = FR.column_ref(np.asarray(d['res'].get(f, []), dtype=np.float64))
-        feats.append({'name': f, 'edges': c['edges'], 'share': c['share']})
+        vals = d['res'].get(f, [])
+        c = FR.column_ref(np.asarray(vals, dtype=np.float64)) if len(vals) >= SELFREF_MIN_VALUES else {'edges': None, 'share': None}
+        feats.append({'name': f, 'edges': c['edges'], 'share': c['share'], 'nan_share': 0.0})
     d.update(ref={'features': feats, 'gain_top': {}}, ref_src='self', res=None)
 
 
 # ------------------------------------------------------------------ hourly
 
-def note_hour(values, features, version, model_dir, top, now=None, rng=None):
-    """values = a float array rows x len(features) (a copy). Never raises."""
+def note_hour(values, features, version, model_dir, top, train_mask=None, dropped_nan=None, now=None, rng=None):
+    """values = a float array rows x len(features) (a copy); train_mask = bool per row (TRAIN_SYMBOLS rows); dropped_nan = {'rows': n, feature: NaN count}
+    of the coins dropped before X. Never raises; skips the hour when another note/evaluate holds the lock (a stalled disk never piles up threads)."""
+    if not _LOCK.acquire(blocking=False):
+        return False
     try:
         now = now or datetime.now(timezone.utc).replace(tzinfo=None)
         day = now.date().isoformat()
         v = np.asarray(values, dtype=np.float64)
         if v.ndim != 2 or v.shape[1] != len(features):
             return False
-        with _LOCK:
-            d = _load()
-            if not d or d.get('version') != version or d.get('features') != list(features):
-                d = _new_state(version, features, package_ref(model_dir, features), top)
-            d['top'] = list(top)
-            if d['start'] is None:
-                d['start'] = day
-            day_d = d['days'].setdefault(day, {})
-            fin = np.isfinite(v)
-            ref = {x['name']: x for x in (d['ref'] or {}).get('features', [])}
-            for j, f in enumerate(features):
-                col, ok = v[:, j], fin[:, j]
-                c = day_d.setdefault(f, {'n': 0, 'nan': 0, 'bins': [0] * N_BINS})
-                c['n'] += int(len(col))
-                c['nan'] += int((~ok).sum())
-                e = ref.get(f, {}).get('edges')
-                if e is not None:
-                    b = np.bincount(FR.bin_of(e, col[ok]), minlength=N_BINS)
-                    c['bins'] = [int(a) + int(x) for a, x in zip(c['bins'], b[:N_BINS])]
-            if d['ref_src'] == 'building':
-                _reservoir(d, v, fin, features, rng or random)
-                started = datetime.fromisoformat(d['start'])
-                if (now - started).days >= SELFREF_DAYS and min(len(d['res'][f]) for f in features) >= 2 * N_BINS:
-                    _freeze_self_ref(d)
-                    for k in list(d['days']):          # counts before the freeze have no bins against the new edges: start the PSI window clean
-                        for c in d['days'][k].values():
-                            c['bins'] = [0] * N_BINS
-            for k in sorted(d['days'])[:-KEEP_DAYS]:
-                d['days'].pop(k, None)
-            _save(d)
+        tm = np.ones(v.shape[0], dtype=bool) if train_mask is None else np.asarray(train_mask, dtype=bool)
+        if tm.shape != (v.shape[0],):
+            return False
+        key = f'{version}|{model_dir or ""}'
+        d = _load()
+        if not d or d.get('key') != key or d.get('features') != list(features):
+            d = _new_state(key, features, package_ref(model_dir, features), top)
+        elif d['ref_src'] != 'package':                                # a validated reference that appeared later for the same model is used from now on
+            ref = package_ref(model_dir, features)
+            if ref:
+                d.update(ref=ref, ref_src='package', res=None)
+        d['top'] = list(top)
+        if d['start'] is None:
+            d['start'] = day
+        day_d = d['days'].setdefault(day, {})
+        fin = np.isfinite(v)
+        rows = tm if d['ref_src'] == 'package' else np.ones(v.shape[0], dtype=bool)
+        ref = {x['name']: x for x in (d['ref'] or {}).get('features', [])}
+        dn = dropped_nan or {}
+        for j, f in enumerate(features):
+            col, ok = v[:, j], fin[:, j]
+            c = day_d.setdefault(f, {'n': 0, 'nan': 0, 'bins': [0] * N_BINS})
+            c['n'] += int(len(col)) + int(dn.get('rows', 0))
+            c['nan'] += int((~ok).sum()) + int(dn.get(f, 0))
+            e = ref.get(f, {}).get('edges')
+            if e is not None:
+                b = np.bincount(FR.bin_of(e, col[ok & rows]), minlength=N_BINS)
+                c['bins'] = [int(a) + int(x) for a, x in zip(c['bins'], b[:N_BINS])]
+        if d['ref_src'] == 'building':
+            _reservoir(d, v, fin, features, rng or random)
+            if (now - datetime.fromisoformat(d['start'])).days >= SELFREF_DAYS:
+                _freeze_self_ref(d)
+                for k in d['days']:                                     # no bins existed before the freeze (no edges): the PSI window starts clean
+                    for c in d['days'][k].values():
+                        c['bins'] = [0] * N_BINS
+        for k in sorted(d['days'])[:-KEEP_DAYS]:
+            d['days'].pop(k, None)
+        _save(d)
         return True
     except Exception as e:  # noqa: BLE001
         log.warning('drift feature note failed (%s)', e.__class__.__name__)
         return False
+    finally:
+        _LOCK.release()
 
 
 def _reservoir(d, v, fin, features, rng):
@@ -205,8 +238,24 @@ def _top(d):
     return names or list(d.get('top') or [])
 
 
+def _window_psi(d, ref, days, min_rows):
+    out = {}
+    for f in d['features']:
+        counts = np.zeros(N_BINS)
+        for k in days:
+            c = (d['days'].get(k) or {}).get(f)
+            if c:
+                counts += np.asarray(c['bins'], dtype=np.float64)
+        if counts.sum() >= min_rows:
+            p = psi(counts, ref.get(f, {}).get('share'))
+            if p is not None:
+                out[f] = round(p, 4)
+    return out
+
+
 def evaluate(now=None):
-    """{'verdict', 'ref_src', 'top_psi': [(name, psi)] (5 largest), 'nan_bad': [(name, share)], 'large_top': [...], 'days_ref': n, 'reason'}. Never raises."""
+    """{'verdict', 'ref_src', 'top_psi': [(name, psi)] (5 largest, 7 complete days), 'nan_bad': [(name, excess share)], 'large_top': [...], 'reason'}.
+    Reads complete UTC days only, so the result is the same at 00:40 and at 18:00. Never raises."""
     try:
         now = now or datetime.now(timezone.utc).replace(tzinfo=None)
         with _LOCK:
@@ -214,46 +263,35 @@ def evaluate(now=None):
             if not d:
                 return {'verdict': THIN, 'ref_src': None, 'top_psi': [], 'nan_bad': [], 'large_top': [], 'reason': 'no_data'}
             today = now.date()
-            last_full = (today - timedelta(days=1)).isoformat()
+            full = [(today - timedelta(days=k)).isoformat() for k in range(1, PSI_DAYS + 1)]
+            ref = {x['name']: x for x in (d['ref'] or {}).get('features', [])}
             nan_bad = []
-            for f, c in (d['days'].get(last_full) or {}).items():
-                if c['n'] and c['nan'] / c['n'] > NAN_ALERT:
-                    nan_bad.append((f, round(c['nan'] / c['n'], 4)))
+            for f, c in (d['days'].get(full[0]) or {}).items():
+                if c['n']:
+                    excess = c['nan'] / c['n'] - float(ref.get(f, {}).get('nan_share') or 0.0)
+                    if excess > NAN_ALERT:
+                        nan_bad.append((f, round(excess, 4)))
             res = {'ref_src': d['ref_src'], 'nan_bad': sorted(nan_bad, key=lambda x: -x[1]), 'top_psi': [], 'large_top': []}
             if d['ref_src'] == 'building':
                 started = datetime.fromisoformat(d['start']) if d.get('start') else now
                 res.update(verdict=ALERT if nan_bad else THIN, reason=f"building:{min(SELFREF_DAYS, (now - started).days)}/{SELFREF_DAYS}")
                 return res
-            window = [(today - timedelta(days=k)).isoformat() for k in range(PSI_DAYS)]
-            ref = {x['name']: x for x in d['ref']['features']}
-            vals = {}
-            for f in d['features']:
-                counts = np.zeros(N_BINS)
-                for k in window:
-                    c = (d['days'].get(k) or {}).get(f)
-                    if c:
-                        counts += np.asarray(c['bins'], dtype=np.float64)
-                if counts.sum() >= MIN_ROWS:
-                    p = psi(counts, ref.get(f, {}).get('share'))
-                    if p is not None:
-                        vals[f] = round(p, 4)
-            d['psi_hist'][today.isoformat()] = vals
-            for k in sorted(d['psi_hist'])[:-KEEP_DAYS]:
-                d['psi_hist'].pop(k, None)
-            _save(d)
-            top = _top(d)
+            vals = _window_psi(d, ref, full, MIN_ROWS)
+            top = [f for f in _top(d) if not is_market(f)]
+            daily = [_window_psi(d, ref, [k], MIN_DAY_ROWS) for k in full[:PSI_ALERT_DAYS]]
+            sustained_feats = [f for f in top if all(h.get(f, 0) > PSI_LARGE for h in daily)]
             res['top_psi'] = sorted(vals.items(), key=lambda x: -x[1])[:5]
-            res['large_top'] = [f for f in top if vals.get(f, 0) > PSI_LARGE]
-            days = [(today - timedelta(days=k)).isoformat() for k in range(PSI_ALERT_DAYS)]
-            hist = [d['psi_hist'].get(k) for k in days]
-            sustained = all(h is not None for h in hist) and \
-                sum(1 for f in top if all(h.get(f, 0) > PSI_LARGE for h in hist)) >= PSI_ALERT_FEATURES
-            if not vals:
-                verdict, reason = (ALERT if nan_bad else THIN), 'few_rows'
-            elif sustained or nan_bad:
-                verdict, reason = ALERT, ('psi' if sustained else 'nan')
+            res['large_top'] = [f for f in top if daily[0].get(f, 0) > PSI_LARGE]
+            sustained = len(sustained_feats) >= PSI_ALERT_FEATURES
+            if nan_bad:
+                verdict, reason = ALERT, 'nan'
+            elif sustained:
+                verdict, reason = (ALERT if PSI_LOUD else WARN), 'psi'
+                res['large_top'] = sustained_feats
+            elif not vals:
+                verdict, reason = THIN, 'few_rows'
             elif res['large_top']:
-                verdict, reason = WARN, 'psi_today'
+                verdict, reason = WARN, 'psi_day'
             else:
                 verdict, reason = OK, ''
             res.update(verdict=verdict, reason=reason)

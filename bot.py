@@ -1768,6 +1768,7 @@ def run_cycle():
     # computed - they're merged in afterwards, across the whole scanned universe, before predict.
     base_features = [f for f in MODEL.features if f not in F.XS_FEATURES]
     per_coin = {}
+    drift_dropped = {'rows': 0}            # A39: per-feature NaN counts of the coins skipped below (read-only, for the drift monitor)
     for s, df in data.items():
         if s not in info or len(df) < config.MIN_BARS or df.time.iloc[-1] != last_closed or s in excluded_mismatch:
             continue
@@ -1776,6 +1777,8 @@ def run_cycle():
         except Exception as e:
             log.warning('features %s: %s', s, e); continue
         if Xi[base_features].isna().any(axis=1).iloc[0]:
+            if config.DRIFT_ENABLED:
+                _drift_note_dropped(drift_dropped, Xi, base_features)
             continue
         per_coin[s] = Xi.assign(symbol=s, close=df.close.iloc[-1])
     if not per_coin:
@@ -1812,7 +1815,7 @@ def run_cycle():
         xcols = xs[s].drop(columns='time').reset_index(drop=True)
         feats.append(pd.concat([Xi.reset_index(drop=True), xcols], axis=1))
     X = pd.concat(feats, ignore_index=True)
-    _drift_features_hook(X)                # A39: a COPY of the model columns BEFORE the NaN filter; no-op unless DRIFT_ENABLED; never raises
+    _drift_features_hook(X, train_syms, drift_dropped)   # A39: a COPY of the model columns BEFORE the NaN filter; no-op unless DRIFT_ENABLED; never raises
     if X[MODEL.features].isna().any(axis=1).any():
         X = X[~X[MODEL.features].isna().any(axis=1)].reset_index(drop=True)
     if X.empty:
@@ -2097,15 +2100,28 @@ def _announce_blind(last_ok):
     telegram.send(f"⚠️ مراقب إعلانات Binance مش شغال بقاله {hours} ساعة - مفيش تحذيرات جديدة بتوصل (التداول مكمل عادي)")
 
 
-def _drift_features_hook(X):
-    """A39: hands a float COPY of the model's feature columns to drift_features in a worker thread (read-only; nothing is shared with the cycle)."""
+def _drift_note_dropped(acc, Xi, base_features):
+    """A39: counts a coin the cycle drops for a NaN base feature (those never reach X, so a broken feed is only visible here). Never raises."""
+    try:
+        acc['rows'] += 1
+        for f in base_features:
+            if Xi[f].isna().iloc[0]:
+                acc[f] = acc.get(f, 0) + 1
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _drift_features_hook(X, train_syms=(), dropped=None):
+    """A39: hands a float COPY of the model's feature columns to drift_features in a worker thread (read-only; nothing is shared with the cycle).
+    Values go through float32 first, like the trainer's matrix the reference edges come from (a value on an edge lands in the same bin)."""
     if not config.DRIFT_ENABLED:
         return
     try:
         import drift_features
         m = MODEL
         feats = list(m.features)
-        vals = X[feats].to_numpy(dtype='float64', copy=True)
+        vals = X[feats].to_numpy(dtype='float64', copy=True).astype('float32').astype('float64')
+        mask = X['symbol'].isin(set(train_syms)).to_numpy(copy=True) if 'symbol' in X.columns else None
         top = []
         try:
             for b in (m.mL, m.mS):
@@ -2116,7 +2132,7 @@ def _drift_features_hook(X):
         except Exception:  # noqa: BLE001
             top = []
         threading.Thread(target=drift_features.note_hour, args=(vals, feats, m.model_version, getattr(m, 'dir', None), top),
-                         daemon=True, name='drift-features').start()
+                         kwargs={'train_mask': mask, 'dropped_nan': dict(dropped or {})}, daemon=True, name='drift-features').start()
     except Exception as e:  # noqa: BLE001
         log.warning('drift feature hook failed (%s)', e.__class__.__name__)
 
