@@ -22,3 +22,5 @@ S7,Futures-data features and rules (draft),FEATURES,DRAFT,superseded in part by 
 S4,Limit-entry model,S4,DROPPED,dropped by Ahmed 2026-12-07 (scope cut),2026-12-01,2026-12-07,research/DESIGN_STRATEGY_LAB.md,,-,
 TOURNAMENT,Shadow tournament plumbing,INFRA,DROPPED,dropped by Ahmed 2026-12-07 (scope cut),2026-12-01,2026-12-07,research/DESIGN_STRATEGY_LAB.md,,-,
 AUTOPILOT,"Research autopilot (""brain"") design",INFRA,DRAFT,-,2026-12-07,,docs/RESEARCH_AUTOPILOT.md,,Ahmed: open points section 11,
+FUT1,fut1 futures challenger (shadow vs live model),SHADOW,DROPPED,worse than live with evidence: -0.56 R over 528 h; not a promotion candidate,2026-11-11,2026-12-08,-,"/shadow report (Lane A, 2026-12-08)",-,
+R-MODEL-V3,R-model v3: + funding / premium / OI (archive),S2,DRAFT,-,2026-12-08,,research/PREREG_DRAFT_R_MODEL_V3.md,,Ahmed: open points; fetch-only job first,
