@@ -47,8 +47,16 @@ def _frozen_templates(tmp_path):
     d = tmp_path / 'templates'
     d.mkdir()
     src = open(os.path.join(BR.TEMPLATES, 'F-SIZE.md'), encoding='utf-8').read()
-    assert BR.FROZEN_MARK not in src                                                     # the repo template is a DRAFT until Ahmed freezes it
-    (d / 'F-SIZE.md').write_text(src.replace('TEMPLATE STATUS: DRAFT', BR.FROZEN_MARK + ' (test copy) - was DRAFT'), encoding='utf-8')
+    assert BR.FROZEN_MARK + ' 2026-12-08' in src and 'per-trade risk <= 0.5 %' in src   # frozen by Ahmed's OK 2026-12-08, with the live-use limits
+    (d / 'F-SIZE.md').write_text(src, encoding='utf-8')
+    return str(d)
+
+
+def _draft_templates(tmp_path):
+    d = tmp_path / 'draft_templates'
+    d.mkdir()
+    src = open(os.path.join(BR.TEMPLATES, 'F-SIZE.md'), encoding='utf-8').read()
+    (d / 'F-SIZE.md').write_text(src.replace(BR.FROZEN_MARK, 'TEMPLATE STATUS: DRAFT'), encoding='utf-8')
     return str(d)
 
 
@@ -56,7 +64,7 @@ def test_freeze_needs_a_frozen_template_writes_hashes_and_verify_refuses_any_cha
     ideas, _ = BR.propose([], STUDIES, max_ideas=2)
     led, months = str(tmp_path / 'ledger.csv'), str(tmp_path / 'autopilot')
     with pytest.raises(BR.BrainStop, match='not frozen'):
-        BR.freeze(ideas, '2026-12', '2026-12-08', ledger_path=led, months_dir=months)               # the real (DRAFT) template
+        BR.freeze(ideas, '2026-12', '2026-12-08', ledger_path=led, months_dir=months, templates_dir=_draft_templates(tmp_path))   # a DRAFT template is refused
     man = BR.freeze(ideas, '2026-12', '2026-12-08', ledger_path=led, months_dir=months, templates_dir=_frozen_templates(tmp_path))
     assert [x['id'] for x in man['ideas']] == ['A-2026-12-01', 'A-2026-12-02']
     rows = list(csv.DictReader(open(led, encoding='utf-8')))
