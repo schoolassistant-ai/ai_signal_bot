@@ -160,9 +160,17 @@ def test_winners_result_rows_and_bucket_history():
                holm_p={'A-1 IMP base': 0.01, 'A-1 IMP stress': 0.02}, filter_rules={'A-1': BR.filter_clauses(ideas[0]['params'], None)},
                status={'A-1': 'completed', 'A-2': 'completed', 'A-3': 'not_completed (idea time guard)'})
     w = BR.winners(res, ideas)
-    assert w['kind'] == 'brain-winners' and [x['id'] for x in w['winners']] == ['A-1', 'A-2']
-    assert w['winners'][0]['rule']['kind'] == 'filter' and w['winners'][0]['rule']['skip'] is True and w['winners'][0]['rule']['when'][0] == dict(f='hour', op='>=', v=0)
-    assert w['winners'][1]['rule'] is None and 'not shadowable' in w['winners'][1]['note']
+    assert w['kind'] == 'brain-winners' and [x['id'] for x in w['winners']] == ['W-2027-01-01'] and [x['idea'] for x in w['not_shadowable']] == ['A-2']
+    f = w['winners'][0]
+    assert f['kind'] == 'brain-winner' and f['idea'] == 'A-1' and f['month'] == '2027-01' and f['rule'] == dict(kind='filter', when=[dict(f='hour', op='>=', v=0), dict(f='hour', op='<=', v=5)])
+    assert BR.winner_file_ok(f)[0] and 'not shadowable' in w['not_shadowable'][0]['note']
+    bad = [dict(f, rule=dict(f['rule'], skip=True)), dict(f, rule=dict(kind='filter', when=[dict(f='atrp', op='==', v=1)])),
+           dict(f, rule=dict(kind='filter', when=[dict(f='side', op='==', v=1.0)])), dict(f, rule=dict(kind='filter', when=[dict(f='x', op='>', v=1)] * 5)),
+           dict(f, rule=dict(kind='size', rules=[dict(when=[dict(f='hour', op='>', v=1)], mult=1.5)])), dict(f, kind='brain-winners')]
+    assert not any(BR.winner_file_ok(x)[0] for x in bad)                                         # every rule the bot rejects is never written
+    assert BR.winner_file_ok(dict(f, rule=dict(kind='size', rules=[dict(when=[dict(f='side', op='==', v=-1)], mult=0.8)])))[0]
+    fr = BR.filter_clauses(dict(feature='btc_ret24', level='top', side='L'), (-1.0, 0.5))
+    assert BR.winner_file_ok(dict(f, rule=dict(kind='filter', when=fr)))[0]
     assert BR.winners(dict(res, verdicts={}), ideas) is None
     rows = BR.result_rows(ideas, res, '2027-01-20')
     assert [r['status'] for r in rows] == ['DONE', 'DONE', 'NOT COMPLETED'] and rows[2]['search_window_result'] == 'NOT COMPLETED'

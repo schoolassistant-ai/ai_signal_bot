@@ -721,25 +721,62 @@ def report(res, ideas, rejected, today, hours_cap=MONTH_LIMIT_S / 3600):
     return '\n'.join(tg), summ, studies, queue
 
 
+WINNER_OPS = ('<', '<=', '>', '>=', '==')
+WINNER_INT_EQ = ('side', 'hour', 'dow')
+
+
+def winner_file_ok(w):
+    """The bot's accept rules for research/brain/winners/<id>.json (Lane A rm/A48-brain-shadow, 2026-12-08): kind brain-winner; rule = EXACTLY {kind, when} (filter) or
+    {kind, rules} (size); when = 1-4 clauses {f, op, v}; '==' only for side / hour / dow with an integer v; size: 1-8 rules {when, mult}, mult in 0.714..1.429.
+    Extra keys inside `rule` make the file INVALID on the bot; top-level extra keys are allowed. Returns (ok, reason)."""
+    def clauses_ok(cl):
+        if not isinstance(cl, list) or not 1 <= len(cl) <= 4:
+            return False
+        for c in cl:
+            if not isinstance(c, dict) or set(c) != {'f', 'op', 'v'} or c['op'] not in WINNER_OPS or not isinstance(c['f'], str):
+                return False
+            if isinstance(c['v'], bool) or not isinstance(c['v'], (int, float)):
+                return False
+            if c['op'] == '==' and (c['f'] not in WINNER_INT_EQ or not isinstance(c['v'], int)):
+                return False
+        return True
+    r = w.get('rule')
+    if w.get('schema') != 1 or w.get('kind') != 'brain-winner' or not isinstance(r, dict):
+        return False, 'header'
+    if r.get('kind') == 'filter':
+        return (set(r) == {'kind', 'when'} and clauses_ok(r['when'])), 'filter rule'
+    if r.get('kind') == 'size':
+        ok = set(r) == {'kind', 'rules'} and isinstance(r['rules'], list) and 1 <= len(r['rules']) <= 8 and all(
+            isinstance(x, dict) and set(x) == {'when', 'mult'} and clauses_ok(x['when']) and isinstance(x['mult'], (int, float)) and 0.714 <= x['mult'] <= 1.429 for x in r['rules'])
+        return ok, 'size rule'
+    return False, 'rule kind'
+
+
 def winners(res, ideas):
-    """winners.json (Lane A interface v1, 2026-12-08) or None when no idea passed. A winner reaches the bot only as a REPO file research/brain/winners/<id>.json, committed by
-    Lane B on an rm/B branch and pushed in a gated train; the bot never reads this bucket file. It must still pass the forward holdout AND shadow before Ahmed sees it as a result.
-    Rules the bot cannot reproduce from a live X row (F-SIZE: concentration, drawdown, regime, and the margin terciles) are marked 'not shadowable (v1)' (no rule)."""
-    out = []
+    """winners.json (the month's record in the bucket) or None when no idea passed. Each shadowable winner is ALSO a ready file in the bot's exact format
+    (research/brain/<month>/winners/<W-id>.json, checked by winner_file_ok): Lane B commits it unchanged as research/brain/winners/<W-id>.json on an rm/B branch, pushed in a
+    gated train; the bot never reads the bucket. A winner must still pass the forward holdout AND shadow before Ahmed sees it as a result.
+    Rules the bot cannot reproduce from a live X row (F-SIZE: concentration, drawdown, regime, and the margin terciles) are listed as 'not shadowable (v1)' (no file)."""
+    files, nots = [], []
     for it in ideas:
         v = res['verdicts'].get(it['id'], {})
         if 'PASS' not in (v.get('RR'), v.get('IMP')):
             continue
         hp = {k: res['holm_p'].get(f"{it['id']} {k}") for k in ('RR base', 'RR stress', 'IMP base', 'IMP stress') if f"{it['id']} {k}" in res['holm_p']}
-        w = dict(id=it['id'], family=it['family'], prereg_sha256=it['sha256'], verdict=v, holm_p=hp, rule=None)
         if it['family'] == 'F-FILTER' and it['id'] in res.get('filter_rules', {}):
-            w['rule'] = dict(kind='filter', when=res['filter_rules'][it['id']], skip=True,
-                             definition=filter_text(it['params']) + '; features = the champion own X-row columns at the signal (coin, hour), float32; side +1 long / -1 short; '
-                                        'the frozen v = the tercile cut over ALL futures-listed candidate signals of the search window (window 0 / seed 7)')
+            w = dict(schema=1, kind='brain-winner', id=f"W-{res['month']}-{len(files) + 1:02d}", idea=it['id'], month=res['month'], family=it['family'],
+                     prereg_sha256=it['sha256'], verdict=v, holm_p=hp,
+                     definition=filter_text(it['params']) + '; features = the champion own X-row columns at the signal (coin, hour), float32; side +1 long / -1 short; '
+                                'the frozen v = the tercile cut over ALL futures-listed candidate signals of the search window (window 0 / seed 7)',
+                     rule=dict(kind='filter', when=res['filter_rules'][it['id']]))
+            ok, why = winner_file_ok(w)
+            if ok:
+                files.append(w)
+                continue
+            nots.append(dict(idea=it['id'], family=it['family'], verdict=v, holm_p=hp, note=f'not written: the bot would reject the file ({why})'))
         else:
-            w['note'] = 'not shadowable (v1): the rule needs state the live X row does not carry'
-        out.append(w)
-    return dict(schema=1, kind='brain-winners', month=res['month'], winners=out) if out else None
+            nots.append(dict(idea=it['id'], family=it['family'], verdict=v, holm_p=hp, note='not shadowable (v1): the rule needs state the live X row does not carry'))
+    return dict(schema=1, kind='brain-winners', month=res['month'], winners=files, not_shadowable=nots) if files or nots else None
 
 
 def result_rows(ideas, res, today):

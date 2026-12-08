@@ -775,6 +775,8 @@ def _brain_auto(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3):
         wn = BR.winners(r, ok)
         if wn:
             files['winners.json'] = json.dumps(wn, indent=1, sort_keys=True).encode('utf-8')
+            for w_ in wn['winners']:                                   # the bot's exact file per shadowable winner (Lane B commits it unchanged; the bot never reads the bucket)
+                files[f"winners/{w_['id']}.json"] = json.dumps(w_, indent=1, sort_keys=True).encode('utf-8')
         out = os.path.join(wd, 'out', 'brain', month)
         for name, data in files.items():
             _atomic(os.path.join(out, name), data)
@@ -788,7 +790,8 @@ def _brain_auto(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3):
             except Exception as e:  # noqa: BLE001
                 r['upload_ok'] = False
                 up += f' | index.json FAILED ({e.__class__.__name__}): next month would not see this month in its near-duplicate block'
-        wl = [f"BRAIN WINNERS: {len(wn['winners'])} -> {pre}winners.json (Lane B turns each into research/brain/winners/<id>.json for a gated train; forward holdout + shadow before Ahmed)"] if wn else ['BRAIN WINNERS: none']
+        wl = ([f"BRAIN WINNERS: {len(wn['winners'])} shadow file(s) -> {pre}winners/ (Lane B commits each unchanged as research/brain/winners/<id>.json for a gated train), "
+               f"{len(wn['not_shadowable'])} passed but not shadowable (v1); forward holdout + shadow before Ahmed"] if wn else ['BRAIN WINNERS: none'])
         return chr(10).join(head + lines + [up] + wl + [tg, 'BRAIN DASHBOARD ROWS (studies.csv):', BR.rows_csv(studies).rstrip(), 'BRAIN DASHBOARD ROWS (brain_queue.csv):',
                                                        BR.rows_csv(queue).rstrip()]), r
     except Exception as e:  # noqa: BLE001
