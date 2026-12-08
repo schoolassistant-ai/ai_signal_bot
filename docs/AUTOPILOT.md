@@ -23,7 +23,7 @@
 | "Ready for /promote" notice (A40): one quiet message when a challenger passes every model gate | daily 01:xx UTC | Telegram (quiet) | in train 20261208, `PROMOTE_READY_NOTICE` OFF (needs `SHADOW_ENABLED`) |
 
 ## 2. What still needs Ahmed (never automatic)
-- **Master pushes:** the ONE push command per train, between :10 and :50, never on the 2nd of the month 03:00–06:00 UTC.
+- **Master pushes:** the ONE push command per train, between :10 and :50, never on days 2–5 of every month between 03:00 and 06:00 UTC (trainer cron `20 3 2,3,4,5 * *`, Ahmed 2026-12-08).
 - **Any Railway Variable:** turning a flag on or off, keys, the dashboard secrets.
 - **Risk settings:** RISK_PCT, MAX_OPEN_LIVE, leverage, loss limits, equity stop. No one else changes them.
 - **Model changes:** `/promote` or `/rollback` of a model. Any live use of a brain result is a HIGH-tier change behind a flag.
@@ -76,6 +76,7 @@ Each flag date assumes the previous step was clean. Ahmed 2026-12-08: every rema
 | 12-09 13:10 | `WEEKLY_SUMMARY=true` (A43, if on master) | Ahmed |
 | 12-09 14:10 | `STATUS_EXPORT_BRAIN=true` ONLY after Ahmed's key decision (go-live doc, options a/b/c); otherwise it waits with a reason | Ahmed |
 | 12-09 | Brain-winner shadow book flag: only if built, reviewed and gated on 12-09; otherwise after QA | Ahmed |
+| 12-09 | A47 build: friends' channel target / SL messages near real time from the futures kline stream's running high/low; the candle-close check stays the fallback; never the same event twice. Ahmed 12-08: the channel shows the real-time order of events (e.g. target 1, then SL in the same hour); the tracker's stats stay as they are. Flag off | Lane A |
 | 12-07 | DONE: A35 dashboard safety review fixes + full matrix; A37 drift build + review | Lane A |
 | 12-10 | DONE: `feature_ref.json` in the trainer package | Lane B |
 | 12-10 | Brain v1 on master (train 20261208); its first run writes `research/brain/latest.json` + rows | Lane B |
@@ -84,7 +85,8 @@ Each flag date assumes the previous step was clean. Ahmed 2026-12-08: every rema
 | 12-10 – 12-11 | Full-project QA (`docs/QA_PLAN.md`); no building, fixes only | Ahmed + Lane A + Lane B |
 | 12-12 | AUTOPILOT: QA handover done (QA_PLAN section 12); from here only the checklists and decisions | Ahmed |
 | 12-20 | Autopilot review: the first full week on the dashboard; fix list | Ahmed + Lane A |
-| 2027-01-02 | Monthly trainer run, 03:20 UTC (no master push 03:00–06:00) | trainer |
+| 2027-01-02 | Monthly trainer run, 03:20 UTC (no master push 03:00–06:00 UTC on days 2–5) | trainer |
+| 2027-01-04 | First automatic brain month, 03:20 UTC (`MONTHLY_BRAIN_AUTO`; day 5 = brain dead-man) | trainer |
 | 2027-01-03 | Monthly checklist | Ahmed |
 
 ## 6. If something goes wrong on autopilot

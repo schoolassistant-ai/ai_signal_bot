@@ -112,9 +112,9 @@ The brain never runs in the normal monthly path, so this section is TWO separate
   - "BRAIN FROZEN 2026-12" appears BEFORE any result;
   - the bucket gets `research/brain/2026-12/frozen/*`, then `summary.json`, `studies_rows.csv`, `brain_queue_rows.csv`, `ledger_rows.csv` and `RESULTS.txt`, then `latest.json`, then `index.json`;
   - nothing is written under `spot/`;
-  - the trainer's memory held for the whole run. Lane B expects a peak of about 3.5 GB (the 12-05..12-07 research runs peaked at 3 411 MB). **Before the run, Ahmed reads the trainer's memory limit** on its Railway Settings / plan page. If it is below about 6 GB, set `MONTHLY_BRAIN_MAX_RSS_MB` to about the limit minus 0.5 GB, so the guard stops the job cleanly before the container is killed;
+  - the trainer's memory held for the whole run. Lane B expects a peak of about 3.5 GB (the 12-05..12-07 research runs peaked at 3 411 MB). The trainer's container limit is 7629 MB (the job's own G5 line). So the default guard of 5300 MB stays below it, and `MONTHLY_BRAIN_MAX_RSS_MB` does not need to be set; the guard stops the job cleanly before the container could be killed;
   - after `STATUS_EXPORT_BRAIN`, the dashboard Brain panel shows 2026-12.
-- **F-FILTER:** its ideas appear only after Ahmed OKs the F-FILTER template. Until then the month is F-SIZE only, and filter proposals are logged as "template not frozen".
+- **F-FILTER:** the template is FROZEN (Ahmed OK 2026-12-08, Lane B `rm/B-brain-v12`). Filter ideas take part once that branch is on master.
 
 **5c. Failure alerts (Lane B builds both on 12-09, trainer only, LOW)**
 - **`TRAINER_HEALTHCHECK_URL`** (default unset = no ping): the trainer's own healthchecks check.
