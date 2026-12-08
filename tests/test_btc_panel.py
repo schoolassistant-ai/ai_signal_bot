@@ -1,4 +1,4 @@
-"""A50 (STATUS_EXPORT_BTC): the dashboard's BTC panel from the cycle's BTC 1H candles (no request): returns, daily EMA50 / EMA200 with the 5 % seed rule,
+"""A50 (STATUS_EXPORT_BTC): the dashboard's BTC panel from the cycle's BTC 1H candles + ONE 1d request a UTC day (export thread, :15-:50): returns, daily EMA50 / EMA200 with the 5 % seed rule,
 the 'market' snapshot key only with the flag, stale / missing marked. No network."""
 import json
 
@@ -109,7 +109,7 @@ def _rows(n, last_open_ms):
 @pytest.fixture
 def fresh(monkeypatch):
     monkeypatch.setattr(BP, 'DAILY', {})
-    monkeypatch.setitem(BP._TRY, 'next', 0.0)
+    monkeypatch.setattr(BP, '_TRY', {'next': 0.0, 'day': None, 'n': 0})
 
 
 def test_daily_fetch_once_a_day_at_a_quiet_minute_and_drops_the_running_day(fresh):
@@ -132,7 +132,7 @@ def test_daily_fetch_failure_waits_an_hour(fresh):
 
 
 def test_compute_uses_the_daily_candles_for_both_emas(fresh, monkeypatch):
-    monkeypatch.setattr(BP, 'DAILY', {'day': 'x', 'closes': [100.0] * 399})
+    monkeypatch.setattr(BP, 'DAILY', {'day': '2026-12-08', 'closes': [100.0] * 399})
     c = np.full(2500, 100.0)
     c[-1] = 90.0
     p = BP.compute(_df(c))
@@ -145,3 +145,28 @@ def test_compute_uses_the_daily_candles_for_both_emas(fresh, monkeypatch):
 def test_compute_and_the_cycle_never_send_a_request():
     import inspect
     assert 'binance' not in inspect.getsource(BP.compute)
+
+
+def test_at_most_three_tries_a_day(fresh):
+    n = []
+
+    def boom():
+        n.append(1)
+        raise RuntimeError('x')
+    for h in range(6):
+        BP.maybe_fetch_daily(T0 + h * 3600, boom)
+    assert len(n) == 3 and BP.maybe_fetch_daily(T0 + 7 * 3600, boom) == 'skip:max_tries'
+
+
+def test_stale_daily_closes_fall_back_to_hourly(fresh, monkeypatch):
+    monkeypatch.setattr(BP, 'DAILY', {'day': '2026-12-01', 'closes': [100.0] * 399})
+    assert BP.compute(_df(np.full(2500, 100.0)))['daily_source'] == '1h'
+
+
+def test_the_request_uses_the_first_base_only(fresh, monkeypatch):
+    import binance
+    seen = {}
+    monkeypatch.setattr(config, 'SPOT_BASES', ['https://a.example', 'https://b.example'])
+    monkeypatch.setattr(binance, '_get', lambda path, params=None, bases=None, tries=4: seen.update(bases=bases, tries=tries) or [])
+    BP.maybe_fetch_daily(T0)
+    assert seen == {'bases': ['https://a.example'], 'tries': 1}

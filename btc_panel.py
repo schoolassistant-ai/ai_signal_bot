@@ -16,7 +16,8 @@ KEYS = ('as_of', 'price', 'ret_1h', 'ret_2h', 'ret_6h', 'ret_24h', 'ret_7d', 'da
         'ema200', 'ema200_dist_pct', 'ema200_needs_days')
 LAST = {}                                 # the latest panel (written by the cycle thread, read by the export thread as one dict swap)
 DAILY = {}                                # {'day': 'YYYY-MM-DD', 'closes': [complete daily closes, oldest first]} (one dict swap by the export thread)
-_TRY = {'next': 0.0}
+_TRY = {'next': 0.0, 'day': None, 'n': 0}
+MAX_TRIES_PER_DAY = 3
 DAILY_LIMIT = 400
 QUIET_MIN, QUIET_MAX = 15, 50
 RETRY_S = 3600
@@ -35,10 +36,17 @@ def maybe_fetch_daily(now_s, get=None):
             return 'skip:minute'
         if now_s < _TRY['next']:
             return 'skip:retry'
+        if _TRY['day'] != today:
+            _TRY.update(day=today, n=0)
+        if _TRY['n'] >= MAX_TRIES_PER_DAY:
+            return 'skip:max_tries'                               # review: at most 3 single-base requests a UTC day, even when every try fails
+        _TRY['n'] += 1
         _TRY['next'] = now_s + RETRY_S
         if get is None:
             import binance
-            get = lambda: binance._get('/api/v3/klines', {'symbol': 'BTCUSDT', 'interval': '1d', 'limit': DAILY_LIMIT}, tries=1)   # noqa: E731
+            import config
+            get = lambda: binance._get('/api/v3/klines', {'symbol': 'BTCUSDT', 'interval': '1d', 'limit': DAILY_LIMIT},   # noqa: E731
+                                       bases=list(config.SPOT_BASES)[:1], tries=1)          # ONE request: the first base only (review)
         rows = get()
         day0 = int(datetime(dt.year, dt.month, dt.day, tzinfo=timezone.utc).timestamp() * 1000)
         closes = [float(r[4]) for r in rows if int(r[0]) < day0]            # the running UTC day is not a daily close
@@ -86,7 +94,9 @@ def compute(df):
         daily = last_per_day.loc[complete].to_numpy()
         out['daily_source'] = '1h'
         d1 = DAILY.get('closes')
-        if d1 and len(d1) >= len(daily):
+        last_day = (t.iloc[-1] + np.timedelta64(1, 'h')).strftime('%Y-%m-%d')
+        prev_day = (t.iloc[-1] + np.timedelta64(1, 'h') - np.timedelta64(1, 'D')).strftime('%Y-%m-%d')
+        if d1 and DAILY.get('day') in (last_day, prev_day) and len(d1) >= len(daily):        # review: stale daily closes are never shown as current
             daily = np.asarray(d1, dtype=float)
             out['daily_source'] = '1d'
         out['days'] = len(daily)
