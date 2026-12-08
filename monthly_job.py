@@ -11,6 +11,7 @@ Pipeline (all-or-nothing, every failure = NO publication, champion unchanged):
   7 publish package + manifest to the bucket, then latest.json LAST (the single commit point); only with MONTHLY_PUBLISH=true
 Design: research/DESIGN_T1.5_TRAINER.md.
 """
+import csv
 import json
 import os
 import subprocess
@@ -1597,6 +1598,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             fr_blob = SP.dumps(FR.build(D['X'], idx, feats, {'L': fit['L'][0], 'S': fit['S'][0]}, trained_at))
             SP.check_feature_ref(fr_blob, feats)                         # the SAME strict check build_package applies: a reference it would reject is dropped here, never stops the publish
             blobs['feature_ref.json'] = fr_blob
+            log(f'feature_ref.json: included and accepted by spot_pack.check_feature_ref ({len(feats)} features, sha256 {SP.sha(fr_blob)[:16]})')
         except Exception as e:  # noqa: BLE001
             blobs.pop('feature_ref.json', None)
             log(f'feature_ref.json not written ({e.__class__.__name__}: {str(e)[:160]})')
@@ -1841,15 +1843,18 @@ def brain_schedule(workdir, env=None, now=None):
     e = os.environ if env is None else env
     if (e.get('MONTHLY_BRAIN_AUTO') or '').lower() != 'true':
         return False, 'MONTHLY_BRAIN_AUTO is not true'
+    t = time.gmtime(time.time() if now is None else now)
+    month = f'{t.tm_year:04d}-{t.tm_mon:02d}'
+    done = (_json(os.path.join(workdir, BRAIN_MARKER), {}) or {}).get('month') == month
     if (e.get('MONTHLY_BRAIN_AUTO_NOW') or '').lower() == 'true':
+        if done:                                                   # a forgotten by-hand switch must not rerun hours of work on every redeploy
+            return False, f'MONTHLY_BRAIN_AUTO_NOW=true but the brain already completed {month} ({BRAIN_MARKER}): remove MONTHLY_BRAIN_AUTO_NOW'
         return True, 'MONTHLY_BRAIN_AUTO_NOW=true (by hand)'
     if (e.get('MONTHLY_FORCE_RUN') or '').lower() == 'true':
         return False, 'MONTHLY_FORCE_RUN=true runs the normal monthly path, not the brain'
-    t = time.gmtime(time.time() if now is None else now)
-    month = f'{t.tm_year:04d}-{t.tm_mon:02d}'
     if not (t.tm_mday == BRAIN_DAY and SCHEDULE_HOURS[0] <= t.tm_hour < SCHEDULE_HOURS[1]):
         return False, f'outside the brain window (day {BRAIN_DAY} UTC, {SCHEDULE_HOURS[0]:02d}:00-{SCHEDULE_HOURS[1]:02d}:00)'
-    if (_json(os.path.join(workdir, BRAIN_MARKER), {}) or {}).get('month') == month:
+    if done:
         return False, f'the brain already ran for {month} ({BRAIN_MARKER})'
     return True, 'in the brain window'
 

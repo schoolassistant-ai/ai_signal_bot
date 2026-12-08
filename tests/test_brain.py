@@ -132,7 +132,7 @@ def test_the_brain_stage_is_opt_in_refuses_unverified_months_and_runs_end_to_end
     s3 = FakeS3()
     r = M.run_monthly(cfg, loader=loader_for(raw), s3=s3, notify=lambda t: None, log=lambda *a: None)
     d = r['digest']
-    assert 'BRAIN v1 2026-12' in d, '\n'.join(x[:1500] for x in d.splitlines() if 'BRAIN' in x)
+    assert 'BRAIN v1.1 2026-12' in d, '\n'.join(x[:1500] for x in d.splitlines() if 'BRAIN' in x)
     for s in ('BRAIN 2026-12: 2 idea(s) verified', '== A-2026-12-01 F-SIZE', '== A-2026-12-02 F-SIZE', 'month-Holm p', 'VERDICT A-2026-12-01', 'BRAIN VERDICTS',
               'BRAIN DASHBOARD ROWS (studies.csv):', 'MONTHLY_BRAIN=true: the brain refits its control'):
         assert s in d, (s, d[d.index('BRAIN v1'):][:5000])

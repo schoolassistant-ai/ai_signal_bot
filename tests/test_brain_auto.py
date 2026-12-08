@@ -198,6 +198,7 @@ def test_brain_schedule_cfg_main_and_dead_man(tmp_path):
     assert 'BRAIN DEAD-MAN' in M.brain_deadman(wd, env=on, now=t5) and M.brain_deadman(wd, env=on, now=t5) is None    # once per month
     assert M.brain_main(cfg_for(tmp_path), sent.append, now=t4, run=lambda c, **k: dict(status='report_only', batch2={'brain': dict(upload_ok=True)})) == 0
     assert json.load(open(os.path.join(wd, M.BRAIN_MARKER)))['month'] == '2027-01' and M.brain_schedule(wd, env=on, now=t4)[0] is False
+    assert M.brain_schedule(wd, env=dict(on, MONTHLY_BRAIN_AUTO_NOW='true'), now=t4)[0] is False     # a forgotten by-hand switch does not rerun a completed month
     assert M.brain_deadman(str(tmp_path / 'x'), env={}, now=t5) is None
 
 
