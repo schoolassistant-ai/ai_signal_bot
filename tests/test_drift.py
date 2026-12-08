@@ -234,7 +234,7 @@ def test_an_errored_daily_run_is_sent_once_not_hourly(_env, monkeypatch):
     monkeypatch.setattr(drift, 'live_rs', lambda st: 1 / 0)
     drift.maybe_daily({'open': [], 'closed': []}, now=NOW, start_thread=False)
     n = len([x for x in sent if x[0] == 'loud'])
-    assert n == 1 and drift._load_state()['day'] == '2026-12-08' and 'verdicts' not in drift._load_state()
+    assert n == 1 and drift._load_state()['day'] == '2026-12-08' and set(drift._load_state().get('verdicts', {})) <= {'features'}   # A39: no book verdicts saved from an errored run
     drift.maybe_daily({'open': [], 'closed': []}, now=NOW + timedelta(hours=1), start_thread=False)
     assert len([x for x in sent if x[0] == 'loud']) == 1
 

@@ -342,9 +342,16 @@ def _notify_ban(group, until_epoch, code):
 
 def _early_ban_note(group):
     """A38 review: with FETCH_TIMING=early a spot ban before :07 is usually followed by the :07 retry - say so, so an hourly early ban is not read as a lost hour."""
-    if group == 'spot' and _early_timing() and time.time() % 3600 < config.FETCH_FALLBACK_SECOND:
-        return f" (الجلب البدري: لو الحظر خلص قبل :{config.FETCH_FALLBACK_SECOND // 60:02d} هنجيب الشموع تاني الساعة :{config.FETCH_FALLBACK_SECOND // 60:02d} والإشارات تكمل عادي)"
+    if group == 'spot' and _early_timing() and _EARLY_ATTEMPT['on'] and time.time() % 3600 < config.FETCH_FALLBACK_SECOND:
+        at = _mmss(config.FETCH_FALLBACK_SECOND)              # A39: only while the :01:15 attempt runs (its retry is the one promised), exact mm:ss
+        return f" (الجلب البدري: لو الحظر خلص قبل {at} هنجيب الشموع تاني الساعة {at} والإشارات تكمل عادي)"
     return ''
+
+
+def _mmss(sec):
+    """':07' for a whole minute, else ':07:30' (A39)."""
+    sec = int(sec)
+    return f':{sec // 60:02d}' if sec % 60 == 0 else f':{sec // 60:02d}:{sec % 60:02d}'
 
 
 # T0.4e: set by fetch_all (reset by run_cycle before each call): True when the fetch was cut short by a Binance
@@ -355,6 +362,7 @@ FETCH_STATE = {'aborted': False, 'reason': None}
 
 _HOURLY = {'on': False}      # B: set by _run_hourly_cycle only - RUN_NOW/tests/manual calls never wait
 FETCH_TIMING_STATS = {'early_ok': 0, 'fallback': 0, 'fallback_ok': 0}   # A38: since this process started; shown by /weight
+_EARLY_ATTEMPT = {'on': False}   # A39: True from the :01:15 window until that first fetch returns (a ban alert then promises the :07 retry); cleared by _run_hourly_cycle too
 
 
 def _early_timing():
@@ -373,6 +381,7 @@ def _wait_for_fetch_window():
     if not _HOURLY['on']:
         return
     if _early_timing():                    # A38: :01:15, no jitter (Ahmed 2026-12-07)
+        _EARLY_ATTEMPT['on'] = True
         delay = max(0.0, config.FETCH_EARLY_SECOND - time.time() % 3600)
     else:
         delay = fetch_window_delay(time.time(), random.uniform(0, config.FETCH_START_JITTER_SECONDS))
@@ -509,9 +518,10 @@ def _fetch_timing_text():
     """A38: the active fetch timing + the early/fallback counts since this process started (one /weight line, Arabic)."""
     st = FETCH_TIMING_STATS
     if config.FETCH_TIMING == 'early':
+        at = _mmss(config.FETCH_FALLBACK_SECOND)
         return (f"⏱️ وقت الجلب الحالي: بدري :{config.FETCH_EARLY_SECOND // 60:02d}:{config.FETCH_EARLY_SECOND % 60:02d} "
-                f"(ولو اتحظر نعيد :{config.FETCH_FALLBACK_SECOND // 60:02d}) - من آخر تشغيل: نجح بدري {st['early_ok']} | "
-                f"اتعاد :{config.FETCH_FALLBACK_SECOND // 60:02d} {st['fallback']} (نجح {st['fallback_ok']})")
+                f"(ولو اتحظر نعيد {at}) - من آخر تشغيل: نجح بدري {st['early_ok']} | "
+                f"اتعاد {at} {st['fallback']} (نجح {st['fallback_ok']})")
     return '⏱️ وقت الجلب الحالي: العادي (:03-:05)'
 
 
@@ -1601,6 +1611,7 @@ def run_cycle():
     FETCH_STATE.update(aborted=False, reason=None)
     early = _early_timing()
     data = _fetch_market(symbols, wait_out=False) if early else _fetch_market(symbols)   # default: the old one-argument call
+    _EARLY_ATTEMPT['on'] = False
     if early and FETCH_STATE['aborted'] and str(FETCH_STATE['reason'] or '').startswith('rate-limited'):
         # A38: the :01:15 fetch hit a 418/429 -> once more at :07 (FETCH_FALLBACK_SECOND), with the normal rules (one short Retry-After wait).
         # A ban still running at :07 is refused locally (no request is sent) and the cycle skips its signals exactly as before.
@@ -1757,6 +1768,7 @@ def run_cycle():
     # computed - they're merged in afterwards, across the whole scanned universe, before predict.
     base_features = [f for f in MODEL.features if f not in F.XS_FEATURES]
     per_coin = {}
+    drift_dropped = {'rows': 0}            # A39: per-feature NaN counts of the coins skipped below (read-only, for the drift monitor)
     for s, df in data.items():
         if s not in info or len(df) < config.MIN_BARS or df.time.iloc[-1] != last_closed or s in excluded_mismatch:
             continue
@@ -1765,6 +1777,8 @@ def run_cycle():
         except Exception as e:
             log.warning('features %s: %s', s, e); continue
         if Xi[base_features].isna().any(axis=1).iloc[0]:
+            if config.DRIFT_ENABLED:
+                _drift_note_dropped(drift_dropped, Xi, base_features, s in train_syms)
             continue
         per_coin[s] = Xi.assign(symbol=s, close=df.close.iloc[-1])
     if not per_coin:
@@ -1801,6 +1815,7 @@ def run_cycle():
         xcols = xs[s].drop(columns='time').reset_index(drop=True)
         feats.append(pd.concat([Xi.reset_index(drop=True), xcols], axis=1))
     X = pd.concat(feats, ignore_index=True)
+    _drift_features_hook(X, train_syms, drift_dropped)   # A39: a COPY of the model columns BEFORE the NaN filter; no-op unless DRIFT_ENABLED; never raises
     if X[MODEL.features].isna().any(axis=1).any():
         X = X[~X[MODEL.features].isna().any(axis=1)].reset_index(drop=True)
     if X.empty:
@@ -2083,6 +2098,48 @@ def _status_export_facts():
 def _announce_blind(last_ok):
     hours = int((time.time() - last_ok) / 3600) if last_ok else config.ANNOUNCE_BLIND_H
     telegram.send(f"⚠️ مراقب إعلانات Binance مش شغال بقاله {hours} ساعة - مفيش تحذيرات جديدة بتوصل (التداول مكمل عادي)")
+
+
+def _drift_note_dropped(acc, Xi, base_features, is_train=False):
+    """A39: counts a coin the cycle drops for a NaN base feature (those never reach X, so a broken feed is only visible here); 't:'-keys count the
+    TRAIN_SYMBOLS coins separately (the package reference's population). Never raises."""
+    try:
+        nan = [f for f in base_features if Xi[f].isna().iloc[0]]
+        acc['rows'] = acc.get('rows', 0) + 1
+        for f in nan:
+            acc[f] = acc.get(f, 0) + 1
+        if is_train:
+            acc['t:rows'] = acc.get('t:rows', 0) + 1
+            for f in nan:
+                acc['t:' + f] = acc.get('t:' + f, 0) + 1
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _drift_features_hook(X, train_syms=(), dropped=None):
+    """A39: hands a float COPY of the model's feature columns to drift_features in a worker thread (read-only; nothing is shared with the cycle).
+    Values go through float32 first, like the trainer's matrix the reference edges come from (a value on an edge lands in the same bin)."""
+    if not config.DRIFT_ENABLED:
+        return
+    try:
+        import drift_features
+        m = MODEL
+        feats = list(m.features)
+        vals = X[feats].to_numpy(dtype='float64', copy=True).astype('float32').astype('float64')
+        mask = X['symbol'].isin(set(train_syms)).to_numpy(copy=True) if 'symbol' in X.columns else None
+        top = []
+        try:
+            for b in (m.mL, m.mS):
+                g = b.feature_importance(importance_type='gain')
+                for i in sorted(range(len(g)), key=lambda i: -g[i])[:10]:
+                    if g[i] > 0 and feats[i] not in top:
+                        top.append(feats[i])
+        except Exception:  # noqa: BLE001
+            top = []
+        threading.Thread(target=drift_features.note_hour, args=(vals, feats, m.model_version, getattr(m, 'dir', None), top),
+                         kwargs={'train_mask': mask, 'dropped_nan': dict(dropped or {})}, daemon=True, name='drift-features').start()
+    except Exception as e:  # noqa: BLE001
+        log.warning('drift feature hook failed (%s)', e.__class__.__name__)
 
 
 def _run_shadow_hour(X, data, info, last_closed, stale, blocked, cycle_id):
@@ -3544,6 +3601,7 @@ def _run_hourly_cycle():
         healthcheck.ping_fail(str(e)[:200])
     finally:
         _HOURLY['on'] = False
+        _EARLY_ATTEMPT['on'] = False
         _CYCLE_RUNNING['v'] = False
 
 

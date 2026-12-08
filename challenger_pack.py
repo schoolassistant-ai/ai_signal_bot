@@ -220,6 +220,9 @@ def write_artifacts(pkg, dest):
     for n in ('model_L.txt', 'model_S.txt', 'meta.json', 'wf.json', 'wf_report.txt'):
         with open(os.path.join(dest, n), 'wb') as f:
             f.write(pkg['files'][n])
+    if pkg.get('feature_ref') is not None and 'feature_ref.json' in pkg['files']:      # A39: a spot package's VALIDATED drift reference (spot_pack dropped a malformed one); read by drift_features only
+        with open(os.path.join(dest, 'feature_ref.json'), 'wb') as f:
+            f.write(pkg['files']['feature_ref.json'])
     return dest
 
 
