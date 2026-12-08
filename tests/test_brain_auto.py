@@ -284,3 +284,40 @@ def test_the_auto_month_freezes_to_the_bucket_before_running_and_a_retry_reuses_
     r3 = M.run_monthly(dict(cfg, workdir=str(tmp_path / 'c')), loader=loader_for(raw), s3=s3, notify=lambda t: None, log=lambda *a: None)
     assert 'reused unchanged, nothing re-proposed' in r3['digest'] and sum(1 for k, _ in s3.puts if '/frozen/' in k) == n_frozen
     assert r3['batch2']['brain']['upload_ok'] is True
+
+
+def test_entry_checks_reentry_shock_turn_alignment_on_a_known_book():
+    n_h = 24 * 400
+    t = np.arange(n_h, dtype=np.float64)
+    bc = 100.0 + 0.01 * t                                                                       # BTC slowly UP: above its daily EMAs, weekly return > 0
+    bc[24 * 300 + 10] = bc[24 * 300 + 9] + 5.0                                                  # one shock hour (+5 vs ATR 1)
+    ctx = dict(btc_c=bc, btc_atr=np.ones(n_h))
+    # 4 trades on coin 3 short + 2 longs elsewhere: trade 0 stops out (stress R < base R), trade 1 re-enters 2 h after its exit, trade 2 re-enters 30 h after trade 1's exit (no stop)
+    h = np.array([24 * 250, 24 * 250 + 12, 24 * 260, 24 * 300 + 10, 24 * 310, 24 * 320], np.int64)
+    hold = np.array([10, 5, 5, 5, 5, 5], np.int64)
+    side = np.array([-1, -1, -1, 1, 1, -1], np.int64)
+    cid = np.array([3, 3, 3, 1, 2, 4], np.int64)
+    Rb = np.array([-1.0, -0.5, 0.4, 0.2, 0.6, -0.3])
+    Rs = Rb - np.array([0.03, 0, 0, 0, 0, 0])
+    sig = dict(h=h, cid=cid, side=side)
+    c0 = dict(books=dict(base=dict(sig=sig, sim=dict(R=Rb, hold=hold), tk=np.arange(6)), stress=dict(sig=sig, sim=dict(R=Rs, hold=hold), tk=np.arange(6))))
+    L, cells = BR.entry_checks(c0, ctx, split_h=n_h, scan_months=13.0)
+    c = {x['cell']: x for x in cells}
+    assert c['re-entry within 6 h']['n'] == 1 and c['re-entry within 6 h']['mean'] == -0.5            # only trade 1 (2 h after the stop at hour 24*250+10)
+    assert c['re-entry within 48 h']['n'] == 1                                                        # trade 2 follows a NON-stop exit: not a re-entry after SL
+    assert c['|BTC 1 h move| > 3 ATR, longs']['n'] == 1 and c['|BTC 1 h move| > 3 ATR, shorts']['n'] == 0
+    al = c['EMA200d only: ALIGNED']
+    assert al['n'] == 2 and c['EMA200d only: COUNTER-trend']['n'] == 4                                  # BTC up all along: the 2 longs are aligned, the 4 shorts counter
+    assert 'ENTRY CHECKS' in L[0] and any('CLEARLY WORSE' not in x for x in L)
+    L2, cells2 = BR.entry_checks(c0, ctx, split_h=24 * 255, scan_months=1.0)                           # the scan segment cut: only the first 2 trades are read
+    assert {x['cell']: x for x in cells2}['re-entry within 6 h']['n'] == 1 and 'entries before hour 6120: 2 trades' in L2[0]
+    cols = BR.btc_entry_columns(ctx, np.array([24 * 300 + 9]))
+    assert np.isfinite(cols['ema200d'][0]) and cols['ema200d'][0] < bc[24 * 299 + 23] + 1e-9           # completed days only: the EMA never uses the signal day
+
+
+def test_entry_checks_switch_is_off_by_default_pinned_and_off_in_the_brain_month(tmp_path):
+    assert M.make_cfg(env={}, workdir=str(tmp_path))['entry_checks'] is False
+    assert M.make_cfg(env={'MONTHLY_ENTRY_CHECKS': 'true'}, workdir=str(tmp_path))['entry_checks'] is True
+    cfg = M.make_cfg(env={'MONTHLY_ENTRY_CHECKS': 'true'}, workdir=str(tmp_path))
+    assert M.brain_cfg(cfg, env={})['entry_checks'] is False                                      # the auto month never runs a look
+    assert M._entry_checks(None, None, 0, [(0, 1)], dict(cfg, pit_universe=False), 0.0, None, print).startswith('ENTRY CHECKS: NOT RUN')

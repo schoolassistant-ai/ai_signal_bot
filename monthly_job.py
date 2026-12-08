@@ -78,6 +78,7 @@ def make_cfg(env=None, workdir=None):
                 i001=(e.get('MONTHLY_I001') or '').lower() == 'true',
                 brain=(e.get('MONTHLY_BRAIN') or '').lower() == 'true',      # report-only run: the research brain v1 runs the FROZEN ideas of MONTHLY_BRAIN_MONTH (brain.py, docs/RESEARCH_AUTOPILOT 12); default off
                 brain_month=(e.get('MONTHLY_BRAIN_MONTH') or '').strip(),
+                entry_checks=(e.get('MONTHLY_ENTRY_CHECKS') or '').lower() == 'true',      # report-only run: Ahmed's entry checks 1-3 (brain.entry_checks, descriptive looks on F0x window 0 / seed 7); default off
                 brain_auto=(e.get('MONTHLY_BRAIN_AUTO') or '').lower() == 'true',      # the brain proposes + freezes + runs by itself on day 4 (cron `20 3 2,3,4,5 * *`), report only; default off
                 futarchive=(e.get('MONTHLY_FUTARCHIVE_FETCH') or '').lower() == 'true',      # report-only run: download the R-model v3 futures archive data (futarchive.py); default off
                 futarchive_hours=float(e.get('MONTHLY_FUTARCHIVE_HOURS') or 4),      # report-only run: I-001 concentration-only sizing (lab4_research.py, PREREG_DRAFT_I001); default off
@@ -810,6 +811,24 @@ def _brain_auto(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3):
         return chr(10).join(head + [f'BRAIN: NOT AVAILABLE / STOPPED at {where} ({e.__class__.__name__}): {str(e)[:1500]} | at: {" / ".join(tb)[:600]}']), None
 
 
+def _entry_checks(D, raw, grid0, folds, cfg, slip, guard_fn, log):
+    """MONTHLY_ENTRY_CHECKS (report only): Ahmed's entry checks 1-3 on the brain's control book (window 0 / seed 7, F0x). Pinned like the brain (PIT + exclusion + END_MS), else NOT RUN."""
+    import brain as BR
+    import lab4_research as LB
+    import s1rm1_research as S1
+    import spot_report as SRp
+    if not (cfg.get('pit_universe') and cfg.get('pit_exclude') and cfg.get('end_ms') == S1.PINNED_END_MS) and not cfg.get('brain_test_unpinned'):
+        return f'ENTRY CHECKS: NOT RUN - pin MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true and MONTHLY_END_MS={S1.PINNED_END_MS} (the brain control)'
+    fut = _pseries_futures(D, grid0, cfg, log)
+    n_h = int(D['hidx'].max()) + 1
+    ctx = LB.context(D, raw, grid0, n_h)
+    c0 = BR.build_window(0, BR.SEEDS[0], ctx, D, raw, grid0, TIER_USD, slip or S1.STRESS_DEFAULT, _brain_wf(D, cfg, guard_fn), fut, SRp.STAB_STEP_H)
+    split_h, _hc = BR.split_of(expected_halves(folds, grid0), folds, grid0)
+    scan_months = max(0, split_h - int(folds[0][0])) / (24 * 30.44)
+    lines, _cells = BR.entry_checks(c0, ctx, split_h, scan_months)
+    return chr(10).join(lines)
+
+
 def _brain(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3=None):
     """Research brain v1 (report only): runs the verified frozen ideas of cfg['brain_month'] on PIT + the exclusion. Writes RESULTS.txt, summary.json and the dashboard rows to
     <workdir>/out/brain/<month>/. Returns (text, results or None). Never raises."""
@@ -1532,6 +1551,15 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 finally:
                     XR.STOP_SLIP_R = slip
                 log(text_br)
+            text_ec = ''
+            if cfg.get('entry_checks'):
+                try:
+                    text_ec = st.run('entry_checks', _entry_checks, D, raw, grid0, folds, cfg, slip, guard_fn, log)
+                except Exception as e:  # noqa: BLE001
+                    text_ec = f'ENTRY CHECKS: NOT AVAILABLE / STOPPED ({e.__class__.__name__}: {str(e)[:300]})'
+                finally:
+                    XR.STOP_SLIP_R = slip
+                log(text_ec)
             batch2, text_b2 = {}, ''
             if cfg.get('batch2', True):
                 try:
@@ -1581,7 +1609,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + (chr(10) + text_lb if text_lb else '') + (chr(10) + text_br if text_br else '') + (chr(10) + text_fa if text_fa else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
+                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + (chr(10) + text_lb if text_lb else '') + (chr(10) + text_br if text_br else '') + (chr(10) + text_ec if text_ec else '') + (chr(10) + text_fa if text_fa else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
@@ -1847,7 +1875,7 @@ def startup_summary(cfg, go, why, env=None):
 
 BRAIN_DAY, BRAIN_DEADMAN_DAY = 4, 5                            # MONTHLY_BRAIN_AUTO: the cron must be `20 3 2,3,4,5 * *` (Ahmed's dashboard; days 2-3 unchanged)
 BRAIN_MARKER = 'brain_last.json'
-BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive')
+BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks')
 
 
 def brain_schedule(workdir, env=None, now=None):
