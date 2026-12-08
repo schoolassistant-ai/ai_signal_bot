@@ -1,9 +1,9 @@
 id,kind,title,priority,status,created,eta,needs_ahmed,link,note
 Q-001,run,"Lab4: exclusion E1-E3 + exit model X1 + I-001 (one job, 24 windows)",1,DONE,2026-12-07,2026-12-07,no,research/PREREG_DRAFT_EXIT_MODEL.md,"done 2026-12-07; exit family closed, F0x = control (Ahmed)"
 Q-002,run,I-002 report-only D0 check (F0 basket shadow),5,QUEUED,2026-12-07,-,no,research/PREREG_DRAFT_I002_DIRECTION_ONLY.md,small build first
-Q-003,proposal,R-model v3: + funding / OI / premium (public archive),1,WAITING_AHMED,2026-12-07,-,yes,research/PREREG_DRAFT_R_MODEL_V3.md,prereg draft v0 2026-12-08; fetch-only job first (~24k files)
+Q-003,proposal,R-model v3: + funding / OI / premium (public archive),1,QUEUED,2026-12-07,-,yes,research/PREREG_DRAFT_R_MODEL_V3.md,prereg FROZEN 2026-12-08; download-only job first
 Q-004,proposal,S6 mean reversion (own label and model),3,WAITING_AHMED,2026-12-07,-,yes,docs/RESEARCH_AUTOPILOT.md,family build + template prereg
 Q-005,proposal,"Risk / event detector (BTC shock, OI flush, funding spike)",3,WAITING_AHMED,2026-12-07,-,yes,docs/RESEARCH_AUTOPILOT.md,family build + template prereg
 Q-006,proposal,24 h / 72 h horizons (S5),4,WAITING_AHMED,2026-12-07,-,yes,docs/RESEARCH_AUTOPILOT.md,relabel + refit
-Q-007,proposal,"Autopilot design: budget, holdout, Holm scope, LLM (open points)",1,WAITING_AHMED,2026-12-07,-,yes,docs/RESEARCH_AUTOPILOT.md,section 11
+Q-007,proposal,"Autopilot design: budget, holdout, Holm scope, LLM (open points)",1,DONE,2026-12-07,-,no,docs/RESEARCH_AUTOPILOT.md,answered 2026-12-08
 Q-008,run,12-20 live review: the real-edge check (F0x stressed lb95 -0.0117),1,QUEUED,2026-12-07,2026-12-20,yes,research/RESULTS_LAB4_PIT.md,key check of the edge

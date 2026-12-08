@@ -1,6 +1,6 @@
 # DESIGN NOTE (no code) - Research autopilot: an automatic "brain" for the remaining research
 
-**STATUS: DRAFT v1 2026-12-08 (Lane B) for Ahmed's review: v0 + the lab4 decisions of 2026-12-07 (exit family closed / F-EXIT paused, F0x = standing control) + section 12 (what brain v1 builds now, flags off). Scope cut approved by Ahmed 2026-12-07.** Frame: research/DESIGN_STRATEGY_LAB.md (families, ledger, holdout, stress), the frozen preregs and results so far (P-series, S1RM1, R-model). The autopilot does not replace those rules; it runs them on a schedule, several ideas per month.
+**STATUS: v1.1 2026-12-08 (Lane B; Ahmed's answers to section 11 recorded at the end): v0 + the lab4 decisions of 2026-12-07 (exit family closed / F-EXIT paused, F0x = standing control) + section 12 (what brain v1 builds now, flags off). Scope cut approved by Ahmed 2026-12-07.** Frame: research/DESIGN_STRATEGY_LAB.md (families, ledger, holdout, stress), the frozen preregs and results so far (P-series, S1RM1, R-model). The autopilot does not replace those rules; it runs them on a schedule, several ideas per month.
 
 ## 0. What it is, and what it may never do
  * **Is:** a monthly loop on the trainer service: propose ideas -> write each one to the ledger and auto-freeze its prereg -> run the batch report-only -> correct for multiple testing -> report -> send any winner to the sealed holdout and then to shadow.
@@ -94,4 +94,13 @@ The parts that need no new family and no data download; they make the loop real 
 | d Output | `brain.py` `report()` | the research Telegram message (summary + one line per idea), `summary.json` (section 8 format) and the rows for research/lab/studies.csv and brain_queue.csv (written to the job's out dir and printed; Lane B mirrors them into the repo - the trainer never pushes to git) |
 v1 families with a runner: **F-SIZE** (RM1 components via s1rm1_research.fit_and_size, the I-001 machinery) and **F-FILTER** (one F0x signal filter on a market-level column at a train-fixed quantile). F-MKT (R-model v3) needs the archive downloader (PREREG_DRAFT_R_MODEL_V3) and is human-preregistered as the first item; F-FEAT, F-HOR, F-MR, F-EVENT need their family code and template first (one reviewed branch each). F-EXIT is PAUSED. The LLM reader is not built.
 Not in v1: the holdout guard (no holdout exists before ~2027-04), the loss autopsy and mining scans (proposer v2).
+
+## Ahmed's answers 2026-12-08 (section 11)
+1. Budget: 8 h / month, 90 min / idea, 4-8 ideas a month - OK.
+2. Holdout: forward from the autopilot freeze, first look ~2027-04 - OK.
+3. Holm per month. Every winner must ALSO pass the forward holdout AND shadow before it reaches Ahmed (no month-Holm pass goes to Ahmed directly).
+4. LLM reader: OFF at the start.
+5. A one-time freeze per family template is the only manual prereg work: Claude reviews the template, then Ahmed says OK and marks it frozen.
+6. F-SIZE and F-FILTER are the first runnable families - OK.
+7. Output is automatic: the trainer uploads summary.json and the dashboard rows to the bucket (proposed keys `research/brain/<YYYY-MM>/{summary.json, studies_rows.csv, brain_queue_rows.csv, RESULTS.txt}`, then `research/brain/latest.json` last as the commit point); Lane A's status export reads them; nobody commits by hand. The key layout is agreed with Lane A before the first brain run.
 
