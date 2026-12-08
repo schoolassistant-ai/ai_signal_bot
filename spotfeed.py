@@ -1032,6 +1032,24 @@ class SpotFeed:
         except Exception:  # noqa: BLE001
             pass
 
+    def wait_universe(self, seconds, sleep=time.sleep, clock=time.monotonic, stop=None):
+        """A49 (startup only, SPOTFEED_STARTUP_WAIT_S > 0): waits until the LIVE stream can choose the universe (universe() is not None). The ticker
+        restored from disk makes self.tick non-empty at once, so wait_ready() returns before any fresh data after a deploy gap > TICK_MAX_AGE_S and the
+        startup universe went to REST (12-08: a refused REST call left 0 coins). True when ready."""
+        end = clock() + seconds
+        while clock() < end:
+            if stop is not None and stop.is_set():
+                return False                                   # SIGTERM: the shutdown cleanup must run
+            try:
+                if self.info and self.ticker_fresh():           # the cheap checks of universe(), no futures exchangeInfo call (review)
+                    snap = self._fresh_ticks(TICK_SYMBOL_MAX_AGE_S)
+                    if sum(1 for s in snap if s in self.info) >= TICK_MIN_COVERAGE * len(self.info):
+                        return True
+            except Exception:  # noqa: BLE001
+                pass
+            sleep(0.5)
+        return False
+
     def wait_ready(self, seconds=10.0):
         """Waits (startup only) for the first mini-ticker snapshot. True when the streams delivered something."""
         end = time.monotonic() + seconds
