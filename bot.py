@@ -181,6 +181,18 @@ def _broadcast_signal(sig):
         log.warning('broadcast hook failed (%s)', e.__class__.__name__)
 
 
+def _broadcast_rt_sync():
+    """A47: refresh the friends' channel real-time watchers from the open signals (memory only). Never raises."""
+    if not (config.BROADCAST_ENABLED and config.BROADCAST_REALTIME):
+        return
+    try:
+        import broadcast
+        with trades.LOCK:                                   # same lock order as the tracker's hook: trades.LOCK -> broadcast._lock
+            broadcast.rt_sync(list(STATE['open']))
+    except Exception as e:  # noqa: BLE001
+        log.warning('broadcast real-time sync failed (%s)', e.__class__.__name__)
+
+
 def _broadcast_event(sig, ev):
     if not config.BROADCAST_ENABLED:
         return
@@ -3786,6 +3798,7 @@ def _run_hourly_cycle():
             FETCH_TIMING_STATS['feed_ok'] += 1
         _FEED_ONLY.update(on=False, shutdown=False, fetched=False)
         _CYCLE_RUNNING['v'] = False
+        _broadcast_rt_sync()                              # A47: watchers for this hour's new cards, closed signals dropped (memory only)
 
 
 def main():
@@ -3870,6 +3883,12 @@ def main():
         try:
             import broadcast                # A15: the friends' channel (a separate bot; queue + one sender thread; never reads updates)
             broadcast.start()
+            if config.BROADCAST_REALTIME:
+                import futfeed
+                futfeed.TICK_HOOK = broadcast.on_tick       # A47: futfeed's WS thread hands each futures kline update to the watchers
+                _broadcast_rt_sync()
+                if futfeed.get_feed() is None:
+                    log.warning('BROADCAST_REALTIME is on but the futures feed is off (FUTFEED_ENABLED) - candle-close announcements only')
         except Exception as e:  # noqa: BLE001
             log.warning('broadcast start failed (%s)', e.__class__.__name__)
 
@@ -3956,6 +3975,7 @@ def main():
             run_cycle()
         except Exception as e:
             log.exception('initial cycle failed: %s', e)
+        _broadcast_rt_sync()                # A47: watchers for the startup cycle's cards (a no-op with the flag off)
 
     while not SHUTDOWN.is_set():
         now = trades.utcnow()

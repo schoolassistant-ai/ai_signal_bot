@@ -172,6 +172,97 @@ def on_signal(sig):
         log.warning('broadcast: card not queued (%s)', e.__class__.__name__)
 
 
+# ---------------------------------------------------------------- A47: near real-time targets / SL from the futures kline stream (BROADCAST_REALTIME)
+_W = {}                           # futures symbol -> {signal id: watcher}; built ONLY from the signal's own view (privacy unchanged)
+HOUR_MS = 3600 * 1000
+
+
+def rt_enabled():
+    return bool(enabled() and getattr(config, 'BROADCAST_REALTIME', False))
+
+
+def _ms(iso):
+    t = datetime.fromisoformat(iso)
+    if t.tzinfo is None:
+        from datetime import timezone
+        t = t.replace(tzinfo=timezone.utc)
+    return int(t.timestamp() * 1000)
+
+
+def _watcher(sig, rec):
+    v = _view(sig)
+    _e, sl, tps, _d = _prices(v)
+    start = _ms(v['entry_time'])
+    done = max([int(sig.get('hits') or 0)] + [int(n) for n in rec['hits']])
+    return {'v': v, 'side': 1 if v['side'] == 'LONG' else -1, 'sl': float(sl), 'tps': [float(x) for x in tps], 'k': done,
+            'start': start, 'end': start + trades.MAX_HOLD * HOUR_MS}
+
+
+def rt_sync(open_sigs):
+    """Called at startup and after every hourly / startup cycle: the watchers = the open signals whose card the friends saw and whose SL was not
+    announced yet. A bad signal is skipped alone. Never raises, no IO.
+    By design (Ahmed 2026-12-08) the channel follows the FUTURES price in real-time order, the tracker the SPOT closed candle with stop-first: the two can
+    differ (a futures-only wick to the SL; a target then the SL inside one hour) - the tracker's stats are unchanged. The watcher ends 48 clock hours after
+    the entry; later hours (missing bars) fall back to the candle-close announcements."""
+    try:
+        if not rt_enabled():
+            _W.clear()
+            return
+        with _lock:
+            st = _load()
+            new = {}
+            for sig in open_sigs:
+                try:
+                    rec = st['sigs'].get(sig.get('id'))
+                    if rec is None or rec['sl'] or (sig.get('remaining', 1) <= 0):
+                        continue
+                    w = _watcher(sig, rec)
+                    if w['k'] >= 3:
+                        continue
+                    new.setdefault(w['v'].get('futures') or w['v']['symbol'], {})[sig['id']] = w
+                except Exception as e:  # noqa: BLE001
+                    log.warning('broadcast: no real-time watcher for %s (%s)', sig.get('id'), e.__class__.__name__)
+            _W.clear()
+            _W.update(new)
+    except Exception as e:  # noqa: BLE001
+        log.warning('broadcast: real-time watchers not synced (%s)', e.__class__.__name__)
+
+
+def on_tick(sym, t_ms, high, low):
+    """A47: one futures kline update (running or closed) from futfeed's WebSocket thread: memory only, never raises, never blocks on IO.
+    SL is checked before the targets within one update (the tracker's rule for the same candle); after the SL no target is announced."""
+    try:
+        ws = _W.get(sym)
+        if not ws:
+            return
+        fire = []
+        with _lock:
+            for sid, w in list(ws.items()):
+                if t_ms < w['start']:
+                    continue
+                if t_ms >= w['end']:
+                    ws.pop(sid, None)
+                    continue
+                s = w['side']
+                if (s == 1 and low <= w['sl']) or (s == -1 and high >= w['sl']):
+                    fire.append((w['v'], 'sl'))
+                    ws.pop(sid, None)
+                    continue
+                while w['k'] < 3:
+                    tp = w['tps'][w['k']]
+                    if (s == 1 and high >= tp) or (s == -1 and low <= tp):
+                        w['k'] += 1
+                        fire.append((w['v'], f"tp{w['k']}"))
+                    else:
+                        break
+                if w['k'] >= 3:
+                    ws.pop(sid, None)
+        for v, kind in fire:
+            on_event(v, {'kind': kind})
+    except Exception as e:  # noqa: BLE001
+        log.warning('broadcast: real-time check failed (%s)', e.__class__.__name__)
+
+
 def on_event(sig, ev):
     """A signal-tracker event (trades.update): a target hit or the SL, only for a signal whose card the friends saw, once each."""
     try:
@@ -186,6 +277,8 @@ def on_event(sig, ev):
             if rec is None:
                 return
             plan = rec['plan']
+            if kind != 'sl' and rec['sl'] and getattr(config, 'BROADCAST_REALTIME', False):
+                return                                      # A47: the stream already announced the SL - a later candle-close target is not announced
             if kind == 'sl':
                 if rec['sl']:
                     return
