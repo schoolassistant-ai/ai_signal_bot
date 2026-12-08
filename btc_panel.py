@@ -1,0 +1,70 @@
+"""A50 (STATUS_EXPORT_BTC, default off; Ahmed 2026-12-08): the dashboard's BTC panel, computed from the BTC 1H candles the hourly cycle already has
+(no new request). Returns over 1 h / 2 h / 6 h / 24 h / 7 d (closed candles: the last close vs the close n hours earlier) and the position vs the DAILY
+EMA50 / EMA200 (daily close = the last 1H close of each complete UTC day; the running day is left out).
+
+An EMA is shown only when its seed weighs <= 5 % (n >= ln 0.05 / ln(1 - 2/(span+1)) complete days: EMA50 75 days, EMA200 300 days). The bot keeps
+WINDOW_BARS = 2500 hourly candles (~104 days), so the EMA200 shows 'needs N days' instead of a number that would mostly be its starting value.
+Pure: no network, no state, never raises (compute returns None on bad input)."""
+import math
+
+import numpy as np
+
+RET_HOURS = (('ret_1h', 1), ('ret_2h', 2), ('ret_6h', 6), ('ret_24h', 24), ('ret_7d', 168))
+SEED_WEIGHT = 0.05
+KEYS = ('as_of', 'price', 'ret_1h', 'ret_2h', 'ret_6h', 'ret_24h', 'ret_7d', 'days', 'ema50', 'ema50_dist_pct', 'ema50_needs_days',
+        'ema200', 'ema200_dist_pct', 'ema200_needs_days')
+LAST = {}                                 # the latest panel (written by the cycle thread, read by the export thread as one dict swap)
+
+
+def min_days(span, seed=SEED_WEIGHT):
+    return int(math.ceil(math.log(seed) / math.log(1 - 2.0 / (span + 1))))
+
+
+def _ema(x, span):
+    a = 2.0 / (span + 1)
+    e = float(x[0])
+    for v in x[1:]:
+        e = a * float(v) + (1 - a) * e
+    return e
+
+
+def compute(df):
+    """df: closed 1H candles (time = open time, UTC naive, ascending; close). The panel dict (KEYS) or None."""
+    try:
+        if df is None or len(df) < 2:
+            return None
+        t = df['time'].reset_index(drop=True)
+        c = df['close'].astype(float).to_numpy()
+        if not np.isfinite(c[-1]) or c[-1] <= 0:
+            return None
+        out = dict.fromkeys(KEYS)
+        out['as_of'] = (t.iloc[-1] + np.timedelta64(1, 'h')).isoformat()
+        out['price'] = round(float(c[-1]), 8)
+        for k, n in RET_HOURS:
+            if len(c) > n and c[-1 - n] > 0:
+                out[k] = round((c[-1] / c[-1 - n] - 1) * 100, 3)
+        day = t.dt.floor('D')
+        last_per_day = df.assign(_d=day.to_numpy()).groupby('_d', sort=True)['close'].last().astype(float)
+        today = day.iloc[-1]
+        complete = [d for d in last_per_day.index if d < today or t.iloc[-1].hour == 23]       # the running UTC day is not a daily close yet
+        daily = last_per_day.loc[complete].to_numpy()
+        out['days'] = len(daily)
+        for span in (50, 200):
+            need = min_days(span)
+            if len(daily) >= need:
+                e = _ema(daily, span)
+                out[f'ema{span}'] = round(e, 8)
+                out[f'ema{span}_dist_pct'] = round((c[-1] / e - 1) * 100, 3)
+            else:
+                out[f'ema{span}_needs_days'] = need
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def update(df):
+    """Called by the hourly cycle with data['BTCUSDT'] (STATUS_EXPORT_BTC only). Never raises."""
+    global LAST
+    p = compute(df)
+    if p is not None:
+        LAST = p

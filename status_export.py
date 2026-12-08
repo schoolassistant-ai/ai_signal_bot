@@ -83,6 +83,8 @@ RECON_KEYS = ('at', 'crit', 'warn', 'info', 'weight', 'ok')
 MODEL_KEYS = ('live_version', 'active_id', 'books')
 BOOK_KEYS = ('id', 'status', 'feed', 'n', 'mean_R', 'win', 'rate', 'gaps', 'drift')
 RESEARCH_KEYS = ('studies', 'ledger', 'n_trials')
+MARKET_KEYS = ('btc',)                    # A50: the 'market' top key exists ONLY with STATUS_EXPORT_BTC (default snapshot unchanged)
+BTC_STALE_S = 2 * 3600
 
 _THREAD = {'t': None}
 _STOP = threading.Event()
@@ -311,9 +313,35 @@ def build(facts, account, hc, files, now, dollars=False):
 
     studies, ledger = rows('studies'), rows('ledger')
     research = dict(studies=studies, ledger=ledger, n_trials=len(ledger))
-    return dict(schema=SCHEMA, generated_at=_iso(now), seq=int(time.time() * 1000), account=acc, positions=positions, pnl=pnl, limits=limits,
+    snap = dict(schema=SCHEMA, generated_at=_iso(now), seq=int(time.time() * 1000), account=acc, positions=positions, pnl=pnl, limits=limits,
                 flags=flags, services=services, models=models, research=research, brain=rows('brain'), calendar=rows('calendar'), costs=rows('costs'),
                 errors=errors)
+    if config.STATUS_EXPORT_BTC:
+        snap = _with_market(snap, f.get('btc'), now)
+    return snap
+
+
+def _with_market(snap, btc, now):
+    """A50: insert 'market': {'btc': {...}} before 'errors' (allow-listed keys, numbers only); errors['market'] when missing or older than 2 h."""
+    import btc_panel
+    m = None
+    if isinstance(btc, dict):
+        m = {k: (btc.get(k) if k == 'as_of' else _num(btc.get(k), 8)) for k in btc_panel.KEYS}
+        for k in ('days', 'ema50_needs_days', 'ema200_needs_days'):
+            m[k] = int(m[k]) if m[k] is not None else None
+        m['as_of'] = str(btc.get('as_of') or '')[:25] or None
+        try:
+            t = datetime.fromisoformat(m['as_of']).replace(tzinfo=None)             # both naive UTC (as run_once's now)
+            if (now - t).total_seconds() > BTC_STALE_S:
+                snap['errors']['market'] = 'stale'
+        except Exception:  # noqa: BLE001
+            snap['errors']['market'] = 'bad time'
+    else:
+        snap['errors']['market'] = 'no cycle yet'
+    errors = snap.pop('errors')
+    snap['market'] = {'btc': m}
+    snap['errors'] = errors
+    return snap
 
 
 def sign(snap, secret):
