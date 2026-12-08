@@ -96,3 +96,52 @@ def test_a_missing_hour_leaves_its_return_empty():
     d = d.drop(index=len(d) - 7).reset_index(drop=True)                 # the candle 6 h before the last one is missing
     p = BP.compute(d)
     assert p['ret_6h'] is None and p['ret_1h'] is not None and p['ret_24h'] is not None
+
+
+DAY = 86400000
+T0 = 1765195200 + 20 * 60                                                # 2025-12-08 12:20 UTC (a quiet minute)
+
+
+def _rows(n, last_open_ms):
+    return [[last_open_ms - (n - 1 - i) * DAY, '0', '0', '0', str(100.0 + i), '0'] for i in range(n)]
+
+
+@pytest.fixture
+def fresh(monkeypatch):
+    monkeypatch.setattr(BP, 'DAILY', {})
+    monkeypatch.setitem(BP._TRY, 'next', 0.0)
+
+
+def test_daily_fetch_once_a_day_at_a_quiet_minute_and_drops_the_running_day(fresh):
+    calls = []
+    today0 = 1765152000000                                              # 2025-12-08 00:00 UTC
+    get = lambda: calls.append(1) or _rows(400, today0)                 # the last row is the running day
+    assert BP.maybe_fetch_daily(1765152000 + 3 * 60, get) == 'skip:minute'          # 00:03: the rush
+    assert BP.maybe_fetch_daily(1765152000 + 52 * 60, get) == 'skip:minute'
+    assert BP.maybe_fetch_daily(T0, get) == 'fetched' and len(BP.DAILY['closes']) == 399 and BP.DAILY['closes'][-1] == 100.0 + 398
+    assert BP.maybe_fetch_daily(T0 + 600, get) == 'skip:done' and calls == [1]
+
+
+def test_daily_fetch_failure_waits_an_hour(fresh):
+    def boom():
+        raise RuntimeError('ban')
+    assert BP.maybe_fetch_daily(T0, boom) == 'error:RuntimeError'
+    assert BP.maybe_fetch_daily(T0 + 300, boom) == 'skip:retry'
+    assert BP.maybe_fetch_daily(T0 + 3600, lambda: [[1, 0, 0, 0, 'nan', 0]] * 3) == 'error:bad_rows'
+    assert BP.DAILY == {}
+
+
+def test_compute_uses_the_daily_candles_for_both_emas(fresh, monkeypatch):
+    monkeypatch.setattr(BP, 'DAILY', {'day': 'x', 'closes': [100.0] * 399})
+    c = np.full(2500, 100.0)
+    c[-1] = 90.0
+    p = BP.compute(_df(c))
+    assert p['daily_source'] == '1d' and p['days'] == 399
+    assert p['ema200'] == pytest.approx(100.0) and p['ema200_dist_pct'] == pytest.approx(-10.0) and p['ema50_dist_pct'] == pytest.approx(-10.0)
+    monkeypatch.setattr(BP, 'DAILY', {})
+    assert BP.compute(_df(c))['daily_source'] == '1h'
+
+
+def test_compute_and_the_cycle_never_send_a_request():
+    import inspect
+    assert 'binance' not in inspect.getsource(BP.compute)

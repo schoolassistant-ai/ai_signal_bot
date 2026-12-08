@@ -326,7 +326,8 @@ def _with_market(snap, btc, now):
     import btc_panel
     m = None
     if isinstance(btc, dict):
-        m = {k: (btc.get(k) if k == 'as_of' else _num(btc.get(k), 8)) for k in btc_panel.KEYS}
+        m = {k: (btc.get(k) if k in ('as_of', 'daily_source') else _num(btc.get(k), 8)) for k in btc_panel.KEYS}
+        m['daily_source'] = m['daily_source'] if m['daily_source'] in ('1d', '1h') else None
         for k in ('days', 'ema50_needs_days', 'ema200_needs_days'):
             m[k] = int(m[k]) if m[k] is not None else None
         m['as_of'] = str(btc.get('as_of') or '')[:25] or None

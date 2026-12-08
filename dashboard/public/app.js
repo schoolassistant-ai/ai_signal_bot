@@ -109,7 +109,7 @@ function render(data) {
   // 3b BTC (A50: only when the bot exports it)
   if (snap.market) {
     const b = snap.market.btc;
-    s = panel('BTC', b ? b.as_of : '');
+    s = panel('BTC', b ? `${b.as_of}, daily closes from ${b.daily_source === '1d' ? 'daily candles' : 'hourly candles'}` : '');
     if (b) {
       const ema = (span) => (b[`ema${span}`] === null
         ? `not enough history (${b.days} of ${b[`ema${span}_needs_days`]} days)`

@@ -2,18 +2,52 @@
 (no new request). Returns over 1 h / 2 h / 6 h / 24 h / 7 d (closed candles: the last close vs the close n hours earlier) and the position vs the DAILY
 EMA50 / EMA200 (daily close = the last 1H close of each complete UTC day; the running day is left out).
 
-An EMA is shown only when its seed weighs <= 5 % (n >= ln 0.05 / ln(1 - 2/(span+1)) complete days: EMA50 75 days, EMA200 300 days). The bot keeps
-WINDOW_BARS = 2500 hourly candles (~104 days), so the EMA200 shows 'needs N days' instead of a number that would mostly be its starting value.
-Pure: no network, no state, never raises (compute returns None on bad input)."""
+An EMA is shown only when its seed weighs <= 5 % (n >= ln 0.05 / ln(1 - 2/(span+1)) complete days: EMA50 75 days, EMA200 300 days).
+Daily closes (Ahmed 2026-12-08): ONE spot /api/v3/klines BTCUSDT 1d request (limit 400, weight 2) per UTC day, made by the status-export thread only
+between :15 and :50 (never the :00-:05 rush), through binance._get (an active ban blocks it; tries=1), 1 h pause after a failure. Without it (not fetched
+yet / failed) the daily closes come from the cycle's 2500 hourly candles (~104 days: EMA200 then shows 'needs N days'). compute() never sends a request."""
 import math
 
 import numpy as np
 
 RET_HOURS = (('ret_1h', 1), ('ret_2h', 2), ('ret_6h', 6), ('ret_24h', 24), ('ret_7d', 168))
 SEED_WEIGHT = 0.05
-KEYS = ('as_of', 'price', 'ret_1h', 'ret_2h', 'ret_6h', 'ret_24h', 'ret_7d', 'days', 'ema50', 'ema50_dist_pct', 'ema50_needs_days',
+KEYS = ('as_of', 'price', 'ret_1h', 'ret_2h', 'ret_6h', 'ret_24h', 'ret_7d', 'days', 'daily_source', 'ema50', 'ema50_dist_pct', 'ema50_needs_days',
         'ema200', 'ema200_dist_pct', 'ema200_needs_days')
 LAST = {}                                 # the latest panel (written by the cycle thread, read by the export thread as one dict swap)
+DAILY = {}                                # {'day': 'YYYY-MM-DD', 'closes': [complete daily closes, oldest first]} (one dict swap by the export thread)
+_TRY = {'next': 0.0}
+DAILY_LIMIT = 400
+QUIET_MIN, QUIET_MAX = 15, 50
+RETRY_S = 3600
+
+
+def maybe_fetch_daily(now_s, get=None):
+    """The once-a-day BTC 1d request (status-export thread only). Returns 'fetched' | 'skip:<why>' | 'error:<class>'. Never raises."""
+    global DAILY
+    try:
+        from datetime import datetime, timezone
+        dt = datetime.fromtimestamp(now_s, timezone.utc)
+        today = dt.strftime('%Y-%m-%d')
+        if DAILY.get('day') == today:
+            return 'skip:done'
+        if not QUIET_MIN <= dt.minute < QUIET_MAX:
+            return 'skip:minute'
+        if now_s < _TRY['next']:
+            return 'skip:retry'
+        _TRY['next'] = now_s + RETRY_S
+        if get is None:
+            import binance
+            get = lambda: binance._get('/api/v3/klines', {'symbol': 'BTCUSDT', 'interval': '1d', 'limit': DAILY_LIMIT}, tries=1)   # noqa: E731
+        rows = get()
+        day0 = int(datetime(dt.year, dt.month, dt.day, tzinfo=timezone.utc).timestamp() * 1000)
+        closes = [float(r[4]) for r in rows if int(r[0]) < day0]            # the running UTC day is not a daily close
+        if len(closes) < 2 or not all(math.isfinite(x) and x > 0 for x in closes):
+            return 'error:bad_rows'
+        DAILY = {'day': today, 'closes': closes}
+        return 'fetched'
+    except Exception as e:  # noqa: BLE001
+        return f'error:{e.__class__.__name__}'
 
 
 def min_days(span, seed=SEED_WEIGHT):
@@ -50,6 +84,11 @@ def compute(df):
         today = day.iloc[-1]
         complete = [d for d in last_per_day.index if d < today or t.iloc[-1].hour == 23]       # the running UTC day is not a daily close yet
         daily = last_per_day.loc[complete].to_numpy()
+        out['daily_source'] = '1h'
+        d1 = DAILY.get('closes')
+        if d1 and len(d1) >= len(daily):
+            daily = np.asarray(d1, dtype=float)
+            out['daily_source'] = '1d'
         out['days'] = len(daily)
         for span in (50, 200):
             need = min_days(span)

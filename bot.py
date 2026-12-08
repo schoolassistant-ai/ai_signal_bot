@@ -2279,6 +2279,9 @@ def _btc_panel_facts():
         return None
     try:
         import btc_panel
+        res = btc_panel.maybe_fetch_daily(time.time())               # export thread: one 1d request a UTC day between :15 and :50 (Ahmed 2026-12-08)
+        if res == 'fetched' or res.startswith('error'):
+            log.info('btc panel daily closes: %s (used from the next hourly cycle)', res)
         return dict(btc_panel.LAST) or None
     except Exception:  # noqa: BLE001
         return None
