@@ -121,7 +121,8 @@ def test_the_brain_stage_is_opt_in_refuses_unverified_months_and_runs_end_to_end
     (tmp_path / 'a').mkdir()
     cfg = cfg_for(tmp_path / 'a', champion_dir=str(world['cdir']), report_only=True, brain=True, brain_month='2026-12', brain_dir=months, brain_ledger=led, brain_test_unpinned=True,
                   pseries_fut_source=src, batch2=False, stability_windows=2, stop_slip_r=0.03)
-    r = M.run_monthly(cfg, loader=loader_for(raw), s3=FakeS3(), notify=lambda t: None, log=lambda *a: None)
+    s3 = FakeS3()
+    r = M.run_monthly(cfg, loader=loader_for(raw), s3=s3, notify=lambda t: None, log=lambda *a: None)
     d = r['digest']
     assert 'BRAIN v1 2026-12' in d, '\n'.join(x[:1500] for x in d.splitlines() if 'BRAIN' in x)
     for s in ('BRAIN 2026-12: 2 idea(s) verified', '== A-2026-12-01 F-SIZE', '== A-2026-12-02 F-SIZE', 'month-Holm p', 'VERDICT A-2026-12-01', 'BRAIN VERDICTS',
@@ -132,6 +133,9 @@ def test_the_brain_stage_is_opt_in_refuses_unverified_months_and_runs_end_to_end
     assert summ['month'] == '2026-12' and [x['id'] for x in summ['ideas']] == ['A-2026-12-01', 'A-2026-12-02'] and all(x['status'] == 'completed' for x in summ['ideas'])
     assert len(list(csv.DictReader(open(os.path.join(out, 'studies_rows.csv'), encoding='utf-8')))) == 2
     assert 'brain' in [g['stage'] for g in r['g5']] and 'stability' not in [g['stage'] for g in r['g5']] and XR.STOP_SLIP_R == 0.0
+    keys = [k for k, _ in s3.puts]
+    assert keys[-1] == 'research/brain/latest.json' and 'research/brain/2026-12/summary.json' in keys and 'research/brain/2026-12/studies_rows.csv' in keys
+    assert 'BRAIN UPLOAD: 4 files to research/brain/2026-12/' in d and not any(k.startswith('spot/') for k in keys)
     open(os.path.join(months, '2026-12', 'A-2026-12-01.md'), 'a', encoding='utf-8').write('tampered')
     (tmp_path / 'b').mkdir()
     r1 = M.run_monthly(dict(cfg, workdir=str(tmp_path / 'b')), loader=loader_for(raw), s3=FakeS3(), notify=lambda t: None, log=lambda *a: None)
