@@ -8,7 +8,8 @@ The no-lookahead review of A39 showed that comparing 7 live days with a 3-year t
 - **Bins:** per feature, the 9 decile edges and 10 shares of `feature_ref.json`. `feature_ref.bin_of`: searchsorted side='right'; NaN/inf are not binned. Values are cast through float32 (the trainer's matrix).
 - **Rows:** the TRAIN coins, every hourly row of the day. Live counts every hour; the fit rows use stride 3, so the replay must use ALL hourly rows, not the fit stride.
 - **One-day PSI:** live bin shares vs reference shares, EPS = 1e-4 floor on both. A day counts only with ≥ 20 hours and ≥ 300 binned values.
-- **Rule:** each of the last 3 complete days has ≥ 3 of the model's top-gain per-coin features (gain_top L ∪ S, market-wide excluded) with one-day PSI > 0.25.
+- **Rule (as coded, `sustained_feats`):** the SAME ≥ 3 top-gain per-coin features (gain_top L ∪ S, market-wide excluded) each have one-day PSI > 0.25 on ALL of the last 3 complete days. The looser "any 3 per day" is reported as a descriptive line only.
+- **Counting (agreed with Lane B 2026-12-08):** one firing = one EPISODE (a run of consecutive days on which the rule is true; firing days also reported); rate = episodes / years of replayed complete days. Out-of-sample: the share of non-bad calendar months (walk-forward mean R ≥ 0, F0 trades of the published recipe, the 64 TRAIN coins) with ≥ 1 firing day. Out-of-sample reference = each fold's own train rows + the gain_top of a model fitted on them (no test-period information). Runs as the trainer's report-only stage MONTHLY_DRIFT_CALIB (default off).
 - **Shown, not alerted:** the 7-day PSI (7 complete days pooled).
 
 ## What to run
