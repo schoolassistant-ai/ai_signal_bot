@@ -18,6 +18,7 @@ date,item,owner,status
 2026-12-09,12:10 Dashboard go-live (docs/DASHBOARD_GOLIVE.md): R2 token + HMAC + HC read-only key + Railway variables + STATUS_EXPORT_ENABLED=true + logged-out check,Ahmed,OPEN
 2026-12-09,13:10 WEEKLY_SUMMARY=true (if A43 is on master),Ahmed,OPEN
 2026-12-09,14:10 STATUS_EXPORT_BRAIN=true only after the bucket-key decision (a/b/c),Ahmed,OPEN
+2026-12-09,Build A45 FETCH_TIMING=feed; brain-winner shadow book; A42 futrec disk warning; A47 friends' channel near real-time (flag off; Ahmed 12-08: real-time order of events in the channel - the tracker's stats unchanged),Lane A,OPEN
 2026-12-09,End of building: last train pushed,Lane A,OPEN
 2026-12-09,A35 dashboard: safety review fixes + full matrix into the train,Lane A,DONE
 2026-12-10,QA day 1 (docs/QA_PLAN.md sections 1-4),Ahmed + Lane A,OPEN

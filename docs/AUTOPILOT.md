@@ -76,6 +76,7 @@ Each flag date assumes the previous step was clean. Ahmed 2026-12-08: every rema
 | 12-09 13:10 | `WEEKLY_SUMMARY=true` (A43, if on master) | Ahmed |
 | 12-09 14:10 | `STATUS_EXPORT_BRAIN=true` ONLY after Ahmed's key decision (go-live doc, options a/b/c); otherwise it waits with a reason | Ahmed |
 | 12-09 | Brain-winner shadow book flag: only if built, reviewed and gated on 12-09; otherwise after QA | Ahmed |
+| 12-09 | A47 build: friends' channel target / SL messages near real time from the futures kline stream's running high/low; the candle-close check stays the fallback; never the same event twice. Ahmed 12-08: the channel shows the real-time order of events (e.g. target 1, then SL in the same hour); the tracker's stats stay as they are. Flag off | Lane A |
 | 12-07 | DONE: A35 dashboard safety review fixes + full matrix; A37 drift build + review | Lane A |
 | 12-10 | DONE: `feature_ref.json` in the trainer package | Lane B |
 | 12-10 | Brain v1 on master (train 20261208); its first run writes `research/brain/latest.json` + rows | Lane B |
