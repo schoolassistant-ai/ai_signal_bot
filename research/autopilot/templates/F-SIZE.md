@@ -1,6 +1,6 @@
 # PREREG (auto-frozen by the research brain) - {{id}}: F-SIZE sizing overlay, components {{components}}
 
-TEMPLATE STATUS: DRAFT - written by Lane B 2026-12-08; the brain refuses to freeze any idea from it until a human (Ahmed) replaces this line by the frozen marker.
+TEMPLATE STATUS: FROZEN 2026-12-08 - written by Lane B, reviewed by Claude, OK by Ahmed 2026-12-08 (section 4 live-use limits added at his request). Any change = a new template version (new dated commit), never an edit of a month already frozen from this one.
 Month {{month}}; parameters {{params}}. Generated from research/autopilot/templates/F-SIZE.md; nothing below is chosen after any number of this idea exists.
 
 ## 1. Question
@@ -22,6 +22,7 @@ Does sizing the trades of the control book by the RM1 component(s) {{components}
 
 ## 4. What a pass means
 A SCREEN on looked-at data (the PIT search window has been read many times; DSR with N = every ledger row). A month-Holm pass is NOT shown to Ahmed as a result: it must first pass the sealed FORWARD holdout (from the autopilot freeze; first look ~2027-04; one look, must not be worse than K0 on return and stressed maxDD) AND shadow (150 trades AND 20 signal days after the freeze); only then is it reported to Ahmed; sizing is a risk setting: any live use is Ahmed's decision alone (flag default off, G2 unchanged at defaults, safety review). The SL rule is never touched.
+Any live use must ALSO keep, as hard limits checked in code (Ahmed 2026-12-08): (i) per-trade risk <= 0.5 % of equity (the research clip 1.429 x 0.35 % = 0.50 % is the ceiling, never above it); (ii) total open risk never above today's 1.75 %; (iii) no size increase while the book is in drawdown (a multiplier above 1 is capped at 1 whenever equity is below its running peak), whatever the component.
 
 ## 5. Stop rules
 RM1 invariant violation or a stressed control that takes different trades = STOP (NEEDS DECISION) for the whole month. Over the time guard (90 min of this idea's own share) = NOT COMPLETED (counted in the ledger).
