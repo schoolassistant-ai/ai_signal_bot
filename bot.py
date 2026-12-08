@@ -1812,6 +1812,7 @@ def run_cycle():
         xcols = xs[s].drop(columns='time').reset_index(drop=True)
         feats.append(pd.concat([Xi.reset_index(drop=True), xcols], axis=1))
     X = pd.concat(feats, ignore_index=True)
+    _drift_features_hook(X)                # A39: a COPY of the model columns BEFORE the NaN filter; no-op unless DRIFT_ENABLED; never raises
     if X[MODEL.features].isna().any(axis=1).any():
         X = X[~X[MODEL.features].isna().any(axis=1)].reset_index(drop=True)
     if X.empty:
@@ -2094,6 +2095,30 @@ def _status_export_facts():
 def _announce_blind(last_ok):
     hours = int((time.time() - last_ok) / 3600) if last_ok else config.ANNOUNCE_BLIND_H
     telegram.send(f"⚠️ مراقب إعلانات Binance مش شغال بقاله {hours} ساعة - مفيش تحذيرات جديدة بتوصل (التداول مكمل عادي)")
+
+
+def _drift_features_hook(X):
+    """A39: hands a float COPY of the model's feature columns to drift_features in a worker thread (read-only; nothing is shared with the cycle)."""
+    if not config.DRIFT_ENABLED:
+        return
+    try:
+        import drift_features
+        m = MODEL
+        feats = list(m.features)
+        vals = X[feats].to_numpy(dtype='float64', copy=True)
+        top = []
+        try:
+            for b in (m.mL, m.mS):
+                g = b.feature_importance(importance_type='gain')
+                for i in sorted(range(len(g)), key=lambda i: -g[i])[:10]:
+                    if g[i] > 0 and feats[i] not in top:
+                        top.append(feats[i])
+        except Exception:  # noqa: BLE001
+            top = []
+        threading.Thread(target=drift_features.note_hour, args=(vals, feats, m.model_version, getattr(m, 'dir', None), top),
+                         daemon=True, name='drift-features').start()
+    except Exception as e:  # noqa: BLE001
+        log.warning('drift feature hook failed (%s)', e.__class__.__name__)
 
 
 def _run_shadow_hour(X, data, info, last_closed, stale, blocked, cycle_id):

@@ -11,7 +11,8 @@ Checks (thresholds fixed in the design note, never tuned on live data):
   D2  CUSUM (one-sided, downward) on R_i: S = max(0, S + (ref - R_i) - k), k = 0.5 sd, ALERT when S > h = 5 sd (sd = the book's own R SD, >= 30 trades).
   D4  trade rate: trades in the last 30 days vs wf.trades_per_month: WARN outside [0.4x, 2.5x] (only when the book has a WF reference).
 ref = wf.summary.mean_R of the book's registry entry when it has one, else 0 ("the model loses money"); the report always says which.
-D3 (live vs shadow on the same signals) and the feature-drift (PSI) part follow in the next step of the design note.
+Feature part (A39): drift_features.py - PSI of the live feature distribution vs the model's training reference (feature_ref.json) or a frozen self reference.
+D3 (live vs shadow on the same signals) follows in the next step of the design note.
 """
 import json
 import logging
@@ -22,6 +23,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import config
+import drift_features
 import telegram
 import trades
 
@@ -214,9 +216,12 @@ def run(st, now=None):
     except Exception as e:  # noqa: BLE001
         rep['error'] = e.__class__.__name__
         log.warning('drift run failed (%s)', e.__class__.__name__)
+    rep['features'] = drift_features.evaluate(now)                  # A39: never raises
     global LAST
+    fe = rep['features']
     LAST = {'at': rep['at'], 'error': rep['error'],
-            'books': [{k: b[k] for k in ('book', 'n', 'verdict', 'ref_src')} | {'z': (_finite(b['windows'][-1]['z']) if b['windows'] else None)} for b in rep['books']]}
+            'books': [{k: b[k] for k in ('book', 'n', 'verdict', 'ref_src')} | {'z': (_finite(b['windows'][-1]['z']) if b['windows'] else None)} for b in rep['books']],
+            'features': {'verdict': fe['verdict'], 'ref_src': fe['ref_src'], 'top_psi': [[n, _finite(p)] for n, p in fe['top_psi']]}}
     return rep
 
 
@@ -240,10 +245,40 @@ def report_text(rep, daily=False):
         z = 'n/a' if w['z'] is None else ('-∞' if w['z'] == float('-inf') else f"{w['z']:+.2f}")
         lines.append(f"{ICON[b['verdict']]} {name}: آخر {w['n']} صفقة متوسط {w['mean']:+.3f}R (المرجع {ref}) z={z}"
                      + (f" | {'، '.join(b['reasons'])}" if b['reasons'] else ''))
-    if any(b['verdict'] == ALERT for b in rep['books']):
+    fe = rep.get('features')
+    if fe:
+        lines.extend(_feature_lines(fe))
+    if any(b['verdict'] == ALERT for b in rep['books']) or (fe and fe['verdict'] == ALERT):
         lines.append('🚨 تراجع مؤكد: راجع الموديل ده (/shadow، /stats). اقتراح بس - مفيش أي حاجة اتغيرت، والقرار ليك (MANUAL أو /rollback_model لو لازم).')
     lines.append('قراءة بس - مفيش أي تغيير في الموديل أو الحجم أو الـ SL أو الوضع.')
     return '\n'.join(lines)
+
+
+FEAT_REF_AR = {'package': 'من بيانات التدريب', 'self': 'أول 30 يوم حي'}
+
+
+def _feature_lines(fe):
+    """A39: the input-distribution lines of the report (Arabic; exact text tested)."""
+    out = []
+    reason = fe.get('reason') or ''
+    if fe['verdict'] == THIN or reason.startswith('building'):
+        if reason.startswith('building'):
+            out.append(f"{ICON[THIN]} توزيع المدخلات: مفيش مرجع من التدريب - بنبني مرجع من البيانات الحية (يوم {reason.split(':', 1)[1]}).")
+        elif fe['ref_src'] is None:
+            out.append(f"{ICON[THIN]} توزيع المدخلات: لسه مفيش بيانات.")
+        else:
+            out.append(f"{ICON[THIN]} توزيع المدخلات: صفوف قليلة لسه (محتاج {drift_features.MIN_ROWS} في آخر {drift_features.PSI_DAYS} أيام).")
+    else:
+        top = '، '.join(f"{n} {p:.2f}" for n, p in fe['top_psi']) or '-'
+        out.append(f"{ICON[fe['verdict']]} توزيع المدخلات (المرجع {FEAT_REF_AR.get(fe['ref_src'], fe['ref_src'])}): أعلى PSI آخر {drift_features.PSI_DAYS} أيام: {top}")
+        if reason == 'psi':
+            out.append(f"🚨 تغيّر كبير (PSI > {drift_features.PSI_LARGE}) في {len(fe['large_top'])} من أهم المدخلات {drift_features.PSI_ALERT_DAYS} أيام ورا بعض: {'، '.join(fe['large_top'])}")
+        elif fe['large_top']:
+            out.append(f"⚠️ تغيّر كبير النهارده في: {'، '.join(fe['large_top'])} (التنبيه لو استمر {drift_features.PSI_ALERT_DAYS} أيام في {drift_features.PSI_ALERT_FEATURES} مدخلات)")
+    if fe['nan_bad']:
+        out.append(f"🚨 قيم ناقصة (NaN) أكتر من {drift_features.NAN_ALERT * 100:.0f}% امبارح: " + '، '.join(f"{n} {v * 100:.1f}%" for n, v in fe['nan_bad'][:5])
+                   + ' - غالبا مشكلة في مصدر البيانات.')
+    return out
 
 
 def _state_path():
@@ -274,6 +309,8 @@ def _send(rep, daily, prev):
     """LOUD only when a book NEWLY reaches ALERT (a confirmed decay); everything else (OK, WARN, a still-running alert) is quiet."""
     text = report_text(rep, daily)
     new_alert = any(b['verdict'] == ALERT and prev.get(b['book']) != ALERT for b in rep['books'])
+    fe = rep.get('features')
+    new_alert = new_alert or bool(fe and fe['verdict'] == ALERT and prev.get('features') != ALERT)
     if new_alert:
         return telegram.send_long(text)
     with telegram.quiet():
@@ -298,6 +335,8 @@ def run_and_send(st, daily=False, now=None, day=None):
         if rep['sent']:
             if not rep['error']:
                 state['verdicts'] = {b['book']: b['verdict'] for b in rep['books']}
+                if rep.get('features'):
+                    state['verdicts']['features'] = rep['features']['verdict']
             if daily:
                 state['day'] = day or rep['at'][:10]                 # review 1: marked after a successful SEND (an errored run is reported once a day, not hourly)
             _save_state(state)
