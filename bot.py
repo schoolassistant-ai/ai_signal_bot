@@ -1341,6 +1341,26 @@ def _promotion_eval(rid):
     return cmp, promotion.evaluate(cmp, ce, he, _promotion_facts()), ce, he
 
 
+def _promo_challenger_ids():
+    """A40: ids of the registry's spot/futures challengers (read-only)."""
+    return [e['id'] for e in _promo_registry().challengers()]
+
+
+def _promotion_eval_light(rid):
+    """A40: promotion.evaluate() for the ready notice WITHOUT the live facts (no balance call, no trades.LOCK): only the model gates are read
+    (promote_notice.READY_GATES); the momentary gates 8/12 are re-checked by /promote when Ahmed acts. ev or None."""
+    import promotion
+    import shadow_report
+    reg = _promo_registry()
+    ce, he = reg.champion(), reg.get(rid)
+    if ce is None or he is None or he['status'] != 'challenger':
+        return None
+    root = os.path.join(config.DATA_DIR, 'shadow')
+    cmp = promotion.compare(shadow_report._load(root, shadow_report.CHAMPION), shadow_report._load(root, rid), promotion.last_applied_at())
+    facts = dict(now=trades.utcnow(), in_flight=0, paused=False, stop_active=False, stop_reason=None, live_version=MODEL.model_version)
+    return promotion.evaluate(cmp, ce, he, facts)
+
+
 def _live_journal_info():
     """INFO for the /promote table: mean live_realized_R (real commissions) of closed live trades whose PnL came from the Binance journal. Read-only."""
     try:
@@ -1751,6 +1771,12 @@ def run_cycle():
         reconciler.maybe_daily(STATE)                                   # A32: once a UTC day (00:30 UTC) in a background thread; a no-op unless RECONCILER_ENABLED
     except Exception as e:  # noqa: BLE001
         log.warning('reconcile daily hook failed (%s)', e.__class__.__name__)
+    try:
+        import promote_notice
+        if config.PROMOTE_READY_NOTICE and config.SHADOW_ENABLED:
+            promote_notice.maybe_daily(_promo_challenger_ids, _promotion_eval_light)   # A40: once a UTC day (01:xx), background thread, quiet, read-only
+    except Exception as e:  # noqa: BLE001
+        log.warning('promote notice hook failed (%s)', e.__class__.__name__)
     try:
         import drift
         drift.maybe_daily(STATE)                                        # A37: once a UTC day (00:40 UTC) in a background thread; read-only; a no-op unless DRIFT_ENABLED
