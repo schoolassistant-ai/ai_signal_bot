@@ -3863,7 +3863,7 @@ def main():
         _sf = spotfeed.start(alert_fn=_spotfeed_alert)
         if _sf is not None and config.SPOT_FEED == 'on':
             if config.SPOTFEED_STARTUP_WAIT_S > 0:
-                ok = _sf.wait_universe(config.SPOTFEED_STARTUP_WAIT_S)          # A49: wait for LIVE ticker data, not the copy restored from disk
+                ok = _sf.wait_universe(config.SPOTFEED_STARTUP_WAIT_S, stop=SHUTDOWN)          # A49: wait for LIVE ticker data, not the copy restored from disk
                 log.info('spotfeed: startup universe from the stream %s', 'ready' if ok else f'not ready after {config.SPOTFEED_STARTUP_WAIT_S}s - REST')
             else:
                 _sf.wait_ready(10.0)        # the first mini-ticker snapshot, so the startup universe needs no REST when the exchangeInfo copy is cached
