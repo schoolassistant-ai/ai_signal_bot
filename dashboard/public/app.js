@@ -106,6 +106,22 @@ function render(data) {
   s.appendChild(table([['week', 'week'], ['R', 'R', (r) => signed(r.R)], ['n', 'n']], p.weekly, (k, r) => (k === 'R' ? tone(r.R) : '')));
   main.appendChild(s);
 
+  // 3b BTC (A50: only when the bot exports it)
+  if (snap.market) {
+    const b = snap.market.btc;
+    s = panel('BTC', b ? `${b.as_of}, daily closes from ${b.daily_source === '1d' ? 'daily candles' : 'hourly candles'}` : '');
+    if (b) {
+      const ema = (span) => (b[`ema${span}`] === null
+        ? `not enough history (${b.days} of ${b[`ema${span}_needs_days`]} days)`
+        : `${fmt(b[`ema${span}`], 0)} (${b[`ema${span}_dist_pct`] >= 0 ? 'above' : 'below'}, ${signed(b[`ema${span}_dist_pct`], 2, ' %')})`);
+      s.appendChild(kv([['price', fmt(b.price, 0)], ['1 h', signed(b.ret_1h, 2, ' %'), tone(b.ret_1h)], ['2 h', signed(b.ret_2h, 2, ' %'), tone(b.ret_2h)],
+        ['6 h', signed(b.ret_6h, 2, ' %'), tone(b.ret_6h)], ['24 h', signed(b.ret_24h, 2, ' %'), tone(b.ret_24h)], ['7 d', signed(b.ret_7d, 2, ' %'), tone(b.ret_7d)],
+        ['daily EMA50', ema(50), b.ema50 === null ? 'muted' : tone(b.ema50_dist_pct)], ['daily EMA200', ema(200), b.ema200 === null ? 'muted' : tone(b.ema200_dist_pct)]]));
+    }
+    unavailable(s, E, 'market');
+    main.appendChild(s);
+  }
+
   // 4 limits
   const l = snap.limits;
   s = panel('Limits');

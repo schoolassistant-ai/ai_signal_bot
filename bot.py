@@ -1795,6 +1795,12 @@ def run_cycle():
         _FEED_ONLY['fetched'] = True                      # A45: counted as a feed hour at the end, only if no later path needed spot REST (review 6)
     if _FEED_ONLY['shutdown']:
         return None                                                  # A45 review 2
+    if config.STATUS_EXPORT_BTC and 'BTCUSDT' in data:
+        try:
+            import btc_panel
+            btc_panel.update(data['BTCUSDT'])                        # A50: the dashboard's BTC panel from the candles this cycle already has (no request)
+        except Exception as e:  # noqa: BLE001
+            log.warning('btc panel skipped (%s)', e.__class__.__name__)
     if FETCH_STATE['aborted'] or 'BTCUSDT' not in data:
         # T0.4e: no signals this cycle (no follow-up, no no_data_count, no new entries) - but the exchange
         # maintenance already ran above, so closes are still finalized and the SL/TP are still checked.
@@ -2263,7 +2269,22 @@ def _status_export_facts():
                 rolling_R=rolling, rolling_window=config.LIVE_ROLLING_WINDOW_TRADES, rolling_threshold=config.LIVE_ROLLING_AVG_R_THRESHOLD,
                 daily_blocked=blocked, max_open_live=config.MAX_OPEN_LIVE, risk_pct=config.RISK_PCT, max_leverage=config.LEVERAGE,
                 flags=config.effective_flags(), beats={k: now - v for k, v in dict(watchdog._beats).items()}, uptime_s=now - watchdog._STARTED,
-                reconciler=recon, books=books, model_version=getattr(MODEL, 'model_version', None), active_id=_ACTIVE_MODEL_ID, lock_timeout=not got)
+                reconciler=recon, books=books, model_version=getattr(MODEL, 'model_version', None), active_id=_ACTIVE_MODEL_ID, lock_timeout=not got,
+                btc=_btc_panel_facts())
+
+
+def _btc_panel_facts():
+    """A50: the latest BTC panel (STATUS_EXPORT_BTC) or None. Never raises."""
+    if not config.STATUS_EXPORT_BTC:
+        return None
+    try:
+        import btc_panel
+        res = btc_panel.maybe_fetch_daily(time.time())               # export thread: one 1d request a UTC day between :15 and :50 (Ahmed 2026-12-08)
+        if res == 'fetched' or res.startswith('error'):
+            log.info('btc panel daily closes: %s (used from the next hourly cycle)', res)
+        return dict(btc_panel.LAST) or None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _weekly_summary_facts():
