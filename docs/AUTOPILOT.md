@@ -68,7 +68,8 @@ Each flag date assumes the previous step was clean. Ahmed 2026-12-08: every rema
 | 12-08 | Push `rm/train-20261208` 09:10–09:50 UTC (A39 drift features, A40 promote notice, Lane B brain v1 + lab docs) | Ahmed |
 | 12-08 | Push `rm/train-20261208b` 10:10–10:50 UTC (A41 brain reader, this file, Lane B 7676287) | Ahmed |
 | 12-09 08:10 | `LIVE_DAILY_PROVISIONAL_R=true` | Ahmed |
-| 12-09 09:10 | `FETCH_TIMING=early` (after one clean day of `SPOT_FEED=on`; QA_PLAN section 10); watch `/weight` and `/spotfeed` | Ahmed |
+| 12-08 | DONE: `WEIGHT_PROBE=false` (the 08:00 418 was the probe's ping into an already-banned shared IP; the cycle ran on feed data at 08:05); `FETCH_TIMING=early` dropped | Ahmed |
+| 12-09 09:10 | `FETCH_TIMING=feed` once A45 is on master (the cycle at :01 with no spot REST when the feed covers everything, else the normal :03–:05 window; QA_PLAN section 10) | Ahmed |
 | 12-09 10:10 | `DRIFT_ENABLED=true` (A39 on master after train 20261208; PSI findings stay quiet) | Ahmed |
 | 12-09 11:10 | `PROMOTE_READY_NOTICE=true` (needs `SHADOW_ENABLED`, which is on) | Ahmed |
 | 12-09 12:10 | Dashboard go-live: R2 token, HMAC secret, healthchecks read-only key, Railway variables, `STATUS_EXPORT_ENABLED=true`, logged-out check (`docs/DASHBOARD_GOLIVE.md`) | Ahmed (+ Lane A redeploys the page) |

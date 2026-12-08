@@ -11,7 +11,8 @@ date,item,owner,status
 2026-12-08,Push rm/train-20261208 09:10-09:50 UTC (A39 + A40 + Lane B brain v1 + lab docs),Ahmed,OPEN
 2026-12-08,Push rm/train-20261208b 10:10-10:50 UTC (A41 brain reader + AUTOPILOT + Lane B 7676287),Ahmed,OPEN
 2026-12-09,08:10 LIVE_DAILY_PROVISIONAL_R=true,Ahmed,OPEN
-2026-12-09,09:10 FETCH_TIMING=early (after one clean SPOT_FEED=on day),Ahmed,OPEN
+2026-12-08,WEIGHT_PROBE=false (the 08:00 418 was the probe ping into an already-banned IP); FETCH_TIMING=early dropped,Ahmed,DONE
+2026-12-09,09:10 FETCH_TIMING=feed once A45 is on master (cycle at :01 with no spot REST if the feed covers everything),Ahmed,OPEN
 2026-12-09,10:10 DRIFT_ENABLED=true (PSI findings stay quiet until Lane B's calibration),Ahmed,OPEN
 2026-12-09,11:10 PROMOTE_READY_NOTICE=true,Ahmed,OPEN
 2026-12-09,12:10 Dashboard go-live (docs/DASHBOARD_GOLIVE.md): R2 token + HMAC + HC read-only key + Railway variables + STATUS_EXPORT_ENABLED=true + logged-out check,Ahmed,OPEN

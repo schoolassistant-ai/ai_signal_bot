@@ -76,32 +76,69 @@ Never drilled on live: SL removal, a forced close, the equity stop, a ban. Those
 ## Day 2 (12-11): trainer, brain, backups, security, costs, handover
 
 ### 5. Monthly refit dry run before 2027-01-02 (LB runs it, LA checks the alert path)
-- **Run:** one forced run of the NORMAL monthly path on the trainer service with all the new code (brain v1, `feature_ref.json`, the PIT exclusion), set up exactly as on 01-02 but with publish OFF.
-  - Settings: `MONTHLY_FORCE_RUN=true`, `MONTHLY_PUBLISH=false`; the brain part runs as its own report-only run (`MONTHLY_BRAIN=true` + `MONTHLY_BRAIN_MONTH`). Lane B sends the exact variable set (pending).
-  - Time it between :10 and :50, never on the 2nd of the month 03:00–06:00.
-  - After the run: `MONTHLY_FORCE_RUN` back to false.
+The brain never runs in the normal monthly path, so this section is TWO separate runs on the trainer service. Variable sets are from Lane B (2026-12-08). Run each between :10 and :50, never on days 2–5 between 03:00 and 06:00 UTC.
+
+**5a. Normal monthly path, dry run (12-11)**
+- **Variables:**
+  - `MONTHLY_FORCE_RUN=true`
+  - `MONTHLY_PUBLISH=false`
+  - `MONTHLY_REPORT_ONLY=false`
+  - `MONTHLY_PIT_UNIVERSE=false` (true is refused outside report-only)
+  - `MONTHLY_BRAIN_AUTO=false` (or unset)
+  - `MONTHLY_BRAIN=false`
+  - `MONTHLY_FUTARCHIVE_FETCH=false`
+  - `MAX_RSS_MB=3000`
+  - `MONTHLY_END_MS` unset (= today)
+  - every other `MONTHLY_*` study flag false or unset.
+- **Afterwards:** remove `MONTHLY_FORCE_RUN` and set `MONTHLY_PUBLISH=true` again.
 - **Pass when:**
-  - it ends with its final Telegram verdict;
-  - `feature_ref.json` is in the package and `spot_pack.check_feature_ref` accepts it;
-  - the brain writes `research/brain/<month>/…` plus `latest.json`;
-  - the run time and memory are within the trainer's plan;
-  - nothing is published under `spot/`.
-- **Failure alert:** the dead-man run on day 3 at 03:20 UTC checks the month's marker and pages if the day-2 run did not finish.
-  - Test it once: start the trainer in dead-man mode with no marker for a test month (LB gives the exact setting). The page must arrive in Telegram and healthchecks.
-  - If the trainer has no healthchecks check of its own yet, that is a FAIL to fix on 12-11.
+  - the final Telegram message is "monthly retrain DRY RUN OK … nothing uploaded";
+  - the log has "feature_ref.json: included and accepted by spot_pack.check_feature_ref (65 features, sha256 …)". This line exists only after `rm/B-brain-v11` is on master;
+  - the package and `feature_ref.json` are kept on the trainer volume at `<DATA_DIR>/spot/out/<version>/`;
+  - nothing is written to the bucket;
+  - the run time and memory stay within the trainer's plan.
+- **Not part of this run:** the PIT exclusion (E1–E3). The normal path never uses the PIT universe; the exclusion is research only.
+
+**5b. The first brain month by itself (12-11; needs `rm/B-brain-v11` on master)**
+- **Variables:**
+  - `MONTHLY_BRAIN_AUTO=true`
+  - `MONTHLY_BRAIN_AUTO_NOW=true`, set by hand; remove it after the run
+  - `MONTHLY_FORCE_RUN` unset or false
+  - optional `MONTHLY_BRAIN_MAX_RSS_MB=5300` (the default)
+  
+  The code forces the rest: report only, publish off, PIT plus the exclusion, the pinned END_MS, 8 windows, every other study off.
+- **This is the real 2026-12 brain month,** not a test, and it takes about 1.5–3 h. Nothing in it reaches the bot: a winner only reaches the bot as a repo file through a gated train.
+- **Pass when:**
+  - "BRAIN FROZEN 2026-12" appears BEFORE any result;
+  - the bucket gets `research/brain/2026-12/frozen/*`, then `summary.json`, `studies_rows.csv`, `brain_queue_rows.csv`, `ledger_rows.csv` and `RESULTS.txt`, then `latest.json`, then `index.json`;
+  - nothing is written under `spot/`;
+  - the trainer's memory held for the whole run. Lane B expects a peak of about 3.5 GB (the 12-05..12-07 research runs peaked at 3 411 MB). **Before the run, Ahmed reads the trainer's memory limit** on its Railway Settings / plan page. If it is below about 6 GB, set `MONTHLY_BRAIN_MAX_RSS_MB` to about the limit minus 0.5 GB, so the guard stops the job cleanly before the container is killed;
+  - after `STATUS_EXPORT_BRAIN`, the dashboard Brain panel shows 2026-12.
+- **F-FILTER:** its ideas appear only after Ahmed OKs the F-FILTER template. Until then the month is F-SIZE only, and filter proposals are logged as "template not frozen".
+
+**5c. Failure alerts (Lane B builds both on 12-09, trainer only, LOW)**
+- **`TRAINER_HEALTHCHECK_URL`** (default unset = no ping): the trainer's own healthchecks check.
+  - Pings: `/start` at the start, the base URL after a finished run, `/fail` after a failed one.
+  - **Ahmed creates the check:** schedule `20 3 2 * *`, grace 3 h. Then a run that never starts also pages.
+- **`MONTHLY_DEADMAN_TEST=true`** (one-off): sends a page clearly marked TEST through the same Telegram path, plus healthchecks `/fail`, then exits. It does no training and no bucket write; remove the variable afterwards.
+- **Pass when:** the TEST page arrives in Telegram AND healthchecks shows the check as failed; then a normal ping brings it back to up.
+- **Why a test switch is needed:** the real dead-man only fires on day 3 (03:00–06:00) or on day 2 after 06:00, and `MONTHLY_FORCE_RUN` skips it.
 
 ### 6. The brain every month by itself (LB)
-- **Variable that stays on permanently:** `MONTHLY_BRAIN_AUTO=true` on the trainer service (Lane B, being built; report-only, never publishes a model, never touches the bot). `MONTHLY_BRAIN=true` alone does nothing in the normal path.
-  - **Ahmed's decisions:** set `MONTHLY_BRAIN_AUTO=true`, and change the trainer cron to `20 3 2,3,4,5 * *`. Day 4: the brain proposes, freezes (preregs uploaded before any number), runs and uploads. Day 5: the brain's dead-man check.
+- **Stays on permanently:** `MONTHLY_BRAIN_AUTO=true`, with the trainer cron `20 3 2,3,4,5 * *`. Both are Ahmed's decisions. Day 4 is the brain month; day 5 is the brain's dead-man check.
   - **Push rule that follows:** no master push 03:00–06:00 UTC on days 2, 3, 4 and 5 of each month.
-  - `MONTHLY_FUTARCHIVE_FETCH` stays as Lane B recommends in its report.
-  - `MONTHLY_DRIFT_CALIB` runs once for the calibration, then goes off.
-- **Alert path:**
-  - the monthly Telegram digest carries a `BRAIN:` line (OK / NOT RUN + reason / FAILED);
-  - `BRAIN UPLOAD: FAILED` shows in the same message;
-  - a whole-run failure is caught by the day-3 dead-man; a failed or missing brain month by the day-5 brain dead-man (research-channel alert).
-- **On the dashboard:** the Brain panel shows the month (after `STATUS_EXPORT_BRAIN`), with `errors.brain_bucket` if the read failed.
-- **Pass:** the dry run in section 5 shows the `BRAIN:` line, and the files are in the bucket.
+- **Stays OFF:**
+  - `MONTHLY_BRAIN`: the by-hand mode for a month frozen in the repo.
+  - `MONTHLY_FUTARCHIVE_FETCH`: it runs once for the R-model v3 download; a monthly top-up comes later.
+  - `MONTHLY_DRIFT_CALIB`: built on 12-09, runs once, then off.
+- **Alert path (auto mode):**
+  - "🧠 BRAIN <month> FAILED / NOT COMPLETED" goes out at once for any stop, crash, upload failure or missing `index.json`;
+  - day 5: "🧠 BRAIN DEAD-MAN" when no completed month is on the volume. It goes out once a month and also catches a run the OS killed;
+  - the digest carries the BRAIN AUTO / BRAIN FROZEN / BRAIN VERDICTS / BRAIN UPLOAD / BRAIN WINNERS lines;
+  - plus the trainer healthchecks check from 5c.
+- **Retries:** a retry (`MONTHLY_BRAIN_AUTO_NOW=true` once) reuses the frozen month and never re-proposes. A completed month never reruns, even with the switch left on.
+- **Dashboard:** the Brain panel shows the month (after `STATUS_EXPORT_BRAIN`), with `errors.brain_bucket` if the read failed.
+- **Pass:** 5b passed and its alert lines are in the digest.
 
 ### 7. Backup and restore (A + LA)
 - **Where the backups are:**
@@ -139,15 +176,15 @@ Never drilled on live: SL removal, a forced close, the equity stop, a ban. Those
   
   If the upload is not built, keep the last N days that fit in 70 % of the volume, and only prune when the volume is past 70 %. The pruning rule is Ahmed's call: research data is lost if it is deleted before upload.
 
-### 10. FETCH_TIMING with SPOT_FEED=on (LA)
-- **How it works:** with `SPOT_FEED=on` the cycle still waits for the fetch window (`_wait_for_fetch_window`, before the universe refresh). Then the feed serves the candles from the websocket, and REST is used only for coins the feed is missing, or for everything if the feed fails.
-  - So `FETCH_TIMING` now decides **when the cycle starts**: `early` = :01:15; `default` = :03–:05 plus jitter.
-  - It hardly changes the REST weight any more.
-- **Recommendation: `early`**, set on 12-08/12-09 after one clean day of `SPOT_FEED=on`:
-  - entries come about 2–4 minutes earlier;
-  - the ban risk is small, because few REST calls are left;
-  - the :07 retry still covers a 418/429.
-- **Check after switching:** `/weight` timing line; `/spotfeed` "missing" count at :01:15 (if the feed often lacks the closed candle that early, those coins go to REST, which is still fine). If missing is above 5 % of coins two cycles in a row, go back to `default`.
+### 10. FETCH_TIMING with SPOT_FEED=on (LA) - decided 2026-12-08
+- **What 12-08 showed:** at 08:00 the shared IP was already banned (the 418 was on the WEIGHT_PROBE ping at 08:00:10: used weight 865, Retry-After 1310 s). The cycle still ran at 08:05 on feed data alone: scanned 41, 16 candidates, 0 sent because 5/5 positions were open. `SPOT_FEED=on` stays; `SPOTFEED_BUILD_GRACE_S` stays 45.
+- **`early` is NOT used:** in on mode it starts the cycle at :01:15, but any coin the feed lacks is then fetched by REST next to the rush.
+- **Decision (Ahmed 2026-12-08): `FETCH_TIMING=feed`** (A45, built 12-09: default off, HIGH tier, safety review, full matrix).
+  - At :01:00 the cycle checks, without any request, that the feed's universe, its prices for the price check, and closed candles for >= 98 % of the coins plus BTC, every open position and every TRAIN coin are all there.
+  - If so, it runs at once with NO spot REST call; the few missing coins have no frame that hour.
+  - If not, it falls back to today's :03–:05 window and the normal on path.
+- **`WEIGHT_PROBE=false`** since 2026-12-08 (Ahmed): the measurement is done, and pings at :00:10 / :00:30 went into an IP that may be over its limit.
+- **Check after switching `feed` on:** `/weight` counts the hours run at :01 against the fallback hours. Pass: most hours at :01, no spot ban caused by the cycle, and the scanned count the same as on the :03–:05 hours (±1).
 
 ### 11. Monthly cost (A reads, LA records in `docs/costs.csv`)
 - **Railway:** Usage page, per service: bot, trainer (cron, mostly idle), futrec, the bucket, the volumes. One row per service for 2026-11 and the 2026-12 estimate.
@@ -162,10 +199,11 @@ Never drilled on live: SL removal, a forced close, the equity stop, a ban. Those
 4. You know the 4 loud alerts and what to do (`docs/AUTOPILOT.md` section 6): SL problem, equity stop / rolling limit, reconciler crit, service down.
 5. The weekly (10 min) and monthly (10 min) checklists are in your calendar.
 6. The decisions only you take: master push, Railway variables, risk settings, `/promote`, money, brain proposals.
-7. Next dated items: 12-16 spot refit decision; 12-20 autopilot review; 2027-01-02 monthly run; 2027-01-03 monthly checklist.
-8. The backup arrives daily and the restore drill passed.
-9. The Binance keys are checked (section 8) and the next key review is in your calendar (every 3 months).
-10. Lane A and Lane B stop building. From here only fixes from alerts or checklists, each through the normal gate.
+7. Your trainer settings: `MONTHLY_BRAIN_AUTO=true`, cron `20 3 2,3,4,5 * *`, the trainer healthchecks check (`TRAINER_HEALTHCHECK_URL`).
+8. Next dated items: 12-16 spot refit decision; 12-20 autopilot review; 2027-01-02 monthly run; 2027-01-03 monthly checklist.
+9. The backup arrives daily and the restore drill passed.
+10. The Binance keys are checked (section 8) and the next key review is in your calendar (every 3 months).
+11. Lane A and Lane B stop building. From here only fixes from alerts or checklists, each through the normal gate.
 
 ## Result table (filled on 12-10 / 12-11)
 | # | Check | Result | Note / fix branch |
@@ -177,7 +215,9 @@ Never drilled on live: SL removal, a forced close, the equity stop, a ban. Those
 | 2 | dashboard / reconciler / drift | | |
 | 3 | drills D1–D5 | | |
 | 4 | money-code review | | |
-| 5 | monthly dry run + failure alert | | |
+| 5a | normal monthly dry run | | |
+| 5b | first brain month | | |
+| 5c | trainer healthchecks + dead-man TEST | | |
 | 6 | brain monthly | | |
 | 7 | backup + restore drill | | |
 | 8 | security | | |
