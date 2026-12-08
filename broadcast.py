@@ -199,8 +199,11 @@ def _watcher(sig, rec):
 
 
 def rt_sync(open_sigs):
-    """Called by the trading cycle (and right after a card is queued): the watchers = the open signals whose card the friends saw and whose SL was not
-    announced yet. Never raises, no IO."""
+    """Called at startup and after every hourly / startup cycle: the watchers = the open signals whose card the friends saw and whose SL was not
+    announced yet. A bad signal is skipped alone. Never raises, no IO.
+    By design (Ahmed 2026-12-08) the channel follows the FUTURES price in real-time order, the tracker the SPOT closed candle with stop-first: the two can
+    differ (a futures-only wick to the SL; a target then the SL inside one hour) - the tracker's stats are unchanged. The watcher ends 48 clock hours after
+    the entry; later hours (missing bars) fall back to the candle-close announcements."""
     try:
         if not rt_enabled():
             _W.clear()
@@ -209,13 +212,16 @@ def rt_sync(open_sigs):
             st = _load()
             new = {}
             for sig in open_sigs:
-                rec = st['sigs'].get(sig.get('id'))
-                if rec is None or rec['sl'] or (sig.get('remaining', 1) <= 0):
-                    continue
-                w = _watcher(sig, rec)
-                if w['k'] >= 3:
-                    continue
-                new.setdefault(w['v'].get('futures') or w['v']['symbol'], {})[sig['id']] = w
+                try:
+                    rec = st['sigs'].get(sig.get('id'))
+                    if rec is None or rec['sl'] or (sig.get('remaining', 1) <= 0):
+                        continue
+                    w = _watcher(sig, rec)
+                    if w['k'] >= 3:
+                        continue
+                    new.setdefault(w['v'].get('futures') or w['v']['symbol'], {})[sig['id']] = w
+                except Exception as e:  # noqa: BLE001
+                    log.warning('broadcast: no real-time watcher for %s (%s)', sig.get('id'), e.__class__.__name__)
             _W.clear()
             _W.update(new)
     except Exception as e:  # noqa: BLE001

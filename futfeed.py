@@ -319,11 +319,16 @@ def chunk(symbols, n):
 TICK_HOOK = None                  # A47: broadcast.on_tick(sym, t_ms, high, low) when BROADCAST_REALTIME; None = unchanged behaviour
 
 
-def parse_kline_hl(raw):
-    """A47: any 1h kline message (running or closed) -> (symbol, open time ms, high, low), else None. Never raises."""
+def _kline_dict(raw):
     try:
         d = json.loads(raw)
-        d = d.get('data', d)
+        return d.get('data', d)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _hl_from(d):
+    try:
         k = d['k']
         if d.get('e') != 'kline' or k.get('i') != '1h':
             return None
@@ -332,11 +337,18 @@ def parse_kline_hl(raw):
         return None
 
 
+def parse_kline_hl(raw):
+    """A47: any 1h kline message (running or closed) -> (symbol, open time ms, high, low), else None. Never raises."""
+    return _hl_from(_kline_dict(raw))
+
+
 def parse_closed_kline(raw):
     """One combined-stream message -> (symbol, [t,o,h,l,c,base_vol,quote_vol]) for a CLOSED 1H candle, else None. Never raises."""
+    return _closed_from(_kline_dict(raw))
+
+
+def _closed_from(d):
     try:
-        d = json.loads(raw)
-        d = d.get('data', d)
         k = d['k']
         if d.get('e') != 'kline' or k.get('i') != '1h' or k.get('x') is not True:
             return None
@@ -469,15 +481,16 @@ class FutFeed:
 
     # ---------------------------------------------------------------- websocket input
     def handle_ws_message(self, raw):
+        d = _kline_dict(raw)                                 # parsed once (A47 review)
         hook = TICK_HOOK
         if hook is not None:
             try:
-                q = parse_kline_hl(raw)
+                q = _hl_from(d)
                 if q is not None:
                     hook(*q)
             except Exception:  # noqa: BLE001
                 pass
-        p = parse_closed_kline(raw)
+        p = _closed_from(d)
         if p is None:
             return
         sym, bar = p

@@ -146,3 +146,59 @@ def test_futfeed_hands_running_and_closed_klines_to_the_hook(monkeypatch):
 def test_on_tick_never_raises():
     B._W['X'] = {'bad': {}}
     B.on_tick('X', START, 1.0, 1.0)
+
+
+def test_flag_off_keeps_the_old_on_event(monkeypatch):
+    s, _ = _long()
+    B.on_event(s, {'kind': 'sl'})
+    _drain()
+    monkeypatch.setattr(config, 'BROADCAST_REALTIME', False)
+    B.on_event(s, {'kind': 'tp2'})                                       # the guard is gated on the flag
+    assert len(_drain()) == 1
+
+
+def test_no_hook_means_no_hl_parse_and_the_closed_bar_is_unchanged(monkeypatch):
+    calls = []
+    monkeypatch.setattr(futfeed, 'TICK_HOOK', None)
+    monkeypatch.setattr(futfeed, '_hl_from', lambda d: calls.append(d))
+    raw = json.dumps({'data': {'e': 'kline', 's': 'NEARUSDT', 'k': {'t': START, 'i': '1h', 'x': True, 'o': '3', 'h': '3.2', 'l': '2.9', 'c': '3.1',
+                                                                    'v': '1', 'q': '3'}}})
+    assert futfeed.parse_closed_kline(raw) == ('NEARUSDT', [float(START), 3.0, 3.2, 2.9, 3.1, 1.0, 3.0])
+
+    class _F:
+        info = {}
+    futfeed.FutFeed.handle_ws_message(_F(), raw)
+    assert calls == []
+
+
+def test_bot_sync_is_a_noop_with_the_flag_off_and_syncs_with_it_on(monkeypatch):
+    import bot
+    s, _ = _long()
+    B._W.clear()
+    monkeypatch.setattr(bot, 'STATE', {'open': [s], 'closed': []})
+    monkeypatch.setattr(config, 'BROADCAST_REALTIME', False)
+    bot._broadcast_rt_sync()
+    assert B._W == {}
+    monkeypatch.setattr(config, 'BROADCAST_REALTIME', True)
+    bot._broadcast_rt_sync()
+    assert s['id'] in B._W['NEARUSDT']
+
+
+def test_restart_reads_the_announced_hits_from_disk():
+    s, w = _long()
+    B.on_tick('NEARUSDT', START, w['tps'][0], 2.99)
+    _drain()
+    B._save()
+    B._reset_for_tests()
+    B._W.clear()
+    B.rt_sync([s])                                                       # sig['hits'] is still 0: k must come from the saved state
+    assert B._W['NEARUSDT'][s['id']]['k'] == 1
+
+
+def test_one_bad_signal_does_not_stop_the_sync():
+    s, _ = _long()
+    bad = dict(s, id='BAD', entry_time='not a time')
+    B.on_signal(dict(s, id='BAD'))
+    _drain()
+    B.rt_sync([bad, s])
+    assert list(B._W['NEARUSDT']) == [s['id']]

@@ -3975,6 +3975,7 @@ def main():
             run_cycle()
         except Exception as e:
             log.exception('initial cycle failed: %s', e)
+        _broadcast_rt_sync()                # A47: watchers for the startup cycle's cards (a no-op with the flag off)
 
     while not SHUTDOWN.is_set():
         now = trades.utcnow()
