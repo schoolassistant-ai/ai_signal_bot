@@ -9,7 +9,7 @@ Full policies: ROADMAP.md section 0.8a (CI policy of 2026-11-24 below in short).
 - HIGH tier = entry, SL, closes, sizing, risk, state, candle/universe input: new behaviour behind a flag that defaults off; G2 fingerprints unchanged at defaults; safety review.
 
 ## Everyone
-- Only Ahmed pushes master. Claude may push `rm/*` branches (never with -f/--force). Master pushes redeploy bot + trainer: push between :10 and :50, never on the 2nd of the month 03:00-06:00 UTC (trainer cron window).
+- Only Ahmed pushes master. Claude may push `rm/*` branches (never with -f/--force). Master pushes redeploy bot + trainer: push between :10 and :50, never on days 2-5 of every month between 03:00 and 06:00 UTC (trainer cron `20 3 2,3,4,5 * *`: day 2 refit, day 3 dead-man, day 4 brain month, day 5 brain dead-man; Ahmed 2026-12-08).
 - A push to `rm/**` runs NO GitHub CI. The laptop has 8 GB RAM, so G2 is NOT run locally.
 - Local gate = G1 chunks only: `python tools/cheap_gate.py` (chunk check + chunks 1-7 + fuzz, one at a time; prints `LOCAL CHEAP GATE: PASS|FAIL`).
 - G2 runs on GitHub when needed: `gh workflow run verify --ref <branch> -f tier=cheap` (G1 + one G2 leg; fingerprint 079f03dc8e10f91b/0130429e5f77efc3 n=362).
