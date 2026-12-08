@@ -169,8 +169,12 @@ def test_winners_result_rows_and_bucket_history():
            dict(f, rule=dict(kind='size', rules=[dict(when=[dict(f='hour', op='>', v=1)], mult=1.5)])), dict(f, kind='brain-winners')]
     assert not any(BR.winner_file_ok(x)[0] for x in bad)                                         # every rule the bot rejects is never written
     assert BR.winner_file_ok(dict(f, rule=dict(kind='size', rules=[dict(when=[dict(f='side', op='==', v=-1)], mult=0.8)])))[0]
-    fr = BR.filter_clauses(dict(feature='btc_ret24', level='top', side='L'), (-1.0, 0.5))
-    assert BR.winner_file_ok(dict(f, rule=dict(kind='filter', when=fr)))[0]
+    fr = BR.filter_clauses(dict(feature='btc_ret24', level='top', side='L'), (-1.0, 0.1234567891234))
+    assert BR.winner_file_ok(dict(f, rule=dict(kind='filter', when=fr)))[0] and fr[0]['v'] == 0.1234567891234 and json.loads(json.dumps(fr))[0]['v'] == fr[0]['v']   # unrounded, exact
+    for nm in ('prob', 'edge', 'pL', 'close'):
+        assert not BR.winner_file_ok(dict(f, rule=dict(kind='filter', when=[dict(f=nm, op='>', v=0.5)])))[0]          # A48: only model feature names or side
+    assert not BR.winner_file_ok(dict(f, rule=dict(kind='filter', when=fr)), feats=['atrp'])[0] and BR.winner_file_ok(dict(f, rule=dict(kind='filter', when=fr)), feats=['btc_ret24'])[0]
+    assert 'REMOVAL-ONLY' in f['shadow_note']
     assert BR.winners(dict(res, verdicts={}), ideas) is None
     rows = BR.result_rows(ideas, res, '2027-01-20')
     assert [r['status'] for r in rows] == ['DONE', 'DONE', 'NOT COMPLETED'] and rows[2]['search_window_result'] == 'NOT COMPLETED'

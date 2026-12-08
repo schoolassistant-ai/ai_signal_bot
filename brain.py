@@ -424,7 +424,7 @@ def filter_clauses(prm, cuts):
     elif f == 'dow':
         cl = [dict(f='dow', op='>=', v=5)]
     else:
-        cl = [dict(f=f, op='>=', v=round(cuts[1], 6)) if lv == 'top' else dict(f=f, op='<=', v=round(cuts[0], 6))]
+        cl = [dict(f=f, op='>=', v=float(cuts[1])) if lv == 'top' else dict(f=f, op='<=', v=float(cuts[0]))]     # UNROUNDED float64 (JSON round-trips it exactly): the number the research compared its float32-cast values against
     if prm['side'] != 'both':
         cl.append(dict(f='side', op='==', v=1 if prm['side'] == 'L' else -1))
     return cl
@@ -689,7 +689,7 @@ def run_month(month, ideas, D, raw, grid0_ms, folds, tier_usd, stress, wf_fn, ha
         L.append(f"  VERDICT {i}: RISK REDUCTION {v['RR']} | IMPROVEMENT {v['IMP']}")
     L.append('BRAIN VERDICTS: ' + ' | '.join(f"{i} RR {v['RR']} IMP {v['IMP']}" for i, v in verdicts.items()))
     res = dict(month=month, status=status, verdicts=verdicts, holm_p={f'{k[0]} {k[1]} {k[2]}': float(x) for k, x in adj.items()}, raw_p={f'{k[0]} {k[1]} {k[2]}': float(x) for k, x in pv.items()},
-               runtime_s={i: round(spent[i]) for i in spent}, seconds=int(clock() - t_start), filter_rules=rules, split_h=split_h)
+               runtime_s={i: round(spent[i]) for i in spent}, seconds=int(clock() - t_start), filter_rules=rules, split_h=split_h, feats=list(D.get('feats') or []) or None)
     return res, L
 
 
@@ -725,15 +725,17 @@ WINNER_OPS = ('<', '<=', '>', '>=', '==')
 WINNER_INT_EQ = ('side', 'hour', 'dow')
 
 
-def winner_file_ok(w):
+def winner_file_ok(w, feats=None):
     """The bot's accept rules for research/brain/winners/<id>.json (Lane A rm/A48-brain-shadow, 2026-12-08): kind brain-winner; rule = EXACTLY {kind, when} (filter) or
     {kind, rules} (size); when = 1-4 clauses {f, op, v}; '==' only for side / hour / dow with an integer v; size: 1-8 rules {when, mult}, mult in 0.714..1.429.
-    Extra keys inside `rule` make the file INVALID on the bot; top-level extra keys are allowed. Returns (ok, reason)."""
+    Extra keys inside `rule` make the file INVALID on the bot; top-level extra keys are allowed. f must be a column of the champion model's meta feature list or `side`
+    (A48 11f16d3: prob / edge / pL / close are INVALID); feats = that list (None = the F-FILTER feature set). Returns (ok, reason)."""
+    names = set(feats if feats is not None else FILTER_FEATURES + ('hour', 'dow')) | {'side'}
     def clauses_ok(cl):
         if not isinstance(cl, list) or not 1 <= len(cl) <= 4:
             return False
         for c in cl:
-            if not isinstance(c, dict) or set(c) != {'f', 'op', 'v'} or c['op'] not in WINNER_OPS or not isinstance(c['f'], str):
+            if not isinstance(c, dict) or set(c) != {'f', 'op', 'v'} or c['op'] not in WINNER_OPS or not isinstance(c['f'], str) or c['f'] not in names:
                 return False
             if isinstance(c['v'], bool) or not isinstance(c['v'], (int, float)):
                 return False
@@ -768,8 +770,11 @@ def winners(res, ideas):
                      prereg_sha256=it['sha256'], verdict=v, holm_p=hp,
                      definition=filter_text(it['params']) + '; features = the champion own X-row columns at the signal (coin, hour), float32; side +1 long / -1 short; '
                                 'the frozen v = the tercile cut over ALL futures-listed candidate signals of the search window (window 0 / seed 7)',
+                     shadow_note='the bot shows this filter REMOVAL-ONLY (skipped trades, no refill); the research IMP test refilled the freed slots with the next-ranked '
+                                 'signals, so shadow and research are not the same book. A winner id is never reused with another rule (the bot keys its forward-only scoring '
+                                 'on the rule hash).',
                      rule=dict(kind='filter', when=res['filter_rules'][it['id']]))
-            ok, why = winner_file_ok(w)
+            ok, why = winner_file_ok(w, res.get('feats'))
             if ok:
                 files.append(w)
                 continue
