@@ -176,15 +176,15 @@ The brain never runs in the normal monthly path, so this section is TWO separate
   
   If the upload is not built, keep the last N days that fit in 70 % of the volume, and only prune when the volume is past 70 %. The pruning rule is Ahmed's call: research data is lost if it is deleted before upload.
 
-### 10. FETCH_TIMING with SPOT_FEED=on (LA)
-- **How it works:** with `SPOT_FEED=on` the cycle still waits for the fetch window (`_wait_for_fetch_window`, before the universe refresh). Then the feed serves the candles from the websocket, and REST is used only for coins the feed is missing, or for everything if the feed fails.
-  - So `FETCH_TIMING` now decides **when the cycle starts**: `early` = :01:15; `default` = :03–:05 plus jitter.
-  - It hardly changes the REST weight any more.
-- **Recommendation: `early`**, set on 12-08/12-09 after one clean day of `SPOT_FEED=on`:
-  - entries come about 2–4 minutes earlier;
-  - the ban risk is small, because few REST calls are left;
-  - the :07 retry still covers a 418/429.
-- **Check after switching:** `/weight` timing line; `/spotfeed` "missing" count at :01:15 (if the feed often lacks the closed candle that early, those coins go to REST, which is still fine). If missing is above 5 % of coins two cycles in a row, go back to `default`.
+### 10. FETCH_TIMING with SPOT_FEED=on (LA) - decided 2026-12-08
+- **What 12-08 showed:** at 08:00 the shared IP was already banned (the 418 was on the WEIGHT_PROBE ping at 08:00:10: used weight 865, Retry-After 1310 s). The cycle still ran at 08:05 on feed data alone: scanned 41, 16 candidates, 0 sent because 5/5 positions were open. `SPOT_FEED=on` stays; `SPOTFEED_BUILD_GRACE_S` stays 45.
+- **`early` is NOT used:** in on mode it starts the cycle at :01:15, but any coin the feed lacks is then fetched by REST next to the rush.
+- **Decision (Ahmed 2026-12-08): `FETCH_TIMING=feed`** (A45, built 12-09: default off, HIGH tier, safety review, full matrix).
+  - At :01:00 the cycle checks, without any request, that the feed's universe, its prices for the price check, and closed candles for >= 98 % of the coins plus BTC, every open position and every TRAIN coin are all there.
+  - If so, it runs at once with NO spot REST call; the few missing coins have no frame that hour.
+  - If not, it falls back to today's :03–:05 window and the normal on path.
+- **`WEIGHT_PROBE=false`** since 2026-12-08 (Ahmed): the measurement is done, and pings at :00:10 / :00:30 went into an IP that may be over its limit.
+- **Check after switching `feed` on:** `/weight` counts the hours run at :01 against the fallback hours. Pass: most hours at :01, no spot ban caused by the cycle, and the scanned count the same as on the :03–:05 hours (±1).
 
 ### 11. Monthly cost (A reads, LA records in `docs/costs.csv`)
 - **Railway:** Usage page, per service: bot, trainer (cron, mostly idle), futrec, the bucket, the volumes. One row per service for 2026-11 and the 2026-12 estimate.
