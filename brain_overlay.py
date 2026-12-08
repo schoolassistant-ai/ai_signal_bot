@@ -9,18 +9,20 @@ A winner's book is then COMPUTED from the champion book's trades (evaluate()); i
   * kind 'size'  : the first rule whose `when` is true gives the multiplier (0.714 <= mult <= 1.429), else 1. Ahmed's limits are applied on the overlay's
                    own shadow equity: no multiplier above 1 while the book is below its peak, per-trade risk <= 0.5 %, open risk <= 1.75 %. Both the asked and
                    the applied multiplier are reported.
-Forward only: a trade is scored for a winner only if its capture holds every feature the winner names (older trades have no capture).
+Forward only, per winner: a trade is scored for a winner only if, when it opened, that exact winner (id + rule hash) was loaded - a later or edited winner is never
+scored on older trades. A filter only REMOVES trades (research also refills the freed slots, which a shadow cannot do).
 What it can NOT do: place, move or cancel an order, write the live state, change the champion book, or send a message. It imports no trading module.
 
 Winner file (schema 1):
   {"schema": 1, "kind": "brain-winner", "id": "W-2026-12-01", "month": "2026-12", "family": "F-FILTER" | "F-SIZE", "prereg_sha256": "...",
    "rule": {"kind": "filter", "when": [{"f": "atrp", "op": ">=", "v": 0.031}]}
         or {"kind": "size", "rules": [{"when": [...], "mult": 0.8}, ...]}}
-  f = a live feature name of the champion's model, or the signal fields `side` (+1 long / -1 short) and `prob` (the model probability of the signal's side).
+  f = a live feature name of the champion's model (its meta feature list), or `side` (+1 long / -1 short).
   op = < <= > >= ==; '==' only for side, hour and dow with an integer v. At most 4 clauses per `when`, at most 8 size rules.
 Anything else makes the winner INVALID (listed with the reason, never applied).
 """
 import glob
+import hashlib
 import json
 import logging
 import math
@@ -33,7 +35,8 @@ log = logging.getLogger('brain_overlay')
 WINNERS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'research', 'brain', 'winners')
 OPS = {'<': lambda a, b: a < b, '<=': lambda a, b: a <= b, '>': lambda a, b: a > b, '>=': lambda a, b: a >= b, '==': lambda a, b: a == b}
 EQ_FIELDS = ('side', 'hour', 'dow')
-SIGNAL_FIELDS = ('side', 'prob')
+SIGNAL_FIELDS = ('side',)
+MAX_FILE_BYTES = 65536
 MULT_LO, MULT_HI = 0.714, 1.429
 MAX_TRADE_RISK_PCT = 0.5            # Ahmed's F-SIZE limits (template section 4), applied to the SHADOW overlay only
 MAX_OPEN_RISK_PCT = 1.75
@@ -87,6 +90,10 @@ def validate(w, features):
     return f"unknown rule kind {r.get('kind')}"
 
 
+def rule_sha(w):
+    return hashlib.sha256(json.dumps(w['rule'], sort_keys=True).encode()).hexdigest()[:16]
+
+
 def needed(w):
     r = w['rule']
     whens = [r['when']] if r['kind'] == 'filter' else [x['when'] for x in r['rules']]
@@ -97,7 +104,8 @@ def load(features, root=None):
     """[{'id', 'w' (or None), 'invalid' (reason or None), 'needs'}] for every winner file, sorted by id; cached per (dir mtime, file list). Never raises."""
     d = root or WINNERS_DIR
     try:
-        files = sorted(glob.glob(os.path.join(d, '*.json')))[:MAX_WINNERS]
+        all_files = sorted(glob.glob(os.path.join(d, '*.json')))
+        files = all_files[:MAX_WINNERS]
         key = (d, tuple((f, os.path.getmtime(f)) for f in files), tuple(sorted(features)))
         if _CACHE['key'] == key:
             return _CACHE['winners']
@@ -105,12 +113,18 @@ def load(features, root=None):
         for f in files:
             name = os.path.splitext(os.path.basename(f))[0]
             try:
-                with open(f, encoding='utf-8') as fh:
-                    w = json.load(fh)
-                why = validate(w, set(features))
+                if os.path.getsize(f) > MAX_FILE_BYTES:
+                    w, why = None, 'too large'
+                else:
+                    with open(f, encoding='utf-8') as fh:
+                        w = json.load(fh)
+                    why = validate(w, set(features))
             except (OSError, ValueError) as e:
                 w, why = None, e.__class__.__name__
-            out.append(dict(id=(w or {}).get('id', name) if not why else name, w=None if why else w, invalid=why, needs=needed(w) if not why else []))
+            out.append(dict(id=name if why else w['id'], w=None if why else w, invalid=why, needs=[] if why else needed(w),
+                            sha=None if why else rule_sha(w)))
+        if len(all_files) > MAX_WINNERS:
+            out.append(dict(id=f'+{len(all_files) - MAX_WINNERS}', w=None, invalid=f'more than {MAX_WINNERS} files - ignored', needs=[], sha=None))
         _CACHE.update(key=key, winners=out)
         return out
     except Exception as e:  # noqa: BLE001
@@ -118,16 +132,14 @@ def load(features, root=None):
         return []
 
 
-def capture(row, side, prob, needs):
-    """The values a winner needs, from the champion's feature row at the signal hour (float32, as the trainer's matrix) + side / prob. Never raises."""
+def capture(row, side, needs):
+    """The values a winner needs, from the champion's feature row at the signal hour (float32, as the trainer's matrix) + side. Never raises."""
     out = {}
     import numpy as np
     for f in needs:
         try:
             if f == 'side':
                 out[f] = 1 if side == 'LONG' else -1
-            elif f == 'prob':
-                out[f] = float(np.float32(prob))
             else:
                 v = float(np.float32(row[f]))
                 if math.isfinite(v):
@@ -145,63 +157,65 @@ def _t(s):
     return str(s or '')
 
 
-def _realized(closes, t):
-    """(equity, peak) of the overlay's realized R curve using only the trades closed at or before t (in close order)."""
-    eq = peak = 0.0
-    for c_t, _, rm in sorted((c for c in closes if c[0] <= t), key=lambda c: c[0]):
-        eq += rm
-        peak = max(peak, eq)
-    return eq, peak
-
-
 def evaluate(w, trades_closed):
-    """Pure: the winner's overlay over the champion book's CLOSED shadow trades (each with 'net_R', 'entry_time', 'brain_closed_t' and 'brain_cap').
+    """Pure: the winner's overlay over the champion book's CLOSED shadow trades that were captured under THIS winner (brain_w[id] == its rule hash).
+    No look-ahead: at each trade's open (entry_time) the below-peak rule sees only trades whose close hour ended before it (brain_closed_t < entry_time)
+    and the open-risk sum counts every earlier taken trade not yet closed (brain_closed_t >= entry_time). Ties in the open hour by the champion's rank.
     Returns {'n', 'base_R', 'over_R', 'diff', 'dd', 'skipped', 'capped', 'asked_mean', 'applied_mean'}."""
-    need = needed(w)
-    rows = [s for s in trades_closed if isinstance(s.get('brain_cap'), dict) and all(f in s['brain_cap'] for f in need) and s.get('net_R') is not None]
-    rows.sort(key=lambda s: _t(s.get('entry_time')))
+    sha = rule_sha(w)
+    rows = [s for s in trades_closed if (s.get('brain_w') or {}).get(w['id']) == sha and isinstance(s.get('brain_cap'), dict)
+            and all(f in s['brain_cap'] for f in needed(w)) and s.get('net_R') is not None]
+    rows.sort(key=lambda s: (_t(s.get('entry_time')), int(s.get('rank') or 0)))
     r = w['rule']
-    base, over, asked, applied = [], [], [], []
+    base, asked, applied = [], [], []
+    taken = []                                                      # (close hour, applied risk pct, R x applied) of the trades the overlay kept
     skipped = capped = 0
     risk = float(config.RISK_PCT)
-    closes = []                                                     # (close time, applied risk pct, R x applied) of the trades taken so far
     for s in rows:
         R = float(s['net_R'])
         base.append(R)
         cap = s['brain_cap']
+        c_t = _t(s.get('brain_closed_t') or s.get('entry_time'))
         if r['kind'] == 'filter':
             if _match(r['when'], cap):
                 skipped += 1
                 continue
-            m = 1.0
-        else:
-            m = next((float(x['mult']) for x in r['rules'] if _match(x['when'], cap)), 1.0)
-            asked.append(m)
-            t_open = _t(s.get('entry_time'))
-            open_risk = sum(p for c_t, p, _ in closes if c_t > t_open)
-            eq, peak = _realized(closes, t_open)                     # no look-ahead: only trades already CLOSED at this open time
-            a = m
-            if eq < peak:
-                a = min(a, 1.0)                                     # no increase while the overlay book is below its peak
-            a = min(a, MAX_TRADE_RISK_PCT / risk) if risk > 0 else a
-            if risk > 0 and open_risk + a * risk > MAX_OPEN_RISK_PCT:
+            taken.append((c_t, 0.0, R))
+            continue
+        m = next((float(x['mult']) for x in r['rules'] if _match(x['when'], cap)), 1.0)
+        asked.append(m)
+        t_open = _t(s.get('entry_time'))
+        eq = peak = 0.0
+        for _, _, rm in sorted((x for x in taken if x[0] < t_open), key=lambda x: x[0]):
+            eq += rm
+            peak = max(peak, eq)
+        open_risk = sum(p for ct, p, _ in taken if ct >= t_open)
+        a = m
+        if eq < peak:
+            a = min(a, 1.0)                                         # no increase while the overlay book is below its peak
+        if risk > 0:
+            a = min(a, MAX_TRADE_RISK_PCT / risk)
+            if open_risk + a * risk > MAX_OPEN_RISK_PCT:
                 a = max(0.0, (MAX_OPEN_RISK_PCT - open_risk) / risk)
-            if a < m:
-                capped += 1
-            applied.append(a)
-            closes.append((_t(s.get('brain_closed_t') or s.get('entry_time')), a * risk, R * a))
-            m = a
-        over.append(R * m)
-    dd = 0.0
-    e = p = 0.0
-    for x in over:
-        e += x
+        if a < m:
+            capped += 1
+        applied.append(a)
+        taken.append((c_t, a * risk, R * a))
+    over = [x[2] for x in taken]
+    dd = e = p = 0.0
+    for _, _, rm in sorted(taken, key=lambda x: x[0]):              # the realized curve, in close order
+        e += rm
         p = max(p, e)
         dd = max(dd, p - e)
     n = len(base)
-    return dict(n=n, base_R=(sum(base) / n if n else None), over_R=(sum(over) / len(over) if over else None),
-                diff=((sum(over) / len(over)) - (sum(base) / n) if over and n else None), dd=dd, skipped=skipped, capped=capped,
+    mb = sum(base) / n if n else None
+    mo = sum(over) / len(over) if over else None
+    return dict(n=n, base_R=mb, over_R=mo, diff=(mo - mb if mo is not None and mb is not None else None), dd=dd, skipped=skipped, capped=capped,
                 asked_mean=(sum(asked) / len(asked) if asked else None), applied_mean=(sum(applied) / len(applied) if applied else None))
+
+
+def _r(x):
+    return 'n/a' if x is None else f'{x:+.3f}R'
 
 
 def report_lines(winners, champion_closed):
@@ -215,16 +229,16 @@ def report_lines(winners, champion_closed):
             continue
         try:
             ev = evaluate(x['w'], champion_closed)
+            kind = 'فلتر' if x['w']['rule']['kind'] == 'filter' else 'حجم'
+            if not ev['n']:
+                lines.append(f"• {_esc(x['id'])} ({kind}): لسه مفيش صفقات مقفولة من بعد ما الفكرة اتحملت")
+                continue
+            extra = (f" | اتشال {ev['skipped']} (شيل بس، من غير ما حاجة تاخد مكانها)" if x['w']['rule']['kind'] == 'filter'
+                     else f" | المضاعف المطلوب {ev['asked_mean']:.2f} المتطبق {ev['applied_mean']:.2f} (اتقص {ev['capped']})")
+            lines.append(f"• {_esc(x['id'])} ({kind}): {ev['n']} صفقة | الموديل {_r(ev['base_R'])} | بالفكرة {_r(ev['over_R'])} | الفرق {_r(ev['diff'])} | "
+                         f"DD {ev['dd']:.2f}R{extra}")
         except Exception as e:  # noqa: BLE001
             lines.append(f"• {_esc(x['id'])}: خطأ في الحساب ({e.__class__.__name__})")
-            continue
-        kind = 'فلتر' if x['w']['rule']['kind'] == 'filter' else 'حجم'
-        if not ev['n']:
-            lines.append(f"• {_esc(x['id'])} ({kind}): لسه مفيش صفقات مقفولة")
-            continue
-        extra = (f" | اتشال {ev['skipped']}" if x['w']['rule']['kind'] == 'filter'
-                 else f" | المضاعف المطلوب {ev['asked_mean']:.2f} المتطبق {ev['applied_mean']:.2f} (اتقص {ev['capped']})")
-        lines.append(f"• {_esc(x['id'])} ({kind}): {ev['n']} صفقة | الموديل {ev['base_R']:+.3f}R | بالفكرة {ev['over_R']:+.3f}R | الفرق {ev['diff']:+.3f}R | DD {ev['dd']:.2f}R{extra}")
     return '\n'.join(lines)
 
 

@@ -241,15 +241,19 @@ def _rss_mb():
 
 
 # ---------------------------------------------------------------------------- the runner
-def _brain_capture(sig, X, idx, side, pred):
-    """A48 (BRAIN_SHADOW): store on the champion's hypothetical trade only the feature values the loaded brain winners name. Never raises; the champion
-    book itself is unchanged (an extra field only)."""
+def _brain_capture(sig, X, idx, side, features):
+    """A48 (BRAIN_SHADOW): store on the champion's hypothetical trade the feature values the loaded brain winners name, validated against the champion
+    MODEL's feature list, and which winners (id -> rule hash) were loaded - a winner is scored only on trades opened while it was loaded. Never raises;
+    the champion book itself is unchanged (extra fields only)."""
     try:
         import brain_overlay
-        needs = sorted({f for w in brain_overlay.load(list(X.columns)) if not w['invalid'] for f in w['needs']})
+        if not features:
+            return
+        ws = [w for w in brain_overlay.load(list(features)) if not w['invalid']]
+        needs = sorted({f for w in ws for f in w['needs']})
         if needs:
-            prob = float(pred.at[idx, 'pL'] if side == 'LONG' else pred.at[idx, 'pS'])
-            sig['brain_cap'] = brain_overlay.capture(X.loc[idx], side, prob, needs)
+            sig['brain_cap'] = brain_overlay.capture(X.loc[idx], side, needs)
+            sig['brain_w'] = {w['id']: w['sha'] for w in ws}
     except Exception as e:  # noqa: BLE001
         log.warning('shadow: brain capture skipped (%s)', e.__class__.__name__)
 
@@ -370,7 +374,7 @@ class Runner:
         return dict(cycle_id=str(ctx['cycle_id']), last_closed=pd.Timestamp(ctx['last_closed']), X=ctx['X'].copy(),
                     data=dict(ctx['data']), info=dict(ctx['info']), stale=bool(ctx.get('stale')), blocked=bool(ctx.get('blocked')),
                     max_open=int(ctx.get('max_open', config.MAX_OPEN)), alert_fn=ctx.get('alert_fn'),
-                    model_version=ctx.get('model_version'), champion_meta=ctx.get('champion_meta'),
+                    model_version=ctx.get('model_version'), champion_meta=ctx.get('champion_meta'), champion_features=ctx.get('champion_features'),
                     fut_take=ctx.get('fut_take'), fut_poll=ctx.get('fut_poll'), fut_data=ctx.get('fut_data'), _fut_cache={})
 
     def _check(self, abort, deadline):
@@ -689,7 +693,7 @@ class Runner:
                                     1, c.get('model_version'), entry_fut=None, exit_plan='CURRENT')
             sig['book'], sig['rank'] = bid, rank
             if bid == CHAMPION and config.BRAIN_SHADOW:
-                _brain_capture(sig, X, idx, side, pred)                       # A48: the values the frozen brain winners need (never raises)
+                _brain_capture(sig, X, idx, side, c.get('champion_features'))                       # A48: the values the frozen brain winners need (never raises)
             thr = float(pred.at[idx, 'pL'] - pred.at[idx, 'eL']) if side == 'LONG' else float(pred.at[idx, 'pS'] - pred.at[idx, 'eS'])
             st['open'].append(sig)
             open_syms.add(sym)
