@@ -56,7 +56,7 @@ Do it with no entry in flight (:20-:50). A small lowering, then reset; never a r
 ### 21. Docs and flag table
 - `docs/AUTOPILOT.md` section 5b ("expected `/flags` on 12-09") equals today's `/flags`; any difference is an issue.
 
-**Section 4 (money review) scope, widened 2026-12-09:** everything merged since 12-07: A30/A31, A38/A45 fetch timing, A55/A56 risk controls (setattr on config, override file, startup drop rule), LIVE_DAILY_PROVISIONAL_R, A47 BROADCAST_REALTIME, the drift reference, the reconciler summary file. The review runs on the strongest model the session can select: the three money reviewers were started with the agent tool's `fable` model option (the exact Fable version is whatever that option maps to; the tool does not print it).
+**Section 4 (money review) scope, widened 2026-12-09:** everything merged since 12-07: A30/A31, A38/A45 fetch timing, A55/A56 risk controls (setattr on config, override file, startup drop rule), LIVE_DAILY_PROVISIONAL_R, A47 BROADCAST_REALTIME, the drift reference, the reconciler summary file. The three money reviewers were started with the agent tool's `fable` option; the API errors show that option ran `claude-opus-5-5`, so Claude Fable 5.1 was NOT used (this session cannot select it). Ahmed may rerun section 4 in a session that can.
 
 ---
 
