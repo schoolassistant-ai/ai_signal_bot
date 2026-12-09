@@ -35,6 +35,7 @@ def _drain():
     while True:
         try:
             out.append(B._q.get_nowait())
+            B._UNSENT.pop(out[-1], None)                                 # the test plays the sender: this message counts as sent
         except queue.Empty:
             return out
 
@@ -202,3 +203,18 @@ def test_one_bad_signal_does_not_stop_the_sync():
     _drain()
     B.rt_sync([bad, s])
     assert list(B._W['NEARUSDT']) == [s['id']]
+
+
+def test_a_queued_unsent_hit_is_not_written_to_disk_but_a_sent_one_is():
+    """QA #18: the flag is persisted only after its message was attempted; a crash with the message still queued leaves it unmarked (the candle-close check announces it)."""
+    s, w = _long()
+    B.on_tick('NEARUSDT', START, w['tps'][0], 2.99)                      # queued, NOT sent yet
+    B._save()
+    import json
+    on_disk = json.load(open(B._path(), encoding='utf-8'))
+    assert on_disk['sigs'][s['id']]['hits'] == []                        # not marked while unsent
+    assert B._state['sigs'][s['id']]['hits'] == [1]                      # memory is unchanged: never twice in this process
+    _drain()                                                             # now "sent"
+    B._save()
+    on_disk = json.load(open(B._path(), encoding='utf-8'))
+    assert on_disk['sigs'][s['id']]['hits'] == [1]

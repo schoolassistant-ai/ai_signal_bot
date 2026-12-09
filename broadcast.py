@@ -70,12 +70,31 @@ def _load():
     return _state
 
 
+_UNSENT = {}      # QA #18: text -> (signal id, 'sl' | target number) of a hit/SL message that is queued but not yet sent
+
+
+def _persisted_view():
+    """The state as it goes to the DISK: a hit/SL flag set in memory for a message that has not been sent yet is NOT written (QA #18). After a crash the candle-close check then
+    still announces it (late, never lost); a message that was attempted is marked. At-most-once per attempt: a message that was sent but whose save did not happen can repeat only
+    if the process dies between the send and the save. Caller holds _lock."""
+    view = json.loads(json.dumps(_state))
+    for sid, what in list(_UNSENT.values()):
+        rec = (view.get('sigs') or {}).get(sid)
+        if rec is None:
+            continue
+        if what == 'sl':
+            rec['sl'] = False
+        elif what in rec.get('hits', []):
+            rec['hits'].remove(what)
+    return view
+
+
 def _save():
     """Snapshot under _lock (a dict dump, no IO), the write itself under _io_lock only: a slow disk can never hold _lock, which the trading cycle's hooks take."""
     global _state
     try:
         with _lock:
-            blob = json.dumps(_state)
+            blob = json.dumps(_persisted_view())
         with _io_lock:
             os.makedirs(config.DATA_DIR, exist_ok=True)
             tmp = _path() + '.tmp'
@@ -89,6 +108,7 @@ def _save():
 def _reset_for_tests():
     global _state, _thread
     _state, _thread = None, None
+    _UNSENT.clear()
     while True:
         try:
             _q.get_nowait()
@@ -284,23 +304,30 @@ def on_event(sig, ev):
                     return
                 rec['sl'] = True
                 text = sl_text(sig, plan, list(rec['hits']))
+                mark = (sig['id'], 'sl')
             else:
                 n = int(kind[2])
                 if n in rec['hits'] or n not in dict(trades.EXIT_PLAN_LEGS[plan]):
                     return                                  # a level the default plan does not close at is not announced
                 rec['hits'].append(n)
                 text = hit_text(sig, plan, n)
-        _enqueue(text)
+                mark = (sig['id'], n)
+        _enqueue(text, mark)
     except Exception as e:  # noqa: BLE001
         log.warning('broadcast: event not queued (%s)', e.__class__.__name__)
 
 
-def _enqueue(text):
+def _enqueue(text, mark=None):
+    if mark is not None:
+        with _lock:
+            _UNSENT[text] = mark
     try:
         _q.put_nowait(text)
     except queue.Full:
         try:
-            _q.get_nowait()                               # the oldest message goes: a stuck channel must never grow memory
+            dropped = _q.get_nowait()                     # the oldest message goes: a stuck channel must never grow memory
+            with _lock:
+                _UNSENT.pop(dropped, None)
             _q.put_nowait(text)
         except Exception:  # noqa: BLE001
             pass
@@ -368,12 +395,14 @@ def send_one(text, sleep=time.sleep):
 def _loop():
     while True:
         text = _q.get()
-        _save()                                              # written HERE (the sender thread); the trading cycle's hooks never write the file
         try:
             if enabled():
                 send_one(text)
         except Exception as e:  # noqa: BLE001
             log.warning('broadcast: sender error (%s)', e.__class__.__name__)
+        with _lock:
+            _UNSENT.pop(text, None)                          # QA #18: marked only AFTER the send was attempted
+        _save()                                              # written HERE (the sender thread); the trading cycle's hooks never write the file
         time.sleep(MIN_GAP_S)
 
 
