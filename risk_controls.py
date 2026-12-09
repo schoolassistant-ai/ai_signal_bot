@@ -177,6 +177,32 @@ def _new_total_text(key, v):
     return f'{max_total_open_risk(risk, trades):.2f}% ({risk:g}% × {int(trades)} صفقات){note}'
 
 
+def _balance():
+    """The balance the sizing uses (live wallet when available); None when it can't be read - the % figures are still shown."""
+    try:
+        import account_sync
+        b, _src = account_sync.get_balance_for_sizing()
+        return float(b) if b and float(b) > 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _usd(pct, bal):
+    return f' (~${bal * pct / 100:,.0f})' if bal else ''
+
+
+def worst_case_text(key, v):
+    """QA #3/Q4 (Ahmed 2026-12-09): the new worst case, in % of balance and $: every open SL hit at once, and the daily limit (DAILY_LOSS_LIMIT_R is in R, so it grows with the risk %)."""
+    risk = float(v if key == 'risk' else config.RISK_PCT)
+    trades = int(v if key == 'max_trades' else config.MAX_OPEN_LIVE)
+    trades = min(trades, int(getattr(config, 'MAX_OPEN', trades)))
+    bal = _balance()
+    worst = risk * trades
+    daily = risk * float(config.DAILY_LOSS_LIMIT_R)
+    return (f'أسوأ حالة (كل الـSL المفتوحة تضرب مرة واحدة، من غير فجوات): {worst:.2f}%{_usd(worst, bal)} من الرصيد\n'
+            f'حد الخسارة اليومي {config.DAILY_LOSS_LIMIT_R:g}R = {daily:.2f}%{_usd(daily, bal)} من الرصيد (بالـR فبيكبر مع نسبة المخاطرة)')
+
+
 def handle(command, args, send, now=None):
     """The owner command. `send(text)` -> message id. Returns a short status string (for tests). Never raises."""
     try:
@@ -229,7 +255,7 @@ def _handle(command, args, send, now):
             return 'no_pending'
         if raising and step == 'confirm':
             p.update(stage=2, ts=now)
-            send(f'🔺 زيادة: {_fmt(key, old)} ← {_fmt(key, v)}\nأقصى مخاطرة إجمالية مفتوحة بعد التغيير: {_new_total_text(key, v)}\n'
+            send(f'🔺 زيادة: {_fmt(key, old)} ← {_fmt(key, v)}\nأقصى مخاطرة إجمالية مفتوحة بعد التغيير: {_new_total_text(key, v)}\n{worst_case_text(key, v)}\n'
                  f'تأكيد أخير: {cmd} {_fmt(key, v)} confirm2')
             return 'stage2'
         if raising and (step != 'confirm2' or p['stage'] < 2):
@@ -245,7 +271,7 @@ def _handle(command, args, send, now):
             return 'save_failed'
         setattr(config, attr, type(getattr(config, attr))(v))          # keeps LEVERAGE a float and MAX_OPEN_LIVE an int
     log.warning('risk control: %s %s -> %s (telegram override; env %s)', attr, old, v, _ENV[attr])
-    send(f'✅ {attr}: {_fmt(key, old)} ← {_fmt(key, v)} (للصفقات الجديدة بس)\nأقصى مخاطرة إجمالية مفتوحة: {_new_total_text(key, v)}\nالرجوع لقيم Railway: /reset_risk')
+    send(f'✅ {attr}: {_fmt(key, old)} ← {_fmt(key, v)} (للصفقات الجديدة بس)\nأقصى مخاطرة إجمالية مفتوحة: {_new_total_text(key, v)}\n{worst_case_text(key, v)}\nالرجوع لقيم Railway: /reset_risk')
     return 'applied'
 
 

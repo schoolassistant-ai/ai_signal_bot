@@ -239,3 +239,23 @@ def test_unknown_keys_in_the_override_file_do_not_break_reset(rc):
     with open(RC._path(), 'w') as f:
         json.dump({'set': {'RISK_PCT': 0.15, 'FOO': 1}, 'env_at': {'RISK_PCT': 0.25}}, f)
     assert RC.handle('/reset_risk', ['confirm'], send) == 'reset' and config.RISK_PCT == 0.25
+
+
+def test_raise_confirm2_states_worst_case_and_daily_limit_in_pct_and_dollars(rc, monkeypatch):
+    """QA #3: the second confirm names the all-SLs-at-once worst case and the daily limit, in % of balance and $."""
+    sent, send = rc
+    monkeypatch.setattr(RC, '_balance', lambda: 10000.0)
+    monkeypatch.setattr(config, 'DAILY_LOSS_LIMIT_R', 3.0)
+    monkeypatch.setattr(config, 'MAX_OPEN', 10, raising=False)
+    RC.handle('/set_risk', ['1.0'], send)
+    RC.handle('/set_risk', ['1.0', 'confirm'], send)
+    txt = sent[-1]
+    assert '5.00%' in txt and '$500' in txt            # 1.0 % x 5 trades on $10,000
+    assert '3.00%' in txt and '$300' in txt            # 3R x 1.0 %
+    assert 'confirm2' in txt
+
+
+def test_worst_case_without_a_balance_still_shows_percentages(rc, monkeypatch):
+    monkeypatch.setattr(RC, '_balance', lambda: None)
+    t = RC.worst_case_text('max_trades', 10)
+    assert '%' in t and '$' not in t
