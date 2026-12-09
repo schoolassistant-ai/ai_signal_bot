@@ -34,13 +34,14 @@ def load_pred():
     df = pd.read_csv(PRED)
     t = pd.to_datetime(df['time'], utc=True)
     df['time'] = t.dt.tz_localize(None)                              # naive UTC, like the klines
-    df = df.drop_duplicates(['time', 'symbol'], keep='last')       # a restart can log a cycle twice: keep the latest
+    df['sent'] = df.groupby(['time', 'symbol'])['sent'].transform(lambda x: 'yes' if (x == 'yes').any() else 'no')   # a re-run of a cycle logs the same coin again with sent='no': a signal sent in ANY run counts as sent
+    df = df.drop_duplicates(['time', 'symbol'], keep='first')      # the first run is the live decision (the scores of the re-runs are identical)
     return df
 
 
 def btc_returns():
     import binance
-    b = binance.klines('BTCUSDT', 1500)
+    b = binance.klines('BTCUSDT', config.WINDOW_BARS)
     s = b.set_index('time')['close']
     return pd.DataFrame({'ret24': s.pct_change(24) * 100, 'ret168': s.pct_change(168) * 100})
 
@@ -111,7 +112,7 @@ def part_d(df):
     raw = {}
     for s in syms:
         try:
-            raw[s] = binance.klines(s, 1500)
+            raw[s] = binance.klines(s, config.WINDOW_BARS)
         except Exception as e:  # noqa: BLE001
             print('  STOP: kline fetch failed for %s (%s) - printing what exists' % (s, e.__class__.__name__))
             break
@@ -123,7 +124,7 @@ def part_d(df):
             full[s] = F.coin_features(d, btcf, with_labels=False)       # causal features: the row at time t equals the live row at that cycle
         except Exception as e:  # noqa: BLE001
             print('  features failed for', s, e.__class__.__name__)
-    print('model %s | short threshold %.4f | pS = P(short wins); contribution is in the model\'s raw (log-odds) units, + pushes towards SHORT' % (model.model_version, model.thrS))
+    print('model %s | short threshold %.4f | pS = the short model score (its meaning, probability or other, is not verified here); a contribution is in the same units as the score, + pushes it UP (towards a short signal)' % (model.model_version, model.thrS))
     for t, g in sent.groupby('time'):
         ref, qry = {}, {}
         for s, X in full.items():
