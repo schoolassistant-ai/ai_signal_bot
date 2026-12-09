@@ -2913,13 +2913,16 @@ def panic(st, ctx=_TESTNET_CTX):
     _cancel_all_bot_orders' ctx.scope_cancels_to_signal for how live enforces this)."""
     be = ctx.be
     p = ctx.field_prefix
-    closed_syms = []
+    closed_syms = PanicResult()                                   # QA Q2: a list of what REALLY closed (old callers) + .failed
     for sig in _tracked_open(st, ctx):
         fsym = sig.get('futures') or sig['symbol']
         # T0.5: CLOSE -> VERIFY FLAT -> CANCEL; a failed close keeps the SL/TPs and alerts
-        _close_flat_then_cancel(sig, fsym, f"{sig['id']}-PANIC", ctx)
-        sig[f'{p}_close_reason'] = 'panic'
-        closed_syms.append(fsym)
+        ok = _close_flat_then_cancel(sig, fsym, f"{sig['id']}-PANIC", ctx)
+        if ok:
+            sig[f'{p}_close_reason'] = 'panic'                    # QA Q2: only on success - a position still open is not labelled as panic-closed
+            closed_syms.append(fsym)
+        else:
+            closed_syms.failed.append(fsym)
     _post_panic_reconcile(st, ctx)
     return closed_syms
 
@@ -3504,7 +3507,8 @@ def panic_extended(st, ctx=_LIVE_CTX):
         fsym = sig.get('futures') or sig['symbol']
         handled.add(fsym)
         ok = _close_flat_then_cancel(sig, fsym, f"{sig['id']}-PANIC", ctx)
-        sig[f'{p}_close_reason'] = 'panic'
+        if ok:
+            sig[f'{p}_close_reason'] = 'panic'                    # QA Q2: only on success
         (res if ok else res.failed).append(fsym)
     for sig in [s for s in st['open'] + st['closed'] if s.get(f'{p}_status') == 'entering']:
         fsym = sig.get('futures') or sig['symbol']
@@ -3515,7 +3519,8 @@ def panic_extended(st, ctx=_LIVE_CTX):
         handled.add(fsym)
         if sig.get(f'{p}_status') == 'open':
             ok = _close_flat_then_cancel(sig, fsym, f"{sig['id']}-PANIC", ctx)
-            sig[f'{p}_close_reason'] = 'panic'
+            if ok:
+                sig[f'{p}_close_reason'] = 'panic'                # QA Q2: only on success
             (res if ok else res.failed).append(fsym)
         elif sig.get(f'{p}_status') == 'entering':
             res.failed.append(f'{fsym} (دخول لسه جاري - هنفحصه تاني)')

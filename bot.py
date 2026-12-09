@@ -2630,8 +2630,11 @@ def handle_callback(cq):
             telegram.answer_callback(cq_id, 'تم')
             try:
                 closed, locked = _run_panic(execution.panic)
+                _failed = getattr(closed, 'failed', None) or []
                 text = (f"🧪 Testnet 🛑 قفلنا {len(closed)} صفقة وألغينا كل الأوامر: {', '.join(closed)}"
-                        if closed else '🧪 Testnet 🛑 مفيش صفقات تستنت مفتوحة أصلاً.')
+                        if closed else ('🧪 Testnet 🛑 ⚠️ ما قفلناش أي صفقة.' if _failed else '🧪 Testnet 🛑 مفيش صفقات تستنت مفتوحة أصلاً.'))
+                if _failed:
+                    text += '\n' + '\n'.join(execution.panic_report_lines(closed))                              # QA Q2
                 if not locked:
                     text += PANIC_NO_LOCK_NOTE
             except Exception as e:
@@ -2668,8 +2671,10 @@ def handle_callback(cq):
             try:
                 closed, locked = _run_panic(execution.live_panic, set_manual=True,
                                             followup_delays=PANIC_FOLLOWUP_DELAYS_S if config.PANIC_EXTENDED else ())
+                _failed = getattr(closed, 'failed', None) or []
                 text = (f"🤖 🛑 قفلنا {len(closed)} صفقة حقيقية وألغينا أوامر البوت بس: {', '.join(closed)} - "
-                        f"الوضع رجع MANUAL" if closed else '🤖 🛑 مفيش صفقات بوت حقيقية مفتوحة أصلاً - الوضع رجع MANUAL.')
+                        f"الوضع رجع MANUAL" if closed else
+                        ('🤖 🛑 ⚠️ ما قفلناش أي صفقة - الوضع رجع MANUAL.' if _failed else '🤖 🛑 مفيش صفقات بوت حقيقية مفتوحة أصلاً - الوضع رجع MANUAL.'))   # QA Q2: failures are never reported as closed
                 extra = execution.panic_report_lines(closed)
                 if extra:
                     text += '\n' + '\n'.join(extra)
