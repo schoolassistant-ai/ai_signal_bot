@@ -62,6 +62,10 @@ const six = signed({ schema: 1, generated_at: new Date(Date.now() - 6 * 60_000).
 const four = signed({ schema: 1, generated_at: new Date(Date.now() - 4 * 60_000).toISOString().slice(0, 19) + 'Z', account: { mode: 'AUTO' } });
 check('6 minutes old is stale (5 min limit)', (await call(good, env(six))).body.stale, true);
 check('4 minutes old is fresh', (await call(good, env(four))).body.stale, false);
+const slow = signed({ schema: 1, interval_s: 600, generated_at: new Date(Date.now() - 15 * 60_000).toISOString().slice(0, 19) + 'Z', account: { mode: 'AUTO' } });
+const slowStale = signed({ schema: 1, interval_s: 600, generated_at: new Date(Date.now() - 21 * 60_000).toISOString().slice(0, 19) + 'Z', account: { mode: 'AUTO' } });
+check('600 s interval: 15 minutes old is fresh (limit 2x interval)', (await call(good, env(slow))).body.stale, false);
+check('600 s interval: 21 minutes old is stale', (await call(good, env(slowStale))).body.stale, true);
 check('future snapshot is stale', (await call(good, env(future))).body.stale, true);
 check('empty secret never verifies', await verifyHmac('{}', createHmac('sha256', '').update('{}').digest('hex'), ''), false);
 

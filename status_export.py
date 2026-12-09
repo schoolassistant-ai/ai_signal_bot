@@ -44,7 +44,7 @@ REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 _REDACT = re.compile(r'([a-zA-Z][a-zA-Z0-9+.-]*://\S+|www\.\S+|[\w.+-]+@[\w-]+\.[\w.-]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
                      r'|\d{6,}:[\w-]{20,}|(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9]))')
 ACCOUNT_COOLDOWN_S = 1800          # review 1: after ANY failed exchange read the export makes no exchange request for 30 minutes (never feeds a ban)
-MAX_SL_SYMBOLS = 10                # openAlgoOrders reads per export (weight 1 each); MAX_OPEN_LIVE is far below this
+MAX_SL_SYMBOLS = 20                # openAlgoOrders reads per export (weight 1 each); QA #21: above the /set_max_trades ceiling (10) so no open position is left without an SL read
 _ACCT = {'until': 0.0}
 BRAIN_PREFIX = 'research/brain/'
 BRAIN_FILES = {'studies': 'studies_rows.csv', 'brain': 'brain_queue_rows.csv'}
@@ -66,7 +66,7 @@ FILES = {
 }
 
 # THE allow-list: the exact key set of every object in the snapshot (pinned by tests/test_status_export.py)
-TOP_KEYS = ('schema', 'generated_at', 'seq', 'account', 'positions', 'pnl', 'limits', 'flags', 'services', 'models', 'research', 'brain', 'calendar',
+TOP_KEYS = ('schema', 'generated_at', 'seq', 'interval_s', 'account', 'positions', 'pnl', 'limits', 'flags', 'services', 'models', 'research', 'brain', 'calendar',
             'costs', 'errors')
 ACCOUNT_KEYS = ('mode', 'equity_pct_vs_baseline', 'floor_distance_pct', 'equity_stop_pct', 'balance_fail_streak', 'dollars', 'as_of')
 DOLLAR_KEYS = ('equity', 'baseline', 'floor')
@@ -322,7 +322,7 @@ def build(facts, account, hc, files, now, dollars=False):
 
     studies, ledger = rows('studies'), rows('ledger')
     research = dict(studies=studies, ledger=ledger, n_trials=len(ledger))
-    snap = dict(schema=SCHEMA, generated_at=_iso(now), seq=int(time.time() * 1000), account=acc, positions=positions, pnl=pnl, limits=limits,
+    snap = dict(schema=SCHEMA, generated_at=_iso(now), seq=int(time.time() * 1000), interval_s=_interval_s(), account=acc, positions=positions, pnl=pnl, limits=limits,
                 flags=flags, services=services, models=models, research=research, brain=rows('brain'), calendar=rows('calendar'), costs=rows('costs'),
                 errors=errors)
     if config.STATUS_EXPORT_BTC:
@@ -503,12 +503,18 @@ def run_once(facts_fn, now=None, client=None, hc_session=None, root=None, brain_
         return {'ok': False, 'bytes': 0, 'errors': {'export': e.__class__.__name__}}
 
 
+def _interval_s():
+    """QA #17: the real export interval (never below 60 s); it goes into the snapshot so the page can mark it stale after 2x that, whatever Ahmed sets."""
+    return max(60, int(config.STATUS_EXPORT_INTERVAL_S))
+
+
 def _loop(facts_fn, stop):
     while not stop.is_set():
+        t0 = time.time()
         res = run_once(facts_fn)
         if res['ok'] and res['errors']:
             log.info('status export: uploaded with unavailable panels %s', sorted(res['errors']))
-        stop.wait(max(60, config.STATUS_EXPORT_INTERVAL_S))
+        stop.wait(max(1.0, _interval_s() - (time.time() - t0)))            # QA #17: a fixed cadence - the run time is part of the interval, not added to it
 
 
 def start(facts_fn, stop=None):

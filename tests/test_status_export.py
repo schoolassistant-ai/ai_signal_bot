@@ -61,7 +61,7 @@ def test_exact_key_set_is_pinned():
     assert tuple(snap['models']) == se.MODEL_KEYS
     assert tuple(snap['models']['books'][0]) == se.BOOK_KEYS
     assert tuple(snap['research']) == se.RESEARCH_KEYS
-    assert se.TOP_KEYS == ('schema', 'generated_at', 'seq', 'account', 'positions', 'pnl', 'limits', 'flags', 'services', 'models', 'research', 'brain',
+    assert se.TOP_KEYS == ('schema', 'generated_at', 'seq', 'interval_s', 'account', 'positions', 'pnl', 'limits', 'flags', 'services', 'models', 'research', 'brain',
                            'calendar', 'costs', 'errors')
     assert se.POSITION_KEYS == ('symbol', 'side', 'age_h', 'sl_distance_pct', 'sl_on_exchange', 'unrealised_R')
 
