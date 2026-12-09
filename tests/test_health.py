@@ -268,7 +268,7 @@ def test_a_mocked_plain_tuple_result_still_works(monkeypatch):
 
 def test_csv_export_gets_the_three_new_columns_at_the_end(monkeypatch, tmp_path):
     monkeypatch.setattr(journal, 'CSV_PATH', str(tmp_path / 'x.csv'))
-    assert journal._CSV_COLUMNS[-3:] == ('entry_slippage_bps', 'commission_usd', 'funding_usd')
+    assert journal._CSV_COLUMNS[-4:] == ('entry_slippage_bps', 'commission_usd', 'funding_usd', 'exit_reason')
     sig = trades.new_signal('AAAUSDT', 'AAA', 0.01, 'LONG', T0, 100.0, 2.0, 0.5, 'AAAUSDT')
     sig.update({'live_status': 'closed', 'live_entry_price': 100.0, 'live_qty': 1.0, 'live_realized_pnl_usdt': 4.2,
                 'live_pnl_source': 'binance', 'live_realized_R': 0.42, 'live_opened_at': T0.isoformat(),
@@ -278,7 +278,18 @@ def test_csv_export_gets_the_three_new_columns_at_the_end(monkeypatch, tmp_path)
     import csv
     with open(path, encoding='utf-8') as f:
         rows = list(csv.reader(f))
-    assert rows[1][-3:] == ['12.5', '-0.7', '-0.1']
+    assert rows[1][-4:-1] == ['12.5', '-0.7', '-0.1'] and rows[1][-1] == ''          # exit_reason: blank when the exit legs were not recorded
+
+
+def test_csv_export_has_the_exit_reason(monkeypatch, tmp_path):
+    monkeypatch.setattr(journal, 'CSV_PATH', str(tmp_path / 'x.csv'))
+    sig = trades.new_signal('AAAUSDT', 'AAA', 0.01, 'LONG', T0, 100.0, 2.0, 0.5, 'AAAUSDT')
+    sig.update({'live_status': 'closed', 'live_entry_price': 100.0, 'live_qty': 1.0, 'live_realized_pnl_usdt': -4.2, 'live_pnl_source': 'binance',
+                'live_realized_R': -1.0, 'live_opened_at': T0.isoformat(), 'live_closed_at': (T0 + timedelta(hours=1)).isoformat(), 'live_exit_reason': 'SL'})
+    import csv
+    with open(journal.export_csv({'open': [], 'closed': [sig]}), encoding='utf-8') as f:
+        rows = list(csv.DictReader(f))
+    assert rows[0]['exit_reason'] == 'SL'
 
 
 # ---- the daily "صحة البوت" block ----

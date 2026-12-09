@@ -766,7 +766,7 @@ def account_pct(sig, pnl_usdt):
 CSV_PATH = os.path.join(config.DATA_DIR, 'trades_export.csv')
 _CSV_COLUMNS = ('section', 'date_local', 'symbol', 'side', 'entry', 'avg_exit', 'exit_plan',
                 'pnl_usd', 'pnl_source', 'roi_pct', 'account_pct', 'r', 'duration_hours',
-                'signal_id', 'order_ids', 'entry_slippage_bps', 'commission_usd', 'funding_usd')
+                'signal_id', 'order_ids', 'entry_slippage_bps', 'commission_usd', 'funding_usd', 'exit_reason')
 
 
 def _duration_hours(sig, start_field, end_field):
@@ -819,7 +819,7 @@ def _engine_row(sig, p, section):
                duration=_duration_hours(sig, f'{p}_opened_at', f'{p}_closed_at'),
                signal_id=sig['id'], order_ids=_order_ids_for(sig, p),
                slippage_bps=sig.get(f'{p}_entry_slippage_bps'), commission=sig.get(f'{p}_commission_usdt'),
-               funding=sig.get(f'{p}_funding_usdt'))
+               funding=sig.get(f'{p}_funding_usdt'), exit_reason=sig.get(f'{p}_exit_reason') or '')       # SL | TP1 | TP2 | TP3 | TP+TIME | TIME | PANIC | OTHER (blank = trade closed before the exit legs were recorded)
 
 
 def _manual_row(sig):
@@ -834,7 +834,7 @@ def _manual_row(sig):
                avg_exit=(trades.display_price(sig, sig.get('user_exit_price')) if sig.get('real_entry_price') is not None else sig.get('user_exit_price')), plan=trades.exit_plan(sig),      # A12: a real-matched row's entry is the futures fill, so its exit is shown futures-scale too
                pnl=pnl, source=source, roi=roi_pct(sig, prefix, pnl), acct=account_pct(sig, pnl),
                r=sig.get('user_R'), duration=_duration_hours(sig, 'user_taken_at', 'user_closed_at'),
-               signal_id=sig['id'], order_ids='')
+               signal_id=sig['id'], order_ids='', exit_reason='manual')
 
 
 def _rows_for_scope(st, scope):
@@ -947,5 +947,5 @@ def export_csv(st):
             writer.writerow([r['section'], date_local, r['symbol'], r['side'], r['entry'], r['avg_exit'],
                             r['plan'], r['pnl'], r['source'], r['roi'], r['acct'], r['r'], r['duration'],
                             r['signal_id'], r['order_ids'], r.get('slippage_bps'), r.get('commission'),
-                            r.get('funding')])
+                            r.get('funding'), r.get('exit_reason', '')])
     return CSV_PATH
