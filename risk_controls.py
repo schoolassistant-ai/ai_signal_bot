@@ -115,10 +115,21 @@ def max_total_open_risk(risk=None, trades=None):
     return (risk if risk is not None else config.RISK_PCT) * (trades if trades is not None else config.MAX_OPEN_LIVE)
 
 
+def _disable_stale_file():
+    """QA #15: with the flag off a saved override must not wait to come back later (e.g. 1.00 % x 10 re-applied weeks after the flag was switched off): rename it to .disabled."""
+    try:
+        if os.path.exists(_path()):
+            os.replace(_path(), _path() + '.disabled')
+            log.warning('risk override file renamed to .disabled (TELEGRAM_RISK_CONTROLS is off)')
+    except OSError as e:
+        log.warning('risk override file not renamed (%s)', e.__class__.__name__)
+
+
 def apply_startup():
     """Called once at startup, before the first cycle. With the flag off nothing is read or changed. Values outside the ceilings are ignored (logged)."""
     _capture_env()
     if not config.TELEGRAM_RISK_CONTROLS:
+        _disable_stale_file()
         return {}
     done, dropped = {}, []
     saved, env_at = _load(), _load_env_at()

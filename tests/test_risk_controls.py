@@ -17,6 +17,8 @@ def rc(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'MAX_OPEN_LIVE', 5)
     monkeypatch.setattr(RC, '_ENV', {})
     monkeypatch.setattr(RC, '_PENDING', {})
+    import telegram
+    monkeypatch.setattr(telegram, 'send', lambda *a, **k: 1)          # QA #14: no test in this file may reach the network (startup notice)
     sent = []
     return sent, (lambda t: sent.append(t) or len(sent))
 
@@ -259,3 +261,18 @@ def test_worst_case_without_a_balance_still_shows_percentages(rc, monkeypatch):
     monkeypatch.setattr(RC, '_balance', lambda: None)
     t = RC.worst_case_text('max_trades', 10)
     assert '%' in t and '$' not in t
+
+
+def test_flag_off_at_startup_disables_a_saved_override_file(rc, monkeypatch):
+    import os
+    sent, send = rc
+    RC.handle('/set_risk', ['0.15'], send)
+    RC.handle('/set_risk', ['0.15', 'confirm'], send)
+    assert os.path.exists(RC._path())
+    monkeypatch.setattr(config, 'TELEGRAM_RISK_CONTROLS', False)
+    assert RC.apply_startup() == {}
+    assert not os.path.exists(RC._path()) and os.path.exists(RC._path() + '.disabled')
+    monkeypatch.setattr(config, 'TELEGRAM_RISK_CONTROLS', True)                 # switched on again later with the same Railway values
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    monkeypatch.setattr(RC, '_ENV', {})
+    assert RC.apply_startup() == {} and config.RISK_PCT == 0.25                 # the old raise does not come back
