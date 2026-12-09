@@ -269,6 +269,13 @@ The brain never runs in the normal monthly path, so this section is TWO separate
 ## Result table (filled on 12-10 / 12-11)
 | # | Check | Result | Note / fix branch |
 |---|---|---|---|
+| 13 | risk controls drill on live | OPEN | needs Ahmed (steps in the QA report) |
+| 14 | non-owner | PASS (code + tests) | `tests/test_owner_gate.py`; the second-account test is replaced by it (Ahmed) |
+| 15 | sizing proof, last 20 live closes (export 2026-12-09 15:40 local) | PASS | SL exits (11 of 20): R -0.917 / median -1.023 / -1.074 (spread 0.16R); account % -0.321 to -0.376 against the 0.35 target (all within 8 %); no exit worse than -1.2R. Fees 0.01-0.05 $ per trade (0.53 $ over the 20). Funding small (largest 0.13 $ on WLFI). Balance implied about 325 $. **Entry slippage is 0.0 bps on all 20 rows, which is not believable: the column is probably not measured for these fills (open item for Lane A: check `_record_entry_slippage` against real fills)** |
+| 16 | FETCH_TIMING=feed | PARTIAL | `/weight` (48 h): 0 x 418, 0 x 429; the :01 and :02 minutes carry about 0-22 weight, :00 about 1360, :03-:05 about 1400-1900; counters "from the feed 0 / fell back 0" because the bot was just restarted by the train deploy: re-read after the 12:00 and 13:00 UTC cycles |
+| 17 | LIVE_DAILY_PROVISIONAL_R | OPEN | needs the next SL close (compare `/stats` within a minute and after the final income) |
+| 18 | BROADCAST_REALTIME | OPEN | needs the next signal's target / SL in the channel |
+| 20 | live vs champion-shadow | N/A as written | `/shadow` compares DIFFERENT models: the signals are not the same between models by design (6.3 % vs 17.4 % signal rate; 19 vs 25 trades; +0.43R vs +0.65R, difference under 2 SE). Both books share 13 gap hours of 173 (`missed_hours`) in 7 days: **new item to explain** (restarts and deploys this week?) |
 | 1a | commands | | |
 | 1b | owner-only | | |
 | 1c | flags | | |
