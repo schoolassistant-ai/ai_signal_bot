@@ -144,12 +144,12 @@ def live_rs(st):
     return [r for _, r in rows], [t for t, _ in rows]
 
 
-def _wf_ref(entry):
+def _wf_ref(entry, allow_cfg=False):
     s = ((entry or {}).get('wf') or {}).get('summary') or {}
     try:
         return float(s['mean_R']), 'wf', (float(s['trades_per_month']) if s.get('trades_per_month') else None)
     except (KeyError, TypeError, ValueError):
-        if config.DRIFT_REF_MEAN_R is not None and math.isfinite(config.DRIFT_REF_MEAN_R):                  # A53: the configured research reference
+        if allow_cfg and config.DRIFT_REF_MEAN_R is not None and math.isfinite(config.DRIFT_REF_MEAN_R):                  # A53: the configured research reference
             tpm = config.DRIFT_REF_TPM
             return float(config.DRIFT_REF_MEAN_R), 'cfg', (float(tpm) if tpm and math.isfinite(tpm) and tpm > 0 else None)
         return 0.0, 'zero', None
@@ -211,10 +211,10 @@ def run(st, now=None):
     rep = {'at': now.isoformat(timespec='seconds'), 'books': [], 'error': None}
     try:
         rs, times = live_rs(st)
-        ref, src, tpm = _wf_ref(_live_entry())
+        ref, src, tpm = _wf_ref(_live_entry(), allow_cfg=True)          # the configured research reference is for the live book and the champion's book only
         rep['books'].append(dict(book=LIVE, **evaluate(rs, ref, src, _count_30d(times, now) if tpm else None, tpm)))
         for b, brs, btimes, entry in shadow_books():
-            ref, src, tpm = _wf_ref(entry)
+            ref, src, tpm = _wf_ref(entry, allow_cfg=(b == 'champion'))
             rep['books'].append(dict(book=b, **evaluate(brs, ref, src, _count_30d(btimes, now) if tpm else None, tpm)))
     except Exception as e:  # noqa: BLE001
         rep['error'] = e.__class__.__name__
@@ -241,7 +241,7 @@ def report_text(rep, daily=False):
     for b in rep['books']:
         name = _book_name(b['book'])
         ref = f"{b['ref']:+.2f}R ({'من الاختبار' if b['ref_src'] == 'wf' else ('من بحث F0x (مرجع مُعدّ)' if b['ref_src'] == 'cfg' else 'صفر - مفيش مرجع')})"
-        if b['ref_src'] == 'cfg' and config.DRIFT_REF_STRESSED_R is not None:
+        if b['ref_src'] == 'cfg' and config.DRIFT_REF_STRESSED_R is not None and math.isfinite(config.DRIFT_REF_STRESSED_R):
             ref += f" | مجهد {config.DRIFT_REF_STRESSED_R:+.2f}R"
         if b['verdict'] == THIN:
             lines.append(f"{ICON[THIN]} {name}: {b['n']} صفقة بس - محتاج {MIN_N} على الأقل.")

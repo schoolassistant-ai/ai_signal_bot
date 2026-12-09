@@ -284,10 +284,11 @@ def test_configured_reference_used_only_without_wf(monkeypatch):
     monkeypatch.setattr(config, 'DRIFT_REF_MEAN_R', 0.0995)
     monkeypatch.setattr(config, 'DRIFT_REF_TPM', None)
     monkeypatch.setattr(config, 'DRIFT_REF_STRESSED_R', 0.0827)
-    assert drift._wf_ref(None) == (0.0995, 'cfg', None)
+    assert drift._wf_ref(None, allow_cfg=True) == (0.0995, 'cfg', None)
+    assert drift._wf_ref(None) == (0.0, 'zero', None)                                     # a challenger never uses it
     assert drift._wf_ref({'wf': {'summary': {'mean_R': 0.08, 'trades_per_month': 30}}}) == (0.08, 'wf', 30.0)     # the entry's own wf figure wins
     monkeypatch.setattr(config, 'DRIFT_REF_TPM', 40.0)
-    assert drift._wf_ref(None)[2] == 40.0
+    assert drift._wf_ref(None, allow_cfg=True)[2] == 40.0
     rep = dict(at='2026-12-09 10:00', books=[dict(book='live', n=70, ref=0.0995, ref_src='cfg', verdict=drift.OK if hasattr(drift, 'OK') else drift.THIN,
                                                    windows=[dict(n=70, mean=0.05, z=-0.3)], cusum=None, cusum_h=None, rate=None, reasons=[])])
     txt = drift.report_text(rep)
