@@ -66,3 +66,28 @@ def test_models_fields():
     assert live['role'] == 'live' and live['days'] is None and live['min_days'] is None
     assert sh['role'] == 'shadow' and sh['days'] == 10.0 and sh['trades_window'] == 35 and sh['min_days'] == 14.0 and sh['min_trades'] == 60
     assert tuple(sh) == se.BOOK_KEYS
+
+
+def test_send_returning_none_is_retried(tmp_path, monkeypatch):
+    p = _setup(tmp_path, monkeypatch)
+    assert NN.maybe_send(lambda t: None, p) == 0
+    got = []
+    assert NN.maybe_send(lambda t: got.append(t) or 7, p) == 2
+
+
+def test_state_write_failure_stops_the_flood(tmp_path, monkeypatch):
+    p = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(NN, '_save', lambda st: False)
+    got = []
+    assert NN.maybe_send(lambda t: got.append(t) or 7, p) == 1 and len(got) == 1
+
+
+def test_runner_cannot_flip_a_retired_book_back(tmp_path):
+    import registry
+    reg = registry.Registry(str(tmp_path)) if hasattr(registry, 'Registry') else None
+    if reg is None:
+        return
+    import pytest
+    reg._entries.append(dict(id='x1', status='retired'))
+    with pytest.raises(registry.RegistryError):
+        reg.set_status('x1', 'suspended', by='runner')

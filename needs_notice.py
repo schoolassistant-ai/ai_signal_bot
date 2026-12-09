@@ -28,6 +28,18 @@ def _load():
         return {}
 
 
+def _save(st):
+    try:
+        tmp = _state_path() + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(st, f)
+        os.replace(tmp, _state_path())
+        return True
+    except OSError as e:
+        log.warning('needs-notice state not saved (%s)', e.__class__.__name__)
+        return False
+
+
 def pending_items(path=None):
     out = []
     try:
@@ -47,7 +59,7 @@ def message(r):
 
 
 def maybe_send(send, path=None):
-    """send(text) -> bool-ish. Returns the number sent. Marks an item only after a successful send."""
+    """send(text) -> a truthy message id on success, None/False on failure. Returns the number sent. Marks an item (and saves) only after a successful send."""
     try:
         if not config.NEEDS_AHMED_NOTICE:
             return 0
@@ -60,15 +72,12 @@ def maybe_send(send, path=None):
             h = hashlib.sha1((r.get('note') or '').encode('utf-8')).hexdigest()[:12]
             if not key or st.get(key) == h:
                 continue
-            if send(message(r)) is False:
+            if not send(message(r)):                    # telegram.send returns a message id, or None on a failure: retried next hour
                 continue
             st[key] = h
             sent += 1
-        if sent:
-            tmp = _state_path() + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(st, f)
-            os.replace(tmp, _state_path())
+            if not _save(st):                           # the state could not be saved: stop, so the next run cannot re-send a flood
+                break
         return sent
     except Exception as e:  # noqa: BLE001
         log.warning('needs-notice failed (%s)', e.__class__.__name__)

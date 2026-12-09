@@ -278,6 +278,8 @@ class Registry:
                 raise RegistryError('the champion is read-only here')
             if by == 'runner' and status != 'suspended':
                 raise RegistryError('the shadow runner may only suspend a challenger')
+            if by == 'runner' and e['status'] != 'challenger':
+                raise RegistryError('the shadow runner may only suspend an active challenger (a retired book stays retired)')
             old = e['status']
             e['status'] = status
             try:

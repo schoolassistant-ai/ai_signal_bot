@@ -1451,8 +1451,12 @@ def _cmd_retire_model(m):
         telegram.send('الاستخدام: /retire_model <الاسم> ثم /retire_model <الاسم> confirm (بيوقّف كتاب الظل بس، مش التداول الحقيقي)')
         return
     rid = parts[1]
-    reg = _promo_registry()
-    e = reg.get(rid)
+    try:
+        reg = _promo_registry()
+        e = reg.get(rid)
+    except Exception as ex:  # noqa: BLE001
+        telegram.send(f'السجل مش متاح: {html.escape(ex.__class__.__name__)}')
+        return
     if e is None or e.get('status') not in ('challenger', 'suspended'):
         telegram.send(f"{html.escape(rid)}: مش مرشّح ظل شغّال (الموجود: " + (html.escape(str(e['status'])) if e else 'مفيش') + '). الموديل النشط مبيتوقفش من هنا.')
         return
