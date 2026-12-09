@@ -689,3 +689,237 @@ def test_entry_checks2_one_population_and_the_run_stress_and_losing_stops_only()
     # a stop that follows a banked TP1 is not a "stop-loss exit" of the streak: R > 0 with Rs < Rb
     tk, sk = BR.portfolio_brake(np.array([0, 1, 8]), np.array([1, 2, 3]), np.array([3, 3, 3]), np.ones(3), np.array([-1, -1, -1]), np.array([False, False, False]), 2, 12)
     assert not sk.any()
+
+
+# ------------------------------------------------------------------------------------------------ G-PANEL (gpanel.py)
+def _gp_raw(n_h=24 * 420, n_coin=14, seed=21):
+    r = np.random.RandomState(seed)
+    grid0 = 1_700_000_000_000 - (1_700_000_000_000 % 3_600_000)
+    raw = {}
+    for i, s in enumerate(['BTCUSDT', 'ETHUSDT'] + [f'C{k}USDT' for k in range(n_coin - 2)]):
+        c = 100 * np.exp(np.cumsum(r.randn(n_h) * 0.01))
+        vol = np.full(n_h, 1e6)
+        raw[s] = np.column_stack([grid0 + np.arange(n_h) * 3_600_000, c, c, c, c, np.zeros(n_h), vol])
+    return raw, grid0, n_h
+
+
+def _nan_eq(a, b):
+    return np.array_equal(np.isnan(a), np.isnan(b)) and np.allclose(a[~np.isnan(a)], b[~np.isnan(b)], rtol=1e-12, atol=1e-12)
+
+
+def test_gpanel_columns_are_as_of_the_hour_nothing_after_it_is_read():
+    import gpanel as GP
+    raw, g, n_h = _gp_raw()
+    tier = 5e6 / 24 * 0                                                # every coin is eligible
+    full = GP.panel_hourly(raw, g, n_h, None, tier)
+    assert tuple(full) == GP.PANEL_COLS and len(GP.PANEL_COLS) == 12
+    cut = 24 * 300 + 7
+    short = {s: a[:cut] for s, a in raw.items()}                        # the future removed
+    part = GP.panel_hourly(short, g, cut, None, tier)
+    for c in GP.PANEL_COLS:
+        assert _nan_eq(full[c][:cut], part[c]), c                      # every value up to the cut is the same with and without the future
+    spiked = {s: a.copy() for s, a in raw.items()}
+    h = 24 * 200 + 5
+    for s in ('BTCUSDT', 'ETHUSDT', 'C0USDT'):
+        spiked[s][h + 1:, 4] *= 3.0                                     # a regime break from hour h + 1 on
+    sp = GP.panel_hourly(spiked, g, n_h, None, tier)
+    for c in GP.PANEL_COLS:
+        assert _nan_eq(full[c][:h + 1], sp[c][:h + 1]), c               # nothing at or before h moved
+
+
+def test_gpanel_returns_daily_ema_on_completed_days_and_the_breadth_rule():
+    import gpanel as GP
+    n_h = 24 * 10
+    g = 1_700_000_000_000 - (1_700_000_000_000 % 86_400_000)            # midnight-aligned grid
+    c = np.arange(1.0, n_h + 1.0)                                       # close(h) = h + 1
+    assert np.allclose(GP.ret_pct(c, 2)[2:], (c[2:] / c[:-2] - 1) * 100) and np.isnan(GP.ret_pct(c, 2)[:2]).all()
+    e = GP.daily_ema_prev(c, g, 3)
+    d_close = np.array([24.0 * (d + 1) for d in range(10)])             # last close of each day
+    want = GP.ema_days(d_close, 3)
+    assert np.isnan(e[:24 * 3]).all()                                   # 3 completed days needed: day 3 is the first with an EMA of days 0..2
+    for h in (24 * 3, 24 * 3 + 11, 24 * 3 + 23):
+        assert e[h] == want[2]                                          # constant within the day, = the EMA of the completed days before it
+    assert e[24 * 4] == want[3] and e[24 * 4] != e[24 * 3]
+    # breadth: 12 coins, 11 rise and 1 falls every hour -> 11 / 12; with only 9 eligible (volume tier) -> NaN
+    raw = {}
+    for k in range(12):
+        cc = np.cumprod(np.full(n_h, 1.01)) if k < 11 else np.cumprod(np.full(n_h, 0.99))
+        vol = np.full(n_h, 1e6 if k < 9 else 1.0)
+        raw[f'C{k}USDT'] = np.column_stack([g + np.arange(n_h) * 3_600_000, cc, cc, cc, cc, np.zeros(n_h), vol])
+    b = GP.breadth(raw, None, g, n_h, 0.0)
+    assert np.isnan(b[1][:1]).all() and abs(b[1][30] - 11 / 12) < 1e-12 and abs(b[4][30] - 11 / 12) < 1e-12 and np.isnan(b[4][:4]).all()
+    b9 = GP.breadth(raw, None, g, n_h, 24 * 1e6)                        # only the 9 coins with 1e6 / h volume pass the 24 h tier
+    assert np.isnan(b9[1][48:]).all()                                   # 9 < MIN_BREADTH
+    member = {f'C{k}USDT': np.ones(n_h, bool) for k in range(12)}
+    member['C0USDT'][:] = False                                         # a non-member never counts
+    bm = GP.breadth(raw, member, g, n_h, 0.0)
+    assert abs(bm[1][30] - 10 / 11) < 1e-12
+
+
+def test_gpanel_augment_maps_every_row_to_its_hour_and_keeps_the_rest():
+    import gpanel as GP
+    n_h = 50
+    panel = {c: np.arange(n_h, dtype=np.float64) + 100 * i for i, c in enumerate(GP.PANEL_COLS)}
+    D = dict(X=np.arange(12, dtype=np.float32).reshape(6, 2), hidx=np.array([3, 3, 9, 20, 20, 49]), feats=['a', 'b'], cid=np.zeros(6, np.int32), coins=['x'])
+    D2 = GP.augment(D, panel)
+    assert D2['X'].shape == (6, 14) and D2['feats'] == ['a', 'b'] + list(GP.PANEL_COLS)
+    assert np.array_equal(D2['X'][:, :2], D['X']) and D['X'].shape == (6, 2) and D['feats'] == ['a', 'b']
+    assert D2['X'][2, 2] == 9 and D2['X'][5, 3] == 49 + 100 and D2['X'][0, 2] == D2['X'][1, 2] == 3        # the hour's value, the same for every coin
+    assert D2['X'].dtype == np.float32 and D2['cid'] is D['cid']
+    with pytest.raises(GP.GPanelStop):
+        GP.augment(dict(D, hidx=np.array([0, 1, 2, 3, 4, 50])), panel)
+    g = GP.gain_share({'L': np.array([1.0, 1.0] + [0.5] * 12), 'S': np.array([2.0, 0.0] + [0.0] * 12)}, 2)
+    assert g['L'] == round(6.0 / 8.0, 4) and g['S'] == 0.0
+
+
+def test_gpanel_study_verdict_and_r0_on_fake_windows(monkeypatch):
+    import gpanel as GP
+    base, _ = _synthetic_window(seed=3)
+    better, _ = _synthetic_window(seed=3)
+    sA, mA = better['sims']['base']
+    calls = []
+
+    def fake_build(k, sd, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h):
+        calls.append((k, sd, len(D['feats'])))
+        return base if len(D['feats']) == 2 else better                 # the arm has 2 + 12 features
+    monkeypatch.setattr(BR, 'build_window', fake_build)
+    D = dict(feats=['a', 'b'])
+    D2 = dict(feats=['a', 'b'] + list(GP.PANEL_COLS))
+    L, res = GP.run_gpanel(D, D2, None, None, 0, [(0, 100), (100, 700)], 5e6, 0.03, None, None, lambda i: None, ['2020H1', '2020H2'], None, 2, 72, (7, 11), log=lambda *a: None)
+    assert len(calls) == 2 * 2 * 2 + GP.R0_SHUFFLES                                             # control + arm per window and seed, plus the shuffled refits
+    assert any('G-PANEL VERDICT' in x for x in L) and sum('R-0 shuffled-target refit' in x for x in L) == GP.R0_SHUFFLES
+    assert res['verdict'] in ('NO EVIDENCE', 'PASS', 'FRAGILE', 'WORSE') or res['verdict'].startswith('STOP')
+    assert any('ii lb95 of the paired difference > 0' in x for x in L)                            # the gate of Ahmed's answer 3
+    assert 'stress' in ' '.join(L)
+
+
+def test_gpanel_switch_is_off_by_default_and_needs_the_pin(tmp_path):
+    assert M.make_cfg(env={}, workdir=str(tmp_path))['gpanel'] is False
+    cfg = M.make_cfg(env={'MONTHLY_GPANEL': 'true'}, workdir=str(tmp_path))
+    assert cfg['gpanel'] is True and M.brain_cfg(cfg, env={})['gpanel'] is False
+    assert M._gpanel(None, None, 0, [(0, 1)], dict(cfg, pit_universe=False), 0.0, None, print, None).startswith('G-PANEL: NOT RUN')
+
+
+def test_gpanel_stage_runs_end_to_end_on_the_tiny_world(world, tmp_path, monkeypatch):
+    import gpanel as GP
+    raw = world['raw']
+    assert 'BTCUSDT' in raw and 'ETHUSDT' in raw
+    src = (list(raw), lambda s: raw.get(s))
+    import rmodel_research as RM
+    monkeypatch.setattr(RM, 'CHECK_MIN_ROWS', 2)
+    monkeypatch.setattr(S1, 'N_WINDOWS', 2)
+    monkeypatch.setattr(GP, 'R0_SHUFFLES', 1)
+    monkeypatch.setattr(GP, 'MIN_BREADTH', 3)
+    monkeypatch.setattr(S1, 'MIN_FIT_TRADES', 10)
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), report_only=True, gpanel=True, brain_test_unpinned=True, pseries_fut_source=src, batch2=False,
+                  stability_windows=0, stop_slip_r=0.03)
+    r = M.run_monthly(cfg, loader=loader_for(raw), s3=StoreS3(), notify=lambda t: None, log=lambda *a: None)
+    d = r['digest']
+    assert 'G-PANEL (report only' in d, d[-3000:]
+    for s in ('IMPROVEMENT criteria', 'R-0 shuffled-target refit 1/1', 'G-PANEL VERDICT', 'share of the total gain'):
+        assert s in d, (s, d[d.index('G-PANEL'):][:4000])
+
+
+# ------------------------------------------------------------------------------------------------ windowed feature parity (window_parity.py)
+def test_a_full_history_row_equals_the_prefix_row_so_only_the_window_start_can_differ():
+    import features as F
+    import window_parity as WP
+    from monthly_job import to_frame
+    r = np.random.RandomState(4)
+    n = 1500
+    c = 100 * np.exp(np.cumsum(r.randn(n) * 0.01))
+    a = np.column_stack([1_700_000_000_000 + np.arange(n) * 3_600_000, c, c * 1.004, c * 0.996, c, np.ones(n) * 5.0, np.ones(n) * 5e6])
+    btc = F.btc_frame(to_frame(a))
+    full = F.coin_features(to_frame(a), btc, with_labels=False)
+    k = 1100
+    pre = F.coin_features(to_frame(a[:k + 1]), F.btc_frame(to_frame(a[:k + 1])), with_labels=False)
+    cols = [f for f in full.columns if f not in ('time', 'close_t', 'atr')]
+    assert np.allclose(full.iloc[k][cols].to_numpy(float), pre.iloc[-1][cols].to_numpy(float), rtol=1e-9, atol=1e-9, equal_nan=True)   # nothing after bar k enters the row
+    assert 'WINDOWS' in dir(WP) and 2500 in WP.WINDOWS and 1500 in WP.WINDOWS
+
+
+def test_window_parity_report_on_the_tiny_world(world, monkeypatch):
+    import window_parity as WP
+    raw = world['raw']
+    syms = list(raw)
+    import monthly_job as MJ
+    feats = MJ.base_features(MJ.bundled_meta()['features']) + list(MJ.F.XS_FEATURES)
+    D, _xs_in, _xs = MJ.build_dataset(raw, feats, int(min(a[0, 0] for a in raw.values())))
+    D['feats'] = feats
+    n_bars = min(len(a) for a in raw.values())
+    L, res = WP.run_parity(D, raw, None, windows=(400, 600), n_rows=20, log=lambda *a: None)
+    if res['rows'] == 0:
+        pytest.skip(f'tiny world ({n_bars} bars) has no row with 600 bars of history')
+    assert L[0].startswith('WINDOW PARITY') and set(res['windows']) == {400, 600} and any(x.startswith('W = 400') for x in L)
+
+
+def test_gpanel_r0_failure_stops_the_verdict_and_the_gate_has_no_return_criterion(monkeypatch):
+    import gpanel as GP
+    base, _ = _synthetic_window(seed=3)
+    other, _ = _synthetic_window(seed=8)
+    state = {'n': 0}
+
+    def fake_build(k, sd, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h):
+        if len(D['feats']) == 2:
+            return base
+        if wf_fn == 'SHUF':                                                                   # the shuffled-target refit "beats" the control: a leak signature
+            b = dict(base, books={a: dict(base['books'][a], sim=dict(base['books'][a]['sim'], R=np.asarray(base['books'][a]['sim']['R']) + 0.5)) for a in ('base', 'stress')})
+            return b
+        return other
+    monkeypatch.setattr(BR, 'build_window', fake_build)
+    D, D2 = dict(feats=['a', 'b']), dict(feats=['a', 'b'] + list(GP.PANEL_COLS), X=np.zeros((4, 14), np.float32))
+    L, res = GP.run_gpanel(D, D2, None, None, 0, [(0, 100), (100, 700)], 5e6, 0.03, None, None, lambda i: 'SHUF', ['2020H1', '2020H2'], None, 2, 72, (7,), log=lambda *a: None)
+    assert res['verdict'].startswith('STOP') and any('FAILED' in x for x in L)
+    assert not any('vi return' in x for x in L) and any('vi trades/month' in x or 'vii trades' in x for x in L)
+
+
+def test_gpanel_truncation_with_members_a_volume_tier_and_an_unaligned_grid():
+    import gpanel as GP
+    raw, g0, n_h = _gp_raw(n_h=24 * 300, n_coin=16, seed=5)
+    g = g0 + 7 * 3_600_000                                                                     # a grid that does not start at midnight (07:00 UTC)
+    for a in raw.values():
+        a[:, 0] += 7 * 3_600_000
+    r = np.random.RandomState(1)
+    member = {s: (r.rand(n_h) < 0.9) for s in raw}
+    for k, s in enumerate(raw):
+        raw[s][:, 6] = 1e6 * (1 + (k % 3))                                                     # 1 / 2 / 3 M per hour: the 36 M tier keeps the 2 and 3 M coins
+    tier = 36e6
+    full = GP.panel_hourly(raw, g, n_h, member, tier)
+    cut = 24 * 200 + 5
+    part = GP.panel_hourly({s: a[:cut] for s, a in raw.items()}, g, cut, {s: m[:cut] for s, m in member.items()}, tier)
+    for c in GP.PANEL_COLS:
+        assert _nan_eq(full[c][:cut], part[c]), c
+    # independent reference of the daily EMA on the unaligned grid: closes of whole UTC days, completed days only
+    bt = raw['BTCUSDT']
+    day = (bt[:, 0].astype(np.int64)) // 86_400_000
+    closes = {}
+    for t, cl, d in zip(bt[:, 0], bt[:, 4], day):
+        closes[int(d)] = cl
+    days = sorted(closes)
+    e = GP.ema_days(np.array([closes[d] for d in days]), 50)
+    h = 24 * 120 + 3
+    d_h = int(bt[h, 0]) // 86_400_000
+    want = (bt[h, 4] / e[days.index(d_h - 1)] - 1) * 100
+    assert abs(full['btc_d_ema50d'][h] - want) < 1e-9
+
+
+def test_gpanel_columns_on_real_build_dataset_rows_equal_the_raw_close_ratio(world):
+    import gpanel as GP
+    import monthly_job as MJ
+    raw = world['raw']
+    feats = MJ.base_features(MJ.bundled_meta()['features']) + list(MJ.F.XS_FEATURES)
+    g = int(min(a[0, 0] for a in raw.values()))
+    D, _x, _y = MJ.build_dataset(raw, feats, g)
+    D['feats'] = feats
+    n_h = int(D['hidx'].max()) + 1
+    panel = GP.panel_hourly(raw, g, n_h, None, 0.0)
+    D2 = GP.augment(D, panel)
+    i = len(D['feats']) + GP.PANEL_COLS.index('btc_ret1')
+    j = len(D['feats']) + GP.PANEL_COLS.index('eth_ret6')
+    btc, eth = raw['BTCUSDT'], raw['ETHUSDT']
+    for r in np.random.RandomState(0).choice(len(D['tms']), 30, replace=False):
+        t = int(D['tms'][r])
+        kb, ke = int(np.searchsorted(btc[:, 0], t)), int(np.searchsorted(eth[:, 0], t))
+        if kb >= 1 and ke >= 6 and int(btc[kb, 0]) == t and int(eth[ke, 0]) == t:
+            assert abs(D2['X'][r, i] - (btc[kb, 4] / btc[kb - 1, 4] - 1) * 100) < 1e-3
+            assert abs(D2['X'][r, j] - (eth[ke, 4] / eth[ke - 6, 4] - 1) * 100) < 1e-3
