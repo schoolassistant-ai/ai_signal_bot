@@ -7,6 +7,8 @@ import html
 import json
 import logging
 import os
+import re
+from datetime import date, datetime, timedelta, timezone
 
 import config
 
@@ -40,32 +42,62 @@ def _save(st):
         return False
 
 
-def pending_items(path=None):
+def pending_items(path=None, today=None):
     out = []
+    today = today or datetime.now(timezone.utc).date()
     try:
         with open(path or QUEUE, encoding='utf-8', newline='') as f:
             for r in csv.DictReader(f):
-                if (r.get('needs_ahmed') or '').strip().lower() == 'yes' or (r.get('status') or '').strip().upper() == 'WAITING_AHMED':
+                st = (r.get('status') or '').strip().upper()
+                if st in ('DONE', 'REJECTED', 'DROPPED'):                          # a finished item never notifies (Q-009 after its run)
+                    continue
+                if (r.get('needs_ahmed') or '').strip().lower() == 'yes' or st == 'WAITING_AHMED':
+                    due = _due(r.get('eta'))
+                    if due is not None and today < due - timedelta(days=1):         # a future due date: only from one day before it
+                        continue
                     out.append(r)
     except OSError:
         pass
     return out
 
 
+def _due(eta):
+    try:
+        return datetime.strptime((eta or '').strip()[:10], '%Y-%m-%d').date()
+    except ValueError:
+        return None                                                                 # '-' or empty = no due date
+
+
+REC_WORD = 'توصية Claude:'
+
+
+def _arabic_part(note):
+    """Lane B's note = English research text, then ' || ', then the Egyptian Arabic decision text 'قرار أحمد (...): <what> توصية Claude: <recommendation>'."""
+    return note.split('||', 1)[1].strip() if '||' in note else ''
+
+
 def message(r):
-    note = (r.get('note') or '').strip()
-    return (f"🔔 <b>محتاج قرارك</b> ({html.escape(r.get('id') or '?')})\n{html.escape((r.get('title') or '').strip())}\n"
-            f"{html.escape(note[:700])}\n(القرار + التوصية في الملاحظة فوق. الردّ بقرارك لـ Claude.)")
+    """Short Egyptian Arabic, two lines: what is needed + Claude's recommendation (taken from the Arabic part after '||' in the note). Without an Arabic part a
+    fixed Arabic line is sent: no English research text."""
+    head = f"🔔 <b>محتاج قرارك</b> ({html.escape(r.get('id') or '?')})"
+    ar = _arabic_part(r.get('note') or '')
+    if ar:
+        need, _, rec = ar.partition(REC_WORD)
+        out = head + chr(10) + 'المطلوب: ' + html.escape(need.strip()[:300])
+        if rec.strip():
+            out += chr(10) + REC_WORD + ' ' + html.escape(rec.strip()[:300])
+        return out
+    return head + ' - اسأل Claude عن التفاصيل والتوصية.'
 
 
-def maybe_send(send, path=None):
+def maybe_send(send, path=None, today=None):
     """send(text) -> a truthy message id on success, None/False on failure. Returns the number sent. Marks an item (and saves) only after a successful send."""
     try:
         if not config.NEEDS_AHMED_NOTICE:
             return 0
         st = _load()
         sent = 0
-        for r in pending_items(path):
+        for r in pending_items(path, today):
             if sent >= MAX_PER_RUN:
                 break
             key = r.get('id') or ''
