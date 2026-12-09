@@ -124,6 +124,13 @@ The brain never runs in the normal monthly path, so this section is TWO separate
 - **Pass when:** the TEST page arrives in Telegram AND healthchecks shows the check as failed; then a normal ping brings it back to up.
 - **Why a test switch is needed:** the real dead-man only fires on day 3 (03:00–06:00) or on day 2 after 06:00, and `MONTHLY_FORCE_RUN` skips it.
 
+**5d. `MONTHLY_BATCH2` (Lane B finding 2026-12-09, checked in monthly_job.py on master 3c23a3b)**
+- The batch2 block (rolling starts, SL variants, funding, caps) sits inside `if cfg.get('report_only')`, which returns status `report_only` before the 'fit' stage.
+  - The NORMAL monthly retrain (`MONTHLY_REPORT_ONLY` unset) never runs batch2, whatever `MONTHLY_BATCH2` says.
+  - The brain auto month forces batch2 off.
+  - Only a by-hand report-only run (`MONTHLY_REPORT_ONLY=true`) runs it, and today it does so by default (several extra stages).
+- Today: default ON (`false` skips). After Lane B's next branch (LOW, trainer only; Ahmed confirms first): default OFF, `MONTHLY_BATCH2=true` turns it on.
+- **Check:** a report-only run without the variable prints no batch2 stage in the G5 lines; with `=true` it does. The normal day-2 run is unaffected either way, so there is nothing to check on day 2.
 ### 6. The brain every month by itself (LB)
 - **Stays on permanently:** `MONTHLY_BRAIN_AUTO=true`, with the trainer cron `20 3 2,3,4,5 * *`. Both are Ahmed's decisions. Day 4 is the brain month; day 5 is the brain's dead-man check.
   - **Push rule that follows:** no master push 03:00–06:00 UTC on days 2, 3, 4 and 5 of each month.
