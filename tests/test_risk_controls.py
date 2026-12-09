@@ -102,7 +102,7 @@ def test_startup_reapplies_within_ceilings_and_ignores_others(rc, monkeypatch):
     monkeypatch.setattr(RC, '_ENV', {})
     assert RC.apply_startup() == {'RISK_PCT': 0.15} and config.RISK_PCT == 0.15
     with open(RC._path(), 'w') as f:
-        json.dump({'set': {'RISK_PCT': 5.0, 'LEVERAGE': 'x', 'MAX_OPEN_LIVE': 7, 'DAILY_LOSS_LIMIT_R': 99}}, f)
+        json.dump({'set': {'RISK_PCT': 5.0, 'LEVERAGE': 'x', 'MAX_OPEN_LIVE': 7, 'DAILY_LOSS_LIMIT_R': 99}, 'env_at': {'RISK_PCT': 0.25, 'LEVERAGE': 5.0, 'MAX_OPEN_LIVE': 5}}, f)
     monkeypatch.setattr(config, 'RISK_PCT', 0.25)
     monkeypatch.setattr(RC, '_ENV', {})
     assert RC.apply_startup() == {'MAX_OPEN_LIVE': 7} and config.RISK_PCT == 0.25 and config.DAILY_LOSS_LIMIT_R == 3.0     # out of range / junk / other names ignored
@@ -197,3 +197,36 @@ def test_corrupt_override_file_is_ignored_with_a_warning(rc, caplog):
     with caplog.at_level('WARNING'):
         assert RC.apply_startup() == {}
     assert 'unreadable' in caplog.text
+
+
+def test_reset_restores_the_railway_env_value_not_the_code_default(rc, monkeypatch):
+    """Railway RISK_PCT=0.35 (code default 0.25): /reset_risk and a removed override give 0.35 back, never 0.25."""
+    import os
+    sent, send = rc
+    monkeypatch.setattr(config, 'RISK_PCT', 0.35)                          # what the process started with = the Railway value
+    monkeypatch.setattr(RC, '_ENV', {})
+    RC.handle('/set_risk', ['0.2'], send)
+    RC.handle('/set_risk', ['0.2', 'confirm'], send)
+    assert config.RISK_PCT == 0.2
+    RC.handle('/reset_risk', ['confirm'], send)
+    assert config.RISK_PCT == 0.35 and not os.path.exists(RC._path())
+    # the override file deleted while running: reset still restores the env value
+    RC.handle('/set_risk', ['0.2'], send)
+    RC.handle('/set_risk', ['0.2', 'confirm'], send)
+    os.remove(RC._path())
+    assert RC.handle('/reset_risk', [], send) == 'staged'
+    assert RC.handle('/reset_risk', ['confirm'], send) == 'reset' and config.RISK_PCT == 0.35
+    # a restart with the override file gone: the env value is what the process has
+    monkeypatch.setattr(RC, '_ENV', {})
+    assert RC.apply_startup() == {} and config.RISK_PCT == 0.35
+
+
+def test_an_old_override_file_without_env_at_is_dropped(rc, monkeypatch):
+    sent, send = rc
+    import telegram
+    monkeypatch.setattr(telegram, 'send', lambda t, *a, **k: 1)
+    monkeypatch.setattr(config, 'RISK_PCT', 0.35)
+    monkeypatch.setattr(RC, '_ENV', {})
+    with open(RC._path(), 'w') as f:
+        json.dump({'version': 1, 'set': {'RISK_PCT': 0.8}}, f)
+    assert RC.apply_startup() == {} and config.RISK_PCT == 0.35

@@ -126,7 +126,7 @@ def apply_startup():
         raw = saved.get(attr)
         if raw is None:
             continue
-        if attr in env_at and env_at[attr] != _ENV[attr]:
+        if env_at.get(attr) != _ENV[attr]:                          # a missing / unknown env_at is treated as changed: the override is dropped (fail closed)
             dropped.append(attr)                                    # the Railway value changed since the override: the newer env decision wins
             continue
         try:
@@ -249,8 +249,18 @@ def _handle(command, args, send, now):
     return 'applied'
 
 
+def _active_overrides():
+    """Attributes to restore: those in the saved file AND those whose live value differs from the Railway value (a file deleted / unreadable while running must not leave
+    an override alive in memory)."""
+    out = dict(_load())
+    for attr, *_rest in CONTROLS.values():
+        if getattr(config, attr) != _ENV[attr]:
+            out.setdefault(attr, getattr(config, attr))
+    return out
+
+
 def _reset(args, send, now):
-    overrides = _load()
+    overrides = _active_overrides()
     if not overrides:
         send('/reset_risk: مفيش تعديل شغال - القيم من Railway.')
         return 'nothing'
