@@ -200,7 +200,7 @@ def test_brain_schedule_cfg_main_and_dead_man(tmp_path):
     assert M.brain_schedule(wd, env=dict(on, MONTHLY_FORCE_RUN='true'), now=t4)[0] is False   # a forced run is the normal path
     assert M.brain_schedule(wd, env=dict(on, MONTHLY_BRAIN_AUTO_NOW='true'), now=t4 - 9 * DAY)[0] is True
     c = M.brain_cfg(cfg_for(tmp_path, publish=True, pseries=True, batch2=True), env={}, now=t4)
-    assert c['report_only'] and not c['publish'] and c['pit_universe'] and c['pit_exclude'] and c['end_ms'] == S1.PINNED_END_MS and c['stability_windows'] == S1.N_WINDOWS
+    assert c['report_only'] and not c['publish'] and c['pit_universe'] and c['pit_exclude'] and c['end_ms'] == BR.month_end_ms('2027-01') and c['stability_windows'] == S1.N_WINDOWS
     assert not c['pseries'] and not c['batch2'] and c['brain_auto'] and c['brain_month'] == '2027-01' and c['max_rss_mb'] == 5300
     sent = []
     assert M.brain_main(cfg_for(tmp_path), sent.append, now=t4, run=lambda c, **k: dict(status='report_only', digest='BRAIN: STOPPED - x', batch2={'brain': None})) == 1
@@ -269,6 +269,7 @@ def test_the_auto_month_freezes_to_the_bucket_before_running_and_a_retry_reuses_
     keys = [k for k, _ in s3.puts]
     first_result = min(i for i, k in enumerate(keys) if not k.startswith('research/brain/2027-01/frozen/'))
     assert keys[first_result - 1] == 'research/brain/2027-01/frozen/month.json'                 # the whole frozen record is in the bucket before any result
+    assert 'BRAIN CUMULATIVE LOOKS' in d and 'sealed forward holdout' in d
     for s in ('BRAIN LOSS AUTOPSY', 'clusters scanned', 'BRAIN 2027-01: 3 idea(s) verified', 'F-FILTER confirmation segment', 'BRAIN VERDICTS', 'BRAIN WINNERS'):
         assert s in d, (s, d[d.index('BRAIN AUTO'):][:6000])
     assert r['batch2']['brain']['upload_ok'] is True and keys[-1] == 'research/brain/index.json' and keys[-2] == 'research/brain/latest.json'
@@ -277,6 +278,7 @@ def test_the_auto_month_freezes_to_the_bucket_before_running_and_a_retry_reuses_
     assert summ['autopsy']['tested'] > 0 and [x['family'] for x in summ['ideas']].count('F-FILTER') >= 1
     lr = list(csv.DictReader(io.StringIO(s3.store['research/brain/2027-01/ledger_rows.csv'].decode())))
     assert len(lr) == 3 and all(x['status'] in ('DONE', 'NOT COMPLETED') for x in lr)
+    assert all('cumulative looks' in x['note'] for x in lr) and json.loads(s3.store['research/brain/2027-01/summary.json'])['cumulative_looks']['ideas'] == 3
     r2 = M.run_monthly(dict(cfg, workdir=str(tmp_path / 'b')), loader=loader_for(raw), s3=s3, notify=lambda t: None, log=lambda *a: None)
     assert 'already has results in the bucket' in r2['digest']                                  # a month runs once
     del s3.store['research/brain/2027-01/summary.json']                                         # a crash after the freeze: the retry reuses the frozen month
@@ -428,3 +430,106 @@ def test_cooldown_winner_is_listed_as_not_shadowable_until_a_research_pass():
     res = dict(month='2026-12', verdicts={it['id']: dict(RR='-', IMP='PASS')}, holm_p={}, filter_rules={})
     w = BR.winners(res, [it])
     assert w['winners'] == [] and w['not_shadowable'][0]['family'] == 'F-COOLDOWN' and 'not shadowable' in w['not_shadowable'][0]['note']
+
+
+# ---------------------------------------------------------------------------------------------------------------- QA fixes 2026-12-09 (Lane B, Ahmed approved)
+def test_month_end_ms_2026_12_keeps_the_gate0_pin_and_later_months_end_at_their_own_start():
+    import calendar
+    assert BR.month_end_ms('2026-12') == 1796169600000 == S1.PINNED_END_MS and BR.month_end_ms('2026-11') == 1796169600000
+    assert BR.month_end_ms('2027-01') == calendar.timegm((2027, 1, 1, 0, 0, 0)) * 1000 and BR.month_end_ms('2027-02') == calendar.timegm((2027, 2, 1, 0, 0, 0)) * 1000
+    assert BR.month_end_ms('2028-12') == calendar.timegm((2028, 12, 1, 0, 0, 0)) * 1000
+    for bad in ('', '2027-1', 'x', None):
+        with pytest.raises(BR.BrainStop):
+            BR.month_end_ms(bad)
+
+
+def test_templates_render_the_month_end_and_the_frozen_2026_12_prereg_text_is_unchanged():
+    for f in ('F-SIZE', 'F-FILTER', 'F-COOLDOWN'):
+        t = open(os.path.join(BR.TEMPLATES, f + '.md'), encoding='utf-8').read()
+        assert 'MONTHLY_END_MS={{end_ms}}' in t and '1796169600000' in t.splitlines()[2] and BR.FROZEN_MARK in t      # v2 note names the old pin; the marker line is kept
+    idea = dict(family='F-SIZE', params=dict(confidence=1, concentration=0, regime=0, drawdown=0), source='t', evidence='e')
+    tdir = os.path.join(BR.TEMPLATES)
+    t = open(os.path.join(tdir, 'F-SIZE.md'), encoding='utf-8').read()
+    assert 'MONTHLY_END_MS=1796169600000,' in BR.render(t, dict(idea, id='A-2026-12-09'), '2026-12', 1)
+    assert f'MONTHLY_END_MS={BR.month_end_ms("2027-01")},' in BR.render(t, dict(idea, id='A-2027-01-01'), '2027-01', 1)
+    repo = open(os.path.join(BR.MONTHS, '2026-12', 'A-2026-12-01.md'), encoding='utf-8', newline='').read()
+    assert 'MONTHLY_END_MS=1796169600000' in repo                                                                       # the frozen text is not touched
+
+
+def test_freeze_numbers_after_the_highest_existing_id_of_the_month(tmp_path):
+    led = tmp_path / 'ledger.csv'
+    with open(led, 'w', encoding='utf-8', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=BR.LEDGER_COLS, lineterminator='\n')
+        w.writeheader()
+        w.writerow(dict(id='A-2026-12-01', family='F-COOLDOWN', parameters='x', date='2026-12-09', status='FROZEN', note='n'))
+        w.writerow(dict(id='A-2027-01-07', family='F-SIZE', parameters='x', date='2027-01-04', status='DONE', note='n'))
+    idea = dict(family='F-SIZE', params=dict(confidence=1, concentration=0, regime=0, drawdown=0), source='t', evidence='e')
+    man = BR.freeze([idea, dict(idea, params=dict(confidence=0, concentration=1, regime=0, drawdown=0))], '2026-12', '2026-12-11', ledger_path=str(led), months_dir=str(tmp_path / 'm'))
+    assert [x['id'] for x in man['ideas']] == ['A-2026-12-02', 'A-2026-12-03']                                           # never a second A-2026-12-01
+    ids = [r['id'] for r in BR.read_csv(str(led))]
+    assert len(ids) == len(set(ids)) == 4
+    man2 = BR.freeze([idea], '2027-01', '2027-01-04', ledger_path=str(led), months_dir=str(tmp_path / 'm'))
+    assert man2['ideas'][0]['id'] == 'A-2027-01-08'
+
+
+def test_cumulative_looks_count_each_brain_idea_once_with_its_family_tests():
+    rows = [dict(id='A-2026-12-01', family='F-COOLDOWN'), dict(id='A-2027-01-01', family='F-FILTER'), dict(id='A-2027-01-02', family='F-SIZE'), dict(id='A-2027-01-02', family='F-SIZE'),
+            dict(id='I-003', family='entry check'), dict(id='A-2027-02-01', family='NOT-A-FAMILY')]
+    t, n, m = BR.cumulative_looks(rows)
+    assert (n, m) == (3, 2) and t == len(BR.FAMILIES['F-COOLDOWN']['tests']) + len(BR.FAMILIES['F-FILTER'].get('tests', ('RR', 'IMP'))) + len(BR.FAMILIES['F-SIZE'].get('tests', ('RR', 'IMP')))
+    assert 'BRAIN CUMULATIVE LOOKS' in BR.looks_text(rows) and 'sealed forward holdout' in BR.looks_text(rows)
+    assert 'cumulative looks 5' in BR.result_rows([dict(id='A-2027-01-01', family='F-SIZE', params={}, source='s', sha256='h', prereg='p')],
+                                                  dict(verdicts={}, status={}), '2027-01-04', looks='cumulative looks 5 tests')[0]['note']
+
+
+def test_the_auto_path_never_proposes_into_a_month_frozen_by_hand_in_the_repo(tmp_path):
+    mdir = tmp_path / 'autopilot' / '2027-01'
+    mdir.mkdir(parents=True)
+    (mdir / 'month.json').write_text('{"ideas": []}', encoding='utf-8')
+    cfg = cfg_for(tmp_path, report_only=True, brain=True, brain_auto=True, brain_month='2027-01', brain_dir=str(tmp_path / 'autopilot'), brain_test_unpinned=True)
+    s3 = StoreS3()
+    text, res = M._brain_auto(None, None, None, None, cfg, 0.03, None, None, lambda *a: None, str(tmp_path), s3)
+    assert res is None and 'already frozen in the repo' in text and 'MONTHLY_BRAIN=true' in text and not s3.puts
+    s3.store['research/brain/2027-01/frozen/month.json'] = b'{"ideas": []}'                                               # a bucket-frozen month (a retry) is still reused, not refused
+    text2, _ = M._brain_auto(None, None, None, None, cfg, 0.03, None, None, lambda *a: None, str(tmp_path), s3)
+    assert 'already frozen in the repo' not in text2
+
+
+def test_the_by_hand_brain_month_runs_once_and_refuses_a_bad_month_name(tmp_path):
+    cfg = cfg_for(tmp_path, report_only=True, brain=True, brain_month='2026-12', pit_universe=True, pit_exclude=True, end_ms=BR.month_end_ms('2026-12'), stability_windows=S1.N_WINDOWS)
+    s3 = StoreS3()
+    s3.store['research/brain/2026-12/summary.json'] = b'{}'
+    text, res = M._brain(None, None, None, None, cfg, 0.03, None, None, lambda *a: None, str(tmp_path), s3)
+    assert res is None and 'already has results in the bucket' in text and 'a month runs once' in text
+    t2, r2 = M._brain(None, None, None, None, dict(cfg, brain_month='2026-1x'), 0.03, None, None, lambda *a: None, str(tmp_path), StoreS3())
+    assert r2 is None and 'NOT RUN' in t2 and 'YYYY-MM' in t2
+    t3, _ = M._brain(None, None, None, None, dict(cfg, brain_month='2027-01'), 0.03, None, None, lambda *a: None, str(tmp_path), StoreS3())
+    assert 'NOT RUN' in t3 and str(BR.month_end_ms('2027-01')) in t3                                                      # 2027-01 needs ITS end, not the 2026-12 pin
+
+
+def test_day5_page_says_it_is_the_same_month_after_a_day4_failure_and_the_test_page_says_not_sent(tmp_path, monkeypatch, capsys):
+    import calendar
+    on = {'MONTHLY_BRAIN_AUTO': 'true'}
+    t5 = calendar.timegm((2027, 1, 5, 3, 20, 0))
+    txt = M.brain_deadman(str(tmp_path), env=on, now=t5)
+    assert 'still no completed brain month' in txt and 'BRAIN FAILED' in txt and '`20 3 2,3,4,5 * *`' in txt
+    import train_futures as T
+    monkeypatch.delenv(T.RESEARCH_AUTH_VAR, raising=False)
+    monkeypatch.delenv('RESEARCH_CHAT_ID', raising=False)
+    assert M.research_chat_set() is False
+    monkeypatch.setenv('JOB_ENABLED', 'true')
+    monkeypatch.setenv('MONTHLY_DEADMAN_TEST', 'true')
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(M, 'hc_ping', lambda *a, **k: 'off')
+    assert M.main(workdir=str(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert 'TEST page NOT SENT' in out and 'TEST page sent' not in out
+    monkeypatch.setenv(T.RESEARCH_AUTH_VAR, 'x')
+    monkeypatch.setenv('RESEARCH_CHAT_ID', '1')
+    assert M.research_chat_set() is True
+
+
+def test_gitattributes_keeps_the_frozen_autopilot_files_byte_exact():
+    root = os.path.dirname(os.path.abspath(BR.__file__))
+    ga = open(os.path.join(root, '.gitattributes'), encoding='utf-8').read()
+    assert 'research/autopilot/**/*.md -text' in ga and 'research/autopilot/**/*.json -text' in ga and 'research/autopilot/templates/*.md -text' in ga

@@ -1,6 +1,6 @@
 # PREREG (auto-frozen by the research brain) - {{id}}: F-SIZE sizing overlay, components {{components}}
 
-TEMPLATE STATUS: FROZEN 2026-12-08 - written by Lane B, reviewed by Claude, OK by Ahmed 2026-12-08 (section 4 live-use limits added at his request). Any change = a new template version (new dated commit), never an edit of a month already frozen from this one.
+TEMPLATE STATUS: FROZEN 2026-12-08 - written by Lane B, reviewed by Claude, OK by Ahmed 2026-12-08 (section 4 live-use limits added at his request). Any change = a new template version (new dated commit), never an edit of a month already frozen from this one. TEMPLATE v2 2026-12-09 (Ahmed, QA finding 2): the data end MONTHLY_END_MS is the START of the brain month (UTC 00:00 on day 1) for every month after 2026-12, so the data advances by itself; 2026-12 keeps the Gate-0 pin 1796169600000 (its preregs were rendered before this change and are untouched). Holm stays per month; a running count of all brain looks is printed with every month; the sealed forward holdout + shadow are the final judge. Nothing else changed.
 Month {{month}}; parameters {{params}}. Generated from research/autopilot/templates/F-SIZE.md; nothing below is chosen after any number of this idea exists.
 
 ## 1. Question
@@ -11,7 +11,7 @@ Does sizing the trades of the control book by the RM1 component(s) {{components}
 * Arm A: the same trades, per-trade risk = s1rm1_research.fit_and_size with only the components {{components}} free (each chosen per fold from the grid {0, 0.15, 0.3} on the CLOSED trades of the earlier folds, >= 300 of them, else flat), RM1's calibration (mean multiplier 1 on the earlier trades), clip [0.714, 1.429], open-risk room 1.75 %, and RM1's invariants (a violation fails the run).
 * Which ideas exist: the brain turns ONE or TWO of the four RM1 components on (confidence = margin tercile, concentration = correlation with the open positions, regime = BTC volatility tercile, drawdown = the book's own drawdown state); 'on' means the component's strength may be chosen from the grid per fold, so a fold can still pick 0. An idea within one on/off step of a FAILED idea (I-001 = concentration alone, RM1 = all four) is never proposed.
 * Comparator K0: the same trades at flat size equal to arm A's realised mean risk (so return differences are not a leverage effect).
-* Inputs pinned: MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true, MONTHLY_END_MS=1796169600000, 8 paired refit windows (3-day steps), seeds 7 / 11 / 13 in all 8 windows, STRESS 0.03 R per stop-loss exit.
+* Inputs pinned: MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true, MONTHLY_END_MS={{end_ms}}, 8 paired refit windows (3-day steps), seeds 7 / 11 / 13 in all 8 windows, STRESS 0.03 R per stop-loss exit.
 
 ## 3. Verdicts (RM1 section 5 rules; nothing relaxed)
 * RISK REDUCTION: MTM maxDD better by >= 2 points; bootstrap (7-day blocks, 2000, seed 20261205) median and 5 % quantile of the maxDD difference >= 0; return not lower by > 10 % of itself; Calmar higher; return >= 0 in >= 4 of 5 half-years; criterion 8 (maxDD better in >= 6 of 8 windows); seeds 11 / 13 same sign as seed 7; Holm p < 0.05.

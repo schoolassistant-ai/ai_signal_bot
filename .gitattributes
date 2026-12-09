@@ -8,3 +8,8 @@ models/model_S.txt -text
 # T1.5: the champion artifact is byte-exact (LightGBM text models are line-ending sensitive)
 research/champion/xs1-ref/model_*.txt -text
 research/champion/xs1-ref/*.json -text
+
+# QA finding 9: the frozen brain preregs are hashed byte for byte (brain.verify_month); a Windows autocrlf checkout must not change them
+research/autopilot/**/*.md -text
+research/autopilot/**/*.json -text
+research/autopilot/templates/*.md -text

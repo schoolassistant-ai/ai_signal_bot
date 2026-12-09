@@ -1,6 +1,6 @@
 # PREREG (auto-frozen by the research brain) - {{id}}: F-FILTER entry filter, {{filter}}
 
-TEMPLATE STATUS: FROZEN 2026-12-08 - written by Lane B, reviewed by Claude, OK by Ahmed 2026-12-08. Any change = a new template version (new dated commit), never an edit of a month already frozen from this one.
+TEMPLATE STATUS: FROZEN 2026-12-08 - written by Lane B, reviewed by Claude, OK by Ahmed 2026-12-08. Any change = a new template version (new dated commit), never an edit of a month already frozen from this one. TEMPLATE v2 2026-12-09 (Ahmed, QA finding 2): the data end MONTHLY_END_MS is the START of the brain month (UTC 00:00 on day 1) for every month after 2026-12, so the data advances by itself; 2026-12 keeps the Gate-0 pin 1796169600000 (its preregs were rendered before this change and are untouched). Holm stays per month; a running count of all brain looks is printed with every month; the sealed forward holdout + shadow are the final judge. Nothing else changed.
 Month {{month}}; parameters {{params}}. Generated from research/autopilot/templates/F-FILTER.md; nothing below is chosen after any number of this idea exists.
 
 ## 1. Question
@@ -14,7 +14,7 @@ The loss autopsy reads ONLY the control's walk-forward trades entered in the FIR
 * Control: F0x = the futures-listed S0 book on the PIT universe with the E1-E3 exclusion (the standing research control since 2026-12-07), CURRENT plan, cap 5, one position per coin, c2 off, the live ranking rule, decision risk 0.35 %.
 * Arm F: the same candidate signals MINUS those matching the rule, then the same ranking and cap (pseries_research.variant): a skipped signal frees its slot for the next-ranked one.
 * The rule reads one column of the champion's own feature list at the signal's (coin, hour) row, float32 as the trainer's matrix (the bot's shadow book reads the same column of that cycle's X row), plus the signal side. Tercile rules: the cut of fold q is fitted on the futures-listed candidate signals of the folds BEFORE q only (no outcome is used); with fewer than 300 of them the fold is unfiltered. Hour-block and weekend rules need no fit.
-* Inputs pinned: MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true, MONTHLY_END_MS=1796169600000, 8 paired refit windows (3-day steps), seeds 7 / 11 / 13 in all 8 windows, STRESS 0.03 R per stop-loss exit.
+* Inputs pinned: MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true, MONTHLY_END_MS={{end_ms}}, 8 paired refit windows (3-day steps), seeds 7 / 11 / 13 in all 8 windows, STRESS 0.03 R per stop-loss exit.
 
 ## 4. Verdict (the P-series / R1 IMPROVEMENT rules; nothing relaxed), read ONLY on the confirmation segment
 * Confirmation segment = trades entered from the start of the 3rd half-year of the search window to its end (the autopsy never read it). All statistics below are on it, arm vs control, each on its own portfolio.

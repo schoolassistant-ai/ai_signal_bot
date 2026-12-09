@@ -29,6 +29,22 @@ TEMPLATES = os.path.join(REPO, 'research', 'autopilot', 'templates')
 MONTHS = os.path.join(REPO, 'research', 'autopilot')
 LEDGER_COLS = ('id', 'family', 'parameters', 'date', 'proposed_by', 'search_window_result', 'holdout_look', 'status', 'note')
 FROZEN_MARK = 'TEMPLATE STATUS: FROZEN'
+GATE0_END_MS = 1796169600000              # 2026-12-02 00:00 UTC: the Gate-0 pin, used by every brain month up to and including 2026-12
+LAST_PINNED_MONTH = '2026-12'
+
+
+def month_end_ms(month):
+    """The data end of a brain month (Ahmed 2026-12-09, QA finding 2): the months up to 2026-12 keep the Gate-0 pin (the frozen 2026-12 prereg says so); every later month ends at the
+    START of that month (UTC 00:00 on day 1), so the data advances by itself and the control's window is never older than a month."""
+    import calendar
+    if not re.match(r'^\d{4}-\d{2}$', month or ''):
+        raise BrainStop('month must be YYYY-MM')
+    if month <= LAST_PINNED_MONTH:
+        return GATE0_END_MS
+    y, m = int(month[:4]), int(month[5:])
+    return int(calendar.timegm((y, m, 1, 0, 0, 0)) * 1000)
+
+
 SEEDS = (7, 11, 13)
 ALPHA = 0.05
 MAX_IDEAS = 6                             # Ahmed 2026-12-08: 4-8 ideas a month
@@ -225,7 +241,7 @@ def render(template, idea, month, n_ideas, n_tests=None):
     if FROZEN_MARK not in template:
         raise BrainStop(f"the {idea['family']} template is not frozen (needs the line '{FROZEN_MARK}', set by a human)")
     on = [n for n, v in idea['params'].items() if v]
-    rep = {'{{id}}': idea['id'], '{{family}}': idea['family'], '{{month}}': month, '{{params}}': json.dumps(idea['params'], sort_keys=True),
+    rep = {'{{end_ms}}': str(month_end_ms(month)), '{{id}}': idea['id'], '{{family}}': idea['family'], '{{month}}': month, '{{params}}': json.dumps(idea['params'], sort_keys=True),
            '{{components}}': ', '.join(on) or '-', '{{n_ideas}}': str(n_ideas), '{{holm_size}}': str(n_tests or 2 * n_ideas), '{{target}}': FAMILIES[idea['family']]['target'],
            '{{filter}}': filter_text(idea['params']) if idea['family'] in ('F-FILTER', 'F-COOLDOWN') else '-', '{{evidence}}': idea.get('evidence') or '-'}
     out = template
@@ -247,8 +263,10 @@ def freeze(ideas, month, today, ledger_path=LEDGER, months_dir=MONTHS, templates
     man = dict(schema=1, month=month, frozen_at=today, holm='all ideas of the month: RISK REDUCTION and IMPROVEMENT per idea, base and stress separately', ideas=[])
     rows = []
     n_tests = sum(len(FAMILIES[x['family']].get('tests', ('RR', 'IMP'))) for x in ideas)
+    used = [int(m.group(1)) for r in (read_csv(ledger_path) if os.path.exists(ledger_path) else []) for m in [re.match(rf'^A-{month}-(\d+)$', r.get('id') or '')] if m]
+    base = max(used, default=0)                      # QA finding 1: a month that already has ids (a human-frozen A-<month>-01 in the ledger) is numbered AFTER them, never again from 01
     for i, idea in enumerate(ideas, 1):
-        idea = dict(idea, id=f'A-{month}-{i:02d}')
+        idea = dict(idea, id=f'A-{month}-{base + i:02d}')
         with open(os.path.join(templates_dir, idea['family'] + '.md'), encoding='utf-8') as f:
             text = render(f.read(), idea, month, len(ideas), n_tests)
         rel = rel_fmt.format(month=month, id=idea['id'])
@@ -1015,7 +1033,24 @@ def winners(res, ideas):
     return dict(schema=1, kind='brain-winners', month=res['month'], winners=files, not_shadowable=nots) if files or nots else None
 
 
-def result_rows(ideas, res, today):
+def cumulative_looks(ledger_rows):
+    """(tests, ideas, months): every brain idea (id A-YYYY-MM-NN, counted once per id, whatever its status) times the tests of its family. Holm is per month only, so this running count
+    (QA finding 2) is printed with every month and written into the ledger note; the sealed forward holdout + shadow stay the final judge. Human entry-check cells are in the ledger text, not counted here."""
+    seen = {}
+    for r in ledger_rows:
+        m = re.match(r'^A-(\d{4}-\d{2})-\d+$', r.get('id') or '')
+        if m and (r.get('family') in FAMILIES):
+            seen[r['id']] = (m.group(1), r['family'])
+    tests = sum(len(FAMILIES[f].get('tests', ('RR', 'IMP'))) for _m, f in seen.values())
+    return tests, len(seen), len({m for m, _f in seen.values()})
+
+
+def looks_text(ledger_rows):
+    t, n, m = cumulative_looks(ledger_rows)
+    return f'BRAIN CUMULATIVE LOOKS: {t} tests in {n} brain ideas over {m} month(s) so far (Holm covers one month at a time; the sealed forward holdout + shadow are the final judge, not any single month)'
+
+
+def result_rows(ideas, res, today, looks=None):
     """The ledger rows of the month AFTER the run (status DONE, the verdict in search_window_result): next month's proposer reads them from the bucket (near-duplicate block)."""
     out = []
     for it in ideas:
@@ -1023,7 +1058,7 @@ def result_rows(ideas, res, today):
         st = res['status'].get(it['id'], '')
         out.append(dict(id=it['id'], family=it['family'], parameters='brain ' + json.dumps(it['params'], sort_keys=True), date=today, proposed_by=f"brain v1.1 ({it.get('source')})",
                         search_window_result=('NOT COMPLETED' if st.startswith('not_completed') else f"RR {v.get('RR')} / IMP {v.get('IMP')}"), holdout_look='no',
-                        status='DONE' if st == 'completed' else 'NOT COMPLETED', note=f"prereg sha256 {it['sha256']}; {it['prereg']}"))
+                        status='DONE' if st == 'completed' else 'NOT COMPLETED', note=f"prereg sha256 {it['sha256']}; {it['prereg']}" + (f'; {looks}' if looks else '')))
     return out
 
 
