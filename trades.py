@@ -400,14 +400,14 @@ def _plan_tp_clause(plan, tp_n, hit_pct):
     fraction closes here (or 'nothing, keep holding') plus the historical hit-rate."""
     frac = _plan_leg_fraction(plan, tp_n)
     if frac <= 0:
-        return f'← مفيش قفل هنا (خطة {EXIT_PLAN_LABELS[plan]})، هولد كامل — وصلها {hit_pct}% تاريخياً'
+        return f'← مفيش قفل هنا (خطة {EXIT_PLAN_LABELS[plan]})، هولد كامل — وصلها {hit_pct}% تاريخياً (داخل العينة)'
     pct_txt = '100%' if frac >= 1.0 - 1e-9 else f'{frac * 100:.0f}%'
-    return f'← اقفل {pct_txt}  ({hit_pct}%)'
+    return f'← اقفل {pct_txt}  ({hit_pct}% داخل العينة)'
 
 
 def _plans_stats_line(plan):
     parts = [f"{EXIT_PLAN_LABELS[p].split()[-1]} {win}%/{r:+.3f}R" for p, (win, r) in EXIT_PLAN_STATS.items()]
-    return f"📋 الخطط: {' | '.join(parts)}  (مفعّلة: {EXIT_PLAN_LABELS[plan]})"
+    return f"📋 الخطط (أرقام داخل العينة): {' | '.join(parts)}  (مفعّلة: {EXIT_PLAN_LABELS[plan]})"
 
 
 EXIT_LEG_TOL_R = 0.6          # a closing fill within this many R of a target level (+1/+2/+3 R, SL -1 R) is that leg

@@ -49,3 +49,9 @@ def test_card_is_unchanged_when_the_configured_leverage_is_already_safe(monkeypa
     monkeypatch.setattr(config, 'ACCOUNT_BALANCE', 1000.0)
     text = trades.signal_message(_sig())
     assert 'رافعة 2x' in text
+
+
+def test_card_labels_the_hit_rates_as_in_sample(monkeypatch):
+    monkeypatch.setattr(config, 'ACCOUNT_BALANCE', 1000.0)
+    text = trades.signal_message(_sig())
+    assert 'داخل العينة' in text and text.count('داخل العينة') >= 3          # QA L5: TP1/TP2/TP3 hit rates + the plan statistics line

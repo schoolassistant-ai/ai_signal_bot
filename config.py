@@ -255,7 +255,7 @@ TRAIN_SYMBOLS = os.getenv('TRAIN_SYMBOLS', ','.join([
     'BLUR', 'REZ', 'RVN', 'HAEDAL', 'FF', 'CELO', 'TUT', 'BABY', 'JASMY', 'SHELL', 'BTC', 'ETH', 'SOL', 'BNB', 'LINK', 'AVAX'])).split(',')
 
 # Historical hit-rates of the model's out-of-sample trades (walk-forward 2023-2026, 64 coins)
-HIT_TP1, HIT_TP2, HIT_TP3 = 53, 31, 18
+HIT_TP1, HIT_TP2, HIT_TP3 = 53, 31, 18                 # IN-SAMPLE historical hit rates (QA L5, 2026-12-09): shown on the card labelled 'داخل العينة'; not point-in-time figures
 
 # Exit plan used for new signals (AUTO-mode execution + the default shown/selected at send time).
 # Overridable at runtime via /mode (STATE['default_exit_plan']) - this env var is only the
