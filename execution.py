@@ -3132,17 +3132,74 @@ def stats_text(st, days=None, ctx=_TESTNET_CTX):
 
 # ---- real-time user-data stream ----
 
+_STREAM_PENDING = {}                 # QA Q1: field_prefix -> a trailing reconcile timer (SL_ALGO_WATCH only)
+_ALGO_CANCELLED = {'CANCELED', 'CANCELLED', 'EXPIRED'}
+_ALGO_SWEEP_LAST = {}
+
+
+def _on_algo_update(st, d, ctx):
+    """QA Q1: ALGO_UPDATE {'o': {'caid': our clientAlgoId, 's': symbol, 'X': status}}. CANCELED / EXPIRED on the stop-loss of a tracked open position (not one we are closing:
+    the entry/close paths replace their own SL under their own ids) marks it missing, so the 10 s SL watchdog verifies it on the exchange and restores it. Only a flag is set - nothing is
+    placed or cancelled here. A false alarm (our own cancel/replace) costs one verified reconcile, never a wrong order."""
+    o = d.get('o') or {}
+    status = str(o.get('X') or '').upper()
+    caid = o.get('caid')
+    if status not in _ALGO_CANCELLED or not caid:
+        return False
+    p = ctx.field_prefix
+    hit = False
+    with trades.LOCK:
+        for sig in _tracked_open(st, ctx):
+            if sig.get(f'{p}_sl_client_algo_id') == caid or str(caid).startswith(f"{sig['id']}-SL"):
+                sig[f'{p}_sl_missing'] = True
+                hit = True
+    if hit:
+        log.warning('%s: ALGO_UPDATE %s on a stop-loss order - marked missing, the watchdog verifies it', ctx.field_prefix, status)
+        health.record('watchdog', ctx=p, action='algo_update_sl_gone', symbol=str(o.get('s') or ''))
+    return hit
+
+
+def _delayed_reconcile(st, ctx, wait):
+    """QA Q1: a stream event inside the debounce window is not dropped: ONE reconcile runs when the window ends."""
+    if ctx.field_prefix in _STREAM_PENDING:
+        return
+
+    def run():
+        _STREAM_PENDING.pop(ctx.field_prefix, None)
+        ctx.last_stream_reconcile['t'] = time.time()
+        try:
+            reconcile(st, ctx)
+        except Exception as e:  # noqa: BLE001
+            log.warning('delayed stream reconcile failed: %s', e)
+    t = threading.Timer(max(0.5, wait), run)
+    t.daemon = True
+    _STREAM_PENDING[ctx.field_prefix] = t
+    t.start()
+
+
 def handle_user_stream_event(st, msg, ctx=_TESTNET_CTX):
     """One raw user-data-stream websocket text message. Never raises - triggers a debounced
-    out-of-cycle reconcile() (the authoritative hourly reconcile() always catches up regardless)."""
+    out-of-cycle reconcile() (the authoritative hourly reconcile() always catches up regardless).
+    SL_ALGO_WATCH (QA Q1): also ALGO_UPDATE, and an event inside the debounce window is delayed, not dropped."""
     try:
         d = json.loads(msg)
     except Exception:
         return
-    if d.get('e') not in ('ACCOUNT_UPDATE', 'ORDER_TRADE_UPDATE'):
+    watch = bool(getattr(config, 'SL_ALGO_WATCH', False))
+    kind = d.get('e')
+    if watch and kind == 'ALGO_UPDATE':
+        try:
+            _on_algo_update(st, d, ctx)
+        except Exception as e:  # noqa: BLE001
+            log.warning('ALGO_UPDATE handling failed (%s)', e.__class__.__name__)
+        return
+    if kind not in ('ACCOUNT_UPDATE', 'ORDER_TRADE_UPDATE'):
         return
     now = time.time()
-    if now - ctx.last_stream_reconcile['t'] < config.EXECUTION_RECONCILE_INTERVAL_SECONDS:
+    since = now - ctx.last_stream_reconcile['t']
+    if since < config.EXECUTION_RECONCILE_INTERVAL_SECONDS:
+        if watch:
+            _delayed_reconcile(st, ctx, config.EXECUTION_RECONCILE_INTERVAL_SECONDS - since)
         return
     ctx.last_stream_reconcile['t'] = now
     try:
@@ -3171,7 +3228,7 @@ def _user_stream_loop(st, ctx=_TESTNET_CTX):
         try:
             import websocket
             url = (f'{ctx.ws_base}/private/ws?listenKey={key}'
-                  f'&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE')
+                  f'&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE' + ('/ALGO_UPDATE' if getattr(config, 'SL_ALGO_WATCH', False) else ''))
             ws = websocket.WebSocketApp(
                 url,
                 on_message=lambda ws, msg: handle_user_stream_event(st, msg, ctx),
@@ -3199,6 +3256,31 @@ def start_user_stream(st, ctx=_TESTNET_CTX):
         log.warning('could not start %s user data stream thread: %s', ctx.field_prefix, e)
 
 
+def _sl_existence_sweep(st, ctx):
+    """QA Q1: every SL_ALGO_SWEEP_SECONDS one open_algo_orders read per open position (weight 1 each): none of our -SL orders there -> sl_missing, restored by the loop right below on this
+    same tick. A failed read changes nothing (fail safe: the hourly reconcile still checks)."""
+    p = ctx.field_prefix
+    now = time.monotonic()
+    if now - _ALGO_SWEEP_LAST.get(p, -1e9) < config.SL_ALGO_SWEEP_SECONDS:
+        return
+    _ALGO_SWEEP_LAST[p] = now
+    for sig in _tracked_open(st, ctx):
+        if sig.get(f'{p}_sl_missing') or is_entry_in_flight(sig, ctx):
+            continue
+        fsym = sig.get('futures') or sig['symbol']
+        try:
+            algos = ctx.be.open_algo_orders(fsym)
+        except Exception as e:  # noqa: BLE001
+            log.warning('SL existence sweep: read failed for %s (%s)', fsym, e.__class__.__name__)
+            continue
+        sl_id = sig.get(f'{p}_sl_client_algo_id')
+        has = any((a.get('clientAlgoId') == sl_id) or str(a.get('clientAlgoId') or '').startswith(f"{sig['id']}-SL") for a in (algos or []))
+        if not has:
+            log.error('%s: SL existence sweep found NO stop-loss order - marked missing, restoring', fsym)
+            with trades.LOCK:
+                sig[f'{p}_sl_missing'] = True
+
+
 def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
     """One pass of the dedicated SL watchdog: re-reconciles ONLY signals whose SL is currently
     believed missing - a no-op (zero extra API calls) for every healthy position. This is the
@@ -3217,6 +3299,8 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
                 _recover_entering_one(st, sig, ctx)
             except Exception as e:
                 log.warning('SL watchdog: unconfirmed-entry recovery failed for %s: %s', sig.get('symbol'), e)
+    if getattr(config, 'SL_ALGO_WATCH', False):
+        _sl_existence_sweep(st, ctx)
     for sig in _tracked_open(st, ctx):
         if not sig.get(f'{p}_sl_missing'):
             continue
