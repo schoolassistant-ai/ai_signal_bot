@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 
 import config
@@ -15,19 +17,31 @@ import config
 log = logging.getLogger(__name__)
 QUEUE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'research', 'lab', 'brain_queue.csv')
 MAX_PER_RUN = 3           # a first run with many old items must not flood the chat
+BACKOFF_BASE_S = 3600     # QA #4: a failed send waits 1 h, 2 h, 4 h ... (max 24 h) before that item is tried again
+BACKOFF_MAX_S = 24 * 3600
+_SENT = set()             # QA #9: (id, note hash) sent by THIS process: the duplicate guard even when the state file cannot be written / read
+_FAIL = {}                # (id, hash) -> (failures, not_before)
+_THREAD = {'t': None}
 
 
 def _state_path():
     return os.path.join(config.DATA_DIR, 'needs_notice.json')
 
 
-def _load():
+def _load_state():
+    """(state, corrupt). A MISSING file is a first run ({}), an unreadable/corrupt one is NOT: the caller must then treat every item as already sent (fail quiet, QA #9)."""
     try:
         with open(_state_path(), encoding='utf-8') as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
+        return (d, False) if isinstance(d, dict) else ({}, True)
+    except FileNotFoundError:
+        return {}, False
     except (OSError, ValueError):
-        return {}
+        return {}, True
+
+
+def _load():
+    return _load_state()[0]
 
 
 def _save(st):
@@ -90,27 +104,49 @@ def message(r):
     return head + ' - اسأل Claude عن التفاصيل والتوصية.'
 
 
-def maybe_send(send, path=None, today=None):
-    """send(text) -> a truthy message id on success, None/False on failure. Returns the number sent. Marks an item (and saves) only after a successful send."""
+def maybe_send(send, path=None, today=None, now=None):
+    """send(text) -> a truthy message id on success, None/False on failure. Returns the number sent. Marks an item (and saves) only after a successful send.
+    QA #9: an in-memory sent set backs the state file; a corrupt state file counts as 'already sent' (logged, nothing re-sent). QA #4: a failed item backs off 1 h, 2 h, 4 h ... (max 24 h)."""
     try:
         if not config.NEEDS_AHMED_NOTICE:
             return 0
-        st = _load()
+        now = time.time() if now is None else now
+        st, corrupt = _load_state()
         sent = 0
         for r in pending_items(path, today):
             if sent >= MAX_PER_RUN:
                 break
             key = r.get('id') or ''
             h = hashlib.sha1((r.get('note') or '').encode('utf-8')).hexdigest()[:12]
-            if not key or st.get(key) == h:
+            if not key or st.get(key) == h or (key, h) in _SENT:
                 continue
-            if not send(message(r)):                    # telegram.send returns a message id, or None on a failure: retried next hour
+            if corrupt:
+                log.warning('needs-notice state file unreadable: %s is treated as already sent', key)
+                _SENT.add((key, h))
                 continue
+            fails, not_before = _FAIL.get((key, h), (0, 0))
+            if now < not_before:
+                continue
+            if not send(message(r)):                    # telegram.send returns a message id, or None on a failure: retried later with a growing wait
+                _FAIL[(key, h)] = (fails + 1, now + min(BACKOFF_BASE_S * 2 ** fails, BACKOFF_MAX_S))
+                continue
+            _FAIL.pop((key, h), None)
+            _SENT.add((key, h))
             st[key] = h
             sent += 1
-            if not _save(st):                           # the state could not be saved: stop, so the next run cannot re-send a flood
+            if not _save(st):                           # the state could not be saved: stop; _SENT keeps this process from re-sending it
                 break
         return sent
     except Exception as e:  # noqa: BLE001
         log.warning('needs-notice failed (%s)', e.__class__.__name__)
         return 0
+
+
+def maybe_send_async(send, path=None, today=None):
+    """QA #4: the same as maybe_send, in a daemon thread (a slow or failing Telegram can no longer stall the hourly cycle before the entries). One run at a time."""
+    t = _THREAD['t']
+    if t is not None and t.is_alive():
+        return False
+    _THREAD['t'] = threading.Thread(target=maybe_send, args=(send, path, today), daemon=True, name='needs-notice')
+    _THREAD['t'].start()
+    return True

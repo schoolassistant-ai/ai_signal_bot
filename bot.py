@@ -1954,7 +1954,7 @@ def run_cycle():
     try:
         import needs_notice
         if config.NEEDS_AHMED_NOTICE:
-            needs_notice.maybe_send(telegram.send)                      # A52: one quiet message per 'needs Ahmed' item, once each; read-only
+            needs_notice.maybe_send_async(telegram.send)                # A52/QA #4: one quiet message per 'needs Ahmed' item, once each; background thread; read-only
     except Exception as e:  # noqa: BLE001
         log.warning('needs notice hook failed (%s)', e.__class__.__name__)
     try:

@@ -17,6 +17,8 @@ def _setup(tmp_path, monkeypatch, on=True):
     p.write_text(CSV, encoding='utf-8')
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     monkeypatch.setattr(config, 'NEEDS_AHMED_NOTICE', on)
+    monkeypatch.setattr(NN, '_SENT', set())
+    monkeypatch.setattr(NN, '_FAIL', {})
     return str(p)
 
 
@@ -32,7 +34,8 @@ def test_changed_note_resends_and_failed_send_retries(tmp_path, monkeypatch):
     p = _setup(tmp_path, monkeypatch)
     assert NN.maybe_send(lambda t: False, p) == 0
     got = []
-    assert NN.maybe_send(lambda t: got.append(t) or True, p) == 2
+    LATER = time.time() + 4000
+    assert NN.maybe_send(lambda t: got.append(t) or True, p, now=LATER) == 2
     (tmp_path / 'q.csv').write_text(CSV.replace('approve or stop', 'approve or stop NOW'), encoding='utf-8')
     assert NN.maybe_send(lambda t: got.append(t) or True, p) == 1
 
@@ -72,7 +75,8 @@ def test_send_returning_none_is_retried(tmp_path, monkeypatch):
     p = _setup(tmp_path, monkeypatch)
     assert NN.maybe_send(lambda t: None, p) == 0
     got = []
-    assert NN.maybe_send(lambda t: got.append(t) or 7, p) == 2
+    assert NN.maybe_send(lambda t: got.append(t) or 7, p) == 0 and not got      # QA #4: backing off, not retried at once
+    assert NN.maybe_send(lambda t: got.append(t) or 7, p, now=time.time() + 4000) == 2
 
 
 def test_state_write_failure_stops_the_flood(tmp_path, monkeypatch):
@@ -112,3 +116,51 @@ def test_done_and_future_due_items_do_not_notify(tmp_path):
     assert ids(dt.date(2026, 12, 18)) == ['Q-7']
     assert ids(dt.date(2026, 12, 19)) == ['Q-8', 'Q-7']
     assert ids(dt.date(2026, 12, 21)) == ['Q-8', 'Q-7']
+
+
+def test_failed_send_backs_off_and_the_wait_doubles(tmp_path, monkeypatch):
+    p = _setup(tmp_path, monkeypatch)
+    t0 = 1_000_000.0
+    calls = []
+    fail = lambda t: calls.append(t) and None
+    NN.maybe_send(fail, p, now=t0)
+    n1 = len(calls)
+    NN.maybe_send(fail, p, now=t0 + 100)                      # inside the first hour: nothing is tried
+    assert len(calls) == n1
+    NN.maybe_send(fail, p, now=t0 + 3700)                     # after 1 h: tried again, the next wait is 2 h
+    n2 = len(calls)
+    assert n2 > n1
+    NN.maybe_send(fail, p, now=t0 + 3700 + 3700)              # only 1 h later: still waiting
+    assert len(calls) == n2
+
+
+def test_failed_save_does_not_resend_in_this_process(tmp_path, monkeypatch):
+    p = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(NN, '_save', lambda st: False)
+    got = []
+    for _ in range(4):
+        NN.maybe_send(lambda t: got.append(t) or 7, p)
+    assert len(got) == 2                                       # each item once, however often the state cannot be written
+
+
+def test_corrupt_state_file_counts_as_already_sent(tmp_path, monkeypatch):
+    p = _setup(tmp_path, monkeypatch)
+    (tmp_path / 'needs_notice.json').write_text('{not json', encoding='utf-8')
+    got = []
+    assert NN.maybe_send(lambda t: got.append(t) or 7, p) == 0 and got == []
+
+
+def test_async_runs_in_a_thread_and_is_single_flight(tmp_path, monkeypatch):
+    import threading
+    p = _setup(tmp_path, monkeypatch)
+    gate, got = threading.Event(), []
+
+    def slow(t):
+        gate.wait(5)
+        got.append(t)
+        return 7
+    assert NN.maybe_send_async(slow, p) is True
+    assert NN.maybe_send_async(slow, p) is False               # one run at a time
+    gate.set()
+    NN._THREAD['t'].join(5)
+    assert len(got) == 2
