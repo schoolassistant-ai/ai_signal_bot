@@ -33,7 +33,7 @@ def test_flag_off_refuses_and_changes_nothing(rc, monkeypatch):
 
 
 @pytest.mark.parametrize('cmd,bad', [('/set_risk', '1.01'), ('/set_risk', '0.09'), ('/set_risk', 'nan'), ('/set_risk', 'abc'), ('/set_risk', 'inf'),
-                                     ('/set_leverage', '11'), ('/set_leverage', '1.9'), ('/set_max_trades', '11'), ('/set_max_trades', '0'),
+                                     ('/set_leverage', '11'), ('/set_leverage', '1.9'), ('/set_leverage', '2.5'), ('/set_max_trades', '11'), ('/set_max_trades', '0'),
                                      ('/set_max_trades', '2.5')])
 def test_ceilings_and_garbage_rejected(rc, cmd, bad):
     sent, send = rc
@@ -151,3 +151,49 @@ def test_only_the_owner_reaches_the_command_through_the_bot(rc, monkeypatch):
     assert sent == [] and config.RISK_PCT == 0.25                            # a non-owner gets silence
     bot.handle_message({'text': '/set_risk@MyBot 0.15', 'from': {'id': int(owner)}, 'chat': {'id': int(owner)}})
     assert len(sent) == 1 and 'confirm' in sent[0] and config.RISK_PCT == 0.25
+
+
+def test_a_changed_railway_value_cancels_the_override_at_startup(rc, monkeypatch):
+    sent, send = rc
+    import telegram
+    monkeypatch.setattr(telegram, 'send', lambda t, *a, **k: sent.append(t) or 1)
+    RC.handle('/set_risk', ['0.8'], send)
+    RC.handle('/set_risk', ['0.8', 'confirm'], send)
+    RC.handle('/set_risk', ['0.8', 'confirm2'], send)
+    assert config.RISK_PCT == 0.8
+    monkeypatch.setattr(config, 'RISK_PCT', 0.15)                          # a restart with a LOWER Railway value
+    monkeypatch.setattr(RC, '_ENV', {})
+    assert RC.apply_startup() == {} and config.RISK_PCT == 0.15
+    assert 'RISK_PCT' not in RC._load() and 'اتلغت' in sent[-1]
+    # an unchanged env keeps the override, and says so
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    monkeypatch.setattr(RC, '_ENV', {})
+    RC.handle('/set_risk', ['0.1'], send)
+    RC.handle('/set_risk', ['0.1', 'confirm'], send)
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    monkeypatch.setattr(RC, '_ENV', {})
+    assert RC.apply_startup() == {'RISK_PCT': 0.1} and 'تعديلات تيليجرام' in sent[-1]
+
+
+def test_leverage_stays_a_float_and_max_trades_an_int(rc):
+    sent, send = rc
+    RC.handle('/set_leverage', ['3'], send)
+    RC.handle('/set_leverage', ['3', 'confirm'], send)
+    assert config.LEVERAGE == 3.0 and isinstance(config.LEVERAGE, float)
+
+
+def test_max_trades_confirm_mentions_the_signal_slot_cap(rc, monkeypatch):
+    sent, send = rc
+    monkeypatch.setattr(config, 'MAX_OPEN', 5)
+    RC.handle('/set_max_trades', ['9'], send)
+    RC.handle('/set_max_trades', ['9', 'confirm'], send)
+    assert 'MAX_OPEN = 5' in sent[-1]
+
+
+def test_corrupt_override_file_is_ignored_with_a_warning(rc, caplog):
+    sent, send = rc
+    with open(RC._path(), 'w') as f:
+        f.write('{bad')
+    with caplog.at_level('WARNING'):
+        assert RC.apply_startup() == {}
+    assert 'unreadable' in caplog.text

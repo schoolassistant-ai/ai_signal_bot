@@ -424,7 +424,7 @@ def _save_last(d):
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(d, f)
         os.replace(tmp, _last_path())
-    except OSError:
+    except (OSError, TypeError, ValueError):
         pass
 
 

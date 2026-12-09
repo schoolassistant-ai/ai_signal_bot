@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 # name -> (config attribute, low, high, is_int, command)
 CONTROLS = {
     'risk': ('RISK_PCT', 0.10, 1.00, False, '/set_risk'),
-    'leverage': ('LEVERAGE', 2.0, 10.0, False, '/set_leverage'),
+    'leverage': ('LEVERAGE', 2, 10, True, '/set_leverage'),             # whole numbers only: the exchange gets int(leverage)
     'max_trades': ('MAX_OPEN_LIVE', 1, 10, True, '/set_max_trades'),
 }
 BY_COMMAND = {v[4]: k for k, v in CONTROLS.items()}
@@ -55,14 +55,27 @@ def _load():
         with open(_path(), encoding='utf-8') as f:
             d = json.load(f)
         return d.get('set') if isinstance(d, dict) and isinstance(d.get('set'), dict) else {}
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        log.warning('risk override file unreadable (%s) - the env values stay', e.__class__.__name__)
+        return {}
+
+
+def _load_env_at():
+    try:
+        with open(_path(), encoding='utf-8') as f:
+            d = json.load(f)
+        return d.get('env_at') if isinstance(d.get('env_at'), dict) else {}
+    except (OSError, ValueError, AttributeError):
         return {}
 
 
 def _save(overrides):
+    env_at = {a: _ENV.get(a) for a in overrides}                   # the env/default value at the time of the override: a later Railway change cancels it at startup
     tmp = _path() + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump({'version': 1, 'set': overrides, 'saved_at': time.time()}, f)
+        json.dump({'version': 1, 'set': overrides, 'env_at': env_at, 'saved_at': time.time()}, f)
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, _path())
@@ -107,21 +120,48 @@ def apply_startup():
     _capture_env()
     if not config.TELEGRAM_RISK_CONTROLS:
         return {}
-    done = {}
+    done, dropped = {}, []
+    saved, env_at = _load(), _load_env_at()
     for key, (attr, *_rest) in CONTROLS.items():
-        raw = _load().get(attr)
+        raw = saved.get(attr)
         if raw is None:
+            continue
+        if attr in env_at and env_at[attr] != _ENV[attr]:
+            dropped.append(attr)                                    # the Railway value changed since the override: the newer env decision wins
             continue
         try:
             v = parse(key, raw)
         except ValueError:
             log.warning('risk override %s=%r ignored (outside the ceilings)', attr, raw)
             continue
-        setattr(config, attr, v)
+        setattr(config, attr, type(getattr(config, attr))(v))
         done[attr] = v
-    if done:
-        log.info('risk override applied at startup: %s (env: %s)', done, {a: _ENV[a] for a in done})
+    if dropped:
+        keep = {a: v for a, v in saved.items() if a not in dropped}
+        try:
+            if keep:
+                _save(keep)
+            else:
+                os.remove(_path())
+        except OSError:
+            pass
+    if done or dropped:
+        log.warning('risk override at startup: applied %s, dropped (env changed) %s, env %s', done, dropped, {a: _ENV[a] for a in list(done) + dropped})
+        _notify_startup(done, dropped)
     return done
+
+
+def _notify_startup(done, dropped):
+    try:
+        import telegram
+        parts = []
+        if done:
+            parts.append('تعديلات تيليجرام شغّالة: ' + '، '.join(f'{a} = {v:g} (Railway: {_ENV[a]:g})' for a, v in done.items()))
+        if dropped:
+            parts.append('اتلغت لأن قيمة Railway اتغيّرت: ' + '، '.join(f'{a} = {_ENV[a]:g}' for a in dropped))
+        telegram.send('⚙️ ' + chr(10).join(parts))
+    except Exception as e:  # noqa: BLE001
+        log.warning('risk override notice failed (%s)', e.__class__.__name__)
 
 
 def _fmt(key, v):
@@ -131,7 +171,10 @@ def _fmt(key, v):
 def _new_total_text(key, v):
     risk = v if key == 'risk' else config.RISK_PCT
     trades = v if key == 'max_trades' else config.MAX_OPEN_LIVE
-    return f'{max_total_open_risk(risk, trades):.2f}% ({risk:g}% × {int(trades)} صفقات)'
+    cap = int(getattr(config, 'MAX_OPEN', trades))                 # signal slots (env only): more live trades than MAX_OPEN can never be open at once
+    eff = min(int(trades), cap)
+    note = f' - ملحوظة: سقف الإشارات MAX_OPEN = {cap} (من Railway) فالفعلي {eff} صفقات' if cap < int(trades) else ''
+    return f'{max_total_open_risk(risk, trades):.2f}% ({risk:g}% × {int(trades)} صفقات){note}'
 
 
 def handle(command, args, send, now=None):
@@ -200,7 +243,7 @@ def _handle(command, args, send, now):
         except OSError as e:
             send(f'{cmd}: ما قدرتش أحفظ التغيير ({e.__class__.__name__}) - مفيش تغيير.')
             return 'save_failed'
-        setattr(config, attr, v)
+        setattr(config, attr, type(getattr(config, attr))(v))          # keeps LEVERAGE a float and MAX_OPEN_LIVE an int
     log.warning('risk control: %s %s -> %s (telegram override; env %s)', attr, old, v, _ENV[attr])
     send(f'✅ {attr}: {_fmt(key, old)} ← {_fmt(key, v)} (للصفقات الجديدة بس)\nأقصى مخاطرة إجمالية مفتوحة: {_new_total_text(key, v)}\nالرجوع لقيم Railway: /reset_risk')
     return 'applied'

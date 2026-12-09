@@ -596,11 +596,11 @@ def _current_total_margin(st, ctx=_TESTNET_CTX):
     return total
 
 
-def _safe_leverage(fsym, max_lev_from_sizing, ctx=_TESTNET_CTX):
+def _safe_leverage(fsym, max_lev_from_sizing, ctx=_TESTNET_CTX, base_lev=None):
     """2b: leverage = config.LEVERAGE, lowered automatically if the liquidation would be within
     the SL (max_lev_from_sizing, the exact same cap trades.sizing() already computes and shows in
     the signal message), and capped by the symbol's leverage brackets."""
-    lev = min(config.LEVERAGE, max_lev_from_sizing)
+    lev = min(config.LEVERAGE if base_lev is None else base_lev, max_lev_from_sizing)       # A55: base_lev = the value the margin check used (a runtime /set_leverage cannot split one entry)
     try:
         bracket_cap = ctx.be.max_leverage_for_notional(fsym, 0)
         lev = min(lev, bracket_cap)
@@ -1034,7 +1034,8 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
             return
         log.warning('margin-in-use check failed (%s) - proceeding without the cap this time', e)
         in_use = 0.0
-    margin_needed = notional / config.LEVERAGE
+    lev_cfg = config.LEVERAGE                                   # A55: read ONCE for the margin check and the order's leverage
+    margin_needed = notional / lev_cfg
     if in_use + margin_needed > config.MAX_TOTAL_MARGIN:
         sig[f'{p}_status'] = 'skipped_margin_cap'
         _tg(ctx, f"{ctx.telegram_prefix} ⏭️ {fsym}: الهامش الكلي هيتعدى الحد ({config.MAX_TOTAL_MARGIN:.2f}$) - اتخطينا")
@@ -1045,7 +1046,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     except Exception as e:
         _mark_error(sig, f'set_margin_type failed: {e}', ctx)
         return
-    lev = _safe_leverage(fsym, z['max_lev'], ctx)
+    lev = _safe_leverage(fsym, z['max_lev'], ctx, lev_cfg)
     try:
         be.set_leverage(fsym, lev)
     except Exception as e:
