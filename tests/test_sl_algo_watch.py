@@ -142,8 +142,13 @@ def test_stream_falls_back_after_two_failed_connects_with_one_alert(monkeypatch)
     execution._algo_stream_outcome(ctx, False)
     assert not execution._ALGO_STREAM_OFF and sent == []
     execution._algo_stream_outcome(ctx, False)
-    assert execution._ALGO_STREAM_OFF == {'live': True} and len(sent) == 1
+    assert execution._ALGO_STREAM_OFF == {'live': True}
+    deadline = time.time() + 5
+    while not sent and time.time() < deadline:                             # the alert goes out on its own thread
+        time.sleep(0.02)
+    assert len(sent) == 1
     execution._algo_stream_outcome(ctx, False)
+    time.sleep(0.2)
     assert len(sent) == 1
 
 

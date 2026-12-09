@@ -3194,7 +3194,7 @@ def handle_user_stream_event(st, msg, ctx=_TESTNET_CTX):
         d = json.loads(msg)
     except Exception:
         return
-    watch = bool(getattr(config, 'SL_ALGO_STREAM', False))
+    watch = bool(getattr(config, 'SL_ALGO_STREAM', False)) and not _ALGO_STREAM_OFF.get(ctx.field_prefix)
     kind = d.get('e')
     if watch and kind == 'ALGO_UPDATE':
         try:
@@ -3240,7 +3240,7 @@ def _algo_stream_outcome(ctx, ok):
             except Exception:  # noqa: BLE001
                 pass
             try:
-                telegram.send(f'⚠️ اشتراك ALGO_UPDATE في الـ user stream فشل مرتين ({p}): رجعت للاشتراك القديم (الفلّات شغّالة زي ما كانت). فحص الـ SL كل دقيقة لسه شغال لو SL_ALGO_SWEEP مفعّل. مطلوب: تشوف اللوج وتقرر.')
+                threading.Thread(target=telegram.send, args=(f'⚠️ اشتراك ALGO_UPDATE في الـ user stream فشل مرتين ({p}): رجعت للاشتراك القديم (الفلّات شغّالة زي ما كانت). فحص الـ SL كل دقيقة لسه شغال لو SL_ALGO_SWEEP مفعّل. مطلوب: تشوف اللوج وتقرر.',), daemon=True).start()          # never on the stream thread: a slow Telegram must not delay the reconnect
             except Exception:  # noqa: BLE001
                 pass
     except Exception:  # noqa: BLE001
