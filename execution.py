@@ -1035,7 +1035,8 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         log.warning('margin-in-use check failed (%s) - proceeding without the cap this time', e)
         in_use = 0.0
     lev_cfg = config.LEVERAGE                                   # A55: read ONCE for the margin check and the order's leverage
-    margin_needed = notional / lev_cfg
+    lev_pre = _safe_leverage(fsym, z['max_lev'], ctx, lev_cfg) if config.MARGIN_CAP_REAL_LEVERAGE else None      # QA Q3: the leverage the order will REALLY use (SL-safe, bracket-capped)
+    margin_needed = notional / (lev_pre if lev_pre else lev_cfg)
     if in_use + margin_needed > config.MAX_TOTAL_MARGIN:
         sig[f'{p}_status'] = 'skipped_margin_cap'
         _tg(ctx, f"{ctx.telegram_prefix} ⏭️ {fsym}: الهامش الكلي هيتعدى الحد ({config.MAX_TOTAL_MARGIN:.2f}$) - اتخطينا")
@@ -1046,7 +1047,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
     except Exception as e:
         _mark_error(sig, f'set_margin_type failed: {e}', ctx)
         return
-    lev = _safe_leverage(fsym, z['max_lev'], ctx, lev_cfg)
+    lev = lev_pre if lev_pre else _safe_leverage(fsym, z['max_lev'], ctx, lev_cfg)
     try:
         be.set_leverage(fsym, lev)
     except Exception as e:

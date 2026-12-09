@@ -359,3 +359,24 @@ def test_review_on_ok_runs_when_the_queued_message_is_accepted(monkeypatch, asyn
     execution._tg(L, 'closed', on_ok=lambda: hit.append('ok'))
     execution._ALERT_Q.join()
     assert hit == ['ok']
+
+
+# ---------------- QA Q3: MARGIN_CAP_REAL_LEVERAGE ----------------
+
+def test_q3_flag_defaults_off():
+    assert config.MARGIN_CAP_REAL_LEVERAGE is False and 'MARGIN_CAP_REAL_LEVERAGE' in config.FEATURE_FLAGS
+
+
+def test_q3_margin_cap_uses_the_real_leverage_when_on(monkeypatch):
+    monkeypatch.setattr(config, 'LEVERAGE', 10.0)
+    monkeypatch.setattr(execution, '_safe_leverage', lambda *a, **k: 2)            # the SL-safe / bracket cap lowers it to 2x
+    sig, sent = _enter(monkeypatch)
+    notional = sent[0] * 100.0
+    cap = notional / 10 * 1.5                                                      # fits at 10x (margin = notional/10), not at the real 2x (notional/2)
+    monkeypatch.setattr(config, 'MAX_TOTAL_MARGIN', cap)
+    monkeypatch.setattr(config, 'MARGIN_CAP_REAL_LEVERAGE', False)
+    sig_off, sent_off = _enter(monkeypatch)
+    assert sig_off['exec_status'] != 'skipped_margin_cap' and sent_off                # the old check lets it through
+    monkeypatch.setattr(config, 'MARGIN_CAP_REAL_LEVERAGE', True)
+    sig_on, sent_on = _enter(monkeypatch)
+    assert sig_on['exec_status'] == 'skipped_margin_cap' and sent_on == []
