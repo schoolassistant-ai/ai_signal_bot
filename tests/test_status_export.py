@@ -219,7 +219,7 @@ def test_bot_facts_shape_and_sl_state(monkeypatch):
           'closed': []}
     monkeypatch.setattr(bot, 'STATE', st)
     monkeypatch.setattr(config, 'SHADOW_ENABLED', False)
-    monkeypatch.setattr(reconciler, 'LAST', {'at': 'x', 'ok': True, 'weight': 1, 'crit': 1, 'warn': 0, 'info': 0, 'sl_none': ['ETHUSDT']})
+    monkeypatch.setattr(reconciler, 'LAST', {'at': __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(timespec='seconds'), 'ok': True, 'weight': 1, 'crit': 1, 'warn': 0, 'info': 0, 'sl_none': ['ETHUSDT']})
     before = json.dumps(st, sort_keys=True)
     f = bot._status_export_facts()
     assert json.dumps(st, sort_keys=True) == before                  # the state is never written

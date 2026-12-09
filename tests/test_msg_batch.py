@@ -137,7 +137,11 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('TELEGRAM_RISK_CONTROLS', 'true' if config.TELEGRAM_RISK_CONTROLS else 'false', 'default'),
                                         ('WEEKLY_SUMMARY', 'true' if config.WEEKLY_SUMMARY else 'false', 'default'),
                                         ('BRAIN_SHADOW', 'true' if config.BRAIN_SHADOW else 'false', 'default'),
-                                        ('BROADCAST_REALTIME', 'true' if config.BROADCAST_REALTIME else 'false', 'default')]
+                                        ('BROADCAST_REALTIME', 'true' if config.BROADCAST_REALTIME else 'false', 'default'),
+                                        ('SL_ALGO_WATCH', 'true' if config.SL_ALGO_WATCH else 'false', 'default'),
+                                        ('MARGIN_CAP_REAL_LEVERAGE', 'true' if config.MARGIN_CAP_REAL_LEVERAGE else 'false', 'default'),
+                                        ('MODE_SWITCH_SAFETY_GATES', 'true' if config.MODE_SWITCH_SAFETY_GATES else 'false', 'default'),
+                                        ('STARTUP_LIVE_RECONCILE', 'true' if config.STARTUP_LIVE_RECONCILE else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -218,6 +222,10 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• WEEKLY_SUMMARY = false (default)\n'
                                          '• BRAIN_SHADOW = false (default)\n'
                                          '• BROADCAST_REALTIME = false (default)\n'
+                                         '• SL_ALGO_WATCH = false (default)\n'
+                                         '• MARGIN_CAP_REAL_LEVERAGE = false (default)\n'
+                                         '• MODE_SWITCH_SAFETY_GATES = false (default)\n'
+                                         '• STARTUP_LIVE_RECONCILE = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 
