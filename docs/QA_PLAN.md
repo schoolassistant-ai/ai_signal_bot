@@ -140,7 +140,7 @@ The brain never runs in the normal monthly path, so this section is TWO separate
   - every other `MONTHLY_*` study flag false or unset.
 - **Afterwards:** remove `MONTHLY_FORCE_RUN` and set `MONTHLY_PUBLISH=true` again.
 - **Pass when:**
-  - the final Telegram message is "monthly retrain DRY RUN OK … nothing uploaded";
+  - the final Telegram message is "monthly retrain DRY RUN OK … nothing uploaded", OR "monthly retrain WORSE / failed its gates - NOT published" (status `unpublished_worse`), in both cases with a clean log (no stage error, RSS inside the guard, package files kept) (QA #8, 2026-12-09);
   - the log has "feature_ref.json: included and accepted by spot_pack.check_feature_ref (65 features, sha256 …)". This line exists only after `rm/B-brain-v11` is on master;
   - the package and `feature_ref.json` are kept on the trainer volume at `<DATA_DIR>/spot/out/<version>/`;
   - nothing is written to the bucket;
@@ -148,6 +148,7 @@ The brain never runs in the normal monthly path, so this section is TWO separate
 - **Not part of this run:** the PIT exclusion (E1–E3). The normal path never uses the PIT universe; the exclusion is research only.
 
 **5b. The first brain month by itself (12-11; needs `rm/B-brain-v11` on master)**
+- **QA #1 (2026-12-09): 5b is WAIVED for 2026-12.** The month 2026-12 is already frozen by hand (A-2026-12-01, F-COOLDOWN); the by-hand Q-010 run replaces it. The first automatic brain month is **2027-01-04**, which is the real test of everything below. After the fix train (ids numbered after the highest existing one; the auto path refuses a repo-frozen month) only 5a, 5c and the by-hand Q-010 run (about 50 min) are left for 12-11.
 - **Variables:**
   - `MONTHLY_BRAIN_AUTO=true`
   - `MONTHLY_BRAIN_AUTO_NOW=true`, set by hand; remove it after the run
@@ -276,7 +277,7 @@ The brain never runs in the normal monthly path, so this section is TWO separate
 | 3 | drills D1–D5 | | |
 | 4 | money-code review | | |
 | 5a | normal monthly dry run | | |
-| 5b | first brain month | | |
+| 5b | first brain month | | WAIVED for 2026-12 (QA #1): first auto month 2027-01-04 |
 | 5c | trainer healthchecks + dead-man TEST | | |
 | 6 | brain monthly | | |
 | 7 | backup + restore drill | | |
