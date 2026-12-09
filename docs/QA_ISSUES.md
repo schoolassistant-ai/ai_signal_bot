@@ -1,0 +1,63 @@
+# QA issue list, 2026-12-09 (audit of master ab83e3a), with the status of every item
+Sources: **A** = Lane A reviewers (money path, owner gate, fetch/broadcast), **B** = Lane B (trainer/brain/research), **Q** = Lane Q (live-path audit, no-lookahead review).
+Ahmed approved fixing everything in ONE train (HIGH tier: flags where behaviour changes, safety review, one full matrix). Fix branch for Lane A: `rm/A57-qa-fixes`. Lane B items are on its own branch and merged into the same train.
+Status words: FIXED (code + test on the branch), FIXED-FLAG (behaviour change behind a flag that defaults OFF; G2 fingerprints unchanged at defaults), DOC (documentation only), LANE-B (Lane B's branch), RECORDED (decided later, written in `docs/AUTOPILOT.md`), OPEN-LIVE (needs Ahmed or live data).
+Lane Q: re-audit against the "Check" column.
+
+## Lane A / B list (numbered as sent to Ahmed)
+| # | Sev | Src | File | Status | Check (what proves it) |
+|---|---|---|---|---|---|
+| 1 | HIGH | B | `monthly_job.py` `_brain_auto`, `brain.py` freeze | LANE-B | 2026-12 runs only the by-hand Q-010 month; auto 5b waived until 2027-01-04; ids numbered after the highest existing `A-{month}-NN`; auto path refuses a month that has `month.json` in the repo |
+| 2 | MED | A | `bot.py` `dispatch_update`, `commands()` | FIXED | `tests/test_owner_gate.py`: every command and button, non-owner in the owner chat / own chat, owner in a group, no sender = no handler call; owner id must be a positive integer |
+| 3 | MED | A | `risk_controls.py` `worst_case_text` | FIXED | ceilings stay 1.00 % and 10 trades (Ahmed); the second confirm and the applied message state the all-SLs-at-once worst case and the daily limit in % of balance and $ (`tests/test_risk_controls.py`) |
+| 4 | MED | A | `needs_notice.py`, `bot.py` hook | FIXED | `maybe_send_async` daemon thread, single flight, backoff 1 h / 2 h / 4 h ... max 24 h (`tests/test_needs_notice.py`) |
+| 5 | MED | B | `monthly_job.py` `brain_cfg` | LANE-B | Ahmed decides: pinned end date vs cross-month look count; only the sealed forward holdout (about 2027-04) counts as evidence |
+| 6 | MED | B | Q-003, Q-012 | LANE-B | waived from the QA window (Ahmed's decision pending / Lane B recommends waive); both stay QUEUED |
+| 7 | MED | B | `docs/RAILWAY_SETTINGS.md` | DOC (done by Lane A to avoid a conflict) | cron `20 3 2,3,4,5 * *` in every place; days 4 and 5 explained |
+| 8 | MED | B | `monthly_job.py` 5a text | LANE-B | 5a passes on "DRY RUN OK" or "unpublished_worse" with a clean log |
+| 9 | LOW-MED | A | `needs_notice.py` | FIXED | in-memory `_SENT`; a corrupt state file = already sent; failed save never re-sends in the process |
+| 10 | LOW | A | `bot.py` `handle_callback` | FIXED | fails closed with an empty owner id (`test_handle_callback_itself_fails_closed_without_owner`) |
+| 11 | LOW | A | `bot.py` `_is_forwarded` | FIXED | forwarded messages ignored (`test_forwarded_messages_are_ignored`) |
+| 12 | LOW | A | `tests/` | FIXED | the table-driven non-owner test (#2) |
+| 13 | LOW | A | `trades.py` `sizing`, `account_sync.py`, `execution.py` | FIXED | `sizing` returns `risk_pct`; execution stores `risk_pct_sized`; `capture_entry_context` keeps it (`tests/test_qa_fixes_a.py`) |
+| 14 | LOW | A | `tests/test_risk_controls.py` | FIXED | `telegram.send` mocked in the fixture |
+| 15 | LOW | A | `risk_controls.py` `_disable_stale_file` | FIXED | flag off at startup renames the override file to `.disabled`; switching on later does not bring it back |
+| 16 | LOW | A | `trades.py` card | FIXED | the card shows `min(LEVERAGE, max_lev)` with the margin/liquidation of that leverage; `sizing()` itself unchanged for the engine |
+| 17 | LOW | A | `status_export.py`, `dashboard/functions/api/status.js` | FIXED | snapshot carries `interval_s`; stale after max(5 min, 2 x interval); fixed export cadence; comment fixed (`dashboard/tests/function.test.mjs`) |
+| 18 | LOW | A | `broadcast.py` | FIXED | a hit/SL flag of a queued message is written to disk only after the send was attempted (`_persisted_view`); at-most-once per attempt, documented in the code |
+| 19 | LOW | A | `reconciler.py`, `weekly_summary.py` | FIXED | saved summary older than 26 h is not current; the weekly summary uses `last_summary()` (`tests/test_qa_fixes_b.py`) |
+| 20 | LOW | A | `config.py` | FIXED | `FETCH_FEED_SECOND` clamped 45-170, junk falls back; `DRIFT_REF_*` junk or non-finite = None |
+| 21 | LOW | A | `status_export.py` | FIXED | `MAX_SL_SYMBOLS` 20 (above the 10-trade ceiling) |
+| 22 | LOW | B | `monthly_job.py` | LANE-B | day-5 page worded "still no completed month after the day-4 failure" |
+| 23 | LOW | B | `monthly_job.py` `deadman_test` | LANE-B | prints "NOT SENT" when the research chat is not configured |
+| 24 | LOW | B | `futarchive.py` | LANE-B | re-hash on read, stop on a bad checksum, per-symbol coverage table |
+| 25 | LOW | B | `.gitattributes` | LANE-B | `-text` rules for `research/autopilot/**` |
+
+## Lane Q list
+| # | Sev | Item | Status | Check |
+|---|---|---|---|---|
+| Q1 | HIGH | An SL cancelled/expired outside the bot is caught in seconds | FIXED-FLAG `SL_ALGO_WATCH` | `tests/test_sl_algo_watch.py`: ALGO_UPDATE CANCELED/EXPIRED on our `-SL` id sets `sl_missing` and the 10 s watchdog restores it; a 60 s `open_algo_orders` existence sweep per open live position (a failed read changes nothing); a stream event inside the debounce window is delayed (one trailing reconcile), not dropped; flag off = old behaviour. **The ALGO_UPDATE field names (`o.caid`, `o.X`, `o.s`) follow Binance's documented payload and are not yet proven against a live event: verify with the first real event after the flag is on** |
+| Q2 | MED | `/stop_all` reported closes that failed | FIXED | `tests/test_stop_all_reports.py`: plain and extended return only real closes, failures listed, `close_reason` only on success; the Telegram text no longer says "no open positions" when a close failed |
+| Q3 | MED | Margin cap used `LEVERAGE`, not the real leverage | FIXED-FLAG `MARGIN_CAP_REAL_LEVERAGE` | `tests/test_b_review2.py::test_q3_*` |
+| Q4 | MED | Risk ceiling combination | same as #3 | see #3 |
+| Q5 | MED | Manual switch to CONFIRM/AUTO bypassed the safety gates | FIXED-FLAG `MODE_SWITCH_SAFETY_GATES` | `tests/test_mode.py::test_q5_*` |
+| Q6 | LOW | `docs/RAILWAY_SETTINGS.md` out of date | DOC | cron and the Variables table of 12-09 |
+| Q7 | - | not in the list Lane A received | OPEN | Lane Q: please resend the item |
+| Q8 | MED | One live reconcile at startup before the SL watchdog | FIXED-FLAG `STARTUP_LIVE_RECONCILE` | `tests/test_qa_fixes_c.py` |
+| Q9 | LOW | Sizing display note | DOC | `docs/RAILWAY_SETTINGS.md` "Sizing display" paragraph + #16 |
+
+## Lane Q no-lookahead review (clean, L1-L6 all LOW)
+| # | Item | Status |
+|---|---|---|
+| L1 | count of coins dropped for NaN features (from the drift counters) | RECORDED: measured at the 2027-01-02 refit and decided then (`docs/AUTOPILOT.md`, `docs/calendar.csv`) |
+| L2 | `windowed_2500` parity from the next refit | RECORDED: same |
+| L3 | brain-queue idea | LANE-B |
+| L4 | fut1 is retired | LANE-B (note) |
+| L5 | `HIT_TP1/2/3` shown as if out of sample | FIXED: the card labels them and the plan statistics "داخل العينة" (in-sample) (`tests/test_qa_fixes_a.py`) |
+| L6 | (not in the text Lane A received) | OPEN: Lane Q please resend |
+
+## Checks not run in the audit (need Ahmed or live data)
+QA_PLAN sections 13 (risk drill on live), 15 (`/export_trades` file for the sizing proof), 16-18 (log lines + `/weight`), 20 (live vs champion exports), and `/flags` vs `docs/AUTOPILOT.md` 5b. Section 14 (second account) is replaced by the non-owner tests of #2.
+
+## New flags in this train (all default OFF)
+`SL_ALGO_WATCH`, `MARGIN_CAP_REAL_LEVERAGE`, `MODE_SWITCH_SAFETY_GATES`, `STARTUP_LIVE_RECONCILE`. Items without a flag only tighten a gate, fix a report, or change text/display (#2, #4, #9-#21, Q2, L5); the safety review checks that claim.

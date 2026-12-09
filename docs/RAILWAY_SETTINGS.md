@@ -28,7 +28,7 @@ Checked by Ahmed on screenshots, 2026-11-23 (phase 1 of T0.8).
 | Builder | Dockerfile |
 | Dockerfile path | `Dockerfile` |
 | Custom start command | `python train_futures.py --mode full` (without it the Dockerfile CMD would start the BOT) |
-| Cron schedule | `20 3 2,3 * *` (UTC: day 2 03:20 = the monthly run; day 3 03:20 = the DEAD-MAN check, it never trains) - was `20 3 2 * *` until the dead-man alert (2026-11-24); Ahmed changes it in the dashboard |
+| Cron schedule | `20 3 2,3,4,5 * *` (UTC: day 2 03:20 = the monthly run; day 3 03:20 = the DEAD-MAN check, it never trains; day 4 03:20 = the automatic brain month (`MONTHLY_BRAIN_AUTO`); day 5 03:20 = the brain DEAD-MAN) - was `20 3 2,3,4,5 * *` until the brain auto month (a cron without days 4 and 5 silently switches the brain off); Ahmed changes it in the dashboard |
 | Restart policy | Never |
 | Replicas | 1 |
 | Region | EU West |
@@ -95,8 +95,8 @@ Not set today (code default): `FINALIZE_DOUBLE_FLAT`, `PANIC_EXTENDED`, `CLOSE_L
 | `RESEARCH_CHAT_ID` | chat of the research messages | |
 
 Rules that must not change by accident:
-- Trainer cron stays `20 3 2,3 * *`, restart policy stays Never. With restart Always a finished job would be restarted in a loop.
-- Do not deploy the trainer on day 2 or day 3 between 03:00 and 06:00 UTC (the guard window): a deploy there can start the monthly run.
+- Trainer cron stays `20 3 2,3,4,5 * *` (QA 2026-12-09: the old `20 3 2,3 * *` would switch the automatic brain off), restart policy stays Never. With restart Always a finished job would be restarted in a loop.
+- Do not deploy the trainer on days 2-5 between 03:00 and 06:00 UTC (the guard window): a deploy there can start the monthly run.
 - The bot keeps its static IPs and its volume; a new service or a changed region loses both.
 
 ## What a trainer deploy does now that it is a cron service
@@ -130,10 +130,25 @@ service that has a cron schedule; the run shows up in `railway cron list` (it ca
 
 Fallbacks, if "run now" does not work (the dashboard button has a mixed record in community reports, and docs do not describe it):
 - Temporarily set the cron schedule to a time a few minutes ahead (UTC, at least 5 minutes between runs), with `MONTHLY_FORCE_RUN=true`,
-  wait for it to fire, then restore the cron to exactly `20 3 2,3 * *` and remove the flags.
+  wait for it to fire, then restore the cron to exactly `20 3 2,3,4,5 * *` and remove the flags.
 - Or clear the cron schedule, deploy (a service without a schedule runs on deploy, restart policy Never), then restore the cron.
   Check the restored value character by character afterwards.
 
-Always finish by re-checking in Settings: cron `20 3 2,3 * *`, restart Never, start command as above, no leftover `MONTHLY_*` one-off variables.
+Always finish by re-checking in Settings: cron `20 3 2,3,4,5 * *`, restart Never, start command as above, no leftover `MONTHLY_*` one-off variables.
+
+## Bot service: Variables as of 2026-12-09 (QA)
+The values decided by Ahmed (details and dates: `docs/AUTOPILOT.md` section 5b; compare with the bot's `/flags`). A flag not listed keeps its code default. Secrets are never written here.
+| Variable | Value |
+|---|---|
+| `RISK_PCT` / `LEVERAGE` / `MAX_OPEN_LIVE` | 0.35 / 10 / 5 (`/reset_risk` always returns to these Railway values, never the code defaults) |
+| `TELEGRAM_RISK_CONTROLS` | true (`/set_risk` 0.10-1.00, `/set_leverage` 2-10, `/set_max_trades` 1-10; a raise needs a second confirm that states the worst case in % and $) |
+| `SPOT_FEED` / `FETCH_TIMING` | on / feed |
+| `LIVE_DAILY_PROVISIONAL_R`, `RECONCILER_ENABLED`, `LIVE_RISK_RECONSTRUCT`, `DRIFT_ENABLED`, `PROMOTE_READY_NOTICE`, `WEEKLY_SUMMARY`, `NEEDS_AHMED_NOTICE`, `BROADCAST_REALTIME` | true |
+| `STATUS_EXPORT_ENABLED` / `STATUS_EXPORT_INTERVAL_S` | true / 60 (the page is stale after max(5 min, 2 x the interval)) |
+| `DRIFT_REF_MEAN_R` / `DRIFT_REF_STRESSED_R` | 0.0995 / 0.0827 |
+| `STATUS_EXPORT_BRAIN` | false until Ahmed's key decision |
+| QA fix train flags (all default off; switch on one per hour window, in this order, each checked on the next cycle): `SL_ALGO_WATCH`, `MARGIN_CAP_REAL_LEVERAGE`, `MODE_SWITCH_SAFETY_GATES`, `STARTUP_LIVE_RECONCILE` | not set yet |
+
+Sizing display (QA Q9): the numbers on a signal card (size, margin, liquidation) are for manual followers. The engine sizes from the balance it reads at entry and stores the risk % it really used (`risk_pct_at_entry`); since the QA train the card shows the SL-safe leverage `min(LEVERAGE, max_lev)` the engine uses, and labels the TP hit rates as in-sample.
 
 Sources: Railway docs, [cron jobs](https://docs.railway.com/cron-jobs) and [`railway cron`](https://docs.railway.com/cli/cron).

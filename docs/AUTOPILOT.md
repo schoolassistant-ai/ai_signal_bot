@@ -85,7 +85,7 @@ Each flag date assumes the previous step was clean. Ahmed 2026-12-08: every rema
 | 12-10 – 12-11 | Full-project QA (`docs/QA_PLAN.md`); no building, fixes only | Ahmed + Lane A + Lane B |
 | 12-12 | AUTOPILOT: QA handover done (QA_PLAN section 12); from here only the checklists and decisions | Ahmed |
 | 12-20 | Autopilot review: the first full week on the dashboard; fix list | Ahmed + Lane A |
-| 2027-01-02 | Monthly trainer run, 03:20 UTC (no master push 03:00–06:00 UTC on days 2–5) | trainer |
+| 2027-01-02 | Monthly trainer run, 03:20 UTC (no master push 03:00–06:00 UTC on days 2–5). Lane Q's no-lookahead notes, measured at this refit and decided then: **L1** the count of coins dropped for NaN features (from the drift counters, `/drift`); **L2** the `windowed_2500` parity check on the refit's data | trainer + Lane Q |
 | 2027-01-04 | First automatic brain month, 03:20 UTC (`MONTHLY_BRAIN_AUTO`; day 5 = brain dead-man) | trainer |
 | 2027-01-03 | Monthly checklist | Ahmed |
 
@@ -107,6 +107,7 @@ Compare with the live `/flags`; any difference is a QA issue. The code defaults 
 | TELEGRAM_ASYNC_LIVE | true if set on 12-08, else default false | confirm live |
 | DRIFT_REF_MEAN_R / DRIFT_REF_STRESSED_R | 0.0995 / 0.0827 (shown by `/drift`) | env |
 | STATUS_EXPORT_BRAIN | false (waits for Ahmed's key decision) | default |
+| SL_ALGO_WATCH, MARGIN_CAP_REAL_LEVERAGE, MODE_SWITCH_SAFETY_GATES, STARTUP_LIVE_RECONCILE | false until the QA fix train is deployed, then switched on one per hour window (Ahmed) | default |
 | STATUS_EXPORT_BTC, STATUS_EXPORT_DOLLARS, BRAIN_SHADOW | confirm live (default false) | - |
 | WEIGHT_PROBE | false | env (12-08) |
 | RISK_PCT / LEVERAGE / MAX_OPEN_LIVE | 0.35 / 10 / 5 (source env, no override) | env |
