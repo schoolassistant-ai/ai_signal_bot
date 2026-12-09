@@ -36,7 +36,7 @@ Lane Q: re-audit against the "Check" column.
 ## Lane Q list
 | # | Sev | Item | Status | Check |
 |---|---|---|---|---|
-| Q1 | HIGH | An SL cancelled/expired outside the bot is caught in seconds | FIXED-FLAG `SL_ALGO_WATCH` | `tests/test_sl_algo_watch.py`: ALGO_UPDATE CANCELED/EXPIRED on our `-SL` id sets `sl_missing` and the 10 s watchdog restores it; a 60 s `open_algo_orders` existence sweep per open live position (a failed read changes nothing); a stream event inside the debounce window is delayed (one trailing reconcile), not dropped; flag off = old behaviour. **The ALGO_UPDATE field names (`o.caid`, `o.X`, `o.s`) follow Binance's documented payload and are not yet proven against a live event: verify with the first real event after the flag is on** |
+| Q1 | HIGH | An SL cancelled/expired outside the bot is caught in seconds | FIXED-FLAG `SL_ALGO_SWEEP, SL_ALGO_STREAM` | `tests/test_sl_algo_watch.py`: ALGO_UPDATE CANCELED/EXPIRED on our `-SL` id sets `sl_missing` and the 10 s watchdog restores it; a 60 s `open_algo_orders` existence sweep per open live position (a failed read changes nothing); a stream event inside the debounce window is delayed (one trailing reconcile), not dropped; flag off = old behaviour. **The ALGO_UPDATE field names (`o.caid`, `o.X`, `o.s`) follow Binance's documented payload and are not yet proven against a live event: verify with the first real event after the flag is on** |
 | Q2 | MED | `/stop_all` reported closes that failed | FIXED | `tests/test_stop_all_reports.py`: plain and extended return only real closes, failures listed, `close_reason` only on success; the Telegram text no longer says "no open positions" when a close failed |
 | Q3 | MED | Margin cap used `LEVERAGE`, not the real leverage | FIXED-FLAG `MARGIN_CAP_REAL_LEVERAGE` | `tests/test_b_review2.py::test_q3_*` |
 | Q4 | MED | Risk ceiling combination | same as #3 | see #3 |
@@ -60,7 +60,7 @@ Lane Q: re-audit against the "Check" column.
 QA_PLAN sections 13 (risk drill on live), 15 (`/export_trades` file for the sizing proof), 16-18 (log lines + `/weight`), 20 (live vs champion exports), and `/flags` vs `docs/AUTOPILOT.md` 5b. Section 14 (second account) is replaced by the non-owner tests of #2.
 
 ## New flags in this train (all default OFF)
-`SL_ALGO_WATCH`, `MARGIN_CAP_REAL_LEVERAGE`, `MODE_SWITCH_SAFETY_GATES`, `STARTUP_LIVE_RECONCILE`. Rollout plan for `SL_ALGO_WATCH` (Lane Q): after the push, test it on testnet first (cancel a testnet SL by hand and watch the restore), then on live. Items without a flag only tighten a gate, fix a report, or change text/display (#2, #4, #9-#21, Q2, L5); the safety review checks that claim.
+`SL_ALGO_SWEEP, SL_ALGO_STREAM`, `MARGIN_CAP_REAL_LEVERAGE`, `MODE_SWITCH_SAFETY_GATES`, `STARTUP_LIVE_RECONCILE`. Rollout plan for `SL_ALGO_SWEEP, SL_ALGO_STREAM` (Lane Q): after the push, test it on testnet first (cancel a testnet SL by hand and watch the restore), then on live. Items without a flag only tighten a gate, fix a report, or change text/display (#2, #4, #9-#21, Q2, L5); the safety review checks that claim.
 
 ## Safety review of the fix train (Lane A reviewer, rm/A57-qa-fixes): no blockers; findings and what was done
 | # | Sev | Finding | Status |
@@ -70,6 +70,9 @@ QA_PLAN sections 13 (risk drill on live), 15 (`/export_trades` file for the sizi
 | R3 | MED | the existence sweep ran before the restore loop with no cap | FIXED: runs after the restore loop, at most 10 reads per sweep |
 | R4 | MED | `STARTUP_LIVE_RECONCILE` ran on the main thread, unbounded | FIXED: runs in a thread, startup waits at most 30 s |
 | R5 | LOW | `_on_algo_update` docstring promised a check the code does not do | FIXED: docstring says what really happens |
-| R6 | LOW | `/ALGO_UPDATE` in the `events=` filter not proven against Binance | OPEN-LIVE: log shows the first real event after `SL_ALGO_WATCH` is on; test on testnet first |
+| R6 | LOW | `/ALGO_UPDATE` in the `events=` filter not proven against Binance | OPEN-LIVE: log shows the first real event after `SL_ALGO_SWEEP, SL_ALGO_STREAM` is on; test on testnet first |
 | R7 | LOW | the flag-off startup renames an existing override file | ACCEPTED (QA #15, deliberate) |
 | R8 | LOW | `worst_case_text` could raise inside the confirmation | FIXED: wrapped, falls back to an empty text |
+
+## Update 2026-12-09 (Lane Q re-audit): SL_ALGO_WATCH split (branch rm/A58-algo-split)
+`SL_ALGO_WATCH` is replaced by two flags, both default off: `SL_ALGO_SWEEP` (REST only: the 60 s open-algo existence check; switch on first) and `SL_ALGO_STREAM` (the ALGO_UPDATE subscription + delayed-not-dropped debounce). If the stream with the ALGO_UPDATE filter fails to open (or closes within 10 s) twice in a row, that engine's stream goes back to the old subscription by itself until the next restart and ONE Telegram alert is sent, so a wrong filter name can never take the fills stream down (tests: `tests/test_sl_algo_watch.py`).

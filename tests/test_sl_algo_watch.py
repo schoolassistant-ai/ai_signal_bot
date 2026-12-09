@@ -1,4 +1,4 @@
-"""QA Q1 (SL_ALGO_WATCH): an SL cancelled/expired outside the bot is caught in seconds - ALGO_UPDATE marks it, the sweep finds a vanished one, a debounced stream event is delayed not dropped."""
+"""QA Q1 (SL_ALGO_SWEEP + SL_ALGO_STREAM): an SL cancelled/expired outside the bot is caught in seconds - ALGO_UPDATE marks it, the sweep finds a vanished one, a debounced stream event is delayed not dropped."""
 import json
 import time
 
@@ -23,11 +23,12 @@ def _algo_msg(sig, status, caid=None):
 
 
 def test_flag_default_is_off():
-    assert config.SL_ALGO_WATCH is False and 'SL_ALGO_WATCH' in config.FEATURE_FLAGS
+    assert config.SL_ALGO_SWEEP is False and config.SL_ALGO_STREAM is False
+    assert 'SL_ALGO_SWEEP' in config.FEATURE_FLAGS and 'SL_ALGO_STREAM' in config.FEATURE_FLAGS
 
 
 def test_algo_update_cancel_marks_the_sl_missing_and_the_watchdog_restores_it(monkeypatch):
-    monkeypatch.setattr(config, 'SL_ALGO_WATCH', True)
+    monkeypatch.setattr(config, 'SL_ALGO_STREAM', True)
     placed = []
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
@@ -44,7 +45,7 @@ def test_algo_update_cancel_marks_the_sl_missing_and_the_watchdog_restores_it(mo
 
 
 def test_algo_update_for_other_statuses_or_other_orders_is_ignored(monkeypatch):
-    monkeypatch.setattr(config, 'SL_ALGO_WATCH', True)
+    monkeypatch.setattr(config, 'SL_ALGO_STREAM', True)
     sig = _open_sig()
     st = {'open': [sig], 'closed': []}
     for msg in (_algo_msg(sig, 'NEW'), _algo_msg(sig, 'TRIGGERED'), _algo_msg(sig, 'CANCELED', caid='someone-elses-order'), '{"e":"ALGO_UPDATE"}', '{"e":"ALGO_UPDATE","o":null}'):
@@ -53,14 +54,14 @@ def test_algo_update_for_other_statuses_or_other_orders_is_ignored(monkeypatch):
 
 
 def test_flag_off_ignores_algo_update(monkeypatch):
-    monkeypatch.setattr(config, 'SL_ALGO_WATCH', False)
+    monkeypatch.setattr(config, 'SL_ALGO_STREAM', False)
     sig = _open_sig()
     execution.handle_user_stream_event({'open': [sig], 'closed': []}, _algo_msg(sig, 'CANCELED'))
     assert sig['exec_sl_missing'] is False
 
 
 def test_sweep_marks_a_position_whose_sl_vanished_and_leaves_a_healthy_one(monkeypatch):
-    monkeypatch.setattr(config, 'SL_ALGO_WATCH', True)
+    monkeypatch.setattr(config, 'SL_ALGO_SWEEP', True)
     monkeypatch.setattr(execution, '_ALGO_SWEEP_LAST', {})
     healthy, gone = _open_sig(), _open_sig()
     gone['id'] = 'GONE-1'
@@ -76,7 +77,7 @@ def test_sweep_marks_a_position_whose_sl_vanished_and_leaves_a_healthy_one(monke
 
 
 def test_sweep_read_failure_changes_nothing_and_is_rate_limited(monkeypatch):
-    monkeypatch.setattr(config, 'SL_ALGO_WATCH', True)
+    monkeypatch.setattr(config, 'SL_ALGO_SWEEP', True)
     monkeypatch.setattr(execution, '_ALGO_SWEEP_LAST', {})
     calls = []
 
@@ -92,14 +93,14 @@ def test_sweep_read_failure_changes_nothing_and_is_rate_limited(monkeypatch):
 
 
 def test_sweep_is_off_with_the_flag_off(monkeypatch):
-    monkeypatch.setattr(config, 'SL_ALGO_WATCH', False)
+    monkeypatch.setattr(config, 'SL_ALGO_SWEEP', False)
     monkeypatch.setattr(execution, '_ALGO_SWEEP_LAST', {})
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: (_ for _ in ()).throw(AssertionError('no read expected')))
     execution.sl_watchdog_tick({'open': [_open_sig()], 'closed': []})
 
 
 def test_debounced_event_is_delayed_not_dropped(monkeypatch):
-    monkeypatch.setattr(config, 'SL_ALGO_WATCH', True)
+    monkeypatch.setattr(config, 'SL_ALGO_STREAM', True)
     monkeypatch.setattr(config, 'EXECUTION_RECONCILE_INTERVAL_SECONDS', 1)
     monkeypatch.setattr(execution, '_STREAM_PENDING', {})
     ran = []
@@ -117,7 +118,7 @@ def test_debounced_event_is_delayed_not_dropped(monkeypatch):
 
 
 def test_debounced_event_is_dropped_as_before_with_the_flag_off(monkeypatch):
-    monkeypatch.setattr(config, 'SL_ALGO_WATCH', False)
+    monkeypatch.setattr(config, 'SL_ALGO_STREAM', False)
     monkeypatch.setattr(config, 'EXECUTION_RECONCILE_INTERVAL_SECONDS', 60)
     ran = []
     monkeypatch.setattr(execution, 'reconcile', lambda st, ctx=None: ran.append(1))
@@ -126,3 +127,66 @@ def test_debounced_event_is_dropped_as_before_with_the_flag_off(monkeypatch):
     execution.handle_user_stream_event({'open': [], 'closed': []}, '{"e":"ORDER_TRADE_UPDATE"}', ctx)
     time.sleep(0.2)
     assert ran == []
+
+
+class _Ctx:
+    field_prefix = 'live'
+
+
+def test_stream_falls_back_after_two_failed_connects_with_one_alert(monkeypatch):
+    sent = []
+    monkeypatch.setattr(execution.telegram, 'send', lambda text, *a, **k: sent.append(text) or 1)
+    monkeypatch.setattr(execution, '_ALGO_STREAM_OFF', {})
+    monkeypatch.setattr(execution, '_ALGO_STREAM_FAILS', {})
+    ctx = _Ctx()
+    execution._algo_stream_outcome(ctx, False)
+    assert not execution._ALGO_STREAM_OFF and sent == []
+    execution._algo_stream_outcome(ctx, False)
+    assert execution._ALGO_STREAM_OFF == {'live': True} and len(sent) == 1
+    execution._algo_stream_outcome(ctx, False)
+    assert len(sent) == 1
+
+
+def test_a_good_connection_resets_the_failure_count(monkeypatch):
+    monkeypatch.setattr(execution.telegram, 'send', lambda *a, **k: 1)
+    monkeypatch.setattr(execution, '_ALGO_STREAM_OFF', {})
+    monkeypatch.setattr(execution, '_ALGO_STREAM_FAILS', {})
+    ctx = _Ctx()
+    execution._algo_stream_outcome(ctx, False)
+    execution._algo_stream_outcome(ctx, True)
+    execution._algo_stream_outcome(ctx, False)
+    assert not execution._ALGO_STREAM_OFF
+
+
+def test_stream_url_drops_the_algo_filter_after_the_fallback(monkeypatch):
+    import sys
+    import types
+    urls = []
+
+    class FakeApp:
+        def __init__(self, url, **k):
+            urls.append(url)
+
+        def run_forever(self, **k):
+            return None
+    monkeypatch.setitem(sys.modules, 'websocket', types.SimpleNamespace(WebSocketApp=FakeApp))
+    monkeypatch.setattr(config, 'SL_ALGO_STREAM', True)
+    monkeypatch.setattr(execution, '_ALGO_STREAM_OFF', {})
+    monkeypatch.setattr(execution, '_ALGO_STREAM_FAILS', {})
+    monkeypatch.setattr(execution.telegram, 'send', lambda *a, **k: 1)
+    monkeypatch.setattr(execution, 'RECONNECT_DELAY_SECONDS', 0)
+
+    class Be:
+        def listen_key_start(self):
+            if len(urls) >= 3:
+                raise SystemExit
+            return 'abc'
+
+        def listen_key_keepalive(self):
+            pass
+    ctx = types.SimpleNamespace(field_prefix='exec', be=Be(), ws_base='wss://x', last_stream_reconcile={'t': 0})
+    try:
+        execution._user_stream_loop({'open': [], 'closed': []}, ctx)
+    except SystemExit:
+        pass
+    assert urls[0].endswith('/ALGO_UPDATE') and urls[1].endswith('/ALGO_UPDATE') and not urls[2].endswith('/ALGO_UPDATE')

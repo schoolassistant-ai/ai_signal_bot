@@ -3136,7 +3136,7 @@ def stats_text(st, days=None, ctx=_TESTNET_CTX):
 
 # ---- real-time user-data stream ----
 
-_STREAM_PENDING = {}                 # QA Q1: field_prefix -> a trailing reconcile timer (SL_ALGO_WATCH only)
+_STREAM_PENDING = {}                 # QA Q1: field_prefix -> a trailing reconcile timer (SL_ALGO_STREAM only)
 _ALGO_CANCELLED = {'CANCELED', 'CANCELLED', 'EXPIRED'}
 _ALGO_SWEEP_LAST = {}
 SWEEP_MAX_READS = 10
@@ -3189,12 +3189,12 @@ def _delayed_reconcile(st, ctx, wait):
 def handle_user_stream_event(st, msg, ctx=_TESTNET_CTX):
     """One raw user-data-stream websocket text message. Never raises - triggers a debounced
     out-of-cycle reconcile() (the authoritative hourly reconcile() always catches up regardless).
-    SL_ALGO_WATCH (QA Q1): also ALGO_UPDATE, and an event inside the debounce window is delayed, not dropped."""
+    SL_ALGO_STREAM (QA Q1b): also ALGO_UPDATE, and an event inside the debounce window is delayed, not dropped."""
     try:
         d = json.loads(msg)
     except Exception:
         return
-    watch = bool(getattr(config, 'SL_ALGO_WATCH', False))
+    watch = bool(getattr(config, 'SL_ALGO_STREAM', False))
     kind = d.get('e')
     if watch and kind == 'ALGO_UPDATE':
         try:
@@ -3217,6 +3217,36 @@ def handle_user_stream_event(st, msg, ctx=_TESTNET_CTX):
         log.warning('stream-triggered reconcile failed: %s', e)
 
 
+_ALGO_STREAM_OFF = {}                # QA Q1b: field_prefix -> True once the ALGO_UPDATE subscription failed twice in a row (old subscription until restart)
+_ALGO_STREAM_FAILS = {}
+ALGO_STREAM_OK_SECONDS = 10.0        # a connection with the ALGO_UPDATE filter that lived this long counts as accepted
+ALGO_STREAM_MAX_FAILS = 2
+
+
+def _algo_stream_outcome(ctx, ok):
+    """QA Q1b: a rejected ALGO_UPDATE filter must never take the user stream (fills) down. Two connections in a row that never opened, or closed within
+    ALGO_STREAM_OK_SECONDS, switch THIS engine's stream back to the old subscription (until the next restart) with ONE alert. Never raises."""
+    try:
+        p = ctx.field_prefix
+        if ok:
+            _ALGO_STREAM_FAILS[p] = 0
+            return
+        _ALGO_STREAM_FAILS[p] = _ALGO_STREAM_FAILS.get(p, 0) + 1
+        if _ALGO_STREAM_FAILS[p] >= ALGO_STREAM_MAX_FAILS and not _ALGO_STREAM_OFF.get(p):
+            _ALGO_STREAM_OFF[p] = True
+            log.warning('%s user stream: the ALGO_UPDATE subscription failed %d times - back to the old subscription', p, _ALGO_STREAM_FAILS[p])
+            try:
+                health.record('watchdog', ctx=p, action='algo_stream_fallback')
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                telegram.send(f'⚠️ اشتراك ALGO_UPDATE في الـ user stream فشل مرتين ({p}): رجعت للاشتراك القديم (الفلّات شغّالة زي ما كانت). فحص الـ SL كل دقيقة لسه شغال لو SL_ALGO_SWEEP مفعّل. مطلوب: تشوف اللوج وتقرر.')
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _user_stream_loop(st, ctx=_TESTNET_CTX):
     while True:
         try:
@@ -3234,20 +3264,25 @@ def _user_stream_loop(st, ctx=_TESTNET_CTX):
                 except Exception as e:
                     log.warning('%s listenKey keepalive failed: %s', ctx.field_prefix, e)
         threading.Thread(target=keepalive_loop, daemon=True).start()
+        algo = bool(getattr(config, 'SL_ALGO_STREAM', False)) and not _ALGO_STREAM_OFF.get(ctx.field_prefix)
+        opened = []
+        t0 = time.monotonic()
         try:
             import websocket
             url = (f'{ctx.ws_base}/private/ws?listenKey={key}'
-                  f'&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE' + ('/ALGO_UPDATE' if getattr(config, 'SL_ALGO_WATCH', False) else ''))
+                  f'&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE' + ('/ALGO_UPDATE' if algo else ''))
             ws = websocket.WebSocketApp(
                 url,
                 on_message=lambda ws, msg: handle_user_stream_event(st, msg, ctx),
                 on_error=lambda ws, err: log.warning('%s user data stream error: %s', ctx.field_prefix, _redact_stream(err)),
-                on_open=lambda ws: log.info('%s user data stream connected', ctx.field_prefix))
+                on_open=lambda ws: (opened.append(1), log.info('%s user data stream connected', ctx.field_prefix)))
             ws.run_forever(ping_interval=180, ping_timeout=10)
         except Exception as e:
             log.warning('%s user data stream loop failed: %s', ctx.field_prefix, _redact_stream(e))
         finally:
             stop.set()
+        if algo:
+            _algo_stream_outcome(ctx, bool(opened) and time.monotonic() - t0 >= ALGO_STREAM_OK_SECONDS)
         time.sleep(RECONNECT_DELAY_SECONDS)
 
 
@@ -3319,7 +3354,7 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
         except Exception as e:
             log.warning('SL watchdog reconcile failed for %s: %s', fsym, e)
         health.record('watchdog', ctx=p, action='sl_retry', symbol=fsym)  # after the retry: I/O never delays it
-    if getattr(config, 'SL_ALGO_WATCH', False):
+    if getattr(config, 'SL_ALGO_SWEEP', False):
         _sl_existence_sweep(st, ctx)                # QA Q1: AFTER the restore loop (a missing SL is never delayed by it); a vanished SL it finds is restored on the next 10 s tick
 
 

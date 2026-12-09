@@ -107,7 +107,7 @@ Compare with the live `/flags`; any difference is a QA issue. The code defaults 
 | TELEGRAM_ASYNC_LIVE | true if set on 12-08, else default false | confirm live |
 | DRIFT_REF_MEAN_R / DRIFT_REF_STRESSED_R | 0.0995 / 0.0827 (shown by `/drift`) | env |
 | STATUS_EXPORT_BRAIN | false (waits for Ahmed's key decision) | default |
-| SL_ALGO_WATCH, MARGIN_CAP_REAL_LEVERAGE, MODE_SWITCH_SAFETY_GATES, STARTUP_LIVE_RECONCILE | false until the QA fix train is deployed, then switched on one per hour window (Ahmed) | default |
+| SL_ALGO_SWEEP, SL_ALGO_STREAM, MARGIN_CAP_REAL_LEVERAGE, MODE_SWITCH_SAFETY_GATES, STARTUP_LIVE_RECONCILE | false until the QA fix train is deployed, then switched on one per hour window (Ahmed) | default |
 | STATUS_EXPORT_BTC, STATUS_EXPORT_DOLLARS, BRAIN_SHADOW | confirm live (default false) | - |
 | WEIGHT_PROBE | false | env (12-08) |
 | RISK_PCT / LEVERAGE / MAX_OPEN_LIVE | 0.35 / 10 / 5 (source env, no override) | env |

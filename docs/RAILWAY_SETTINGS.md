@@ -147,7 +147,7 @@ The values decided by Ahmed (details and dates: `docs/AUTOPILOT.md` section 5b; 
 | `STATUS_EXPORT_ENABLED` / `STATUS_EXPORT_INTERVAL_S` | true / 60 (the page is stale after max(5 min, 2 x the interval)) |
 | `DRIFT_REF_MEAN_R` / `DRIFT_REF_STRESSED_R` | 0.0995 / 0.0827 |
 | `STATUS_EXPORT_BRAIN` | false until Ahmed's key decision |
-| QA fix train flags (all default off; switch on one per hour window, in this order, each checked on the next cycle): `SL_ALGO_WATCH`, `MARGIN_CAP_REAL_LEVERAGE`, `MODE_SWITCH_SAFETY_GATES`, `STARTUP_LIVE_RECONCILE` | not set yet |
+| QA fix train flags (all default off; switch on one per hour window, in this order, each checked on the next cycle): `SL_ALGO_SWEEP, SL_ALGO_STREAM`, `MARGIN_CAP_REAL_LEVERAGE`, `MODE_SWITCH_SAFETY_GATES`, `STARTUP_LIVE_RECONCILE` | not set yet |
 
 Sizing display (QA Q9): the numbers on a signal card (size, margin, liquidation) are for manual followers. The engine sizes from the balance it reads at entry and stores the risk % it really used (`risk_pct_at_entry`); since the QA train the card shows the SL-safe leverage `min(LEVERAGE, max_lev)` the engine uses, and labels the TP hit rates as in-sample.
 
