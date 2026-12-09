@@ -230,3 +230,12 @@ def test_an_old_override_file_without_env_at_is_dropped(rc, monkeypatch):
     with open(RC._path(), 'w') as f:
         json.dump({'version': 1, 'set': {'RISK_PCT': 0.8}}, f)
     assert RC.apply_startup() == {} and config.RISK_PCT == 0.35
+
+
+def test_unknown_keys_in_the_override_file_do_not_break_reset(rc):
+    sent, send = rc
+    RC.handle('/set_risk', ['0.15'], send)
+    RC.handle('/set_risk', ['0.15', 'confirm'], send)
+    with open(RC._path(), 'w') as f:
+        json.dump({'set': {'RISK_PCT': 0.15, 'FOO': 1}, 'env_at': {'RISK_PCT': 0.25}}, f)
+    assert RC.handle('/reset_risk', ['confirm'], send) == 'reset' and config.RISK_PCT == 0.25

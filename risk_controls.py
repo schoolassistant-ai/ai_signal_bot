@@ -252,7 +252,8 @@ def _handle(command, args, send, now):
 def _active_overrides():
     """Attributes to restore: those in the saved file AND those whose live value differs from the Railway value (a file deleted / unreadable while running must not leave
     an override alive in memory)."""
-    out = dict(_load())
+    known = {c[0] for c in CONTROLS.values()}
+    out = {a: v for a, v in _load().items() if a in known}                  # an unknown key in a hand-edited file is ignored, never indexed
     for attr, *_rest in CONTROLS.values():
         if getattr(config, attr) != _ENV[attr]:
             out.setdefault(attr, getattr(config, attr))
