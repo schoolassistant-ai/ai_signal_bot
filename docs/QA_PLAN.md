@@ -12,6 +12,54 @@ Who: **A** = Ahmed (Telegram, Railway, Cloudflare, Binance pages), **LA** = Lane
 
 ---
 
+## Update 2026-12-09 (Ahmed): QA starts now, audit only
+Building is complete (master ab83e3a; `TELEGRAM_RISK_CONTROLS=true` with the Railway values RISK_PCT 0.35, LEVERAGE 10, MAX_OPEN_LIVE 5).
+- **Audit only:** every check runs, nothing is fixed, except an immediate money-safety issue (SL missing, wrong size, orders at risk), which is reported at once.
+- **One consolidated issue list** (A + B): numbered, severity critical/high/medium/low, file, evidence, proposed fix. Then ALL fixes in one branch/train with one full matrix; then only the failed checks are re-run. No master push until that fix train.
+- The sections below are still valid; sections 13-21 are new for the 12-07..12-09 changes and run first.
+
+### 13. Risk controls on live (A types, LA reads the answers and the logs)
+Do it with no entry in flight (:20-:50). A small lowering, then reset; never a raise on live in QA.
+1. `/flags`: `TELEGRAM_RISK_CONTROLS=true (env)`; the risk line shows each value and its source (Railway env / override).
+2. `/set_risk 0.30` -> staged text shows old -> new; `/set_risk confirm` -> applied; `/flags` shows RISK_PCT 0.30 (override). The NEXT entry is sized with 0.30 %; an open trade keeps its own stored risk/leverage/SL.
+3. `/set_leverage 8` and `/set_max_trades 4` the same way (a raise needs `confirm` then `confirm2`; test the refusal of out-of-range values 0.05, 1.5, 1, 11, 0, 11).
+4. **Restart keeps the override:** Railway restart; the startup message names the override; `/flags` still shows it.
+5. **Railway change cancels it:** change RISK_PCT in Railway to another value, Deploy: the override is dropped and announced (fail closed).
+6. `/reset_risk` then `/reset_risk confirm`: values back to the Railway values 0.35 / 10 / 5 (never the code default 0.25); `/flags` shows the source env; the override file is gone. Also check the case "file removed while running".
+7. Margin/notional caps, DAILY_LOSS_LIMIT_R, EQUITY_STOP_PCT are NOT changeable from Telegram (the command answers "not available").
+
+### 14. Owner-only for EVERY command (A with a second account, LA checks the code)
+- A non-owner account sends **every** command in the list (all handlers in `bot.py`, above all `/set_risk /set_leverage /set_max_trades /reset_risk /retire_model /promote /rollback_model /panic* /stop_all /close /restore /import_model`): **no answer at all** (silence), no state change.
+- LA greps the dispatcher: every command path goes through `_sender_is_owner` (sender id, not only chat id), including group chats and the `/cmd@botname` suffix.
+
+### 15. Sizing proof on real trades (LA, from the journal/export)
+- The last 20 live closes: SL exits are about -1R; report the spread (min / median / max, and the cause of every outlier: slippage, fee, gap).
+- Size vs 0.35 % of the balance at entry (`risk_pct_at_entry`, notional / SL distance); leverage per entry; entry slippage and fees (`/health`).
+- Pass: every size within tolerance of 0.35 %; no SL exit worse than -1.2R without an explained cause.
+
+### 16. FETCH_TIMING=feed (LA reads the logs, Ahmed `/weight`)
+- Cycles run at :01 from the feed; when the feed does not cover everything the fallback runs at :03-:05 and scans the same coin count (+-1); `/weight` counters show no 418/429 and no spot REST burst at :00.
+
+### 17. LIVE_DAILY_PROVISIONAL_R
+- An SL close counts in the daily R at once (`/stats` / dashboard within a minute); the final figure replaces the provisional one (no double count); the daily limit logic uses the same number.
+
+### 18. BROADCAST_REALTIME
+- The target/SL event reaches the channel within seconds of the exchange price touching it; the card has no size, balance, order id or owner data; the same event never goes twice; if the stream is down the candle-close check still sends it.
+
+### 19. Notices and dashboard extras
+- **NEEDS_AHMED_NOTICE:** short Egyptian Arabic, two lines; a future due date notifies from one day before; DONE items are silent; no repeat flood.
+- **PROMOTE_READY_NOTICE**, **WEEKLY_SUMMARY** (dry check of the text and numbers), `/retire_model` (owner only, refuses an unknown id, a live model, or an already retired one), the BTC panel (EMA/BTC values vs a chart), the 60 s export (dashboard banner updates each minute), STALE at 5 minutes (stop the export in a drill or read the code path), `SPOTFEED_STARTUP_WAIT_S` visible in the startup log, **DRIFT_REF_MEAN_R 0.0995 / DRIFT_REF_STRESSED_R 0.0827** shown in `/drift` as the configured reference for the live book and the champion book only.
+
+### 20. Live vs champion-shadow
+- The same signals in the same hours: compare the live book and the champion-shadow book for the last 7 days (signal time, symbol, side); every difference is explained (size cap, MAX_OPEN, cooldown, a blocked entry).
+
+### 21. Docs and flag table
+- `docs/AUTOPILOT.md` section 5b ("expected `/flags` on 12-09") equals today's `/flags`; any difference is an issue.
+
+**Section 4 (money review) scope, widened 2026-12-09:** everything merged since 12-07: A30/A31, A38/A45 fetch timing, A55/A56 risk controls (setattr on config, override file, startup drop rule), LIVE_DAILY_PROVISIONAL_R, A47 BROADCAST_REALTIME, the drift reference, the reconciler summary file. The review runs on the strongest model the session can select: the three money reviewers were started with the agent tool's `fable` model option (the exact Fable version is whatever that option maps to; the tool does not print it).
+
+---
+
 ## Day 1 (12-10): the bot, the dashboard, the drills
 
 ### 1. Telegram commands, flags, broadcast channel (A runs the commands, LA reads the answers)

@@ -89,6 +89,29 @@ Each flag date assumes the previous step was clean. Ahmed 2026-12-08: every rema
 | 2027-01-04 | First automatic brain month, 03:20 UTC (`MONTHLY_BRAIN_AUTO`; day 5 = brain dead-man) | trainer |
 | 2027-01-03 | Monthly checklist | Ahmed |
 
+## 5b. Expected `/flags` on 2026-12-09 (building complete, master ab83e3a)
+Compare with the live `/flags`; any difference is a QA issue. The code defaults are in `config.FEATURE_FLAGS`; the Railway-set values below were decided by Ahmed (calendar above). Lane A could not read the live `/flags` or Railway, so the "ON" column is from the decisions and must be confirmed by the live output.
+| Flag | Expected value | Source |
+|---|---|---|
+| SPOT_FEED | on | env (12-08) |
+| RECONCILER_ENABLED, LIVE_RISK_RECONSTRUCT | true | env (12-07) |
+| LIVE_DAILY_PROVISIONAL_R | true | env (12-09 08:10) |
+| FETCH_TIMING | feed | env (12-09 09:10) |
+| DRIFT_ENABLED | true | env |
+| PROMOTE_READY_NOTICE | true | env |
+| WEEKLY_SUMMARY | true | env |
+| STATUS_EXPORT_ENABLED | true (interval 60 s) | env |
+| NEEDS_AHMED_NOTICE | true | env |
+| TELEGRAM_RISK_CONTROLS | true | env |
+| BROADCAST_REALTIME | true | env (BROADCAST_ENABLED must be true for it to do anything) |
+| TELEGRAM_ASYNC_LIVE | true if set on 12-08, else default false | confirm live |
+| DRIFT_REF_MEAN_R / DRIFT_REF_STRESSED_R | 0.0995 / 0.0827 (shown by `/drift`) | env |
+| STATUS_EXPORT_BRAIN | false (waits for Ahmed's key decision) | default |
+| STATUS_EXPORT_BTC, STATUS_EXPORT_DOLLARS, BRAIN_SHADOW | confirm live (default false) | - |
+| WEIGHT_PROBE | false | env (12-08) |
+| RISK_PCT / LEVERAGE / MAX_OPEN_LIVE | 0.35 / 10 / 5 (source env, no override) | env |
+Every other flag: its code default (`config.FEATURE_FLAGS`). No line may say "env value ignored".
+
 ## 6. If something goes wrong on autopilot
 - **Loud SL message:** the watchdog has already tried to restore the stop. Check `/status` and `/orders`. `/stop_all` is always available.
 - **Equity stop or rolling limit tripped:** the bot is already in MANUAL. Nothing restarts it alone. Decide after reading the week.
