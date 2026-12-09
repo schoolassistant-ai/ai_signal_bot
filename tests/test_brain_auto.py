@@ -327,3 +327,104 @@ def test_batch2_is_off_by_default_and_only_an_explicit_true_runs_it(tmp_path):
     for env, want in (({}, False), ({'MONTHLY_BATCH2': ''}, False), ({'MONTHLY_BATCH2': 'false'}, False), ({'MONTHLY_BATCH2': 'banana'}, False),
                       ({'MONTHLY_BATCH2': 'true'}, True), ({'MONTHLY_BATCH2': 'TRUE'}, True)):
         assert M.make_cfg(env=env, workdir=str(tmp_path))['batch2'] is want, env
+
+
+# ------------------------------------------------------------------------------------------------ F-COOLDOWN (v1.2)
+def _rand_book(n=300, seed=1):
+    r = np.random.RandomState(seed)
+    return dict(h=r.randint(0, 400, n).astype(np.int64), cid=r.randint(0, 12, n).astype(np.int64), hold=r.randint(1, 49, n).astype(np.int64),
+                score=r.rand(n), side=r.choice([-1, 1], n).astype(np.int64), sl=r.rand(n) < 0.5)
+
+
+def test_cooldown_portfolio_equals_the_plain_portfolio_when_it_never_fires_and_skips_only_after_a_stop():
+    import exit_research as XR
+    b = _rand_book()
+    tk, sk = BR.portfolio_cooldown(b['h'], b['cid'], b['hold'], b['score'], b['side'], b['sl'], -1, cap=5)
+    assert np.array_equal(tk, XR.portfolio(b['h'], b['cid'], b['hold'], b['score'], b['side'], cap=5)) and not sk.any()
+    tk24, sk24 = BR.portfolio_cooldown(b['h'], b['cid'], b['hold'], b['score'], b['side'], b['sl'], 24, cap=5)
+    assert sk24.any() and not (tk24 & sk24).any()                                                # a skipped signal is never taken
+    none_sl = np.zeros(len(b['h']), bool)
+    tk0, sk0 = BR.portfolio_cooldown(b['h'], b['cid'], b['hold'], b['score'], b['side'], none_sl, 24, cap=5)
+    assert np.array_equal(tk0, tk) and not sk0.any()                                             # no stop-loss exit anywhere -> the cooldown never fires
+
+
+def test_cooldown_portfolio_hand_cases():
+    # signals: coin 1 long enters h=0, holds 10, STOPS (exit hour 10); then: coin 1 long at 20 (gap 10 <= 24: skipped), coin 1 SHORT at 15 (other side: taken),
+    # coin 1 long at 50 (gap 40 > 24: taken), coin 3 long h=0 hold 10 NOT a stop, coin 3 long at 20 (previous exit was not a stop: taken)
+    h = np.array([0, 20, 15, 50, 0, 20])
+    cid = np.array([1, 1, 1, 1, 3, 3])
+    side = np.array([1, 1, -1, 1, 1, 1])
+    hold = np.array([10, 5, 3, 5, 10, 5])
+    sl = np.array([True, False, False, False, False, False])
+    score = np.array([0.5, 0.9, 0.5, 0.5, 0.4, 0.6])
+    tk, sk = BR.portfolio_cooldown(h, cid, hold, score, side, sl, 24, cap=5)
+    assert tk.tolist() == [True, False, True, True, True, True] and sk.tolist() == [False, True, False, False, False, False]
+    tkL, skL = BR.portfolio_cooldown(h, cid, hold, score, side, sl, 24, cap=5, sides={-1})        # rule on shorts only: the long re-entry is allowed
+    assert tkL.tolist() == [True, True, True, True, True, True] and not skL.any()
+    # a freed slot is refilled: cap 1, same hour, the high-score signal is on the cooled-down coin, the low-score one on another coin -> the low one is taken
+    h2, cid2, side2, hold2 = np.array([0, 20, 20]), np.array([1, 1, 4]), np.array([1, 1, 1]), np.array([10, 5, 5])
+    tk2, sk2 = BR.portfolio_cooldown(h2, cid2, hold2, np.array([0.5, 0.9, 0.1]), side2, np.array([True, False, False]), 24, cap=1)
+    assert tk2.tolist() == [True, False, True] and sk2.tolist() == [False, True, False]
+
+
+def test_cooldown_portfolio_is_causal_the_later_signals_never_change_an_earlier_decision():
+    b = _rand_book(400, seed=2)
+    tk, sk = BR.portfolio_cooldown(b['h'], b['cid'], b['hold'], b['score'], b['side'], b['sl'], 24, cap=5)
+    for H in (60, 150, 300):
+        m = b['h'] <= H
+        tkH, skH = BR.portfolio_cooldown(b['h'][m], b['cid'][m], b['hold'][m], b['score'][m], b['side'][m], b['sl'][m], 24, cap=5)
+        assert np.array_equal(tkH, tk[m]) and np.array_equal(skH, sk[m])                          # truncating the future changes nothing up to H
+    sl2 = b['sl'].copy()
+    late = b['h'] + b['hold'] > 200                                                              # flip the stop flag of trades that exit after hour 200
+    sl2[late] = ~sl2[late]
+    tk2, _ = BR.portfolio_cooldown(b['h'], b['cid'], b['hold'], b['score'], b['side'], sl2, 24, cap=5)
+    m = b['h'] <= 199
+    assert np.array_equal(tk2[m], tk[m])                                                         # an exit after hour 200 never decides a signal before it
+
+
+def _synthetic_window(seed=3, n=240):
+    import pseries_research as PS
+    r = np.random.RandomState(seed)
+    h = np.sort(r.randint(0, 600, n)).astype(np.int64)
+    sig = dict(h=h, cid=r.randint(0, 10, n).astype(np.int64), side=r.choice([-1, 1], n).astype(np.int64), score=r.rand(n), score_abs=r.rand(n), fok=np.ones(n, bool))
+    Rb = r.randn(n) * 0.8
+    stop = Rb < -0.7
+    mB = dict(R=Rb, hold=r.randint(1, 49, n).astype(np.int64), path=[[0.0]] * n)
+    mS = dict(R=np.where(stop, Rb - 0.03, Rb), hold=mB['hold'].copy(), path=[[0.0]] * n)
+    books = {a: PS.variant(sig, m, mask=sig['fok'], score=sig['score_abs']) for a, m in (('base', mB), ('stress', mS))}
+    return dict(sims=dict(base=(sig, mB), stress=(dict(sig), mS)), books=books, fk=None), stop
+
+
+def test_cooldown_arms_reuse_the_filter_pipeline_and_equal_the_control_when_no_stop_fires():
+    c, stop = _synthetic_window()
+    it = dict(id='A-2026-12-01', family='F-COOLDOWN', params=dict(cooldown_h=24, side='both'))
+    out = BR.filter_window(c, [it], None, None, 300, keep_books=True)[it['id']]
+    assert stop.any() and out['removed'] > 0 and set(out['diff']) == {'base', 'stress'} and out['arm']['base']['tk'].tolist() == out['arm']['stress']['tk'].tolist()
+    assert out['diff']['base'] is not None and out['frozen_cuts'] is None
+    c2, _ = _synthetic_window()
+    c2['sims']['stress'][1]['R'][:] = c2['sims']['base'][1]['R']                                   # no stop slippage anywhere = no stop flagged
+    out2 = BR.filter_window(c2, [it], None, None, 300, keep_books=True)[it['id']]
+    assert out2['removed'] == 0 and out2['diff']['base'] == 0.0                                    # the arm IS the control
+
+
+def test_cooldown_family_text_distance_label_and_the_frozen_template_gate(tmp_path):
+    prm = dict(cooldown_h=24, side='both')
+    assert BR.FAMILIES['F-COOLDOWN']['status'] == 'ACTIVE' and BR.FAMILIES['F-COOLDOWN']['tests'] == ('IMP',)
+    assert 'within 24 h' in BR.filter_text(prm) and 'SAME coin and side' in BR.filter_text(prm)
+    assert BR.idea_label(dict(family='F-COOLDOWN', params=prm)) == 'cooldown 24 h after SL, both'
+    assert BR.grid_distance('F-COOLDOWN', prm, dict(prm, cooldown_h=48)) == 1 and BR.grid_distance('F-COOLDOWN', prm, dict(prm, side='L')) == 1 and BR.grid_distance('F-COOLDOWN', prm, prm) == 0
+    src = open(os.path.join(BR.TEMPLATES, 'F-COOLDOWN.md'), encoding='utf-8').read()
+    idea = dict(id='A-2026-12-01', family='F-COOLDOWN', params=prm, evidence='test evidence')
+    if BR.FROZEN_MARK not in src:                                                                 # the repo template waits for Ahmed's OK
+        with pytest.raises(BR.BrainStop):
+            BR.render(src, idea, '2026-12', 1, 1)
+        src = src.replace('TEMPLATE STATUS: DRAFT', BR.FROZEN_MARK + ' (test copy)')
+    text = BR.render(src, idea, '2026-12', 1, 1)
+    assert 'within 24 h' in text and 'test evidence' in text and '{{' not in text and 'only declines NEW entries' in text
+
+
+def test_cooldown_winner_is_listed_as_not_shadowable_until_a_research_pass():
+    it = dict(id='A-2026-12-01', family='F-COOLDOWN', params=dict(cooldown_h=24, side='both'), sha256='x' * 64)
+    res = dict(month='2026-12', verdicts={it['id']: dict(RR='-', IMP='PASS')}, holm_p={}, filter_rules={})
+    w = BR.winners(res, [it])
+    assert w['winners'] == [] and w['not_shadowable'][0]['family'] == 'F-COOLDOWN' and 'not shadowable' in w['not_shadowable'][0]['note']

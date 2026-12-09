@@ -42,6 +42,8 @@ FAMILIES = {
                    grid={c: (0, 1) for c in SIZE_COMPONENTS}, max_on=2, cost_s=10, tests=('RR', 'IMP')),
     'F-FILTER': dict(status='ACTIVE', runner='filter', target='F0x minus the signals that match ONE entry-time rule (the portfolio re-ranked, freed slots refilled) vs F0x',
                      grid=None, cost_s=20, tests=('IMP',)),                 # ideas come ONLY from the loss autopsy (evidence first), never from a blind grid
+    'F-COOLDOWN': dict(status='ACTIVE', runner='filter', target='F0x with a cooldown after a stop-loss exit on the same coin + side (the portfolio re-run, freed slots refilled) vs F0x',
+                       grid=None, cost_s=25, tests=('IMP',)),            # human-proposed (Ahmed 2026-12-08, entry check I-003), evidence first; never a blind grid
     'F-EXIT': dict(status='PAUSED', why='Ahmed 2026-12-07: exit family closed for the current S0 book (RESULTS_LAB4_PIT); only a NEW family with NEW inputs'),
     'F-MKT': dict(status='HUMAN', why='R-model v3 is human-preregistered (PREREG_DRAFT_R_MODEL_V3); needs the archive downloader'),
     'F-FEAT': dict(status='NO_RUNNER', why='needs the archive downloader + family code'),
@@ -122,6 +124,9 @@ def candidates(family):
 
 
 def grid_distance(family, a, b):
+    if family == 'F-COOLDOWN':                    # one step per grid window (12 / 24 / 48 h) and one for another side set
+        ia, ib = (COOLDOWN_GRID.index(x['cooldown_h']) if x.get('cooldown_h') in COOLDOWN_GRID else 99 for x in (a, b))
+        return abs(ia - ib) + int(a.get('side') != b.get('side'))
     if family == 'F-FILTER':                      # another feature = another idea; the same rule on another side or the next hour block = one step; bottom vs top tercile = 2 (opposite tails)
         if a.get('feature') != b.get('feature'):
             return 99
@@ -194,6 +199,9 @@ def _sha(text):
 
 def filter_text(prm):
     sd = {'both': 'LONG and SHORT', 'L': 'LONG', 'S': 'SHORT'}[prm['side']]
+    if 'cooldown_h' in prm:
+        return (f"skip a {sd} signal when the book's own last trade on the SAME coin and side ended with a stop-loss exit and the signal hour is within {prm['cooldown_h']} h of that exit "
+                '(the stop-loss history of the arm\'s own taken trades; exits that already happened only)')
     f, lv = prm['feature'], prm['level']
     if f == 'hour':
         what = f'whose signal hour is in UTC {6 * int(lv):02d}:00-{6 * int(lv) + 5:02d}:59'
@@ -205,6 +213,8 @@ def filter_text(prm):
 
 
 def idea_label(it):
+    if it['family'] == 'F-COOLDOWN':
+        return f"cooldown {it['params']['cooldown_h']} h after SL, {it['params']['side']}"
     if it['family'] == 'F-FILTER':
         p = it['params']
         return f"{p['feature']} {p['level']} {p['side']}"
@@ -217,7 +227,7 @@ def render(template, idea, month, n_ideas, n_tests=None):
     on = [n for n, v in idea['params'].items() if v]
     rep = {'{{id}}': idea['id'], '{{family}}': idea['family'], '{{month}}': month, '{{params}}': json.dumps(idea['params'], sort_keys=True),
            '{{components}}': ', '.join(on) or '-', '{{n_ideas}}': str(n_ideas), '{{holm_size}}': str(n_tests or 2 * n_ideas), '{{target}}': FAMILIES[idea['family']]['target'],
-           '{{filter}}': filter_text(idea['params']) if idea['family'] == 'F-FILTER' else '-', '{{evidence}}': idea.get('evidence') or '-'}
+           '{{filter}}': filter_text(idea['params']) if idea['family'] in ('F-FILTER', 'F-COOLDOWN') else '-', '{{evidence}}': idea.get('evidence') or '-'}
     out = template
     for a, b in rep.items():
         out = out.replace(a, b)
@@ -473,6 +483,9 @@ def filter_window(c, ideas, D, ctx, split_h, keep_books=False):
     import pseries_research as PS
     out = {}
     for it in ideas:
+        if it['family'] == 'F-COOLDOWN':
+            out[it['id']] = cooldown_arms(c, it, split_h, keep_books)
+            continue
         t0 = time.time()
         sA0 = c['sims']['base'][0]
         drop, unf = filter_drop(D, ctx, sA0, c['fk'], it['params'])          # the candidate set and its features are the same in both stress arms
@@ -525,7 +538,10 @@ def filter_verdict(it, pre, r0, win, adj, halves_c):
         L.append('    IMPROVEMENT criteria: ' + ' | '.join(f"{n}: {'yes' if ok else 'NO'}" for n, ok in ci[a].items()))
     for sd in seeds:
         L.append(f"  seed {sd} per window (filter - F0x mean R, base, confirmation segment): " + ' '.join('n/a' if x['diff']['base'] is None else f"{x['diff']['base']:+.4f}" for x in win[sd][it['id']]))
-    L.insert(0, f"  rule: {filter_text(it['params'])}; removed {r0['removed']} futures-listed candidate signals (window 0 / seed 7; {r0['unfiltered']} in folds without a cut)")
+    if it['family'] == 'F-COOLDOWN':
+        L.insert(0, f"  rule: {filter_text(it['params'])}; skipped {r0['removed']} candidate signals by the cooldown (window 0 / seed 7)")
+    else:
+        L.insert(0, f"  rule: {filter_text(it['params'])}; removed {r0['removed']} futures-listed candidate signals (window 0 / seed 7; {r0['unfiltered']} in folds without a cut)")
     v = PS.verdict('imp', ci['base'], ci['stress'], pre['bt']['base'])
     return L, ('PASS' if v.startswith('PASS') else v.split(' (')[0])
 
@@ -596,6 +612,78 @@ def live_cluster(live, prm):
         if filter_match(v, np.array([x['side']]), prm, None)[0]:
             sel.append(x['R'])
     return dict(n=len(sel), mean_R=round(float(np.mean(sel)), 4) if sel else None)
+
+
+# ------------------------------------------------------------------------------------------------ F-COOLDOWN (v1.2, Ahmed 2026-12-08 / entry check I-003)
+COOLDOWN_GRID = (12, 24, 48)                       # hours; ONE idea is frozen at a time (the entry check found the 24 h cell; the window is fixed BEFORE the confirmation segment is read)
+
+
+def portfolio_cooldown(h, cid, hold, score, side, sl, cooldown_h, cap=5, sides=None):
+    """exit_research.portfolio (signal hour ascending, score descending, coin id; one position per coin; cap concurrent) PLUS a cooldown: a signal is NOT opened when the book's own
+    last TAKEN trade on the same coin and side ended with a stop-loss exit (sl[i]) and the signal hour is within `cooldown_h` hours of that exit hour (h + hold). The rule reads only
+    trades that have already exited: the one-position-per-coin test runs first, so a previous trade of the coin has exited (exit hour <= this signal hour) whenever the cooldown is
+    looked at; nothing later is read (tested: the decisions up to hour H do not change when the signals after H are removed). sides = None (both) or a set of sides the rule applies to.
+    Returns (taken mask, skipped-by-cooldown mask). cooldown_h < 0 never skips = exit_research.portfolio exactly (tested)."""
+    order = np.lexsort((cid, -score, h))
+    taken = np.zeros(len(h), bool)
+    skipped = np.zeros(len(h), bool)
+    open_pos = []                                       # [(last_bar, cid, side)]
+    last_sl = {}                                        # (cid, side) -> exit hour of the last stop-loss exit of a taken trade
+    for i in order:
+        e = h[i] + 1
+        open_pos = [p for p in open_pos if p[0] >= e]
+        if len(open_pos) >= cap or any(p[1] == cid[i] for p in open_pos):
+            continue
+        k = (int(cid[i]), int(side[i]))
+        if (sides is None or int(side[i]) in sides) and k in last_sl and h[i] - last_sl[k] <= cooldown_h:
+            skipped[i] = True
+            continue
+        taken[i] = True
+        open_pos.append((int(h[i] + hold[i]), int(cid[i]), int(side[i])))
+        if sl[i]:
+            last_sl[k] = int(h[i] + hold[i])
+    return taken, skipped
+
+
+def cooldown_variant(sig, sim, mask, score, sl, cooldown_h, sides=None):
+    """pseries_research.variant with the cooldown portfolio: (book dict(sig, sim, tk), number of candidate signals skipped by the cooldown)."""
+    import s0l_research as S0
+    ix = np.nonzero(mask)[0]
+    s = {k: np.asarray(v)[ix] for k, v in sig.items()}
+    s['score'] = np.asarray(score, dtype=np.float64)[ix]
+    m = dict(R=sim['R'][ix], hold=sim['hold'][ix], path=[sim['path'][i] for i in ix])
+    ok = np.nonzero(np.isfinite(m['R']))[0]
+    tk_mask, sk = portfolio_cooldown(s['h'][ok], s['cid'][ok], m['hold'][ok], s['score'][ok], s['side'][ok], np.asarray(sl)[ix][ok], cooldown_h, cap=S0.CAP, sides=sides)
+    return dict(sig=s, sim=m, tk=ok[tk_mask]), int(sk.sum())
+
+
+def cooldown_arms(c, it, split_h, keep_books=False):
+    """One window's F-COOLDOWN arm: the same candidate signals as the control, the portfolio re-run with the cooldown (a skipped signal frees its slot for the next-ranked one).
+    The stop-loss flag of a signal = its stressed R is below its base R (the 0.03 R stop slippage is charged only when the stop fires), the same flag in both stress arms, so both arms
+    take the same trades (checked)."""
+    t0 = time.time()
+    prm = it['params']
+    sides = {'both': None, 'L': {1}, 'S': {-1}}[prm['side']]
+    RB, RS = np.asarray(c['sims']['base'][1]['R'], np.float64), np.asarray(c['sims']['stress'][1]['R'], np.float64)
+    sl = np.isfinite(RB) & np.isfinite(RS) & (RS < RB - 1e-9)
+    res = dict(diff={}, unfiltered=0)
+    arms = {}
+    for a in ('base', 'stress'):
+        sA, mA = c['sims'][a]
+        arms[a], skipped = cooldown_variant(sA, mA, np.asarray(sA['fok'], bool), sA['score_abs'], sl, prm['cooldown_h'], sides)
+        if a == 'base':
+            res['removed'] = skipped
+        A, C = seg(arms[a], split_h), seg(c['books'][a], split_h)
+        ra, rc = A['sim']['R'][A['tk']], C['sim']['R'][C['tk']]
+        res['diff'][a] = None if not len(ra) or not len(rc) else float(ra.mean() - rc.mean())
+    if not np.array_equal(arms['base']['tk'], arms['stress']['tk']):
+        raise BrainStop(f"BRAIN: the stressed cooldown arm of {it['id']} took a different set of trades than the unstressed one")
+    if keep_books:
+        res['arm'] = arms
+        res['frozen_cuts'] = None
+    res['seconds'] = time.time() - t0
+    return res
+
 
 
 # ------------------------------------------------------------------------------------------------ entry checks (descriptive looks, Ahmed 2026-12-08)
@@ -813,7 +901,7 @@ def run_month(month, ideas, D, raw, grid0_ms, folds, tier_usd, stress, wf_fn, ha
             lines, v = filter_verdict(it, fpre[i], r0[i], win, adj, halves_c)
             L += lines
             verdicts[i] = dict(RR='-', IMP=v)
-            if r0[i].get('frozen_cuts') is not None or not needs_cuts(it['params']):
+            if it['family'] == 'F-FILTER' and (r0[i].get('frozen_cuts') is not None or not needs_cuts(it['params'])):
                 rules[i] = filter_clauses(it['params'], r0[i].get('frozen_cuts'))
             L.append(f"  VERDICT {i}: IMPROVEMENT {v}")
             continue
@@ -849,9 +937,9 @@ def report(res, ideas, rejected, today, hours_cap=MONTH_LIMIT_S / 3600):
         win = v.get('RR') == 'PASS' or v.get('IMP') == 'PASS'
         hp = {k: res['holm_p'].get(f'{i} {k}') for k in ('RR base', 'RR stress', 'IMP base', 'IMP stress')}
         verdict = f"RR {v.get('RR')} / IMP {v.get('IMP')}"
-        if it['family'] == 'F-FILTER':
+        if it['family'] in ('F-FILTER', 'F-COOLDOWN'):
             verdict = f"IMP {v.get('IMP')}"
-        metric = 'mean R vs F0x (confirmation segment)' if it['family'] == 'F-FILTER' else 'maxDD / return vs K0'
+        metric = 'mean R vs F0x (confirmation segment)' if it['family'] in ('F-FILTER', 'F-COOLDOWN') else 'maxDD / return vs K0'
         summ['ideas'].append(dict(id=i, family=it['family'], params=it['params'], source=it.get('source'), prereg_sha256=it['sha256'],
                                   status=s.split(' ')[0], primary=dict(metric=metric, holm_p=hp), verdict=verdict,
                                   next='forward holdout + shadow' if win else 'none', runtime_s=res['runtime_s'].get(i)))
