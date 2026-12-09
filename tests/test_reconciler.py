@@ -358,3 +358,18 @@ def test_reconcile_command_is_owner_only(monkeypatch):
     assert calls == []
     bot.handle_message({'text': '/reconcile', 'from': {'id': 111}})
     assert len(calls) == 1
+
+
+def test_last_summary_survives_a_restart(tmp_path, monkeypatch):
+    """A55: the dashboard showed 'no run yet' after every deploy: the summary is saved by each run and read back when the in-memory one is empty."""
+    import json
+    monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(reconciler, 'LAST', {})
+    assert reconciler.last_summary() is None
+    reconciler._save_last(dict(at='2026-12-09T00:30:00', ok=True, weight=40, crit=0, warn=1, info=0, sl_none=[]))
+    assert reconciler.last_summary()['at'] == '2026-12-09T00:30:00'
+    monkeypatch.setattr(reconciler, 'LAST', dict(at='2026-12-09T12:00:00', ok=True))
+    assert reconciler.last_summary()['at'] == '2026-12-09T12:00:00'
+    (tmp_path / 'reconcile_last.json').write_text('{bad', encoding='utf-8')
+    monkeypatch.setattr(reconciler, 'LAST', {})
+    assert reconciler.last_summary() is None

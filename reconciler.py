@@ -347,6 +347,7 @@ def run(st, now=None):
         log.info('reconcile %s %s %s', i['sev'], i['code'], i['sym'])
     global LAST
     LAST = dict(at=rep['at'], ok=rep['ok'], weight=rep['weight'], sl_none=sorted({i['sym'] for i in rep['items'] if i['code'] == 'SL_NONE'}), **n)   # A35: rebound, never mutated (a reader never sees it half-written)
+    _save_last(LAST)
     return rep
 
 
@@ -409,6 +410,34 @@ def command(st):
     th = threading.Thread(target=run_and_send, args=(st,), daemon=True, name='reconcile')
     th.start()
     return th
+
+
+# ------------------------------------------------------------------ last summary (A55)
+
+def _last_path():
+    return os.path.join(config.DATA_DIR, 'reconcile_last.json')
+
+
+def _save_last(d):
+    try:
+        tmp = _last_path() + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(d, f)
+        os.replace(tmp, _last_path())
+    except OSError:
+        pass
+
+
+def last_summary():
+    """The last run's summary: the in-memory one, else the one saved by the last run before a restart (the dashboard showed 'no run yet' after every deploy until the 00:30 run)."""
+    if LAST:
+        return dict(LAST)
+    try:
+        with open(_last_path(), encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) and d.get('at') else None
+    except (OSError, ValueError):
+        return None
 
 
 # ------------------------------------------------------------------ daily

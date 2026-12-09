@@ -1,0 +1,153 @@
+"""A55: Telegram risk controls (TELEGRAM_RISK_CONTROLS, default off): ceilings, two-step confirm, the raise's second confirm with the max total open risk, persistence,
+startup re-apply within the ceilings, reset, /flags source rows. No network."""
+import json
+
+import pytest
+
+import config
+import risk_controls as RC
+
+
+@pytest.fixture()
+def rc(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(config, 'TELEGRAM_RISK_CONTROLS', True)
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    monkeypatch.setattr(config, 'LEVERAGE', 5.0)
+    monkeypatch.setattr(config, 'MAX_OPEN_LIVE', 5)
+    monkeypatch.setattr(RC, '_ENV', {})
+    monkeypatch.setattr(RC, '_PENDING', {})
+    sent = []
+    return sent, (lambda t: sent.append(t) or len(sent))
+
+
+def test_default_is_off():
+    assert config.TELEGRAM_RISK_CONTROLS is False and 'TELEGRAM_RISK_CONTROLS' in config.FEATURE_FLAGS
+
+
+def test_flag_off_refuses_and_changes_nothing(rc, monkeypatch):
+    sent, send = rc
+    monkeypatch.setattr(config, 'TELEGRAM_RISK_CONTROLS', False)
+    assert RC.handle('/set_risk', ['0.5', 'confirm'], send) == 'off'
+    assert config.RISK_PCT == 0.25 and not (config.DATA_DIR and __import__('os').path.exists(RC._path()))
+
+
+@pytest.mark.parametrize('cmd,bad', [('/set_risk', '1.01'), ('/set_risk', '0.09'), ('/set_risk', 'nan'), ('/set_risk', 'abc'), ('/set_risk', 'inf'),
+                                     ('/set_leverage', '11'), ('/set_leverage', '1.9'), ('/set_max_trades', '11'), ('/set_max_trades', '0'),
+                                     ('/set_max_trades', '2.5')])
+def test_ceilings_and_garbage_rejected(rc, cmd, bad):
+    sent, send = rc
+    assert RC.handle(cmd, [bad], send) == 'invalid'
+    assert config.RISK_PCT == 0.25 and config.LEVERAGE == 5.0 and config.MAX_OPEN_LIVE == 5
+
+
+def test_ceiling_edges_accepted_by_parse():
+    assert RC.parse('risk', '0.10') == 0.10 and RC.parse('risk', '1.00') == 1.0 and RC.parse('leverage', '2') == 2 and RC.parse('leverage', '10x') == 10
+    assert RC.parse('max_trades', '1') == 1 and RC.parse('max_trades', '10') == 10 and isinstance(RC.parse('max_trades', '10'), int)
+
+
+def test_lower_needs_one_confirm_and_applies_to_config_and_file(rc):
+    sent, send = rc
+    assert RC.handle('/set_risk', ['0.15'], send) == 'staged' and config.RISK_PCT == 0.25
+    assert RC.handle('/set_risk', ['0.15', 'confirm'], send) == 'applied'
+    assert config.RISK_PCT == 0.15
+    assert json.load(open(RC._path()))['set'] == {'RISK_PCT': 0.15}
+    assert '0.25' in sent[-1] and '0.15' in sent[-1]                      # announced old -> new
+
+
+def test_raise_needs_a_second_confirm_stating_the_max_total_open_risk(rc):
+    sent, send = rc
+    RC.handle('/set_risk', ['0.5'], send)
+    assert RC.handle('/set_risk', ['0.5', 'confirm'], send) == 'stage2' and config.RISK_PCT == 0.25
+    assert '2.50%' in sent[-1] and 'confirm2' in sent[-1]                 # 0.5 % x 5 trades
+    assert RC.handle('/set_risk', ['0.5', 'confirm2'], send) == 'applied' and config.RISK_PCT == 0.5
+
+
+def test_raise_cannot_skip_to_confirm2(rc):
+    sent, send = rc
+    RC.handle('/set_max_trades', ['8'], send)
+    assert RC.handle('/set_max_trades', ['8', 'confirm2'], send) == 'need_confirm2' and config.MAX_OPEN_LIVE == 5
+    assert RC.handle('/set_max_trades', ['9', 'confirm'], send) == 'no_pending'
+    RC.handle('/set_max_trades', ['8', 'confirm'], send)
+    assert '2.00%' in sent[-1]                    # 0.25 % x 8
+    RC.handle('/set_max_trades', ['8', 'confirm2'], send)
+    assert config.MAX_OPEN_LIVE == 8 and isinstance(config.MAX_OPEN_LIVE, int)
+
+
+def test_pending_expires(rc):
+    sent, send = rc
+    RC.handle('/set_leverage', ['3'], send, now=1000.0)
+    assert RC.handle('/set_leverage', ['3', 'confirm'], send, now=1000.0 + RC.CONFIRM_TTL_S + 1) == 'no_pending' and config.LEVERAGE == 5.0
+    RC.handle('/set_leverage', ['3'], send, now=2000.0)
+    assert RC.handle('/set_leverage', ['3', 'confirm'], send, now=2100.0) == 'applied' and config.LEVERAGE == 3.0
+
+
+def test_same_value_is_a_noop(rc):
+    sent, send = rc
+    assert RC.handle('/set_risk', ['0.25'], send) == 'same'
+
+
+def test_a_save_failure_changes_nothing(rc, monkeypatch):
+    sent, send = rc
+    monkeypatch.setattr(RC, '_save', lambda o: (_ for _ in ()).throw(OSError('disk')))
+    RC.handle('/set_risk', ['0.2'], send)
+    assert RC.handle('/set_risk', ['0.2', 'confirm'], send) == 'save_failed' and config.RISK_PCT == 0.25
+
+
+def test_startup_reapplies_within_ceilings_and_ignores_others(rc, monkeypatch):
+    sent, send = rc
+    RC.handle('/set_risk', ['0.15'], send)
+    RC.handle('/set_risk', ['0.15', 'confirm'], send)
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)                          # a restart: env value again
+    monkeypatch.setattr(RC, '_ENV', {})
+    assert RC.apply_startup() == {'RISK_PCT': 0.15} and config.RISK_PCT == 0.15
+    with open(RC._path(), 'w') as f:
+        json.dump({'set': {'RISK_PCT': 5.0, 'LEVERAGE': 'x', 'MAX_OPEN_LIVE': 7, 'DAILY_LOSS_LIMIT_R': 99}}, f)
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    monkeypatch.setattr(RC, '_ENV', {})
+    assert RC.apply_startup() == {'MAX_OPEN_LIVE': 7} and config.RISK_PCT == 0.25 and config.DAILY_LOSS_LIMIT_R == 3.0     # out of range / junk / other names ignored
+
+
+def test_startup_does_nothing_with_the_flag_off(rc, monkeypatch):
+    sent, send = rc
+    RC.handle('/set_risk', ['0.15'], send)
+    RC.handle('/set_risk', ['0.15', 'confirm'], send)
+    monkeypatch.setattr(config, 'RISK_PCT', 0.25)
+    monkeypatch.setattr(config, 'TELEGRAM_RISK_CONTROLS', False)
+    assert RC.apply_startup() == {} and config.RISK_PCT == 0.25
+
+
+def test_reset_restores_env_values_and_removes_the_file(rc):
+    import os
+    sent, send = rc
+    RC.handle('/set_risk', ['0.15'], send)
+    RC.handle('/set_risk', ['0.15', 'confirm'], send)
+    assert RC.handle('/reset_risk', [], send) == 'staged' and config.RISK_PCT == 0.15
+    assert RC.handle('/reset_risk', ['confirm'], send) == 'reset' and config.RISK_PCT == 0.25 and not os.path.exists(RC._path())
+    assert RC.handle('/reset_risk', [], send) == 'nothing'
+
+
+def test_flag_rows_show_the_source(rc):
+    sent, send = rc
+    rows = RC.flag_rows()
+    assert any(r.startswith('• RISK_PCT = 0.25 (') and 'telegram' not in r for r in rows) and len(rows) == 3
+    RC.handle('/set_risk', ['0.15'], send)
+    RC.handle('/set_risk', ['0.15', 'confirm'], send)
+    assert any('RISK_PCT = 0.15 (telegram override; env/default 0.25)' in r for r in RC.flag_rows())
+
+
+def test_the_other_limits_have_no_command():
+    assert set(RC.BY_COMMAND) == {'/set_risk', '/set_leverage', '/set_max_trades'}
+    assert {v[0] for v in RC.CONTROLS.values()} == {'RISK_PCT', 'LEVERAGE', 'MAX_OPEN_LIVE'}
+
+
+def test_only_the_owner_reaches_the_command_through_the_bot(rc, monkeypatch):
+    import bot
+    import telegram
+    sent, _ = rc
+    monkeypatch.setattr(telegram, 'send', lambda text, *a, **k: sent.append(text) or 1)
+    owner = str(config.TELEGRAM_CHAT_ID)
+    bot.handle_message({'text': '/set_risk 0.5', 'from': {'id': 999999}, 'chat': {'id': 999999}})
+    assert sent == [] and config.RISK_PCT == 0.25                            # a non-owner gets silence
+    bot.handle_message({'text': '/set_risk@MyBot 0.15', 'from': {'id': int(owner)}, 'chat': {'id': int(owner)}})
+    assert len(sent) == 1 and 'confirm' in sent[0] and config.RISK_PCT == 0.25

@@ -2258,7 +2258,11 @@ def _feature_flags_text():
     lines += [f'• {n} = {v} ({s})' for n, v, s in config.effective_flags()]
     rp = os.getenv('RISK_PCT')
     lines.append(f"• DEFAULT_EXIT_PLAN (/mode) = {_default_plan()}")
-    lines.append(f"• RISK_PCT = {config.RISK_PCT:g} ({'env' if rp is not None and rp.strip() else 'default'})")
+    if config.TELEGRAM_RISK_CONTROLS:
+        import risk_controls
+        lines += risk_controls.flag_rows()                          # A55: RISK_PCT / LEVERAGE / MAX_OPEN_LIVE with their source (telegram override or env)
+    else:
+        lines.append(f"• RISK_PCT = {config.RISK_PCT:g} ({'env' if rp is not None and rp.strip() else 'default'})")
     return '\n'.join(lines)
 
 
@@ -2287,7 +2291,7 @@ def _status_export_facts():
         if got:
             trades.LOCK.release()
     import reconciler
-    recon = dict(reconciler.LAST) or None
+    recon = reconciler.last_summary()
     sl_none = set((recon or {}).get('sl_none') or [])
     for p in open_live:
         sym = p['futures'] or p['symbol']
@@ -3739,6 +3743,11 @@ def handle_message(m):
     elif low.startswith('/promote'):
         if _sender_is_owner(m):
             _cmd_promote(m)
+    elif (low.split() or [''])[0].split('@')[0] in ('/set_risk', '/set_leverage', '/set_max_trades', '/reset_risk'):
+        if _sender_is_owner(m):
+            import risk_controls
+            _w = (m.get('text') or '').split()
+            risk_controls.handle(_w[0].split('@')[0].lower(), _w[1:], telegram.send)      # A55: owner only, flag TELEGRAM_RISK_CONTROLS, two-step confirm
     elif low.startswith('/retire_model'):
         if _sender_is_owner(m):
             _cmd_retire_model(m)
@@ -3865,6 +3874,11 @@ def _run_hourly_cycle():
 
 def main():
     log.info('model dir %s, trained %s, features %d', MODEL.dir, MODEL.meta['trained_at'], len(MODEL.features))
+    try:
+        import risk_controls
+        risk_controls.apply_startup()                   # A55: re-apply a saved Telegram risk override (within the ceilings); a no-op unless TELEGRAM_RISK_CONTROLS
+    except Exception as e:  # noqa: BLE001
+        log.warning('risk override startup failed (%s) - env values stay', e.__class__.__name__)
     log.info(config.effective_flags_line())          # one line: the effective value of every feature flag (also shown by /flags)
     log.info('DATA_DIR=%s  /data mounted=%s  state.json exists=%s  open=%d closed=%d',
              config.DATA_DIR, os.path.isdir('/data'), os.path.exists(trades.PATH),

@@ -31,14 +31,16 @@ function kv(rows) {
 }
 
 // A52: status colours. Status first (dropped/parked/paused = grey), then the verdict words, then queued / done.
+// A55: the VERDICT decides first (no evidence / not passed / worse = red, pass = green); only without a verdict word does the status (dropped / parked = grey, running / queued = yellow) decide.
 function classify(status, verdict, needs) {
   const st = String(status || '').toUpperCase();
-  const all = `${st} ${String(verdict || '').toUpperCase()}`;
+  const vd = String(verdict || '').toUpperCase();
   if (needs === 'yes' || st === 'WAITING_AHMED') return 'blue';
-  if (/DROPPED|PARKED|PAUSED/.test(st)) return 'grey';
-  if (/NO EVIDENCE|NOT READ|NOT PASSED|FAILED|STOP|WORSE|REJECT/.test(all)) return 'red';
-  if (/QUEUED|RUNNING|WAITING|DRAFT|FROZEN|OPEN|PROPOSED/.test(st)) return 'yellow';
-  if (/DONE|PASS|ACCEPTED|OK/.test(st)) return 'green';
+  if (/NO EVIDENCE|NOT READ|NOT PASSED|NO PASS|FAILED|STOP|WORSE|REJECT|NOT PROMOTABLE/.test(vd)) return 'red';
+  if (/PASS(ED)?|IMPROVEMENT|ACCEPTED|CLEARLY BETTER/.test(vd)) return 'green';
+  if (/DROPPED|PARKED|PAUSED|FROZEN/.test(st)) return 'grey';
+  if (/QUEUED|RUNNING|WAITING|DRAFT|OPEN|PROPOSED/.test(st)) return 'yellow';
+  if (/REJECT/.test(st)) return 'red';
   return 'plain';
 }
 const BADGE_WORDS = { green: 'pass / done', red: 'no evidence / failed', grey: 'dropped / parked', yellow: 'queued / waiting result', blue: 'needs Ahmed' };
@@ -196,7 +198,7 @@ function render(data) {
     ['next_step', 'next', null, 'wrap']], r.studies));
   unavailable(s, E, 'studies');
   s.appendChild($('h2', null, 'trial ledger'));
-  const lCls = (x) => classify(x.status, '');
+  const lCls = (x) => classify(x.status, x.status);                       // the ledger's status text IS its verdict
   s.appendChild(summaryLine(r.ledger, lCls));
   s.appendChild(table([['id', 'id'], ['family', 'family'], ['date', 'date'], ['status', 'status', (x) => badge(lCls(x), x.status), 'wrap']], r.ledger));
   unavailable(s, E, 'ledger');
