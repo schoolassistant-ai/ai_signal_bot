@@ -321,3 +321,9 @@ def test_entry_checks_switch_is_off_by_default_pinned_and_off_in_the_brain_month
     cfg = M.make_cfg(env={'MONTHLY_ENTRY_CHECKS': 'true'}, workdir=str(tmp_path))
     assert M.brain_cfg(cfg, env={})['entry_checks'] is False                                      # the auto month never runs a look
     assert M._entry_checks(None, None, 0, [(0, 1)], dict(cfg, pit_universe=False), 0.0, None, print).startswith('ENTRY CHECKS: NOT RUN')
+
+
+def test_batch2_is_off_by_default_and_only_an_explicit_true_runs_it(tmp_path):
+    for env, want in (({}, False), ({'MONTHLY_BATCH2': ''}, False), ({'MONTHLY_BATCH2': 'false'}, False), ({'MONTHLY_BATCH2': 'banana'}, False),
+                      ({'MONTHLY_BATCH2': 'true'}, True), ({'MONTHLY_BATCH2': 'TRUE'}, True)):
+        assert M.make_cfg(env=env, workdir=str(tmp_path))['batch2'] is want, env

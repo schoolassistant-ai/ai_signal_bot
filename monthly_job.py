@@ -67,7 +67,7 @@ def make_cfg(env=None, workdir=None):
                 stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)),      # report-only run: shifted walk-forward windows (0 = off)
                 attr_dump=(e.get('MONTHLY_ATTR_DUMP') or '').lower() == 'true',      # report-only run: the P2 attribute dump (attr_dump.py), default off
                 eqstop_study=(e.get('MONTHLY_EQSTOP_STUDY') or '').lower() == 'true',      # report-only run: the equity-stop frequency study (spot_report.equity_stop_study), default off
-                batch2=(e.get('MONTHLY_BATCH2') or '').lower() != 'false',      # report-only run: batch 2 (rolling starts / SL variants / funding / caps), default ON; 'false' skips it
+                batch2=(e.get('MONTHLY_BATCH2') or '').lower() == 'true',      # report-only run: batch 2 (rolling starts / SL variants / funding / caps), default OFF since 2026-12-09 (Ahmed): 'true' runs it; the normal monthly run never reaches it
                 s0l=(e.get('MONTHLY_S0L') or '').lower() == 'true',      # report-only run: S0L, the label = the live CURRENT plan (s0l_research.py, PREREG_S0L_LABEL), default off
                 batch1_pit=(e.get('MONTHLY_BATCH1_PIT') or '').lower() == 'true',      # report-only run: batch 1 (B1 / B2 / B3) on this run's walk-forward (batch1_pit.py, PREREG_BATCH1_PIT), default off
                 pseries=(e.get('MONTHLY_PSERIES') or '').lower() == 'true',      # report-only run: the P-series on PIT (pseries_research.py, PREREG_DRAFT_P_SERIES v4), default off
@@ -1568,7 +1568,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 except Exception as e:  # noqa: BLE001
                     text_b2 = f'BATCH 2 (rolling starts / SL variants / funding): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
             else:
-                text_b2 = 'BATCH 2: skipped (MONTHLY_BATCH2=false)'
+                text_b2 = 'BATCH 2: skipped (default off; MONTHLY_BATCH2=true runs it)'
             log(text_b2)
             if eqs is not None:
                 batch2['eqstop'] = eqs

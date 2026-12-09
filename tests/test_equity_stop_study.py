@@ -88,6 +88,6 @@ def test_the_monthly_stage_is_opt_in_and_batch2_can_be_skipped(world, tmp_path):
 
 def test_make_cfg_flags():
     c = M.make_cfg({})
-    assert c['eqstop_study'] is False and c['batch2'] is True
-    c = M.make_cfg({'MONTHLY_EQSTOP_STUDY': 'true', 'MONTHLY_BATCH2': 'false'})
-    assert c['eqstop_study'] is True and c['batch2'] is False
+    assert c['eqstop_study'] is False and c['batch2'] is False                               # batch 2 is OFF by default since 2026-12-09 (Ahmed); 'true' turns it on
+    c = M.make_cfg({'MONTHLY_EQSTOP_STUDY': 'true', 'MONTHLY_BATCH2': 'true'})
+    assert c['eqstop_study'] is True and c['batch2'] is True
