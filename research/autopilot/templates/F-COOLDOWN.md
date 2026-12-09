@@ -1,6 +1,6 @@
 # PREREG (frozen by the research brain from a human-reviewed template) - {{id}}: F-COOLDOWN entry cooldown, {{filter}}
 
-TEMPLATE STATUS: DRAFT - written by Lane B 2026-12-09 for Ahmed's review; the brain refuses to freeze any idea from it until a human (Ahmed) replaces this line by the frozen marker.
+TEMPLATE STATUS: FROZEN 2026-12-09 - written by Lane B, reviewed by Claude, OK by Ahmed 2026-12-09. Any change = a new template version (new dated commit), never an edit of a month already frozen from this one.
 Month {{month}}; parameters {{params}}. Generated from research/autopilot/templates/F-COOLDOWN.md; nothing below is chosen after any number of this idea exists.
 
 ## 1. Question
