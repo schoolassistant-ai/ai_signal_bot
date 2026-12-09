@@ -3139,11 +3139,12 @@ def stats_text(st, days=None, ctx=_TESTNET_CTX):
 _STREAM_PENDING = {}                 # QA Q1: field_prefix -> a trailing reconcile timer (SL_ALGO_WATCH only)
 _ALGO_CANCELLED = {'CANCELED', 'CANCELLED', 'EXPIRED'}
 _ALGO_SWEEP_LAST = {}
+SWEEP_MAX_READS = 10
 
 
 def _on_algo_update(st, d, ctx):
-    """QA Q1: ALGO_UPDATE {'o': {'caid': our clientAlgoId, 's': symbol, 'X': status}}. CANCELED / EXPIRED on the stop-loss of a tracked open position (not one we are closing:
-    the entry/close paths replace their own SL under their own ids) marks it missing, so the 10 s SL watchdog verifies it on the exchange and restores it. Only a flag is set - nothing is
+    """QA Q1: ALGO_UPDATE {'o': {'caid': our clientAlgoId, 's': symbol, 'X': status}}. CANCELED / EXPIRED on the stop-loss of a tracked open position marks it missing (our own exit cancels the SL only after the position is verified flat, so a
+    false alarm at that moment finds a flat position and finalizes), so the 10 s SL watchdog verifies it on the exchange and restores it. Only a flag is set - nothing is
     placed or cancelled here. A false alarm (our own cancel/replace) costs one verified reconcile, never a wrong order."""
     o = d.get('o') or {}
     status = str(o.get('X') or '').upper()
@@ -3152,11 +3153,15 @@ def _on_algo_update(st, d, ctx):
         return False
     p = ctx.field_prefix
     hit = False
-    with trades.LOCK:
+    got = trades.LOCK.acquire(timeout=1.0)                      # the stream thread must keep answering pings: a long-held lock must not stall it. A bool assignment is safe without the lock
+    try:
         for sig in _tracked_open(st, ctx):
             if sig.get(f'{p}_sl_client_algo_id') == caid or str(caid).startswith(f"{sig['id']}-SL"):
                 sig[f'{p}_sl_missing'] = True
                 hit = True
+    finally:
+        if got:
+            trades.LOCK.release()
     if hit:
         log.warning('%s: ALGO_UPDATE %s on a stop-loss order - marked missing, the watchdog verifies it', ctx.field_prefix, status)
         health.record('watchdog', ctx=p, action='algo_update_sl_gone', symbol=str(o.get('s') or ''))
@@ -3268,7 +3273,7 @@ def _sl_existence_sweep(st, ctx):
     if now - _ALGO_SWEEP_LAST.get(p, -1e9) < config.SL_ALGO_SWEEP_SECONDS:
         return
     _ALGO_SWEEP_LAST[p] = now
-    for sig in _tracked_open(st, ctx):
+    for sig in _tracked_open(st, ctx)[:SWEEP_MAX_READS]:                # bounded: at most this many reads per sweep
         if sig.get(f'{p}_sl_missing') or is_entry_in_flight(sig, ctx):
             continue
         fsym = sig.get('futures') or sig['symbol']
@@ -3303,8 +3308,6 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
                 _recover_entering_one(st, sig, ctx)
             except Exception as e:
                 log.warning('SL watchdog: unconfirmed-entry recovery failed for %s: %s', sig.get('symbol'), e)
-    if getattr(config, 'SL_ALGO_WATCH', False):
-        _sl_existence_sweep(st, ctx)
     for sig in _tracked_open(st, ctx):
         if not sig.get(f'{p}_sl_missing'):
             continue
@@ -3316,6 +3319,8 @@ def sl_watchdog_tick(st, ctx=_TESTNET_CTX):
         except Exception as e:
             log.warning('SL watchdog reconcile failed for %s: %s', fsym, e)
         health.record('watchdog', ctx=p, action='sl_retry', symbol=fsym)  # after the retry: I/O never delays it
+    if getattr(config, 'SL_ALGO_WATCH', False):
+        _sl_existence_sweep(st, ctx)                # QA Q1: AFTER the restore loop (a missing SL is never delayed by it); a vanished SL it finds is restored on the next 10 s tick
 
 
 _last_flat_check = {}

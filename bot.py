@@ -3847,6 +3847,10 @@ def commands():
     offset = 0
     if not _owner_id_ok():
         log.error('TELEGRAM_CHAT_ID is not a positive integer (a private chat): no Telegram command will be accepted')
+        try:
+            telegram.send('🚨 TELEGRAM_CHAT_ID مش رقم موجب (شات خاص): البوت مش هيقبل أي أمر من تليجرام. صحّح القيمة في Railway (الأوامر الطارئة على Binance مباشرة لحد ما تتصلح).')
+        except Exception:  # noqa: BLE001
+            pass
     while True:
         for u in telegram.get_updates(offset):
             offset = u['update_id'] + 1
@@ -3907,15 +3911,29 @@ def _run_hourly_cycle():
         _broadcast_rt_sync()                              # A47: watchers for this hour's new cards, closed signals dropped (memory only)
 
 
+STARTUP_RECONCILE_MAX_WAIT_S = 30
+
+
 def _startup_live_reconcile():
     """QA Q8 (STARTUP_LIVE_RECONCILE, default off): ONE live reconcile at startup, BEFORE the SL watchdog starts, so a position whose SL went missing while the bot was down is verified/restored
     at once instead of at the first watchdog tick or hourly cycle. Never raises; returns True when it ran."""
     try:
         if not config.STARTUP_LIVE_RECONCILE or not execution.live_enabled():
             return False
-        execution.live_reconcile(STATE)
-        with trades.LOCK:
-            _safe_save()
+        done = threading.Event()
+
+        def run():
+            try:
+                execution.live_reconcile(STATE)
+                with trades.LOCK:
+                    _safe_save()
+            except Exception as e:  # noqa: BLE001
+                log.exception('startup live reconcile failed: %s', e)
+            finally:
+                done.set()
+        threading.Thread(target=run, name='startup-reconcile', daemon=True).start()
+        if not done.wait(STARTUP_RECONCILE_MAX_WAIT_S):                   # bounded: a slow or banned exchange must not hold the watchdog back; the reconcile keeps running in its thread
+            log.warning('startup live reconcile still running after %ss - the SL watchdog starts now', STARTUP_RECONCILE_MAX_WAIT_S)
         return True
     except Exception as e:  # noqa: BLE001
         log.exception('startup live reconcile failed: %s', e)

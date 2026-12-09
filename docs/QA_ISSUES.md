@@ -61,3 +61,15 @@ QA_PLAN sections 13 (risk drill on live), 15 (`/export_trades` file for the sizi
 
 ## New flags in this train (all default OFF)
 `SL_ALGO_WATCH`, `MARGIN_CAP_REAL_LEVERAGE`, `MODE_SWITCH_SAFETY_GATES`, `STARTUP_LIVE_RECONCILE`. Items without a flag only tighten a gate, fix a report, or change text/display (#2, #4, #9-#21, Q2, L5); the safety review checks that claim.
+
+## Safety review of the fix train (Lane A reviewer, rm/A57-qa-fixes): no blockers; findings and what was done
+| # | Sev | Finding | Status |
+|---|---|---|---|
+| R1 | MED | a negative `TELEGRAM_CHAT_ID` (a group) makes `dispatch_update` drop every command, including `/stop_all` | FIXED: one Telegram alert at startup says so; Ahmed confirmed the Railway value is his private chat (positive id) |
+| R2 | MED | `_on_algo_update` took `trades.LOCK` on the websocket thread | FIXED: `acquire(timeout=1)`, a bool assignment is safe without the lock |
+| R3 | MED | the existence sweep ran before the restore loop with no cap | FIXED: runs after the restore loop, at most 10 reads per sweep |
+| R4 | MED | `STARTUP_LIVE_RECONCILE` ran on the main thread, unbounded | FIXED: runs in a thread, startup waits at most 30 s |
+| R5 | LOW | `_on_algo_update` docstring promised a check the code does not do | FIXED: docstring says what really happens |
+| R6 | LOW | `/ALGO_UPDATE` in the `events=` filter not proven against Binance | OPEN-LIVE: log shows the first real event after `SL_ALGO_WATCH` is on; test on testnet first |
+| R7 | LOW | the flag-off startup renames an existing override file | ACCEPTED (QA #15, deliberate) |
+| R8 | LOW | `worst_case_text` could raise inside the confirmation | FIXED: wrapped, falls back to an empty text |

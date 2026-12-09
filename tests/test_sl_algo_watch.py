@@ -32,6 +32,7 @@ def test_algo_update_cancel_marks_the_sl_missing_and_the_watchdog_restores_it(mo
     monkeypatch.setattr(be, 'position_risk', lambda symbol=None: _position(2.0))
     monkeypatch.setattr(be, 'open_algo_orders', lambda symbol: [])
     monkeypatch.setattr(be, 'new_algo_order', lambda *a, **k: placed.append(1) or {})
+    monkeypatch.setattr(execution, '_ALGO_SWEEP_LAST', {'exec': time.monotonic()})     # this test is about the stream path, not the sweep
     sig = _open_sig()
     st = {'open': [sig], 'closed': []}
     for status in ('CANCELED', 'EXPIRED'):

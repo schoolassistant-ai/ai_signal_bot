@@ -203,6 +203,13 @@ def _usd(pct, bal):
 
 
 def worst_case_text(key, v):
+    try:
+        return _worst_case_text(key, v)
+    except Exception:  # noqa: BLE001
+        return ''                                               # the confirmation must never fail on the extra figures
+
+
+def _worst_case_text(key, v):
     """QA #3/Q4 (Ahmed 2026-12-09): the new worst case, in % of balance and $: every open SL hit at once, and the daily limit (DAILY_LOSS_LIMIT_R is in R, so it grows with the risk %)."""
     risk = float(v if key == 'risk' else config.RISK_PCT)
     trades = int(v if key == 'max_trades' else config.MAX_OPEN_LIVE)
