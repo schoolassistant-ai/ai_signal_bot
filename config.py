@@ -6,6 +6,23 @@ def _f(name, default):
     return float(v) if v not in (None, '') else default
 
 
+def _f_tolerant(name, default):
+    """QA #20: a junk Railway value must not stop the bot from starting: the default is used (a finite float otherwise)."""
+    import math
+    try:
+        v = _f(name, default)
+        return v if v is None or math.isfinite(v) else default
+    except ValueError:
+        return default
+
+
+def _i_tolerant(name, default):
+    try:
+        return _i(name, default)
+    except ValueError:
+        return default
+
+
 def _i(name, default):
     v = os.getenv(name)
     return int(v) if v not in (None, '') else default
@@ -163,9 +180,9 @@ STATUS_EXPORT_DOLLARS = _b('STATUS_EXPORT_DOLLARS', False)      # A35: also expo
 STATUS_EXPORT_BRAIN = _b('STATUS_EXPORT_BRAIN', False)          # A41: the studies / brain panels read the brain's monthly files from the trainer bucket (BRAIN_BUCKET_* variables; GET only under research/brain/, sha256-checked, hourly) instead of the repo copies; default off
 STATUS_EXPORT_BTC = _b('STATUS_EXPORT_BTC', False)                  # A50: the dashboard's BTC panel (returns 1h/2h/6h/24h/7d, position vs the daily EMA50/EMA200) from the BTC candles the cycle already has, plus ONE BTCUSDT 1d request per UTC day from the export thread between :15 and :50 (max 3 tries a day, first base only) for the daily EMAs; default off until the dashboard go-live (Ahmed 2026-12-08)
 DRIFT_ENABLED = _b('DRIFT_ENABLED', False)                      # A37 (read-only report): /drift + a daily summary of live/shadow performance decay vs the walk-forward reference (D1 mean-R z, D2 CUSUM, D4 trade rate). Never acts; default off
-DRIFT_REF_MEAN_R = _f('DRIFT_REF_MEAN_R', None)                  # A53 (report only): the reference mean net R per trade for a book whose registry entry has no walk-forward summary (the champion / live account); unset = 0 as before. Research number: F0x base +0.0995 (RESULTS_LAB4_PIT), a research-book figure, not the champion's own walk-forward
-DRIFT_REF_STRESSED_R = _f('DRIFT_REF_STRESSED_R', None)          # A53: optional second line in the report only (F0x stressed +0.0827); never used in a verdict
-DRIFT_REF_TPM = _f('DRIFT_REF_TPM', None)                        # A53: optional trades per month for the trade-rate check with that reference; unset = no rate check (set only from a derived figure)
+DRIFT_REF_MEAN_R = _f_tolerant('DRIFT_REF_MEAN_R', None)                  # A53 (report only): the reference mean net R per trade for a book whose registry entry has no walk-forward summary (the champion / live account); unset = 0 as before. Research number: F0x base +0.0995 (RESULTS_LAB4_PIT), a research-book figure, not the champion's own walk-forward
+DRIFT_REF_STRESSED_R = _f_tolerant('DRIFT_REF_STRESSED_R', None)          # A53: optional second line in the report only (F0x stressed +0.0827); never used in a verdict
+DRIFT_REF_TPM = _f_tolerant('DRIFT_REF_TPM', None)                        # A53: optional trades per month for the trade-rate check with that reference; unset = no rate check (set only from a derived figure)
 DRIFT_DAILY_HOUR_UTC = _i('DRIFT_DAILY_HOUR_UTC', 0)
 DRIFT_DAILY_MINUTE = _i('DRIFT_DAILY_MINUTE', 40)                # 00:40 UTC: after the reconciler (00:30), out of the :00-:10 rush
 PROMOTE_READY_NOTICE = _b('PROMOTE_READY_NOTICE', False)       # A40 (Ahmed 2026-12-08, refit policy a): one QUIET message the first day a shadow challenger meets every model gate of /promote; read-only, never switches anything; default off
@@ -188,7 +205,7 @@ FETCH_START_JITTER_SECONDS = _i('FETCH_START_JITTER_SECONDS', 120)  # ...plus a 
 FETCH_TIMING = _mode('FETCH_TIMING', ('default', 'early', 'feed'), 'default')   # A38 (Ahmed 2026-12-07, /weight data): default = the :03-:05 window above, unchanged | early = the first spot request at :01:15 (FETCH_EARLY_SECOND); if that fetch is cut short by a 418/429 it is NOT waited out but redone once at :07 (FETCH_FALLBACK_SECOND)
 FETCH_EARLY_SECOND = _i('FETCH_EARLY_SECOND', 75)              # A38: :01:15
 FETCH_FALLBACK_SECOND = _i('FETCH_FALLBACK_SECOND', 420)       # A38: :07:00
-FETCH_FEED_SECOND = _i('FETCH_FEED_SECOND', 60)                # A45 (FETCH_TIMING=feed, SPOT_FEED=on only): at :01:00 the cycle checks, with no request, whether the feed alone covers it; if so it runs at once with NO spot REST call (coins the feed lacks get no frame this hour), else it waits for the normal :03-:05 window (Ahmed 2026-12-08)
+FETCH_FEED_SECOND = min(max(_i_tolerant('FETCH_FEED_SECOND', 60), 45), 170)                # A45 (FETCH_TIMING=feed, SPOT_FEED=on only): at :01:00 the cycle checks, with no request, whether the feed alone covers it; if so it runs at once with NO spot REST call (coins the feed lacks get no frame this hour), else it waits for the normal :03-:05 window (Ahmed 2026-12-08)
 RETRY_AFTER_WAIT_MAX_SECONDS = _i('RETRY_AFTER_WAIT_MAX_SECONDS', 300)  # B: a ban whose Retry-After is at most this is waited out ONCE per cycle instead of aborting
 FETCH_MAX_SECONDS = _i('FETCH_MAX_SECONDS', 240)                 # total wall-clock budget for one cycle's kline fetch
 SL_LISTING_FAILURE_ALERT_SECONDS = _i('SL_LISTING_FAILURE_ALERT_SECONDS', 300)  # alert once (never force-closes) if a gating call (open_algo_orders/position_risk) itself keeps failing this long

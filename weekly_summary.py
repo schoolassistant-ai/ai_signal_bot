@@ -191,7 +191,7 @@ def run_once(facts_fn, now, hc_fn=None, brain_fn=None):
         import drift
         import reconciler
         import status_export
-        recon, drift_last = dict(reconciler.LAST) or None, dict(drift.LAST) or None
+        recon, drift_last = reconciler.last_summary(), dict(drift.LAST) or None      # QA #19: survives a restart, None when older than 26 h
         hc, hc_err = (hc_fn or status_export.read_healthchecks)()
         brain_rows, brain_err = (brain_fn or (lambda: status_export.read_rows(*status_export.FILES['brain'])))()
         msg = text(facts, recon, drift_last, hc, hc_err, brain_rows, brain_err, now)

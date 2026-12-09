@@ -428,14 +428,28 @@ def _save_last(d):
         pass
 
 
-def last_summary():
-    """The last run's summary: the in-memory one, else the one saved by the last run before a restart (the dashboard showed 'no run yet' after every deploy until the 00:30 run)."""
+SUMMARY_MAX_AGE_S = 26 * 3600     # QA #19: the daily run is every 24 h; a summary older than 26 h is not shown as current (a stale sl_none would mark a NEW position)
+
+
+def _fresh(d, now=None):
+    try:
+        at = datetime.fromisoformat(str(d.get('at')))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        return ((now or datetime.now(timezone.utc)) - at).total_seconds() <= SUMMARY_MAX_AGE_S
+    except (TypeError, ValueError):
+        return False
+
+
+def last_summary(now=None):
+    """The last run's summary: the in-memory one, else the one saved by the last run before a restart (the dashboard showed 'no run yet' after every deploy until the 00:30 run).
+    QA #19: None when it is older than 26 h."""
     if LAST:
-        return dict(LAST)
+        return dict(LAST) if _fresh(LAST, now) else None
     try:
         with open(_last_path(), encoding='utf-8') as f:
             d = json.load(f)
-        return d if isinstance(d, dict) and d.get('at') else None
+        return d if isinstance(d, dict) and d.get('at') and _fresh(d, now) else None
     except (OSError, ValueError):
         return None
 
