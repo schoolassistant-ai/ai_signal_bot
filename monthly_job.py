@@ -592,7 +592,11 @@ def _futarchive(raw, grid0, cfg, log):
     cache = cfg.get('futarchive_dir') or os.path.join(os.path.dirname(os.path.abspath(cfg['workdir'])), 'futarchive')
     items = FA.plan(syms, [s for s in FUTARCHIVE_METRICS if s in set(listing)], start_ms, end_ms)
     stats = FA.fetch(items, cache, time_limit_s=cfg.get('futarchive_hours', 4) * 3600, get=cfg.get('futarchive_get'), log=log)
-    return chr(10).join(FA.report(stats, len(syms), len(FUTARCHIVE_METRICS), start_ms, end_ms) + [f'  cache {cache}']), stats
+    text = chr(10).join(FA.report(stats, len(syms), len(FUTARCHIVE_METRICS), start_ms, end_ms) + [f'  cache {cache}'])
+    if stats['bad']:                                                   # R-0g (QA finding 8): a checksum failure after one refetch STOPS the job (NEEDS DECISION), it is not carried on past
+        log(text)
+        raise JobError('futarchive', f"checksum failure(s) after one refetch (NEEDS DECISION): {', '.join(stats['failures'][:5])}")
+    return text, stats
 
 
 BRAIN_PREFIX = 'research/brain/'                                     # bucket keys read by Lane A's status export (to agree with Lane A)
@@ -687,9 +691,10 @@ def _brain_auto(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3):
     import spot_report as SRp
     month = cfg.get('brain_month') or time.strftime('%Y-%m', time.gmtime())
     head = [f'BRAIN AUTO {month} (MONTHLY_BRAIN_AUTO): autopsy -> propose -> freeze to the bucket -> run -> report']
-    pinned = bool(cfg.get('pit_universe')) and cfg.get('end_ms') == S1.PINNED_END_MS and bool(cfg.get('pit_exclude')) and int(cfg.get('stability_windows', 0)) == S1.N_WINDOWS
+    want_end = BR.month_end_ms(month)                                  # QA finding 2: 2026-12 = the Gate-0 pin; every later month ends at the START of that month
+    pinned = bool(cfg.get('pit_universe')) and cfg.get('end_ms') == want_end and bool(cfg.get('pit_exclude')) and int(cfg.get('stability_windows', 0)) == S1.N_WINDOWS
     if not pinned and not cfg.get('brain_test_unpinned'):
-        return chr(10).join(head + [f'BRAIN: STOPPED - the auto run must be pinned (PIT + exclusion, END_MS {S1.PINNED_END_MS}, {S1.N_WINDOWS} windows)']), None
+        return chr(10).join(head + [f'BRAIN: STOPPED - the auto run must be pinned (PIT + exclusion, END_MS {want_end} = the start of {month}, {S1.N_WINDOWS} windows)']), None
     if s3 is None:
         return chr(10).join(head + ['BRAIN: STOPPED - no bucket client: the frozen preregs must be in the bucket before any idea runs']), None
     where = 'start'
@@ -698,6 +703,9 @@ def _brain_auto(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3):
         where = 'bucket read'
         if s3.get(pre + 'summary.json'):
             return chr(10).join(head + [f'BRAIN: NOT RUN - {month} already has results in the bucket ({pre}summary.json); a month runs once']), None
+        repo_month = os.path.join(cfg.get('brain_dir') or BR.MONTHS, month, 'month.json')
+        if not s3.get(pre + 'frozen/month.json') and os.path.exists(repo_month):     # QA finding 1: a month frozen by hand in the repo is run by hand (MONTHLY_BRAIN), never re-proposed by the auto path
+            return chr(10).join(head + [f'BRAIN: NOT RUN - {month} is already frozen in the repo ({repo_month}): run it by hand with MONTHLY_BRAIN=true, MONTHLY_BRAIN_MONTH={month}; the auto path never proposes into it']), None
         tpl = cfg.get('brain_templates') or BR.TEMPLATES
         fdir = os.path.join(wd, 'out', 'brain_frozen')
         shutil.rmtree(fdir, ignore_errors=True)                        # the bucket is the record; a local leftover of a crashed attempt is never trusted
@@ -753,11 +761,12 @@ def _brain_auto(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3):
             if not ideas:
                 return chr(10).join(head + ['BRAIN: NOT RUN - no idea survived the proposer (all repeats / near-duplicates / templates not frozen)']), None
             where = 'freeze'
+            pre_ids = {r_['id'] for r_ in BR.read_csv(led)}
             man = BR.freeze(ideas, month, time.strftime('%Y-%m-%d', time.gmtime()), ledger_path=led, months_dir=fdir, templates_dir=tpl,
                             rel_fmt='bucket research/brain/{month}/frozen/{id}.md')
             prop = dict(schema=1, month=month, autopsy=dict((k, aut[k]) for k in ('n_scan', 'book_mean_R', 'tested', 'flagged')), split_h=split_h,
                         rejected=[dict(family=r_['family'], params=r_.get('params'), reason=r_['reason']) for r_ in rej])
-            new = [r_ for r_ in BR.read_csv(led) if r_['id'].startswith(f'A-{month}-')]
+            new = [r_ for r_ in BR.read_csv(led) if r_['id'].startswith(f'A-{month}-') and r_['id'] not in pre_ids]
             where = 'freeze upload'
             for it in man['ideas']:                                    # the frozen record goes to the bucket BEFORE any number of an idea exists; a failure here STOPS the month
                 with open(os.path.join(fdir, month, it['id'] + '.md'), 'rb') as f:
@@ -768,6 +777,8 @@ def _brain_auto(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3):
                 s3.put(pre + 'frozen/month.json', f.read())
             head.append(f"BRAIN FROZEN {month}: {', '.join(x['id'] + ' ' + x['family'] for x in man['ideas'])} -> {pre}frozen/ (before any number of an idea); "
                         f"{len(rej)} proposals rejected")
+        looks = BR.looks_text(BR.read_csv(led))
+        head.append(looks)
         where = 'verify'
         ok, bad = BR.verify_month(month, ledger_path=led, months_dir=fdir)
         head.append(f'BRAIN {month}: {len(ok)} idea(s) verified' + ('' if not bad else ' | REFUSED: ' + ' / '.join(bad)))
@@ -780,9 +791,10 @@ def _brain_auto(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3):
         today = time.strftime('%Y-%m-%d', time.gmtime())
         tg, summ, studies, queue = BR.report(r, ok, [dict(family=x['family'], params=x.get('params'), reason=x['reason']) for x in prop.get('rejected', [])], today)
         summ['autopsy'] = prop.get('autopsy')
+        summ['cumulative_looks'] = dict(zip(('tests', 'ideas', 'months'), BR.cumulative_looks(BR.read_csv(led))))
         files = {'RESULTS.txt': chr(10).join(head + lines).encode('utf-8'), 'summary.json': json.dumps(summ, indent=1, sort_keys=True, default=str).encode('utf-8'),
                  'studies_rows.csv': BR.rows_csv(studies).encode('utf-8'), 'brain_queue_rows.csv': BR.rows_csv(queue).encode('utf-8'),
-                 'ledger_rows.csv': BR.rows_csv(BR.result_rows(ok, r, today)).encode('utf-8')}
+                 'ledger_rows.csv': BR.rows_csv(BR.result_rows(ok, r, today, looks=looks.replace('BRAIN CUMULATIVE LOOKS: ', 'cumulative looks ').split(' (Holm')[0])).encode('utf-8')}
         wn = BR.winners(r, ok)
         if wn:
             files['winners.json'] = json.dumps(wn, indent=1, sort_keys=True).encode('utf-8')
@@ -841,9 +853,20 @@ def _brain(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3=None):
     month = cfg.get('brain_month') or ''
     if not month:
         return 'BRAIN: NOT RUN - MONTHLY_BRAIN_MONTH (YYYY-MM of a frozen month under research/autopilot/) is not set', None
-    pinned = bool(cfg.get('pit_universe')) and cfg.get('end_ms') == S1.PINNED_END_MS and bool(cfg.get('pit_exclude')) and int(cfg.get('stability_windows', 0)) == S1.N_WINDOWS
+    try:
+        want_end = BR.month_end_ms(month)
+    except BR.BrainStop as e:
+        return f'BRAIN: NOT RUN - MONTHLY_BRAIN_MONTH {month!r}: {e}', None
+    pinned = bool(cfg.get('pit_universe')) and cfg.get('end_ms') == want_end and bool(cfg.get('pit_exclude')) and int(cfg.get('stability_windows', 0)) == S1.N_WINDOWS
     if not pinned and not cfg.get('brain_test_unpinned'):
-        return (f'BRAIN: NOT RUN - the templates pin MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true, MONTHLY_END_MS={S1.PINNED_END_MS} and MONTHLY_STABILITY_WINDOWS={S1.N_WINDOWS}'), None
+        return (f'BRAIN: NOT RUN - the templates pin MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true, MONTHLY_END_MS={want_end} (month {month}) and MONTHLY_STABILITY_WINDOWS={S1.N_WINDOWS}'), None
+    if s3 is not None:                                                  # a month runs once (the auto path has the same guard): a second look at the same confirmation segment is never silent
+        try:
+            done_b = s3.get(f'{BRAIN_PREFIX}{month}/summary.json')
+        except Exception:  # noqa: BLE001
+            done_b = None
+        if done_b:
+            return f'BRAIN: NOT RUN - {month} already has results in the bucket ({BRAIN_PREFIX}{month}/summary.json); a month runs once', None
     ok, bad = BR.verify_month(month, ledger_path=cfg.get('brain_ledger') or BR.LEDGER, months_dir=cfg.get('brain_dir') or BR.MONTHS)
     head = [f'BRAIN {month}: {len(ok)} idea(s) verified' + ('' if not bad else ' | REFUSED: ' + ' / '.join(bad))]
     if not ok:
@@ -1458,8 +1481,11 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
         if cfg.get('futarchive'):
             if not cfg.get('report_only'):
                 raise JobError('start', 'MONTHLY_FUTARCHIVE_FETCH is only allowed in a MONTHLY_REPORT_ONLY run')
+            stage = 'futarchive'
             try:
                 text_fa, _fa = st.run('futarchive', _futarchive, raw, grid0, cfg, log)
+            except JobError:
+                raise
             except Exception as e:  # noqa: BLE001
                 text_fa = f'FUTARCHIVE: NOT AVAILABLE / STOPPED ({e.__class__.__name__}: {str(e)[:300]})'
             log(text_fa)
@@ -1717,6 +1743,11 @@ def split_message(text, limit=3500):
     return parts or ['']
 
 
+def research_chat_set():
+    import train_futures as T
+    return bool(os.getenv(T.RESEARCH_AUTH_VAR, '') and os.getenv('RESEARCH_CHAT_ID', ''))
+
+
 def telegram_notifier():
     """The JOB's own research bot (never the live bot's token): one sendMessage, best effort, no secret in the text."""
     import train_futures as T
@@ -1902,10 +1933,11 @@ def brain_schedule(workdir, env=None, now=None):
 
 def brain_cfg(cfg, env=None, now=None):
     """The auto month's settings, whatever the dashboard says: report only, never publishes, the pinned research inputs (PIT + exclusion, END_MS, 8 windows), every other study off."""
+    import brain as BR
     import s1rm1_research as S1
     e = os.environ if env is None else env
     t = time.gmtime(time.time() if now is None else now)
-    c = dict(cfg, report_only=True, publish=False, pit_universe=True, pit_exclude=True, end_ms=S1.PINNED_END_MS, stability_windows=S1.N_WINDOWS, batch2=False, brain=True,
+    c = dict(cfg, report_only=True, publish=False, pit_universe=True, pit_exclude=True, end_ms=BR.month_end_ms(f'{t.tm_year:04d}-{t.tm_mon:02d}'), stability_windows=S1.N_WINDOWS, batch2=False, brain=True,
              brain_auto=True, brain_month=f'{t.tm_year:04d}-{t.tm_mon:02d}', stop_slip_r=0.0, max_rss_mb=float(e.get('MONTHLY_BRAIN_MAX_RSS_MB') or 5300))
     for k in BRAIN_STUDY_FLAGS:
         c[k] = False
@@ -1949,8 +1981,8 @@ def brain_deadman(workdir, env=None, now=None):
             return None
         sent['brain'] = month
         _atomic(os.path.join(workdir, DEADMAN_FILE), json.dumps(sent))
-        return (f'🧠 BRAIN DEAD-MAN: no completed brain month for {month} on day {BRAIN_DEADMAN_DAY} (the day-{BRAIN_DAY} run failed, was killed or never started; check the cron '
-                f'`20 3 2,3,4,5 * *`). Nothing is published and the live bot is untouched. Retry: MONTHLY_BRAIN_AUTO_NOW=true once (the frozen month is reused), then remove it.')
+        return (f'🧠 BRAIN DEAD-MAN: still no completed brain month for {month} on day {BRAIN_DEADMAN_DAY}. If the day-{BRAIN_DAY} run sent a "BRAIN FAILED" page, this is the same month (no retry has run since); '
+                f'otherwise the run was killed or never started (check the cron `20 3 2,3,4,5 * *`). Nothing is published and the live bot is untouched. Retry: MONTHLY_BRAIN_AUTO_NOW=true once (the frozen month is reused), then remove it.')
     except Exception:  # noqa: BLE001
         return None
 
@@ -1993,7 +2025,9 @@ def main(workdir=None, now=None):
         print('JOB_ENABLED is not true: exiting without doing anything', flush=True)
         return 0
     if deadman_test(telegram_notifier()):
-        print('monthly: MONTHLY_DEADMAN_TEST=true - TEST page sent, nothing else done; remove the variable', flush=True)
+        chat_ok = research_chat_set()
+        print('monthly: MONTHLY_DEADMAN_TEST=true - ' + ('TEST page sent' if chat_ok else 'TEST page NOT SENT (RESEARCH_CHAT_ID or the research bot variable is not set: the page only went to this log)')
+              + ', nothing else done; remove the variable', flush=True)
         return 0
     cfg = make_cfg(workdir=workdir)
     bgo, bwhy = brain_schedule(cfg['workdir'], now=now)

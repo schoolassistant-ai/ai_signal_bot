@@ -1,6 +1,6 @@
 # PREREG (frozen by the research brain from a human-reviewed template) - {{id}}: F-COOLDOWN entry cooldown, {{filter}}
 
-TEMPLATE STATUS: FROZEN 2026-12-09 - written by Lane B, reviewed by Claude, OK by Ahmed 2026-12-09. Any change = a new template version (new dated commit), never an edit of a month already frozen from this one.
+TEMPLATE STATUS: FROZEN 2026-12-09 - written by Lane B, reviewed by Claude, OK by Ahmed 2026-12-09. Any change = a new template version (new dated commit), never an edit of a month already frozen from this one. TEMPLATE v2 2026-12-09 (Ahmed, QA finding 2): the data end MONTHLY_END_MS is the START of the brain month (UTC 00:00 on day 1) for every month after 2026-12, so the data advances by itself; 2026-12 keeps the Gate-0 pin 1796169600000 (its preregs were rendered before this change and are untouched). Holm stays per month; a running count of all brain looks is printed with every month; the sealed forward holdout + shadow are the final judge. Nothing else changed.
 Month {{month}}; parameters {{params}}. Generated from research/autopilot/templates/F-COOLDOWN.md; nothing below is chosen after any number of this idea exists.
 
 ## 1. Question
@@ -15,7 +15,7 @@ The entry check (research/RESULTS_ENTRY_CHECKS_20261209.md) read ONLY the contro
 * Arm F: the same candidate signals and the same ranking and cap, with ONE added rule in the portfolio walk (signal hour ascending, score descending, coin id): a signal is not opened when the ARM's own last taken trade on the same coin and side ended with a stop-loss exit and the signal hour is within W hours of that exit hour (entry hour + bars held). A skipped signal frees its slot for the next-ranked one. The rule reads only trades that have already exited (one position per coin: a coin's previous trade has exited before its next signal can open), never a later bar, and fits nothing (no cut, no threshold, no parameter learned).
 * A stop-loss exit = the trade's stressed R is below its base R (the 0.03 R stop slippage is charged only when the stop fires); the same flag is used in both stress arms, which are checked to take the same trades.
 * The rule never touches an open position, its stop-loss, its targets or the sizing: it only declines NEW entries. Fewer entries, never a wider or removed SL.
-* Inputs pinned: MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true, MONTHLY_END_MS=1796169600000, 8 paired refit windows (3-day steps), seeds 7 / 11 / 13 in all 8 windows, STRESS 0.03 R per stop-loss exit.
+* Inputs pinned: MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true, MONTHLY_END_MS={{end_ms}}, 8 paired refit windows (3-day steps), seeds 7 / 11 / 13 in all 8 windows, STRESS 0.03 R per stop-loss exit.
 
 ## 4. Verdict (the P-series / R1 IMPROVEMENT rules; nothing relaxed), read ONLY on the confirmation segment
 * Confirmation segment = trades entered from the start of the 3rd half-year of the search window to its end (the entry check and the loss autopsy never read it). All statistics below are on it, arm vs control, each on its own portfolio.
