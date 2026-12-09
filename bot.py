@@ -3907,6 +3907,21 @@ def _run_hourly_cycle():
         _broadcast_rt_sync()                              # A47: watchers for this hour's new cards, closed signals dropped (memory only)
 
 
+def _startup_live_reconcile():
+    """QA Q8 (STARTUP_LIVE_RECONCILE, default off): ONE live reconcile at startup, BEFORE the SL watchdog starts, so a position whose SL went missing while the bot was down is verified/restored
+    at once instead of at the first watchdog tick or hourly cycle. Never raises; returns True when it ran."""
+    try:
+        if not config.STARTUP_LIVE_RECONCILE or not execution.live_enabled():
+            return False
+        execution.live_reconcile(STATE)
+        with trades.LOCK:
+            _safe_save()
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.exception('startup live reconcile failed: %s', e)
+        return False
+
+
 def main():
     log.info('model dir %s, trained %s, features %d', MODEL.dir, MODEL.meta['trained_at'], len(MODEL.features))
     try:
@@ -3957,6 +3972,7 @@ def main():
                 _safe_save()
     except Exception as e:
         log.exception('live startup recovery failed: %s', e)
+    _startup_live_reconcile()
     try:
         execution.live_start_sl_watchdog(STATE)
     except Exception as e:
