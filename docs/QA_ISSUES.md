@@ -42,7 +42,7 @@ Lane Q: re-audit against the "Check" column.
 | Q4 | MED | Risk ceiling combination | same as #3 | see #3 |
 | Q5 | MED | Manual switch to CONFIRM/AUTO bypassed the safety gates | FIXED-FLAG `MODE_SWITCH_SAFETY_GATES` | `tests/test_mode.py::test_q5_*` |
 | Q6 | LOW | `docs/RAILWAY_SETTINGS.md` out of date | DOC | cron and the Variables table of 12-09 |
-| Q7 | - | not in the list Lane A received | OPEN | Lane Q: please resend the item |
+| Q7 | LOW | many commands relied on the chat check, not the sender check (`bot.py` 3812-3818, 2595-2598) | FIXED | same as #2 (`dispatch_update`, `tests/test_owner_gate.py`) |
 | Q8 | MED | One live reconcile at startup before the SL watchdog | FIXED-FLAG `STARTUP_LIVE_RECONCILE` | `tests/test_qa_fixes_c.py` |
 | Q9 | LOW | Sizing display note | DOC | `docs/RAILWAY_SETTINGS.md` "Sizing display" paragraph + #16 |
 
@@ -51,16 +51,16 @@ Lane Q: re-audit against the "Check" column.
 |---|---|---|
 | L1 | count of coins dropped for NaN features (from the drift counters) | RECORDED: measured at the 2027-01-02 refit and decided then (`docs/AUTOPILOT.md`, `docs/calendar.csv`) |
 | L2 | `windowed_2500` parity from the next refit | RECORDED: same |
-| L3 | brain-queue idea | LANE-B |
+| L3 | LOW: the trainer uses rows from coins 300-1000 bars after listing (`features.py:410` blanks only the first 300), but live needs `MIN_BARS=1000` (`bot.py:1985`), so those rows are trained on but never scored live | LANE-B: a pre-registered brain-queue idea (a recipe change); report-only until then |
 | L4 | fut1 is retired | LANE-B (note) |
 | L5 | `HIT_TP1/2/3` shown as if out of sample | FIXED: the card labels them and the plan statistics "داخل العينة" (in-sample) (`tests/test_qa_fixes_a.py`) |
-| L6 | (not in the text Lane A received) | OPEN: Lane Q please resend |
+| L6 | LOW, info: `rmodel_research.forward_targets` counts only coins that still have a bar 48 h later; `pit_universe.member_masks` removes each dead coin's last real bar from entry; both negligible | NO ACTION |
 
 ## Checks not run in the audit (need Ahmed or live data)
 QA_PLAN sections 13 (risk drill on live), 15 (`/export_trades` file for the sizing proof), 16-18 (log lines + `/weight`), 20 (live vs champion exports), and `/flags` vs `docs/AUTOPILOT.md` 5b. Section 14 (second account) is replaced by the non-owner tests of #2.
 
 ## New flags in this train (all default OFF)
-`SL_ALGO_WATCH`, `MARGIN_CAP_REAL_LEVERAGE`, `MODE_SWITCH_SAFETY_GATES`, `STARTUP_LIVE_RECONCILE`. Items without a flag only tighten a gate, fix a report, or change text/display (#2, #4, #9-#21, Q2, L5); the safety review checks that claim.
+`SL_ALGO_WATCH`, `MARGIN_CAP_REAL_LEVERAGE`, `MODE_SWITCH_SAFETY_GATES`, `STARTUP_LIVE_RECONCILE`. Rollout plan for `SL_ALGO_WATCH` (Lane Q): after the push, test it on testnet first (cancel a testnet SL by hand and watch the restore), then on live. Items without a flag only tighten a gate, fix a report, or change text/display (#2, #4, #9-#21, Q2, L5); the safety review checks that claim.
 
 ## Safety review of the fix train (Lane A reviewer, rm/A57-qa-fixes): no blockers; findings and what was done
 | # | Sev | Finding | Status |
