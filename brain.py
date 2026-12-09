@@ -847,6 +847,255 @@ def entry_checks(c0, ctx, split_h, scan_months):
 
 
 
+# ------------------------------------------------------------------------------------------------ entry checks 2 (descriptive looks, Ahmed 2026-12-09, ideas 1-4)
+EC2_BRAKE_K = (2, 3, 4)                                         # consecutive stop-loss exits of the book on one side
+EC2_BRAKE_H = (6, 12, 24)                                       # hours without new entries on that side
+EC2_SAME = (2, 3, 4)                                            # max same-side open positions
+EC2_WIDTH = (2.5, 3.0, 4.0)                                     # SL width at entry in ATR (control 2.0); targets stay at 2R / 3R of the NEW risk
+EC2_HORIZON = (72, 96)                                          # time exit in hours (control 48)
+EC2_STRESS_PRICE_R = 0.03 * 2.0   # default only; entry_checks2 takes the run's own stress                                # the stop-market slippage of the stress arm in ATR units (0.03 R at the 2 ATR risk): the SAME price slippage at a wider stop is fewer R
+
+
+def portfolio_brake(h, cid, hold, score, side, sl, K, H, cap=5):
+    """exit_research.portfolio (signal hour ascending, score descending, coin id; one position per coin; cap concurrent) PLUS a loss-streak brake: a signal is NOT opened when the
+    book's last K EXITED trades on the same side (taken trades whose exit hour h + hold is <= this signal's hour, in exit order) were all stop-loss exits (sl[i]) and the last of
+    them exited within H hours. Only trades that have already exited are read (decisions up to hour X do not change when later signals are removed: tested). K < 1 never skips.
+    Returns (taken mask, skipped-by-brake mask)."""
+    import heapq
+    order = np.lexsort((cid, -score, h))
+    taken, skipped = np.zeros(len(h), bool), np.zeros(len(h), bool)
+    open_pos, pend, n_push = [], [], 0
+    streak, last = {1: 0, -1: 0}, {1: None, -1: None}
+    for i in order:
+        while pend and pend[0][0] <= h[i]:                              # exits known at the close of the signal bar
+            x, _, sd, was_sl = heapq.heappop(pend)
+            streak[sd] = streak[sd] + 1 if was_sl else 0
+            last[sd] = x
+        e = h[i] + 1
+        open_pos = [p for p in open_pos if p[0] >= e]
+        if len(open_pos) >= cap or any(p[1] == cid[i] for p in open_pos):
+            continue
+        sd = int(side[i])
+        if K >= 1 and streak[sd] >= K and last[sd] is not None and h[i] - last[sd] <= H:
+            skipped[i] = True
+            continue
+        taken[i] = True
+        open_pos.append((int(h[i] + hold[i]), int(cid[i])))
+        heapq.heappush(pend, (int(h[i] + hold[i]), n_push, sd, bool(sl[i])))
+        n_push += 1
+    return taken, skipped
+
+
+def _daily_diff(h, Ra, Rb, wa=None, wb=None):
+    """(sum difference, day-block t of the daily total R difference arm - control by ENTRY day): the two books take different trades, so the paired unit is the day."""
+    d_a, d_b = np.asarray(h[0]) // 24, np.asarray(h[1]) // 24
+    lo = int(min(d_a.min() if len(d_a) else 0, d_b.min() if len(d_b) else 0))
+    hi = int(max(d_a.max() if len(d_a) else 0, d_b.max() if len(d_b) else 0))
+    n = hi - lo + 1
+    wa = np.ones(len(Ra)) if wa is None else wa
+    wb = np.ones(len(Rb)) if wb is None else wb
+    sa = np.bincount(d_a - lo, weights=wa * Ra, minlength=n) if len(Ra) else np.zeros(n)
+    sb = np.bincount(d_b - lo, weights=wb * Rb, minlength=n) if len(Rb) else np.zeros(n)
+    d = sa - sb
+    sd = float(d.std(ddof=1)) if n > 1 else 0.0
+    return float(d.sum()), (float(d.mean() / (sd / np.sqrt(n))) if sd > 0 else None)
+
+
+def _touch(o, hi, lo, i, side, atr, level_atr, m0, m1):
+    """True when bars i+m0 .. i+m1 reach the level_atr (ATR from the entry open o[i+1], in the trade's favour)."""
+    e = float(o[i + 1])
+    a, b = i + m0, i + m1 + 1
+    if a >= b:
+        return False
+    return bool((hi[a:b].max() >= e + level_atr * atr) if side > 0 else (lo[a:b].min() <= e - level_atr * atr))
+
+
+def _first_touch(o, hi, lo, i, side, atr, tp_atr, sl_atr, m0, m1):
+    """First of TP (tp_atr in favour) / SL (sl_atr against) over bars i+m0 .. i+m1; a bar that touches both counts as the SL (the books' tie rule). 'tp' / 'sl' / 'none'."""
+    e = float(o[i + 1])
+    for m in range(m0, m1 + 1):
+        j = i + m
+        if (lo[j] <= e - sl_atr * atr) if side > 0 else (hi[j] >= e + sl_atr * atr):
+            return 'sl'
+        if (hi[j] >= e + tp_atr * atr) if side > 0 else (lo[j] <= e - tp_atr * atr):
+            return 'tp'
+    return 'none'
+
+
+def entry_checks2(c0, ctx, D, raw, grid0_ms, split_h, scan_months, log=print, stress=0.03):
+    """Ahmed's ideas 1-4 (2026-12-09), DESCRIPTIVE LOOKS on the control F0x book (window 0 / seed 7, PIT + exclusion), scan segment only (signals before split_h). Every arm is the
+    portfolio RE-RUN on the same candidate signals (a skipped signal frees its slot for the next-ranked one), base and stressed; the comparison is the control re-run on the same
+    candidates. Never a verdict. Returns (lines, cells)."""
+    import attr_dump as AD
+    import exit_research as XR
+    import lab4_research as LB
+    sA, mA = c0['sims']['base']
+    sS, mS = c0['sims']['stress']
+    cand = np.nonzero(np.asarray(sA['fok'], bool) & (np.asarray(sA['h']) < split_h) & np.isfinite(mA['R']) & np.isfinite(mS['R']))[0]
+    h, cid, side = (np.asarray(sA[k])[cand].astype(np.int64) for k in ('h', 'cid', 'side'))
+    score = np.asarray(sA['score_abs'], np.float64)[cand]
+    Rb, Rs, hold = np.asarray(mA['R'], np.float64)[cand], np.asarray(mS['R'], np.float64)[cand], np.asarray(mA['hold'], np.int64)[cand]
+    coins = ctx['coins']
+    cache = {}
+    CAP = 5
+    cells = []
+    stress_atr = 2.0 * float(stress)                                       # the stress slippage in ATR (the control's own: 0.03 R at the 2 ATR risk)
+
+    ctl_tk = np.nonzero(XR.portfolio(h, cid, hold, score, side, cap=CAP))[0]
+    # integrity: the control re-run on the candidates is the brain's control book on the scan segment
+    bb = c0['books']['base']
+    tk_ref = np.asarray(bb['tk'], np.int64)
+    tk_ref = tk_ref[np.asarray(bb['sig']['h'])[tk_ref] < split_h]                     # the scan segment (seg() is the confirmation side)
+    n_ref = len(tk_ref)
+    mean_ref = float(np.asarray(bb['sim']['R'])[tk_ref].mean()) if n_ref else float('nan')
+    if len(ctl_tk) != n_ref or (n_ref and abs(float(Rb[ctl_tk].mean()) - mean_ref) > 1e-9):
+        raise BrainStop(f'ENTRY CHECKS 2: the re-run control book ({len(ctl_tk)} trades, mean {Rb[ctl_tk].mean() if len(ctl_tk) else float("nan"):.6f}) is not the control book of the scan segment ({n_ref} trades, mean {mean_ref:.6f})')
+    key = lambda hh, cc, ss: set(zip(map(int, hh), map(int, cc), map(int, ss)))   # noqa: E731
+    if key(h[ctl_tk], cid[ctl_tk], side[ctl_tk]) != key(np.asarray(bb['sig']['h'])[tk_ref], np.asarray(bb['sig']['cid'])[tk_ref], np.asarray(bb['sig']['side'])[tk_ref]):
+        raise BrainStop('ENTRY CHECKS 2: the re-run control book takes other trades than the brain control book on the scan segment')
+    months = max(scan_months, 1e-9)
+    # ONE population for the control and every arm: a candidate whose bars end before the longest horizon (e.g. a delisting) is left out of all of them
+    horizon_max = max(EC2_HORIZON)
+    keep = np.zeros(len(cand), bool)
+    for ix in range(len(cand)):
+        b = LB.bars_of(raw, coins[int(cid[ix])], grid0_ms, int(h[ix]), cache)
+        keep[ix] = b is not None and b[4] + horizon_max + 1 < len(b[0])
+    n_dropped = int((~keep).sum())
+    if n_dropped:
+        cand, h, cid, side, score, Rb, Rs, hold = (x[keep] for x in (cand, h, cid, side, score, Rb, Rs, hold))
+        ctl_tk = np.nonzero(XR.portfolio(h, cid, hold, score, side, cap=CAP))[0]
+    sl = (Rs < Rb - 1e-9) & (Rb < 0)                                      # a stop-loss exit that LOST money: a stop on the rest of a position that already banked TP1 is not one
+
+    def line(name, tk, R_b, R_s, hold_v, wts=None, extra=''):
+        """One arm vs the control: n, mean R (base / stressed; weighted by size when wts), total R per month, removed / added trades, daily-block t of the R difference."""
+        tk = np.asarray(tk, np.int64)
+        w = np.ones(len(tk)) if wts is None else wts
+        n = len(tk)
+        mb = float((w * R_b[tk]).sum() / w.sum()) if n else float('nan')
+        ms = float((w * R_s[tk]).sum() / w.sum()) if n else float('nan')
+        tot_b = float((w * R_b[tk]).sum())
+        tot_s = float((w * R_s[tk]).sum())
+        ref_b, ref_s = float(Rb[ctl_tk].sum()), float(Rs[ctl_tk].sum())
+        dsum, t = _daily_diff((h[tk], h[ctl_tk]), R_b[tk], Rb[ctl_tk], w, None)
+        dsum_s, t_s = _daily_diff((h[tk], h[ctl_tk]), R_s[tk], Rs[ctl_tk], w, None)
+        s_arm, s_ctl = set(map(int, tk)), set(map(int, ctl_tk))
+        rem = np.array(sorted(s_ctl - s_arm), np.int64)
+        add = np.array(sorted(s_arm - s_ctl), np.int64)
+        row = dict(cell=name, n=n, mean=round(mb, 4), mean_stress=round(ms, 4), total_per_month=round(tot_b / months, 2), total_diff_per_month=round(dsum / months, 2),
+                   total_diff_per_month_stress=round(dsum_s / months, 2), t=None if t is None else round(t, 2), t_stress=None if t_s is None else round(t_s, 2),
+                   removed=int(len(rem)), removed_mean=None if not len(rem) else round(float(Rb[rem].mean()), 3), added=int(len(add)),
+                   added_mean=None if not len(add) else round(float(R_b[add].mean()), 3))
+        cells.append(row)
+        return (f"  {name:<34} n {n:>4} mean {mb:+.3f} (stress {ms:+.3f})  R/month {tot_b / months:+.1f} vs control {ref_b / months:+.1f}: diff {dsum / months:+.2f} (t {row['t']}; stressed {dsum_s / months:+.2f}, t {row['t_stress']})"
+                f"  removed {row['removed']} (mean {row['removed_mean']}) added {row['added']} (mean {row['added_mean']}){extra}")
+
+    n_c = len(cand)
+    L = [f"ENTRY CHECKS 2 (descriptive looks, Ahmed 2026-12-09 ideas 1-4): control F0x, window 0 / seed 7, PIT + exclusion; scan segment only (signals before hour {split_h}: {n_c} candidate signals, "
+         f"{len(ctl_tk)} control trades, {scan_months:.1f} months; {n_dropped} candidates left out of every arm: bars end before the {horizon_max} h horizon). Each arm = the portfolio re-run on the same candidates (a skipped signal frees its slot); diff = R per month vs the control re-run; t = day-block t of the daily R difference. "
+         'Every cell is counted as a look in the ledger; none is a test or a verdict; a rule from it needs its own frozen prereg judged on the confirmation segment.',
+         f"  control book: {len(ctl_tk)} trades, mean {Rb[ctl_tk].mean():+.3f} R, stressed {Rs[ctl_tk].mean():+.3f} R, {int(sl[ctl_tk].sum())} stop-loss exits, {Rb[ctl_tk].sum() / months:+.1f} R / month"]
+    # 1. loss-streak brake
+    L.append('1. LOSS-STREAK BRAKE: after K consecutive stop-loss exits (stop-loss exits that lost money) of the book on one side, no new entries on that side for H hours')
+    for K in EC2_BRAKE_K:
+        for H in EC2_BRAKE_H:
+            tk, skipped = portfolio_brake(h, cid, hold, score, side, sl, K, H, cap=CAP)
+            L.append(line(f'brake K={K} H={H} h', np.nonzero(tk)[0], Rb, Rs, hold, extra=f'  declined {int(skipped.sum())}'))
+    # 2. max same-side open positions / half size from the 2nd
+    L.append('2. SAME-SIDE LIMIT: max N open positions on one side (a signal over the limit is skipped; the slot goes to the next-ranked); or half size from the 2nd same-side position')
+    for N in EC2_SAME:
+        L.append(line(f'max {N} same-side open', np.nonzero(XR.portfolio(h, cid, hold, score, side, cap=CAP, cap_same=N))[0], Rb, Rs, hold))
+    w = XR.same_direction_weights(h[ctl_tk], hold[ctl_tk], side[ctl_tk], cap_same=1, half=0.5, cid=cid[ctl_tk], score=score[ctl_tk])
+    L.append(line('half size from the 2nd same-side', ctl_tk, Rb, Rs, hold, wts=w, extra='  (size-weighted mean; R / month is in units of one full-size trade)'))
+    # per-trade bars of the control's taken trades (whipsaw, time exit) and of every candidate (re-run arms)
+    prev_sl = XR.SL_ATR
+
+    def bars(ix):
+        return LB.bars_of(raw, coins[int(cid[ix])], grid0_ms, int(h[ix]), cache)
+
+    def resim(k, maxb, slip_atr):
+        """base and stressed R / hold / unfilled-fraction of every candidate under SL width k ATR, targets 2R / 3R of the new risk, time exit maxb; (None for a candidate whose bars end early)."""
+        XR.SL_ATR = float(k)
+        try:
+            legs = ((0.5, 2.0 * k), (0.5, 3.0 * k))
+            out = dict(Rb=np.full(n_c, np.nan), Rs=np.full(n_c, np.nan), hold=np.zeros(n_c, np.int64), tf=np.zeros(n_c))
+            for ix in range(n_c):
+                b = bars(ix)
+                if b is None:
+                    continue
+                o, hi, lo, cl, i, atr = b
+                if i + maxb + 1 >= len(o):
+                    continue
+                r0 = XR.simulate(o, hi, lo, cl, i, atr, int(side[ix]), legs, maxb=maxb, stop_slip=0.0)
+                r1 = XR.simulate(o, hi, lo, cl, i, atr, int(side[ix]), legs, maxb=maxb, stop_slip=slip_atr / k)
+                out['Rb'][ix], out['Rs'][ix], out['hold'][ix], out['tf'][ix] = r0['R'], r1['R'], r0['hold'], r0['tfrac']
+            return out
+        finally:
+            XR.SL_ATR = prev_sl
+    t0 = time.time()
+    base_sim = resim(2.0, 48, stress_atr)
+    have = np.isfinite(base_sim['Rb'])
+    dif = int((np.abs(base_sim['Rb'][have] - Rb[have]) > 1e-9).sum())
+    dif_s = int((np.abs(base_sim['Rs'][have] - Rs[have]) > 1e-9).sum())
+    if dif or dif_s:
+        raise BrainStop(f'ENTRY CHECKS 2: the re-simulation at SL 2.0 ATR / 48 h differs from the control book (base {dif}, stressed {dif_s} of {int(have.sum())} candidates)')
+    L.append(f'  (integrity: the re-simulation at SL 2.0 ATR / 48 h equals the control book on all {int(have.sum())} candidates with bars; {n_c - int(have.sum())} without enough bars are left out of the re-run arms; {time.time() - t0:.0f} s)')
+    # 3. whipsaw and SL width
+    L.append('3a. WHIPSAW: control trades that exited at the stop-loss: did the price LATER (bars after the stop, up to the 48 h window) reach the entry price / +1R / TP1 (+2R = CURRENT first leg, 4 ATR)?')
+    sl_ix = [int(x) for x in ctl_tk if sl[x] and have[x]]
+    all_ix = [int(x) for x in ctl_tk if have[x]]
+    reach = {lv: 0 for lv in (0.0, 2.0, 4.0)}
+    any2r = 0
+    for ix in sl_ix:
+        o, hi, lo, cl, i, atr = bars(ix)
+        for lv in reach:
+            reach[lv] += _touch(o, hi, lo, i, int(side[ix]), atr, lv, int(hold[ix]) + 1, 48)
+    for ix in all_ix:
+        o, hi, lo, cl, i, atr = bars(ix)
+        any2r += _touch(o, hi, lo, i, int(side[ix]), atr, 4.0, 1, 48)
+    ns = max(len(sl_ix), 1)
+    nm = {0.0: 'back to the entry price', 2.0: 'reached +1R (2 ATR)', 4.0: 'reached TP1 (+2R, 4 ATR)'}
+    for lv in reach:
+        cells.append(dict(cell=f'whipsaw: {nm[lv]}', n=len(sl_ix), share=round(reach[lv] / ns, 3)))
+        L.append(f'  SL exits n {len(sl_ix)}: price later {nm[lv]} within the 48 h window: {reach[lv]} = {reach[lv] / ns:.0%}')
+    cells.append(dict(cell='whipsaw: base rate TP1 touched at any time in 48 h', n=len(all_ix), share=round(any2r / max(len(all_ix), 1), 3)))
+    L.append(f'  for scale: all {len(all_ix)} control trades touched +2R at some point inside 48 h (stop ignored): {any2r / max(len(all_ix), 1):.0%} (a price that moved 2 ATR against you has mechanically a decent chance to come back)')
+    L.append('3b. SL WIDTH AT ENTRY (entry design, not a live SL change): SL k ATR, same R risk per trade (smaller size), targets 2R / 3R of the NEW risk, 48 h; same candidates, portfolio re-run; stress = the same price slippage as the control (0.03 R at 2 ATR)')
+    for k in EC2_WIDTH:
+        v = resim(k, 48, stress_atr)
+        ok = np.isfinite(v['Rb'])
+        h_k = np.where(ok, v['hold'], 0)
+        tk = np.nonzero(XR.portfolio(h[ok], cid[ok], h_k[ok], score[ok], side[ok], cap=CAP))[0]
+        idx = np.nonzero(ok)[0][tk]
+        L.append(line(f'SL {k:g} ATR', idx, v['Rb'], v['Rs'], v['hold'], extra=f"  stop-loss exits {int(((v['Rs'] < v['Rb'] - 1e-9)[idx]).sum())}"))
+    # 4. time exit
+    L.append('4. TIME EXIT: control trades closed by the 48 h time exit (no stop, remaining fraction closed at the 48th close): what would 72 h / 96 h have done? (first touch after bar 48, the SL counts first in a bar)')
+    to_ix = [int(x) for x in ctl_tk if have[x] and base_sim['tf'][x] > 1e-12]
+    pure = [x for x in to_ix if base_sim['tf'][x] > 0.999]
+    L.append(f'  time exits n {len(to_ix)} of {len(all_ix)} control trades ({len(to_ix) / max(len(all_ix), 1):.0%}); of them {len(pure)} had not touched TP1 (whole position open at 48 h), {len(to_ix) - len(pure)} had banked TP1')
+    for T in EC2_HORIZON:
+        res = {'tp': 0, 'sl': 0, 'none': 0}
+        for ix in pure:
+            o, hi, lo, cl, i, atr = bars(ix)
+            if i + T + 1 < len(o):
+                res[_first_touch(o, hi, lo, i, int(side[ix]), atr, 4.0, 2.0, 49, T)] += 1
+        n_p = max(sum(res.values()), 1)
+        cells.append(dict(cell=f'time exit {T} h: pure timeouts first touch', n=sum(res.values()), tp1=res['tp'], sl=res['sl'], none=res['none']))
+        L.append(f"  {T} h, the {sum(res.values())} timeouts without TP1: reach TP1 first {res['tp']} ({res['tp'] / n_p:.0%}), SL first {res['sl']} ({res['sl'] / n_p:.0%}), neither {res['none']} ({res['none'] / n_p:.0%})")
+        v = resim(2.0, T, stress_atr)
+        ok = np.isfinite(v['Rb'])
+        both = [x for x in to_ix if ok[x]]
+        if both:
+            d_b, d_s = float(np.mean([v['Rb'][x] - Rb[x] for x in both])), float(np.mean([v['Rs'][x] - Rs[x] for x in both]))
+            L.append(f'  {T} h, same {len(both)} trades: mean R 48 h {np.mean([Rb[x] for x in both]):+.3f} -> {T} h {np.mean([v["Rb"][x] for x in both]):+.3f} (diff {d_b:+.3f}; stressed {d_s:+.3f})')
+            cells.append(dict(cell=f'time exit {T} h: R change of the timeouts', n=len(both), diff=round(d_b, 4), diff_stress=round(d_s, 4)))
+        h_v = np.where(ok, v['hold'], 0)
+        tk = np.nonzero(XR.portfolio(h[ok], cid[ok], h_v[ok], score[ok], side[ok], cap=CAP))[0]
+        L.append(line(f'time exit {T} h, portfolio re-run', np.nonzero(ok)[0][tk], v['Rb'], v['Rs'], v['hold']))
+    L.append(f'ENTRY CHECKS 2: {len(cells)} cells looked at (ledger: count them as looks; none is a test)')
+    return L, cells
+
+
+
 def run_month(month, ideas, D, raw, grid0_ms, folds, tier_usd, stress, wf_fn, halves, fut, n_windows, step_h, seeds=SEEDS, log=print, clock=time.time,
               idea_limit_s=IDEA_LIMIT_S, month_limit_s=MONTH_LIMIT_S, prebuilt=None, ctx=None):
     """Runs the verified ideas (F-SIZE, F-FILTER). Returns (results dict, text lines). An idea over its time guard is NOT COMPLETED (counted); the month guard stops the rest.

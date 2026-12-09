@@ -78,6 +78,7 @@ def make_cfg(env=None, workdir=None):
                 i001=(e.get('MONTHLY_I001') or '').lower() == 'true',
                 brain=(e.get('MONTHLY_BRAIN') or '').lower() == 'true',      # report-only run: the research brain v1 runs the FROZEN ideas of MONTHLY_BRAIN_MONTH (brain.py, docs/RESEARCH_AUTOPILOT 12); default off
                 brain_month=(e.get('MONTHLY_BRAIN_MONTH') or '').strip(),
+                entry_checks2=(e.get('MONTHLY_ENTRY_CHECKS2') or '').lower() == 'true',     # report-only run: Ahmed's ideas 1-4 of 2026-12-09 (brain.entry_checks2: loss-streak brake, same-side limit, whipsaw + SL width, time exit; descriptive looks, scan segment only); default off
                 entry_checks=(e.get('MONTHLY_ENTRY_CHECKS') or '').lower() == 'true',      # report-only run: Ahmed's entry checks 1-3 (brain.entry_checks, descriptive looks on F0x window 0 / seed 7); default off
                 brain_auto=(e.get('MONTHLY_BRAIN_AUTO') or '').lower() == 'true',      # the brain proposes + freezes + runs by itself on day 4 (cron `20 3 2,3,4,5 * *`), report only; default off
                 futarchive=(e.get('MONTHLY_FUTARCHIVE_FETCH') or '').lower() == 'true',      # report-only run: download the R-model v3 futures archive data (futarchive.py); default off
@@ -837,8 +838,14 @@ def _entry_checks(D, raw, grid0, folds, cfg, slip, guard_fn, log):
     c0 = BR.build_window(0, BR.SEEDS[0], ctx, D, raw, grid0, TIER_USD, slip or S1.STRESS_DEFAULT, _brain_wf(D, cfg, guard_fn), fut, SRp.STAB_STEP_H)
     split_h, _hc = BR.split_of(expected_halves(folds, grid0), folds, grid0)
     scan_months = max(0, split_h - int(folds[0][0])) / (24 * 30.44)
-    lines, _cells = BR.entry_checks(c0, ctx, split_h, scan_months)
-    return chr(10).join(lines)
+    out = []
+    if cfg.get('entry_checks'):
+        lines, _cells = BR.entry_checks(c0, ctx, split_h, scan_months)
+        out += lines
+    if cfg.get('entry_checks2'):                                        # the same control book (built once), the new descriptive looks of 2026-12-09
+        lines2, _cells2 = BR.entry_checks2(c0, ctx, D, raw, grid0, split_h, scan_months, log=log, stress=slip or S1.STRESS_DEFAULT)
+        out += lines2
+    return chr(10).join(out)
 
 
 def _brain(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3=None):
@@ -1578,7 +1585,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     XR.STOP_SLIP_R = slip
                 log(text_br)
             text_ec = ''
-            if cfg.get('entry_checks'):
+            if cfg.get('entry_checks') or cfg.get('entry_checks2'):
                 try:
                     text_ec = st.run('entry_checks', _entry_checks, D, raw, grid0, folds, cfg, slip, guard_fn, log)
                 except Exception as e:  # noqa: BLE001
@@ -1906,7 +1913,7 @@ def startup_summary(cfg, go, why, env=None):
 
 BRAIN_DAY, BRAIN_DEADMAN_DAY = 4, 5                            # MONTHLY_BRAIN_AUTO: the cron must be `20 3 2,3,4,5 * *` (Ahmed's dashboard; days 2-3 unchanged)
 BRAIN_MARKER = 'brain_last.json'
-BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks')
+BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks', 'entry_checks2')
 
 
 def brain_schedule(workdir, env=None, now=None):
