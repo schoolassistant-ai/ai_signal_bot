@@ -2594,8 +2594,9 @@ def _already_happened_note(sig, price_now):
 
 def handle_callback(cq):
     chat_id = str((cq.get('message') or {}).get('chat', {}).get('id') or '')
-    if chat_id != str(config.TELEGRAM_CHAT_ID):
-        return  # not us - ignore entirely
+    owner_chat = str(config.TELEGRAM_CHAT_ID or '').strip()
+    if not owner_chat or chat_id != owner_chat:
+        return  # not us (or no owner configured) - ignore entirely
     cq_id = cq['id']
     msg = cq.get('message') or {}
     mid = msg.get('message_id')
@@ -3803,20 +3804,42 @@ def _handle_chatid(m):
     telegram.send_to(chat_id, str(chat_id))
 
 
+def _owner_id_ok():
+    """QA #2: the owner id must be a positive integer (a private chat's id = the owner's user id). A group id is negative: nothing is dispatched then."""
+    o = str(config.TELEGRAM_CHAT_ID or '').strip()
+    return o.isdigit() and int(o) > 0
+
+
+def _is_forwarded(m):
+    return any(m.get(k) for k in ('forward_origin', 'forward_from', 'forward_from_chat', 'forward_date', 'forward_sender_name'))
+
+
+def dispatch_update(u):
+    """QA #2/#10/#11: the ONE gate for everything that arrives from Telegram. Every message and every button press must come from the OWNER (sender id,
+    not just the chat), in the owner's chat, with a positive-integer owner id; forwarded messages are ignored. Anyone else gets silence and no state change.
+    /chatid keeps its own sender-only check (it works in the backup group too)."""
+    if 'callback_query' in u:
+        cq = u['callback_query']
+        in_owner_chat = str(((cq.get('message') or {}).get('chat') or {}).get('id')) == str(config.TELEGRAM_CHAT_ID)
+        if _owner_id_ok() and _sender_is_owner(cq) and in_owner_chat:
+            handle_callback(cq)
+        return
+    m = u.get('message') or {}
+    if _is_chatid_command(m):
+        _handle_chatid(m)  # works in ANY chat (the backup group), owner-only by SENDER id
+    elif _owner_id_ok() and _sender_is_owner(m) and not _is_forwarded(m)             and str(m.get('chat', {}).get('id')) == str(config.TELEGRAM_CHAT_ID):
+        handle_message(m)
+
+
 def commands():
     offset = 0
+    if not _owner_id_ok():
+        log.error('TELEGRAM_CHAT_ID is not a positive integer (a private chat): no Telegram command will be accepted')
     while True:
         for u in telegram.get_updates(offset):
             offset = u['update_id'] + 1
             try:
-                if 'callback_query' in u:
-                    handle_callback(u['callback_query'])
-                else:
-                    m = u.get('message') or {}
-                    if _is_chatid_command(m):
-                        _handle_chatid(m)  # works in ANY chat (the backup group), owner-only by SENDER id
-                    elif str(m.get('chat', {}).get('id')) == str(config.TELEGRAM_CHAT_ID):
-                        handle_message(m)
+                dispatch_update(u)
             except Exception as e:
                 log.exception('update handling failed: %s', e)
 
