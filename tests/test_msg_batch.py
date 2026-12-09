@@ -133,6 +133,7 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('DRIFT_ENABLED', 'true' if config.DRIFT_ENABLED else 'false', 'default'),
                                         ('FETCH_TIMING', config.FETCH_TIMING, 'default'),
                                         ('PROMOTE_READY_NOTICE', 'true' if config.PROMOTE_READY_NOTICE else 'false', 'default'),
+                                        ('NEEDS_AHMED_NOTICE', 'true' if config.NEEDS_AHMED_NOTICE else 'false', 'default'),
                                         ('WEEKLY_SUMMARY', 'true' if config.WEEKLY_SUMMARY else 'false', 'default'),
                                         ('BRAIN_SHADOW', 'true' if config.BRAIN_SHADOW else 'false', 'default'),
                                         ('BROADCAST_REALTIME', 'true' if config.BROADCAST_REALTIME else 'false', 'default')]
@@ -211,6 +212,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• DRIFT_ENABLED = false (default)\n'
                                          '• FETCH_TIMING = default (default)\n'
                                          '• PROMOTE_READY_NOTICE = false (default)\n'
+                                         '• NEEDS_AHMED_NOTICE = false (default)\n'
                                          '• WEEKLY_SUMMARY = false (default)\n'
                                          '• BRAIN_SHADOW = false (default)\n'
                                          '• BROADCAST_REALTIME = false (default)\n'

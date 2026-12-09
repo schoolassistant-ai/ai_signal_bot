@@ -19,3 +19,13 @@ td.wrap { white-space: normal; }
 .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .muted { color: var(--muted); }
 .err { color: var(--warn); font-style: italic; }
 footer { color: var(--muted); padding: 10px 12px 24px; font-size: 12px; }
+
+/* A52: status badges + the one-line count summary */
+.badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.85em; font-weight: 600; white-space: nowrap; }
+.badge.green { background: #14532d; color: #bbf7d0; }
+.badge.red { background: #7f1d1d; color: #fecaca; }
+.badge.grey { background: #3f3f46; color: #d4d4d8; }
+.badge.yellow { background: #713f12; color: #fde68a; }
+.badge.blue { background: #1e3a8a; color: #bfdbfe; }
+.badge.plain { background: transparent; color: inherit; border: 1px solid #52525b; }
+.summary { margin: 4px 0 8px; font-size: 0.9em; opacity: 0.85; }

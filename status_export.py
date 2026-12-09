@@ -81,7 +81,9 @@ BOT_KEYS = ('cycle_age_s', 'sl_tick_age_s', 'uptime_s')
 CHECK_KEYS = ('name', 'status', 'last_ping_age_s')
 RECON_KEYS = ('at', 'crit', 'warn', 'info', 'weight', 'ok')
 MODEL_KEYS = ('live_version', 'active_id', 'books')
-BOOK_KEYS = ('id', 'status', 'feed', 'n', 'mean_R', 'win', 'rate', 'gaps', 'drift')
+BOOK_KEYS = ('id', 'status', 'feed', 'n', 'mean_R', 'win', 'rate', 'gaps', 'drift', 'role', 'days', 'trades_window', 'min_days', 'min_trades')
+HC_CACHE_S = 300                   # A52: the healthchecks.io API is read at most once per 5 minutes (the export itself runs every STATUS_EXPORT_INTERVAL_S)
+_HC = {'at': 0.0, 'val': None}
 RESEARCH_KEYS = ('studies', 'ledger', 'n_trials')
 MARKET_KEYS = ('btc',)                    # A50: the 'market' top key exists ONLY with STATUS_EXPORT_BTC (default snapshot unchanged)
 BTC_STALE_S = 2 * 3600
@@ -299,10 +301,17 @@ def build(facts, account, hc, files, now, dollars=False):
 
     # models
     books = []
+    pmin = f.get('promotion_min') or {}
+    pairs = {p.get('id'): p for p in f.get('pairs') or []}
     for b in f.get('books') or []:
         a = b.get('all') or {}
+        live = b.get('status') == 'champion'
+        pr = pairs.get(b.get('id')) or {}                    # a challenger's common window with the champion = what /promote's gates count
         books.append(dict(id=clean_cell(b.get('id'))[:60], status=b.get('status'), feed=b.get('feed'), n=a.get('n'), mean_R=_num(a.get('mean'), 3),
-                          win=_num(a.get('win'), 3), rate=_num(b.get('rate'), 4), gaps=b.get('gaps'), drift=bool(b.get('drift'))))
+                          win=_num(a.get('win'), 3), rate=_num(b.get('rate'), 4), gaps=b.get('gaps'), drift=bool(b.get('drift')),
+                          role='live' if live else 'shadow', days=None if live else _num((pr.get('hours') or 0) / 24.0, 1),
+                          trades_window=None if live else (pr.get('chall') or {}).get('n'),
+                          min_days=None if live else _num(pmin.get('min_days'), 1), min_trades=None if live else pmin.get('min_trades')))
     models = dict(live_version=clean_cell(f.get('model_version'))[:80] or None, active_id=clean_cell(f.get('active_id'))[:80] or None, books=books)
 
     def rows(name):
@@ -448,6 +457,16 @@ def configured():
 
 # ------------------------------------------------------------------ one run + the thread
 
+def _hc_cached(session):
+    """A52: read_healthchecks at most once per HC_CACHE_S (a failed read is cached too, so a broken key is not retried every minute). A test session bypasses the cache."""
+    if session is not None:
+        return read_healthchecks(session)
+    t = time.time()
+    if _HC['val'] is None or t - _HC['at'] >= HC_CACHE_S:
+        _HC['val'], _HC['at'] = read_healthchecks(None), t
+    return _HC['val']
+
+
 def run_once(facts_fn, now=None, client=None, hc_session=None, root=None, brain_client=None):
     """Build, sign, upload. Returns {'ok', 'bytes', 'errors'}; never raises."""
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
@@ -458,7 +477,7 @@ def run_once(facts_fn, now=None, client=None, hc_session=None, root=None, brain_
             facts = {'facts_error': e.__class__.__name__}
         account, aerr = read_account([p.get('futures') or p.get('symbol') for p in facts.get('open_live') or []])
         facts['account_error'] = aerr
-        hc, herr = read_healthchecks(hc_session)
+        hc, herr = _hc_cached(hc_session)
         facts['hc_error'] = herr
         files = {name: read_rows(p, cols, root) for name, (p, cols) in FILES.items()}
         brain_err = None

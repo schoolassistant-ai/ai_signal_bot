@@ -30,6 +30,28 @@ function kv(rows) {
   return d;
 }
 
+// A52: status colours. Status first (dropped/parked/paused = grey), then the verdict words, then queued / done.
+function classify(status, verdict, needs) {
+  const st = String(status || '').toUpperCase();
+  const all = `${st} ${String(verdict || '').toUpperCase()}`;
+  if (needs === 'yes' || st === 'WAITING_AHMED') return 'blue';
+  if (/DROPPED|PARKED|PAUSED/.test(st)) return 'grey';
+  if (/NO EVIDENCE|NOT READ|NOT PASSED|FAILED|STOP|WORSE|REJECT/.test(all)) return 'red';
+  if (/QUEUED|RUNNING|WAITING|DRAFT|FROZEN|OPEN|PROPOSED/.test(st)) return 'yellow';
+  if (/DONE|PASS|ACCEPTED|OK/.test(st)) return 'green';
+  return 'plain';
+}
+const BADGE_WORDS = { green: 'pass / done', red: 'no evidence / failed', grey: 'dropped / parked', yellow: 'queued / waiting result', blue: 'needs Ahmed' };
+function badge(cls, text) {
+  return $('span', `badge ${cls}`, text);
+}
+function summaryLine(rows, classOf) {
+  const n = {};
+  for (const r of rows) n[classOf(r)] = (n[classOf(r)] || 0) + 1;
+  const parts = Object.keys(BADGE_WORDS).filter((k) => n[k]).map((k) => `${n[k]} ${BADGE_WORDS[k]}`);
+  return $('div', 'summary', `${rows.length} total: ${parts.length ? parts.join(' · ') : 'none classified'}`);
+}
+
 function table(cols, rows, cellClass) {
   const t = $('table');
   const hr = $('tr');
@@ -39,7 +61,10 @@ function table(cols, rows, cellClass) {
     const tr = $('tr');
     cols.forEach((c) => {
       const v = typeof c[2] === 'function' ? c[2](r) : r[c[0]];
-      tr.appendChild($('td', (cellClass && cellClass(c[0], r)) || (c[3] || ''), v === null || v === undefined || v === '' ? '–' : v));
+      const td = $('td', (cellClass && cellClass(c[0], r)) || (c[3] || ''), v instanceof Node || v === null || v === undefined || v === '' ? null : v);
+      if (v instanceof Node) td.appendChild(v);
+      else if (v === null || v === undefined || v === '') td.textContent = '–';
+      tr.appendChild(td);
     });
     t.appendChild(tr);
   }
@@ -147,9 +172,14 @@ function render(data) {
   // 7 models
   const m = snap.models;
   s = panel('Models', m.live_version || '');
-  s.appendChild(table([['id', 'book'], ['status', 'status'], ['feed', 'feed'], ['n', 'n'], ['mean_R', 'mean R', (r) => signed(r.mean_R, 3)],
+  const prog = (v, min, unit) => (r) => (r.role === 'live' || v(r) === null || v(r) === undefined ? '–' : `${v(r)} / ${min(r)} ${unit}`);
+  const met = (r) => r.role === 'shadow' && r.days !== null && r.days >= r.min_days && r.trades_window !== null && r.trades_window >= r.min_trades;
+  s.appendChild(table([['id', 'book'], ['role', 'role', (r) => badge(r.role === 'live' ? 'green' : 'yellow', r.role === 'live' ? 'LIVE: trades real money' : 'SHADOW: paper only')],
+    ['days', 'days in shadow (min)', prog((r) => r.days, (r) => r.min_days, 'days')], ['trades_window', 'trades in shadow (min)', prog((r) => r.trades_window, (r) => r.min_trades, 'trades')],
+    ['feed', 'feed'], ['n', 'n'], ['mean_R', 'mean R', (r) => signed(r.mean_R, 3)],
     ['win', 'win', (r) => (r.win === null ? '–' : `${Math.round(r.win * 100)} %`)], ['rate', 'rate', (r) => (r.rate === null ? '–' : `${(r.rate * 100).toFixed(1)} %`)],
-    ['gaps', 'gaps'], ['drift', 'drift', (r) => (r.drift ? 'DRIFT' : '')]], m.books, (k, r) => (k === 'mean_R' ? tone(r.mean_R) : k === 'drift' && r.drift ? 'bad' : '')));
+    ['gaps', 'gaps'], ['drift', 'drift', (r) => (r.drift ? 'DRIFT' : '')]], m.books,
+  (k, r) => (k === 'mean_R' ? tone(r.mean_R) : k === 'drift' && r.drift ? 'bad' : (k === 'days' || k === 'trades_window') && met(r) ? 'ok' : '')));
   main.appendChild(s);
 
   // 5 flags
@@ -160,17 +190,23 @@ function render(data) {
   // 9 research
   const r = snap.research;
   s = panel('Research', `N_trials ${r.n_trials}`);
-  s.appendChild(table([['id', 'id'], ['title', 'title', null, 'wrap'], ['status', 'status'], ['verdict', 'verdict', null, 'wrap'], ['decided', 'decided'],
+  const sCls = (x) => classify(x.status, x.verdict);
+  s.appendChild(summaryLine(r.studies, sCls));
+  s.appendChild(table([['id', 'id'], ['title', 'title', null, 'wrap'], ['status', 'status', (x) => badge(sCls(x), x.status)], ['verdict', 'verdict', null, 'wrap'], ['decided', 'decided'],
     ['next_step', 'next', null, 'wrap']], r.studies));
   unavailable(s, E, 'studies');
   s.appendChild($('h2', null, 'trial ledger'));
-  s.appendChild(table([['id', 'id'], ['family', 'family'], ['date', 'date'], ['status', 'status', null, 'wrap']], r.ledger));
+  const lCls = (x) => classify(x.status, '');
+  s.appendChild(summaryLine(r.ledger, lCls));
+  s.appendChild(table([['id', 'id'], ['family', 'family'], ['date', 'date'], ['status', 'status', (x) => badge(lCls(x), x.status), 'wrap']], r.ledger));
   unavailable(s, E, 'ledger');
   main.appendChild(s);
 
   // 10 brain
   s = panel('Brain: queue and proposals');
-  s.appendChild(table([['id', 'id'], ['kind', 'kind'], ['title', 'title', null, 'wrap'], ['priority', 'prio'], ['status', 'status'], ['eta', 'eta'],
+  const bCls = (x) => classify(x.status, '', x.needs_ahmed);
+  s.appendChild(summaryLine(snap.brain, bCls));
+  s.appendChild(table([['id', 'id'], ['kind', 'kind'], ['title', 'title', null, 'wrap'], ['priority', 'prio'], ['status', 'status', (x) => badge(bCls(x), x.status)], ['eta', 'eta'],
     ['needs_ahmed', 'Ahmed?']], snap.brain, (k, row) => (k === 'needs_ahmed' && row.needs_ahmed === 'yes' ? 'warn' : '')));
   unavailable(s, E, 'brain');
   main.appendChild(s);

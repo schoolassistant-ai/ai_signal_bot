@@ -7,7 +7,7 @@
 
 import { verifyAccess, verifyHmac } from '../../lib/auth.js';
 
-const STALE_S = 15 * 60;
+const STALE_S = 5 * 60;
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {

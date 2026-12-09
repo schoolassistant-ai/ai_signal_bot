@@ -104,3 +104,14 @@ def isolate_bot_state():
     except Exception:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_status_export_hc_cache():
+    """A52: the healthchecks read is cached for 5 minutes in production; every test starts with an empty cache."""
+    try:
+        import status_export
+        status_export._HC.update(at=0.0, val=None)
+    except Exception:  # noqa: BLE001
+        pass
+    yield

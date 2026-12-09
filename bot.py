@@ -1443,6 +1443,31 @@ def _promo_registry():
     return shadow.get_runner().registry
 
 
+def _cmd_retire_model(m):
+    """A52: /retire_model <id> [confirm] - stops a SHADOW challenger's book (registry status 'retired': the runner no longer scores it; its saved shadow data stays on disk).
+    Owner only, two steps, never the champion, never touches live trading, positions, SL or risk."""
+    parts = (m.get('text') or '').split()
+    if len(parts) < 2:
+        telegram.send('الاستخدام: /retire_model <الاسم> ثم /retire_model <الاسم> confirm (بيوقّف كتاب الظل بس، مش التداول الحقيقي)')
+        return
+    rid = parts[1]
+    reg = _promo_registry()
+    e = reg.get(rid)
+    if e is None or e.get('status') not in ('challenger', 'suspended'):
+        telegram.send(f"{html.escape(rid)}: مش مرشّح ظل شغّال (الموجود: " + (html.escape(str(e['status'])) if e else 'مفيش') + '). الموديل النشط مبيتوقفش من هنا.')
+        return
+    if len(parts) < 3 or parts[2].lower() != 'confirm':
+        telegram.send(f"هتوقّف كتاب الظل {html.escape(rid)} (التداول الحقيقي مش متأثر، والبيانات المحفوظة تفضل). للتأكيد: /retire_model {html.escape(rid)} confirm")
+        return
+    try:
+        reg.set_status(rid, 'retired', by='human')
+    except Exception as ex:  # noqa: BLE001
+        telegram.send(f'فشل الإيقاف: {html.escape(ex.__class__.__name__)}')
+        return
+    log.info('shadow book %s retired by the owner (/retire_model)', rid)
+    telegram.send(f"✅ {html.escape(rid)} اتوقّف (retired). مش هيتحسب من الدورة الجاية. البيانات المحفوظة موجودة.")
+
+
 def _promotion_facts():
     """What the promotion minimums need from the live bot (read-only; the network is touched only by live_risk_check's balance call, the same one /mode uses)."""
     now = trades.utcnow()
@@ -1923,6 +1948,12 @@ def run_cycle():
     except Exception as e:  # noqa: BLE001
         log.warning('promote notice hook failed (%s)', e.__class__.__name__)
     try:
+        import needs_notice
+        if config.NEEDS_AHMED_NOTICE:
+            needs_notice.maybe_send(telegram.send)                      # A52: one quiet message per 'needs Ahmed' item, once each; read-only
+    except Exception as e:  # noqa: BLE001
+        log.warning('needs notice hook failed (%s)', e.__class__.__name__)
+    try:
         import weekly_summary
         if config.WEEKLY_SUMMARY:
             weekly_summary.maybe_weekly(_weekly_summary_facts)          # A43: Sunday 18:xx UTC, once per ISO week, background thread, quiet, read-only
@@ -2258,10 +2289,13 @@ def _status_export_facts():
         sym = p['futures'] or p['symbol']
         p['sl_bot'] = 'no' if (p.pop('sl_missing') or sym in sl_none) else 'unknown'   # review 2: 'yes' only ever comes from a live exchange read (status_export)
     now = time.time()
-    books = []
+    books, pairs, pmin = [], [], {}
     if config.SHADOW_ENABLED:
         try:
-            books = _shadow_book_data().get('books') or []
+            sbd = _shadow_book_data()
+            books, pairs = sbd.get('books') or [], sbd.get('pairs') or []
+            import promotion
+            pmin = {'min_days': promotion.MINIMUMS['min_days'], 'min_trades': promotion.MINIMUMS['min_trades']}
         except Exception as e:  # noqa: BLE001
             log.warning('status export: shadow books unavailable (%s)', e.__class__.__name__)
     return dict(mode=mode, baseline=baseline, equity_stop_pct=config.EQUITY_STOP_PCT, balance_fail_streak=execution._BAL_FAIL['streak'],
@@ -2269,7 +2303,7 @@ def _status_export_facts():
                 rolling_R=rolling, rolling_window=config.LIVE_ROLLING_WINDOW_TRADES, rolling_threshold=config.LIVE_ROLLING_AVG_R_THRESHOLD,
                 daily_blocked=blocked, max_open_live=config.MAX_OPEN_LIVE, risk_pct=config.RISK_PCT, max_leverage=config.LEVERAGE,
                 flags=config.effective_flags(), beats={k: now - v for k, v in dict(watchdog._beats).items()}, uptime_s=now - watchdog._STARTED,
-                reconciler=recon, books=books, model_version=getattr(MODEL, 'model_version', None), active_id=_ACTIVE_MODEL_ID, lock_timeout=not got,
+                reconciler=recon, books=books, pairs=pairs, promotion_min=pmin, model_version=getattr(MODEL, 'model_version', None), active_id=_ACTIVE_MODEL_ID, lock_timeout=not got,
                 btc=_btc_panel_facts())
 
 
@@ -3701,6 +3735,9 @@ def handle_message(m):
     elif low.startswith('/promote'):
         if _sender_is_owner(m):
             _cmd_promote(m)
+    elif low.startswith('/retire_model'):
+        if _sender_is_owner(m):
+            _cmd_retire_model(m)
     elif low.startswith('/rollback_model'):
         if _sender_is_owner(m):
             _cmd_rollback_model(m)

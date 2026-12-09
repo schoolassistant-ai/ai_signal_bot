@@ -58,6 +58,10 @@ check('signed but unparsable payload', (await call(good, env(JSON.stringify(bad)
 const ok = await call(good, env(fresh));
 check('good', [ok.status, ok.body.stale, ok.body.snap.account.mode], [200, false, 'AUTO']);
 check('old snapshot is stale', (await call(good, env(old))).body.stale, true);
+const six = signed({ schema: 1, generated_at: new Date(Date.now() - 6 * 60_000).toISOString().slice(0, 19) + 'Z', account: { mode: 'AUTO' } });
+const four = signed({ schema: 1, generated_at: new Date(Date.now() - 4 * 60_000).toISOString().slice(0, 19) + 'Z', account: { mode: 'AUTO' } });
+check('6 minutes old is stale (5 min limit)', (await call(good, env(six))).body.stale, true);
+check('4 minutes old is fresh', (await call(good, env(four))).body.stale, false);
 check('future snapshot is stale', (await call(good, env(future))).body.stale, true);
 check('empty secret never verifies', await verifyHmac('{}', createHmac('sha256', '').update('{}').digest('hex'), ''), false);
 
