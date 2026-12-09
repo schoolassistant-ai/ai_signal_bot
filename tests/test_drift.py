@@ -278,3 +278,22 @@ def test_shadow_books_read_from_an_existing_runner(monkeypatch, tmp_path):
     books = {b: (rs, e) for b, rs, _, e in drift.shadow_books()}
     assert books['champion'][0] == [0.1] * 3 and books['champion'][1]['id'] == 'champ'
     assert books['c1'][0] == [0.2, 0.3] and books['c1'][1]['wf']['summary']['mean_R'] == 0.05
+
+
+def test_configured_reference_used_only_without_wf(monkeypatch):
+    monkeypatch.setattr(config, 'DRIFT_REF_MEAN_R', 0.0995)
+    monkeypatch.setattr(config, 'DRIFT_REF_TPM', None)
+    monkeypatch.setattr(config, 'DRIFT_REF_STRESSED_R', 0.0827)
+    assert drift._wf_ref(None) == (0.0995, 'cfg', None)
+    assert drift._wf_ref({'wf': {'summary': {'mean_R': 0.08, 'trades_per_month': 30}}}) == (0.08, 'wf', 30.0)     # the entry's own wf figure wins
+    monkeypatch.setattr(config, 'DRIFT_REF_TPM', 40.0)
+    assert drift._wf_ref(None)[2] == 40.0
+    rep = dict(at='2026-12-09 10:00', books=[dict(book='live', n=70, ref=0.0995, ref_src='cfg', verdict=drift.OK if hasattr(drift, 'OK') else drift.THIN,
+                                                   windows=[dict(n=70, mean=0.05, z=-0.3)], cusum=None, cusum_h=None, rate=None, reasons=[])])
+    txt = drift.report_text(rep)
+    assert 'F0x' in txt and '+0.08R' in txt
+
+
+def test_reference_zero_when_unset(monkeypatch):
+    monkeypatch.setattr(config, 'DRIFT_REF_MEAN_R', None)
+    assert drift._wf_ref(None) == (0.0, 'zero', None)

@@ -149,6 +149,9 @@ def _wf_ref(entry):
     try:
         return float(s['mean_R']), 'wf', (float(s['trades_per_month']) if s.get('trades_per_month') else None)
     except (KeyError, TypeError, ValueError):
+        if config.DRIFT_REF_MEAN_R is not None and math.isfinite(config.DRIFT_REF_MEAN_R):                  # A53: the configured research reference
+            tpm = config.DRIFT_REF_TPM
+            return float(config.DRIFT_REF_MEAN_R), 'cfg', (float(tpm) if tpm and math.isfinite(tpm) and tpm > 0 else None)
         return 0.0, 'zero', None
 
 
@@ -237,7 +240,9 @@ def report_text(rep, daily=False):
         lines.append(f"❌ الفحص ما كملش ({rep['error']}).")
     for b in rep['books']:
         name = _book_name(b['book'])
-        ref = f"{b['ref']:+.2f}R ({'من الاختبار' if b['ref_src'] == 'wf' else 'صفر - مفيش مرجع'})"
+        ref = f"{b['ref']:+.2f}R ({'من الاختبار' if b['ref_src'] == 'wf' else ('من بحث F0x (مرجع مُعدّ)' if b['ref_src'] == 'cfg' else 'صفر - مفيش مرجع')})"
+        if b['ref_src'] == 'cfg' and config.DRIFT_REF_STRESSED_R is not None:
+            ref += f" | مجهد {config.DRIFT_REF_STRESSED_R:+.2f}R"
         if b['verdict'] == THIN:
             lines.append(f"{ICON[THIN]} {name}: {b['n']} صفقة بس - محتاج {MIN_N} على الأقل.")
             continue
