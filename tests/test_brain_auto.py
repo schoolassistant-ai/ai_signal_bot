@@ -533,3 +533,159 @@ def test_gitattributes_keeps_the_frozen_autopilot_files_byte_exact():
     root = os.path.dirname(os.path.abspath(BR.__file__))
     ga = open(os.path.join(root, '.gitattributes'), encoding='utf-8').read()
     assert 'research/autopilot/**/*.md -text' in ga and 'research/autopilot/**/*.json -text' in ga and 'research/autopilot/templates/*.md -text' in ga
+
+
+# ------------------------------------------------------------------------------------------------ entry checks 2 (Ahmed 2026-12-09, ideas 1-4)
+def test_brake_portfolio_equals_the_plain_portfolio_when_off_and_hand_cases():
+    import exit_research as XR
+    b = _rand_book()
+    tk, sk = BR.portfolio_brake(b['h'], b['cid'], b['hold'], b['score'], b['side'], b['sl'], 0, 24, cap=5)
+    assert np.array_equal(tk, XR.portfolio(b['h'], b['cid'], b['hold'], b['score'], b['side'], cap=5)) and not sk.any()
+    tkn, skn = BR.portfolio_brake(b['h'], b['cid'], b['hold'], b['score'], b['side'], np.zeros(len(b['h']), bool), 2, 24, cap=5)
+    assert np.array_equal(tkn, tk) and not skn.any()                                              # no stop-loss exit anywhere -> never fires
+    # shorts on 3 different coins stop at hours 5, 6, 7 (exits are known at hour 7+): K=2 -> the long at 8 is untouched, the short at 9 (exit hours 5 and 6 are the last two) is declined
+    h = np.array([0, 1, 2, 8, 9, 40])
+    cid = np.array([1, 2, 3, 4, 5, 6])
+    side = np.array([-1, -1, -1, 1, -1, -1])
+    hold = np.array([5, 5, 5, 3, 3, 3])
+    sl = np.array([True, True, False, False, False, False])           # exits: coin1 h5, coin2 h6 (both SL), coin3 h7 (not a stop)
+    sc = np.ones(6)
+    tk, sk = BR.portfolio_brake(h, cid, hold, sc, side, sl, 2, 12, cap=5)
+    assert sk.tolist() == [False, False, False, False, False, False]                              # the third short exit (h7) was NOT a stop: the streak is broken before hour 9
+    sl2 = np.array([True, True, True, False, False, False])
+    tk2, sk2 = BR.portfolio_brake(h, cid, hold, sc, side, sl2, 2, 12, cap=5)
+    assert sk2.tolist() == [False, False, False, False, True, False]                              # 3 stops in a row on the short side: the short at 9 is declined, the long is not
+    tk3, sk3 = BR.portfolio_brake(h, cid, hold, sc, side, sl2, 2, 12, cap=5)
+    assert not sk3[5]                                                                             # hour 40 is more than H = 12 h after the last stop exit (7)
+    tk4, sk4 = BR.portfolio_brake(h, cid, hold, sc, side, sl2, 4, 12, cap=5)
+    assert not sk4.any()                                                                          # K = 4 needs four stops in a row
+
+
+def test_brake_portfolio_is_causal_later_signals_and_later_exits_never_change_an_earlier_decision():
+    b = _rand_book(400, seed=5)
+    tk, sk = BR.portfolio_brake(b['h'], b['cid'], b['hold'], b['score'], b['side'], b['sl'], 2, 12, cap=5)
+    assert sk.any()
+    for H in (60, 150, 300):
+        m = b['h'] <= H
+        tkH, skH = BR.portfolio_brake(b['h'][m], b['cid'][m], b['hold'][m], b['score'][m], b['side'][m], b['sl'][m], 2, 12, cap=5)
+        assert np.array_equal(tkH, tk[m]) and np.array_equal(skH, sk[m])
+    sl2 = b['sl'].copy()
+    late = b['h'] + b['hold'] > 200
+    sl2[late] = ~sl2[late]
+    tk2, sk2 = BR.portfolio_brake(b['h'], b['cid'], b['hold'], b['score'], b['side'], sl2, 2, 12, cap=5)
+    m = b['h'] <= 199
+    assert np.array_equal(tk2[m], tk[m]) and np.array_equal(sk2[m], sk[m])
+
+
+def test_touch_and_first_touch_hand_cases_and_the_daily_diff():
+    o = np.array([10.0] * 8)
+    hi = np.array([10, 10, 10, 10, 13, 10, 10, 10.0])
+    lo = np.array([10, 10, 10, 10, 10, 6, 10, 10.0])
+    # long, entry open o[1] = 10, atr 1: i = 0; bar 4 reaches +3 ATR, bar 5 reaches -4 ATR
+    assert BR._touch(o, hi, lo, 0, 1, 1.0, 3.0, 1, 7) and not BR._touch(o, hi, lo, 0, 1, 1.0, 3.0, 5, 7) and not BR._touch(o, hi, lo, 0, 1, 1.0, 4.0, 1, 7)
+    assert BR._first_touch(o, hi, lo, 0, 1, 1.0, 3.0, 2.0, 1, 7) == 'tp' and BR._first_touch(o, hi, lo, 0, 1, 1.0, 3.0, 2.0, 5, 7) == 'sl'
+    assert BR._first_touch(o, hi, lo, 0, 1, 1.0, 9.0, 9.0, 1, 7) == 'none'
+    hi2, lo2 = hi.copy(), lo.copy()
+    hi2[4], lo2[4] = 13, 7                                                                        # one bar touches both: the stop counts first
+    assert BR._first_touch(o, hi2, lo2, 0, 1, 1.0, 3.0, 2.0, 1, 7) == 'sl'
+    d, t = BR._daily_diff((np.array([0, 24, 48]), np.array([0, 24, 48])), np.array([1.0, 1.0, 1.0]), np.array([0.0, 0.0, 0.0]))
+    assert d == 3.0 and t is None                                                                 # a constant daily difference has no spread
+    d2, t2 = BR._daily_diff((np.array([0, 24]), np.array([0, 24, 48])), np.array([1.0, -1.0]), np.array([0.0, 0.0, 1.0]))
+    assert d2 == -1.0 and t2 is not None
+
+
+def _ec2_world(seed=11, n_coin=4, n_bar=2600, n_sig=260):
+    import exit_research as XR
+    import pseries_research as PS
+    r = np.random.RandomState(seed)
+    grid0 = 1_700_000_000_000 - (1_700_000_000_000 % 3_600_000)
+    raw, coins = {}, []
+    for c in range(n_coin):
+        name = f'C{c}USDT'
+        coins.append(name)
+        cl = 100 * np.exp(np.cumsum(r.randn(n_bar) * 0.01))
+        op = np.r_[cl[0], cl[:-1]]
+        hi = np.maximum(op, cl) * (1 + np.abs(r.randn(n_bar)) * 0.004)
+        lo = np.minimum(op, cl) * (1 - np.abs(r.randn(n_bar)) * 0.004)
+        raw[name] = np.column_stack([grid0 + np.arange(n_bar) * 3_600_000, op, hi, lo, cl, np.ones(n_bar)])
+    import features as F
+    hs = np.sort(r.randint(40, n_bar - 140, n_sig)).astype(np.int64)
+    cid = r.randint(0, n_coin, n_sig).astype(np.int64)
+    side = r.choice([-1, 1], n_sig).astype(np.int64)
+    Rb, Rs, hold = np.zeros(n_sig), np.zeros(n_sig), np.zeros(n_sig, np.int64)
+    for k in range(n_sig):
+        a = raw[coins[cid[k]]]
+        o, hi, lo, cl = (a[:, j] for j in (1, 2, 3, 4))
+        atr = F.rma(F.tr(hi, lo, cl), 14)
+        r0 = XR.simulate(o, hi, lo, cl, int(hs[k]), atr[hs[k]], int(side[k]), XR.PLANS['CURRENT'], stop_slip=0.0)
+        r1 = XR.simulate(o, hi, lo, cl, int(hs[k]), atr[hs[k]], int(side[k]), XR.PLANS['CURRENT'], stop_slip=0.03)
+        Rb[k], Rs[k], hold[k] = r0['R'], r1['R'], r0['hold']
+    sig = dict(h=hs, cid=cid, side=side, score=r.rand(n_sig), fok=np.ones(n_sig, bool))
+    sig['score_abs'] = sig['score']
+    mB, mS = dict(R=Rb, hold=hold, path=[[0.0]] * n_sig), dict(R=Rs, hold=hold, path=[[0.0]] * n_sig)
+    books = {a: PS.variant(sig, m, mask=sig['fok'], score=sig['score_abs']) for a, m in (('base', mB), ('stress', mS))}
+    c0 = dict(sims=dict(base=(sig, mB), stress=(dict(sig), mS)), books=books)
+    return c0, dict(coins=coins), raw, grid0
+
+
+def test_entry_checks2_runs_on_a_synthetic_book_and_every_arm_is_consistent():
+    c0, ctx, raw, grid0 = _ec2_world()
+    split_h = 2000
+    L, cells = BR.entry_checks2(c0, ctx, None, raw, grid0, split_h, 3.0)
+    c = {x['cell']: x for x in cells}
+    assert 'ENTRY CHECKS 2' in L[0] and L[-1].startswith('ENTRY CHECKS 2:') and len(cells) == len(c)
+    for K in BR.EC2_BRAKE_K:
+        for H in BR.EC2_BRAKE_H:
+            assert f'brake K={K} H={H} h' in c
+    for N in BR.EC2_SAME:
+        assert f'max {N} same-side open' in c
+    assert 'half size from the 2nd same-side' in c and all(f'SL {k:g} ATR' in c for k in BR.EC2_WIDTH)
+    assert all(f'time exit {T} h, portfolio re-run' in c for T in BR.EC2_HORIZON)
+    for lv in ('back to the entry price', 'reached +1R (2 ATR)', 'reached TP1 (+2R, 4 ATR)'):
+        assert 0.0 <= c[f'whipsaw: {lv}']['share'] <= 1.0
+    assert c['whipsaw: back to the entry price']['share'] >= c['whipsaw: reached TP1 (+2R, 4 ATR)']['share']     # a higher level is reached no more often than a lower one
+    # a limit that never binds (cap_same 5 = the portfolio cap) would equal the control; the tightest limit removes trades but never adds any beyond the freed slots' replacements
+    assert c['max 2 same-side open']['n'] <= c['max 4 same-side open']['n'] + 5
+    ctl_n = int(L[1].split('control book: ')[1].split(' trades')[0])
+    assert c['half size from the 2nd same-side']['n'] == ctl_n                                   # the same trades, only the size differs
+    assert c['half size from the 2nd same-side']['removed'] == 0 and c['half size from the 2nd same-side']['added'] == 0
+    L2, cells2 = BR.entry_checks2(c0, ctx, None, raw, grid0, 500, 1.0)                           # a shorter scan segment reads fewer signals
+    assert int(L2[1].split('control book: ')[1].split(' trades')[0]) < ctl_n
+
+
+def test_entry_checks2_stops_when_the_control_does_not_match_the_resimulation():
+    c0, ctx, raw, grid0 = _ec2_world(seed=12)
+    sA, mA = c0['sims']['base']
+    mA['R'][5] += 0.5                                                                            # the book says something the bars do not
+    sig_idx = np.nonzero(np.asarray(sA['h']) < 2000)[0]
+    with pytest.raises(BR.BrainStop):
+        BR.entry_checks2(c0, ctx, None, raw, grid0, 2000, 3.0)
+    assert sig_idx.size > 0
+
+
+def test_entry_checks2_switch_is_off_by_default(tmp_path):
+    assert M.make_cfg(env={}, workdir=str(tmp_path))['entry_checks2'] is False
+    assert M.make_cfg(env={'MONTHLY_ENTRY_CHECKS2': 'true'}, workdir=str(tmp_path))['entry_checks2'] is True
+    cfg = M.make_cfg(env={'MONTHLY_ENTRY_CHECKS2': 'true'}, workdir=str(tmp_path))
+    assert M.brain_cfg(cfg, env={})['entry_checks2'] is False
+    assert M._entry_checks(None, None, 0, [(0, 1)], dict(cfg, pit_universe=False), 0.0, None, print).startswith('ENTRY CHECKS: NOT RUN')
+
+
+def test_entry_checks2_one_population_and_the_run_stress_and_losing_stops_only():
+    c0, ctx, raw, grid0 = _ec2_world(seed=13)
+    raw['C0USDT'] = raw['C0USDT'][:900]                                                          # a coin whose bars end early (delisting): signals after hour ~800 cannot reach 96 h
+    c0b, ctx, raw2, g = _ec2_world(seed=13)
+    sig = c0b['sims']['base'][0]
+    late = int(((np.asarray(sig['cid']) == 0) & (np.asarray(sig['h']) > 800) & (np.asarray(sig['h']) < 2000)).sum())
+    assert late > 0
+    # the control book is built on the full bars, the job's own book would be built on the short ones: here only the population rule is under test
+    L, cells = BR.entry_checks2(c0b, ctx, None, dict(raw2, C0USDT=raw2['C0USDT'][:900]), g, 2000, 3.0)
+    assert f'{late} candidates left out of every arm' in L[0]
+    n_ctl = int(L[1].split('control book: ')[1].split(' trades')[0])
+    assert {x['cell']: x for x in cells}['half size from the 2nd same-side']['n'] == n_ctl
+    # the stress slippage is the run's own: a different slippage in the book than the one passed -> the integrity check stops
+    with pytest.raises(BR.BrainStop):
+        BR.entry_checks2(c0b, ctx, None, raw2, g, 2000, 3.0, stress=0.10)
+    # a stop that follows a banked TP1 is not a "stop-loss exit" of the streak: R > 0 with Rs < Rb
+    tk, sk = BR.portfolio_brake(np.array([0, 1, 8]), np.array([1, 2, 3]), np.array([3, 3, 3]), np.ones(3), np.array([-1, -1, -1]), np.array([False, False, False]), 2, 12)
+    assert not sk.any()
