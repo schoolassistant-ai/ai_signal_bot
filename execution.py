@@ -1054,6 +1054,7 @@ def _execute_entry_inner(st, sig, save_fn=None, ctx=_TESTNET_CTX):
         return
     sig[f'{p}_leverage'] = lev
     sig[f'{p}_risk_usd'] = z['risk_usd']
+    sig['risk_pct_sized'] = z['risk_pct']                               # QA #13: the % this sizing used
     sig[f'{p}_real_risk_usd'] = ((qty * max(risk_disp, abs(price_now - sl_disp))) if config.SIZE_AT_PRICE_NOW else (z['risk_usd'] * qty / z['qty'])) if z['qty'] > 0 else None    # what the step-rounded qty really risks (<= the target: qty only ever rounds DOWN)
 
     client_id = f"{sig['id']}-E"

@@ -80,7 +80,8 @@ def capture_entry_context(sig):
     bal, source = get_balance_for_sizing()
     sig['balance_at_entry'] = bal
     sig['balance_at_entry_source'] = source
-    sig['risk_pct_at_entry'] = config.RISK_PCT    # the RISK_PCT in force when the trade became real - later R->$ conversions use this
+    # QA #13: the % the SIZING actually used (execution stores it as risk_pct_sized) - not a second read of config.RISK_PCT that a /set_risk or a restart may have changed meanwhile
+    sig['risk_pct_at_entry'] = sig.get('risk_pct_sized') or config.RISK_PCT    # later R->$ conversions use this
 
 
 def get_balance_for_sizing():

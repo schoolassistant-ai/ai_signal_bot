@@ -343,7 +343,7 @@ def display_decimals(sig):
     return decimals(sig['tick'] * scale if sig.get('tick') else sig.get('tick'), display_price(sig, sig['entry']))
 
 
-def sizing(sig, balance=None, risk_scale=1.0):
+def sizing(sig, balance=None, risk_scale=1.0, leverage=None):
     """qty is returned in FUTURES-CONTRACT units, sized against the futures-anchored entry/SL
     distance (see _futures_anchor - falls back to spot x price_scale with no live futures price),
     rounded to step_size in that same unit - matching how the exchange actually takes the order.
@@ -351,10 +351,12 @@ def sizing(sig, balance=None, risk_scale=1.0):
     exchange will actually show; risk_usd stays the plain account-risk amount.
     balance: overrides config.ACCOUNT_BALANCE (e.g. the live Binance wallet balance) - omit for
     the previous, always-identical behavior.
-    risk_scale: T2.2 - multiplies the risk amount (0.5 for the same-direction half-size rule); 1.0 = the unchanged behaviour."""
+    risk_scale: T2.2 - multiplies the risk amount (0.5 for the same-direction half-size rule); 1.0 = the unchanged behaviour.
+    leverage: QA #16 - the leverage margin / liquidation are computed at (the signal card passes the SL-safe one); None = config.LEVERAGE, the unchanged behaviour."""
     e, sl = sig['entry'], sig['sl']
     dist = abs(e - sl)
-    risk_usd = (balance if balance is not None else config.ACCOUNT_BALANCE) * config.RISK_PCT / 100 * risk_scale
+    risk_pct = config.RISK_PCT                                   # read ONCE: the % this sizing used is returned (QA #13) and stored as risk_pct_at_entry
+    risk_usd = (balance if balance is not None else config.ACCOUNT_BALANCE) * risk_pct / 100 * risk_scale
     e_disp, sl_disp, _ = _futures_anchor(sig)
     dist_disp = abs(e_disp - sl_disp)
     qty = risk_usd / dist_disp
@@ -364,15 +366,16 @@ def sizing(sig, balance=None, risk_scale=1.0):
         if rounded > 0:
             qty = rounded
     notional = qty * e_disp
-    margin = notional / config.LEVERAGE
+    lev = float(leverage) if leverage else config.LEVERAGE
+    margin = notional / lev
     mm = config.MAINT_MARGIN / 100
-    liq = e_disp * (1 - 1 / config.LEVERAGE + mm) if sig['side'] == 'LONG' else e_disp * (1 + 1 / config.LEVERAGE - mm)
+    liq = e_disp * (1 - 1 / lev + mm) if sig['side'] == 'LONG' else e_disp * (1 + 1 / lev - mm)
     safe = (liq < sl_disp) if sig['side'] == 'LONG' else (liq > sl_disp)
     max_lev = int(1 / (dist / e + mm + 0.005))
     min_notional = sig.get('min_notional')
     tp2_too_small = bool(min_notional) and (qty / 2 * e_disp) < min_notional
     return dict(risk_usd=risk_usd, qty=qty, notional=notional, margin=margin, liq=liq, safe=safe, max_lev=max(1, max_lev),
-                sl_pct=dist / e * 100, tp2_too_small=tp2_too_small)
+                sl_pct=dist / e * 100, tp2_too_small=tp2_too_small, risk_pct=risk_pct)
 
 
 def _plan_leg_fraction(plan, tp_n):
@@ -507,6 +510,7 @@ _LEG_WORDS = {1: ['كل الصفقة'], 2: ['نص الصفقة', 'النص ال�
 
 
 def _auto_signal_message(sig, head, fut, t_entry, expire, disp, pct, z, bal_disp, unit, qty_d, e_disp, sl_disp, tp_disp, plan, balance_source):
+    card_lev = min(float(config.LEVERAGE), float(z['max_lev']))             # QA #16: the SL-safe leverage (z was sized at it by signal_message)
     legs = EXIT_PLAN_LEGS[plan]
     words = _LEG_WORDS.get(len(legs), [f'{f * 100:.0f}%' for _, f in legs])
     lines = [f"{head}  <b>{fut}</b>",
@@ -518,7 +522,7 @@ def _auto_signal_message(sig, head, fut, t_entry, expire, disp, pct, z, bal_disp
         lines.append(f"🎯 <b>{target_name(plan, n)}:</b> <code>{disp(tp_disp[n - 1])}</code>  ({pct(sig['tp'][n - 1])}، +{n}R)  ← {word}")
     lines += [f"⌛ لو موصلتش لحد {local(expire)} هقفلها تلقائي (48 ساعة)",
               '',
-              f"⚙️ <b>الحجم</b> (رصيد {bal_disp:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",
+              f"⚙️ <b>الحجم</b> (رصيد {bal_disp:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {card_lev:g}x isolated):",
               f"• الكمية: <code>{z['qty']:,.{qty_d}f}</code> {unit}  =  {z['notional']:,.2f}$",
               f"• الهامش: <b>{z['margin']:,.2f}$</b>",
               f"• الخسارة لو ضرب الـ SL: {z['risk_usd']:,.2f}$",
@@ -547,6 +551,9 @@ def signal_message(sig, balance=None, balance_source=None, auto=False):
     # SL/TP are built from, so it's correct whether or not entry_fut is set.
     pct = lambda p: f'{(p / e - 1) * 100 * s:+.2f}%'
     z = sizing(sig, balance)
+    card_lev = min(float(config.LEVERAGE), float(z['max_lev']))             # QA #16: the leverage the engine really uses (SL-safe)
+    if card_lev < float(config.LEVERAGE):
+        z = sizing(sig, balance, leverage=card_lev)
     bal_disp = balance if balance is not None else config.ACCOUNT_BALANCE
     t_entry = datetime.fromisoformat(sig['entry_time'])
     expire = t_entry + timedelta(hours=MAX_HOLD)
@@ -569,7 +576,7 @@ def signal_message(sig, balance=None, balance_source=None, auto=False):
         f"⌛ لو موصلتش لحد {local(expire)} اقفل اللي فاضل (48 ساعة)",
         _plans_stats_line(plan),
         '',
-        f"⚙️ <b>الحجم</b> (رصيد {bal_disp:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {config.LEVERAGE:g}x isolated):",
+        f"⚙️ <b>الحجم</b> (رصيد {bal_disp:,.0f}$، مخاطرة {config.RISK_PCT}%، رافعة {card_lev:g}x isolated):",
         f"• الكمية: <code>{z['qty']:,.{qty_d}f}</code> {unit}  =  {z['notional']:,.2f}$",
         f"• الهامش: <b>{z['margin']:,.2f}$</b>",
         f"• الخسارة لو ضرب الـ SL: {z['risk_usd']:,.2f}$",
