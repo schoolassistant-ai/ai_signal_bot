@@ -406,3 +406,39 @@ def test_plan_command_reports_no_signal_found(monkeypatch):
 def test_plan_command_does_not_find_a_pending_signal_with_no_real_position():
     _open_signal(status='pending')
     assert trades.find_open_for_plan(bot.STATE, 'PLAN') is None
+
+
+# ---------------- QA Q5: MODE_SWITCH_SAFETY_GATES ----------------
+
+def test_q5_flag_defaults_off():
+    assert config.MODE_SWITCH_SAFETY_GATES is False and 'MODE_SWITCH_SAFETY_GATES' in config.FEATURE_FLAGS
+
+
+def test_q5_manual_switch_is_refused_while_a_safety_gate_is_active(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    monkeypatch.setattr(config, 'MODE_SWITCH_SAFETY_GATES', True)
+    monkeypatch.setattr(bot, '_resume_safety_gates', lambda: (False, 'حد الخسارة اليومي متفعّل: test', True))
+    bot.STATE['mode'] = 'MANUAL'
+    _, edited, answered = _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_confirm'))
+    assert bot.STATE['mode'] == 'MANUAL'
+    assert 'حد الخسارة اليومي' in edited[-1][0] and answered[-1][1] is True
+
+
+def test_q5_manual_switch_passes_when_the_gates_are_clear(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    monkeypatch.setattr(config, 'MODE_SWITCH_SAFETY_GATES', True)
+    monkeypatch.setattr(bot, '_resume_safety_gates', lambda: (True, None, False))
+    bot.STATE['mode'] = 'MANUAL'
+    _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('CONFIRM', 'mode_confirm'))
+    assert bot.STATE['mode'] == 'CONFIRM'
+
+
+def test_q5_flag_off_does_not_run_the_gates(monkeypatch):
+    _enable_live_gate(monkeypatch)
+    monkeypatch.setattr(bot, '_resume_safety_gates', lambda: (_ for _ in ()).throw(AssertionError('gates must not run')))
+    bot.STATE['mode'] = 'MANUAL'
+    _capture_telegram(monkeypatch)
+    bot.handle_callback(cq('AUTO', 'mode_confirm'))
+    assert bot.STATE['mode'] == 'AUTO'

@@ -2810,6 +2810,13 @@ def handle_callback(cq):
                 telegram.edit_message(mid, f'⚠️ معرفناش نحول لـ {MODE_LABELS[target]}: فشل تحديد نقطة بداية رأس '
                                       f'المال من الحساب الحقيقي ({str(e)[:150]}) - جرب تاني.', reply_markup=None)
                 return
+        if config.MODE_SWITCH_SAFETY_GATES:
+            # QA Q5: a manual switch to CONFIRM/AUTO runs the SAME gates a restart-resume runs (equity stop, rolling average, daily loss limit, one-way mode, balance, baseline) and refuses with the reason
+            ok_g, why_g, _daily = _resume_safety_gates()
+            if not ok_g:
+                telegram.answer_callback(cq_id, 'متقفل', show_alert=True)
+                telegram.edit_message(mid, f'⚠️ معرفناش نحول لـ {MODE_LABELS[target]}: {why_g}', reply_markup=None)
+                return
         _set_mode(target)
         with trades.LOCK:
             _safe_save()
