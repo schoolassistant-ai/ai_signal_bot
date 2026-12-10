@@ -142,7 +142,7 @@ def test_no_futures_challenger_is_idle_not_a_failure(tmp_path, monkeypatch, capl
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
     feed._seeded_all = True
     monkeypatch.setattr(feed, 'seed_progress', lambda io=False: (1, 1))
-    assert 'خامل' in feed.status_line() and 'فشل' not in feed.status_line()
+    assert feed.status_line() == 'فيد الفيوتشرز: خامل - مفيش قايمة features لـ challenger فيوتشرز'
 
 
 def test_ok_build_records_the_child_peak_rss_from_its_meta_and_does_not_warn(tmp_path, monkeypatch, caplog):

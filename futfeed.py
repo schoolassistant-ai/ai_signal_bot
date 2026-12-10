@@ -1165,7 +1165,7 @@ class FutFeed:
         if not lb:
             return 'فيد الفيوتشرز: جاهز، مستني أول بناء'
         if lb.get('status') == 'no_features':
-            return 'فيد الفيوتشرز: خامل - مفيش challenger فيوتشرز شغال (طبيعي)'
+            return 'فيد الفيوتشرز: خامل - مفيش قايمة features لـ challenger فيوتشرز'
         if lb.get('status') != 'ok':
             return f"فيد الفيوتشرز: آخر بناء فشل ({lb.get('status')})"
         fr = lb.get('frame')
