@@ -76,3 +76,6 @@ QA_PLAN sections 13 (risk drill on live), 15 (`/export_trades` file for the sizi
 
 ## Update 2026-12-09 (Lane Q re-audit): SL_ALGO_WATCH split (branch rm/A58-algo-split)
 `SL_ALGO_WATCH` is replaced by two flags, both default off: `SL_ALGO_SWEEP` (REST only: the 60 s open-algo existence check; switch on first) and `SL_ALGO_STREAM` (the ALGO_UPDATE subscription + delayed-not-dropped debounce). If the stream with the ALGO_UPDATE filter fails to open (or closes within 10 s) twice in a row, that engine's stream goes back to the old subscription by itself until the next restart and ONE Telegram alert is sent, so a wrong filter name can never take the fills stream down (tests: `tests/test_sl_algo_watch.py`).
+
+## Q1 CLOSED (2026-12-10, Ahmed)
+Testnet cancel test: the AAVEUSDT Stop Market was cancelled by hand on testnet at 06:13 UTC. Log: `ALGO_UPDATE CANCELED` marked it missing 06:13:41.7, `restoring immediately` 06:13:46.8, re-placed under a fresh id 06:13:47.5; Ahmed saw the new Stop Market on testnet. So `SL_ALGO_STREAM` (event names, filter) and the watchdog restore are proven on testnet; this also closes R6. The 60 s sweep (`SL_ALGO_SWEEP`) did not take part in this test (the stream was first); it has flagged missing stops live at normal exits. `SL_ALGO_SWEEP` and `SL_ALGO_STREAM` are ON live since 2026-12-09.
