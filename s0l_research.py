@@ -208,7 +208,7 @@ def book_stats(b, grid0_ms, span_h, halves):
                 cells=cells['cells'])
 
 
-def paired_block_boot(bA, bB, span_h, n=BOOT_N, block=BOOT_BLOCK_H, seed=BOOT_SEED):
+def paired_block_boot(bA, bB, span_h, n=BOOT_N, block=BOOT_BLOCK_H, seed=BOOT_SEED, with_p_le0=False):
     """mean R(A) - mean R(B) of two books' taken trades with both arms resampled on the SAME 7-day calendar blocks (by signal hour), `n` resamples, fixed seed.
     Returns dict(diff, se, t, p, lo95, hi95)."""
     hA, RA = bA['sig']['h'][bA['tk']], bA['sim']['R'][bA['tk']]
@@ -231,8 +231,11 @@ def paired_block_boot(bA, bB, span_h, n=BOOT_N, block=BOOT_BLOCK_H, seed=BOOT_SE
     diffs = diffs[np.isfinite(diffs)]
     se = float(diffs.std(ddof=1)) if len(diffs) > 1 else float('nan')
     t = d0 / se if se and np.isfinite(se) and se > 0 else float('nan')
-    return dict(diff=round(d0, 4), se=round(se, 4), t=round(t, 3) if np.isfinite(t) else None, p=round(XR.p_two_sided(t), 4) if np.isfinite(t) else None,
-                lo95=round(float(np.quantile(diffs, 0.025)), 4), hi95=round(float(np.quantile(diffs, 0.975)), 4))
+    out = dict(diff=round(d0, 4), se=round(se, 4), t=round(t, 3) if np.isfinite(t) else None, p=round(XR.p_two_sided(t), 4) if np.isfinite(t) else None,
+               lo95=round(float(np.quantile(diffs, 0.025)), 4), hi95=round(float(np.quantile(diffs, 0.975)), 4))
+    if with_p_le0:                                          # one-sided bootstrap p: the share of resampled differences <= 0 (Holm across studies, s0feat.py)
+        out['p_le0'] = float((diffs <= 0).mean()) if len(diffs) else None
+    return out
 
 
 def criteria(s1, s0, boot, halves, win_diffs):

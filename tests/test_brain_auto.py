@@ -4,6 +4,7 @@ import io
 import json
 import os
 
+import zipfile
 import numpy as np
 import pytest
 
@@ -923,3 +924,215 @@ def test_gpanel_columns_on_real_build_dataset_rows_equal_the_raw_close_ratio(wor
         if kb >= 1 and ke >= 6 and int(btc[kb, 0]) == t and int(eth[ke, 0]) == t:
             assert abs(D2['X'][r, i] - (btc[kb, 4] / btc[kb - 1, 4] - 1) * 100) < 1e-3
             assert abs(D2['X'][r, j] - (eth[ke, 4] / eth[ke - 6, 4] - 1) * 100) < 1e-3
+
+
+# ---------------------------------------------------------------------------------------------- s0feat (funding + ablation)
+H = 3_600_000
+T0 = 1_700_006_400_000                                                       # a UTC midnight
+
+
+def _settlements(n_days=60, every=8, seed=0, start=T0):
+    r = np.random.RandomState(seed)
+    t = start + np.arange(1, n_days * 24 // every + 1) * every * H
+    return np.column_stack([t.astype(float), np.full(len(t), float(every)), r.randn(len(t)) * 1e-4])
+
+
+def _eq(a, b):
+    return np.array_equal(np.isnan(a), np.isnan(b)) and np.allclose(a[~np.isnan(a)], b[~np.isnan(b)])
+
+
+def test_funding_uses_only_settlements_up_to_the_hour_close_and_handles_an_interval_change():
+    import s0feat as SF
+    a = _settlements(40, 8)
+    # the contract switches from 8 h to 4 h settlements at day 40
+    b = _settlements(20, 4, seed=1, start=int(a[-1, 0]))
+    s = np.concatenate([a, b])
+    n_h = 24 * 60
+    full = SF.coin_columns([s], T0, n_h)
+    for cut_h in (24 * 15 + 7, 24 * 40 - 1, 24 * 40, 24 * 40 + 3, 24 * 55 + 5):
+        close = T0 + cut_h * H                                                # close of hour cut_h - 1
+        part = SF.coin_columns([s[s[:, 0] <= close]], T0, cut_h)
+        for f, p in zip(full, part):
+            assert _eq(f[:cut_h], p), cut_h
+    # prereg v2: a stamp up to 1000 ms after the close still counts for that row, 1001 ms later it belongs to the next one; it stays for exactly 24 hourly rows
+    for off, row in ((0, 95), (1, 95), (1000, 95), (1001, 96)):
+        one = np.array([[T0 + 96 * H + off, 8.0, 0.001]])
+        last = SF.coin_columns([one], T0, 24 * 6)[0]
+        assert np.isnan(last[row - 1]) and np.all(last[row:row + 24] == 0.001) and np.isnan(last[row + 24]), off
+    # 8 h equivalent per settlement: right after the change the 4 h rate is doubled
+    h = 24 * 40 + 4 - 1                                                       # first 4 h settlement
+    assert np.isclose(full[0][h], b[0, 2] * 2) and np.isclose(full[0][h - 1], a[-1, 2])
+    # independent reference of sum24 and z30 at one row after the change
+    h = 24 * 50 + 2
+    close = T0 + (h + 1) * H
+    w24 = s[(s[:, 0] > close - 24 * H) & (s[:, 0] <= close)]
+    w30 = s[(s[:, 0] > close - 30 * 24 * H) & (s[:, 0] <= close)]
+    f8 = w30[:, 2] * 8 / w30[:, 1]
+    assert np.isclose(full[1][h], w24[:, 2].sum()) and np.isclose(full[2][h], (f8[-1] - f8.mean()) / f8.std())
+    assert np.isnan(full[2][24 * 5])                                          # fewer than 30 settlements
+
+
+def test_funding_panel_rank_members_contract_choice_and_truncation():
+    import s0feat as SF
+    n_h = 24 * 40
+    coins = [f'C{i:02d}USDT' for i in range(12)]
+    mapping = {c: [c, '1000' + c] for c in coins}
+    funding = {c: _settlements(40, 8, seed=i) for i, c in enumerate(coins)}
+    funding['C00USDT'] = funding['C00USDT'][:30]                              # the plain contract stops at day 10: the 1000x one takes over
+    funding['1000C00USDT'] = _settlements(40, 8, seed=99)
+    raw = {c: np.column_stack([T0 + np.arange(n_h) * H] + [np.ones(n_h)] * 6).astype(float) for c in coins}
+    member = {c: np.ones(n_h, bool) for c in coins}
+    member['C01USDT'][:] = False
+    P = SF.funding_panel(coins, funding, mapping, raw, member, T0, n_h)
+    assert np.isclose(P['fund_last'][0, 24 * 5], SF.coin_columns([funding['C00USDT']], T0, n_h)[0][24 * 5])   # both contracts fresh: the plain one wins
+    assert not np.isclose(P['fund_last'][0, 24 * 5], SF.coin_columns([funding['1000C00USDT']], T0, n_h)[0][24 * 5])
+    few = SF.funding_panel(coins[:9], funding, mapping, raw, member, T0, n_h)
+    assert np.isnan(few['xs_rank_fund']).all()                              # fewer than 10 coins: no rank
+    raw2 = dict(raw, C03USDT=np.delete(raw['C03USDT'], 24 * 20, axis=0))
+    gap = SF.funding_panel(coins, funding, mapping, raw2, member, T0, n_h)
+    assert np.isnan(gap['xs_rank_fund'][3, 24 * 20]) and np.isfinite(gap['xs_rank_fund'][3, 24 * 20 + 1])     # no spot candle at h: no rank
+    h = 24 * 20
+    assert np.isclose(P['fund_last'][0, h], SF.coin_columns([funding['1000C00USDT']], T0, n_h)[0][h])
+    assert np.isnan(P['xs_rank_fund'][1, h]) and np.isfinite(P['fund_last'][1, h])          # not a member: no rank, the own columns stay
+    vals = {i: P['fund_last'][i, h] for i in range(12) if i != 1}
+    want = (sum(v <= vals[3] for v in vals.values())) / len(vals)
+    assert np.isclose(P['xs_rank_fund'][3, h], want)
+    cut = 24 * 25 + 9
+    Q = SF.funding_panel(coins, {k: v[v[:, 0] <= T0 + cut * H] for k, v in funding.items()}, mapping, {c: a[:cut] for c, a in raw.items()}, {c: m[:cut] for c, m in member.items()}, T0, cut)
+    for c in SF.FUND_COLS:
+        assert _eq(P[c][:, :cut], Q[c]), c
+    D = dict(X=np.zeros((3, 2), np.float32), cid=np.array([0, 3, 1]), hidx=np.array([h, h, 5]), feats=['a', 'b'])
+    D2 = SF.augment(D, P)
+    assert D2['X'].shape == (3, 6) and D['X'].shape == (3, 2) and np.isclose(D2['X'][1, 5], P['xs_rank_fund'][3, h])
+
+
+def test_s0feat_ablation_columns_and_subset_path_equals_the_default_path(world):
+    import monthly_job as MJ
+    import s0feat as SF
+    feats = MJ.base_features(MJ.bundled_meta()['features']) + list(MJ.F.XS_FEATURES)
+    keep = SF.keep_idx(feats)
+    assert len(feats) == 65 and len(keep) == 58 and not set(SF.DROP_COLS) & {feats[i] for i in keep}
+    with pytest.raises(SF.S0FeatStop):
+        SF.keep_idx([f for f in feats if f != 'dow'])
+    import train_futures as T
+    r = np.random.RandomState(0)
+    n = 4000
+    D = dict(X=r.randn(n, 3).astype(np.float32), hidx=np.arange(n) // 2, cid=np.arange(n) % 2, RL=r.randn(n).astype(np.float32), RS=r.randn(n).astype(np.float32),
+             HL=np.full(n, 5.0), HS=np.full(n, 5.0), V=np.full(n, 1e9), feats=['a', 'b', 'c'])
+    D['X'] = D['X'][np.lexsort((D['hidx'], D['cid']))]
+    order = np.lexsort((D['hidx'], D['cid']))
+    D['hidx'], D['cid'] = D['hidx'][order], D['cid'][order]
+    params = dict(T.PARAMS, num_threads=1, min_data_in_leaf=50)
+    folds = [(1200, 1600), (1600, 2000)]
+    kw = dict(guard_fn=None, log=lambda *a: None, thr_policy='train_q95', abs_score=True)
+    a, _ = T.run_walk_forward(D, folds, 0, params, 20, **kw)
+    b, _ = T.run_walk_forward(D, folds, 0, params, 20, feat_idx=[0, 1, 2], **kw)
+    assert len(a['h']) and all(np.array_equal(a[k], b[k]) for k in a)
+
+
+def test_s0feat_holm_verdicts_and_r0_on_fake_windows(monkeypatch):
+    import s0feat as SF
+    base, _ = _synthetic_window(seed=3)
+    good = dict(base, books={a: dict(base['books'][a], sim=dict(base['books'][a]['sim'], R=np.asarray(base['books'][a]['sim']['R']) + 0.3)) for a in ('base', 'stress')})
+    state = {'shuf_leaks': False}
+
+    def fake_build(k, sd, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, step_h):
+        if wf_fn == 'FUND':
+            return good
+        if wf_fn == 'SHUF':
+            return good if state['shuf_leaks'] else base
+        return base                                                            # control and ablation: identical books
+    monkeypatch.setattr(BR, 'build_window', fake_build)
+    D = dict(feats=['a', 'b'], tms=np.arange(4) * H)
+    D2 = dict(feats=['a', 'b'] + list(SF.FUND_COLS), X=np.zeros((4, 6), np.float32))
+    run = lambda: SF.run_study(D, D2, None, None, 0, [(0, 100), (100, 700)], 5e6, 0.03, 'CTL', 'FUND', 'ABL', lambda i: 'SHUF', ['2020H1', '2020H2'], None, 2, 72, (7,), log=lambda *a: None)
+    L, res = run()
+    assert res['holm']['funding']['reject'] and not res['holm']['ablation']['reject'] and res['holm']['ablation']['p'] == 1.0
+    assert res['verdict']['ablation'] == 'NO EVIDENCE' and not res['verdict']['funding'].startswith('STOP') and res['r0'] == [True] * 3
+    assert not any('vi return' in x for x in L) and any('Holm over the two studies: yes' in x for x in L)
+    state['shuf_leaks'] = True
+    L, res = run()
+    assert res['verdict']['funding'].startswith('STOP') and res['holm']['funding']['p'] == 1.0 and not res['holm']['funding']['reject']
+    assert any('read this verdict as unconfirmed' in x for x in L)
+
+
+def test_s0feat_switch_pin_and_default_off():
+    import monthly_job as MJ
+    assert M.make_cfg(env={})['s0feat'] is False and M.make_cfg(env={'MONTHLY_S0FEAT': 'true'})['s0feat'] is True and 's0feat' in MJ.BRAIN_STUDY_FLAGS
+    assert 'NOT RUN' in MJ._s0feat(None, None, 0, None, M.make_cfg(env={'MONTHLY_S0FEAT': 'true'}), 0.0, None, print, None)
+
+
+def test_s0feat_stage_runs_end_to_end_on_the_tiny_world(world, tmp_path, monkeypatch):
+    import zlib
+    import pandas as pd
+    import futarchive as FA
+    import rmodel_research as RM
+    import s0feat as SF
+    raw = world['raw']
+    src = (list(raw), lambda s: raw.get(s))
+    monkeypatch.setattr(RM, 'CHECK_MIN_ROWS', 2)
+    monkeypatch.setattr(S1, 'N_WINDOWS', 2)
+    monkeypatch.setattr(SF, 'R0_SHUFFLES', 1)
+    monkeypatch.setattr(SF, 'MIN_RANK', 3)
+    monkeypatch.setattr(S1, 'MIN_FIT_TRADES', 10)
+    g0 = int(min(a[0, 0] for a in raw.values()))
+    end = int(max(a[-1, 0] for a in raw.values()))
+
+    def fake_fetch(items, cache, time_limit_s=None, get=None, log=print):
+        assert items and all(ds == 'funding' for ds, _k, _f in items)         # no premium / metrics download
+        by = {}
+        for _ds, key, _fb in items:
+            sym, ym = key.split('/')[-2], key[-11:-4]
+            lo = int(pd.Timestamp(ym + '-01').value // 10**6)
+            hi = int((pd.Timestamp(ym + '-01') + pd.offsets.MonthBegin(1)).value // 10**6)
+            r = np.random.RandomState(zlib.crc32(f'{sym} {ym}'.encode()) % 2**31)
+            rows = ''.join(f'{t},8,{r.randn() * 1e-4:.8f}\n' for t in range(lo, hi, 8 * H))
+            path = os.path.join(cache, *key.split('/'))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with zipfile.ZipFile(path, 'w') as z:
+                z.writestr('f.csv', 'calc_time,funding_interval_hours,last_funding_rate\n' + rows)
+            by[key] = 'ok'
+        return dict(by_key=by, ok=len(by), cached=0, missing=0, bad=0, stopped_by_time=False, failures=[])
+    monkeypatch.setattr(FA, 'fetch', fake_fetch)
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), report_only=True, s0feat=True, brain_test_unpinned=True, pseries_fut_source=src, batch2=False,
+                  stability_windows=0, stop_slip_r=0.03, end_ms=end, futarchive_dir=str(tmp_path / 'fa'))
+    assert g0 < end
+    r = M.run_monthly(cfg, loader=loader_for(raw), s3=StoreS3(), notify=lambda t: None, log=lambda *a: None)
+    d = r['digest']
+    assert 'S0 FEATURE STUDIES (report only' in d, d[-3000:]
+    for s in ('FUNDING DATA:', 'NaN share of fund_last', 'S0 + FUNDING VERDICT', 'S0 WITHOUT MARKET-WIDE COLUMNS VERDICT', 'Holm: p', 'R-0 shuffled-target refit 1/1', 'mean funding per trade, ablation'):
+        assert s in d, (s, d[d.index('S0 FEATURE'):][:6000])
+
+
+def test_s0feat_funding_columns_land_on_the_right_rows_of_a_real_build(world):
+    import monthly_job as MJ
+    import s0feat as SF
+    raw = world['raw']
+    feats = MJ.base_features(MJ.bundled_meta()['features']) + list(MJ.F.XS_FEATURES)
+    g = int(min(a[0, 0] for a in raw.values()))
+    D, _x, _y = MJ.build_dataset(raw, feats, g)
+    D['feats'] = feats
+    n_h = int(D['hidx'].max()) + 1
+    funding = {}
+    for c in D['coins']:                                                     # the rate encodes its own settlement hour, so a row shows which settlement it got
+        t = g + np.arange(0, n_h + 1, 8) * H + 3
+        funding[c] = np.column_stack([t.astype(float), np.full(len(t), 8.0), (t - 3 - g) / H * 1e-7])
+    mats = SF.funding_panel(list(D['coins']), funding, {c: [c] for c in D['coins']}, raw, None, g, n_h)
+    D2 = SF.augment(D, mats)
+    j = len(feats) + SF.FUND_COLS.index('fund_last')
+    for r in np.random.RandomState(0).choice(len(D['tms']), 40, replace=False):
+        close_h = (int(D['tms'][r]) - g) // H + 1                            # tms = the open of the signal candle
+        assert abs(D2['X'][r, j] - (close_h // 8 * 8) * 1e-7) < 1e-9, (close_h, D2['X'][r, j])
+
+
+def test_s0feat_funding_paid_sign_units_and_window():
+    import s0feat as SF
+    g = T0
+    funding = {'AUSDT': np.array([[g + 8 * H + 2, 8, 0.5], [g + 16 * H + 4, 8, 0.001], [g + 24 * H, 8, 0.002], [g + 32 * H, 8, 0.4]])}
+    D = dict(hidx=np.array([7, 7]), cid=np.array([0, 1]), X=np.array([[0.01], [0.01]], np.float32), coins=['AUSDT', 'BUSDT'])
+    sig = dict(h=np.array([7, 7]), cid=np.array([0, 1]), side=np.array([1, 1]))
+    T = dict(tk=np.array([0, 1]), hold=np.array([16, 16]))                    # entry = hour 8, exit = hour 24: the entry stamp is excluded, the exit stamp included
+    v = SF.funding_paid_R(dict(sig=sig), T, D, funding, {'AUSDT': ['AUSDT'], 'BUSDT': []}, g, 0)
+    assert np.isclose(v, -(0.001 + 0.002) / (2 * 0.01), rtol=1e-5)           # a long pays a positive rate; the coin without a contract is left out
+    v = SF.funding_paid_R(dict(sig=dict(sig, side=np.array([-1, -1]))), T, D, funding, {'AUSDT': ['AUSDT'], 'BUSDT': []}, g, 0)
+    assert v > 0

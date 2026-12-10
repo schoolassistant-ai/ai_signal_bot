@@ -79,6 +79,7 @@ def make_cfg(env=None, workdir=None):
                 brain=(e.get('MONTHLY_BRAIN') or '').lower() == 'true',      # report-only run: the research brain v1 runs the FROZEN ideas of MONTHLY_BRAIN_MONTH (brain.py, docs/RESEARCH_AUTOPILOT 12); default off
                 brain_month=(e.get('MONTHLY_BRAIN_MONTH') or '').strip(),
                 window_parity=(e.get('MONTHLY_WINDOW_PARITY') or '').lower() == 'true',      # report-only run: windowed feature parity (window_parity.py: W = 1500 / 2500 / 4000 bars vs the full history, champion score differences); default off
+                s0feat=(e.get('MONTHLY_S0FEAT') or '').lower() == 'true',                  # report-only run: s0feat.py (S0 + per-coin funding; S0 without the market-wide columns; frozen preregs 2026-12-10)
                 gpanel=(e.get('MONTHLY_GPANEL') or '').lower() == 'true',                  # report-only run: G-PANEL (gpanel.py, PREREG_DRAFT_S0_BTC_PANEL): S0 + 12 BTC / ETH / breadth columns vs the same recipe without them, 8 windows x 3 seeds; default off
                 entry_checks2=(e.get('MONTHLY_ENTRY_CHECKS2') or '').lower() == 'true',     # report-only run: Ahmed's ideas 1-4 of 2026-12-09 (brain.entry_checks2: loss-streak brake, same-side limit, whipsaw + SL width, time exit; descriptive looks, scan segment only); default off
                 entry_checks=(e.get('MONTHLY_ENTRY_CHECKS') or '').lower() == 'true',      # report-only run: Ahmed's entry checks 1-3 (brain.entry_checks, descriptive looks on F0x window 0 / seed 7); default off
@@ -665,7 +666,7 @@ def _closed_trades(cfg, env=None):
         return None, f'closed live / shadow trades: not read ({e.__class__.__name__}) - walk-forward trades only'
 
 
-def _brain_wf(D, cfg, guard_fn, gain=None):
+def _brain_wf(D, cfg, guard_fn, gain=None, feat_idx=None):
     import train_futures as T
     lo_h = cfg['warmup_days'] * 24
     end_h = int(D['hidx'].max()) + 1
@@ -677,7 +678,7 @@ def _brain_wf(D, cfg, guard_fn, gain=None):
         params = dict(T.PARAMS, num_threads=cfg['threads'])
         if seed is not None:
             params['seed'] = int(seed)
-        tr, _info = T.run_walk_forward(D, f, lo_h + int(shift_h), params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None, keep=keep, abs_score=True, s_gate=s_gate, gain=gain)
+        tr, _info = T.run_walk_forward(D, f, lo_h + int(shift_h), params, T.ROUNDS, guard_fn=guard_fn, thr_policy='train_q95', log=lambda *a: None, keep=keep, abs_score=True, s_gate=s_gate, gain=gain, feat_idx=feat_idx)
         return tr, f
     return wf_fn
 
@@ -875,6 +876,54 @@ def _gpanel(D, raw, grid0, folds, cfg, slip, guard_fn, log, pit):
     lines, _res = GP.run_gpanel(D, D2, ctx, raw, grid0, folds, TIER_USD, slip or S1.STRESS_DEFAULT, wf_ctl, wf_arm, wf_shuf, expected_halves(folds, grid0), fut, S1.N_WINDOWS,
                                 SRp.STAB_STEP_H, BR.SEEDS, gain_arm=gain, log=log)
     return chr(10).join(lines)
+
+
+def _s0feat(D, raw, grid0, folds, cfg, slip, guard_fn, log, pit):
+    """MONTHLY_S0FEAT (report only): the two frozen S0 feature studies (s0feat.run_study: S0 + per-coin funding, S0 without the market-wide columns) against one control. Pinned like the
+    brain (PIT + exclusion + END_MS), else NOT RUN. Downloads only the monthly fundingRate files (checksummed, cached next to the futarchive). Returns the report text."""
+    import brain as BR
+    import futarchive as FA
+    import futures_data as FD
+    import lab4_research as LB
+    import pseries_research as PS
+    import s0feat as SF
+    import s1rm1_research as S1
+    import spot_report as SRp
+    if not (cfg.get('pit_universe') and cfg.get('pit_exclude') and cfg.get('end_ms') == S1.PINNED_END_MS and pit) and not cfg.get('brain_test_unpinned'):
+        return f'S0 FEATURE STUDIES: NOT RUN - pin MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true and MONTHLY_END_MS={S1.PINNED_END_MS} (the brain control)'
+    keep = SF.keep_idx(D['feats'])                                          # fail before any download
+    n_h = int(D['hidx'].max()) + 1
+    src = cfg.get('pseries_fut_source')                                     # tests only: (listing, load)
+    mapping = PS.futures_mapping(list(D['coins']), src[0] if src else FD.list_symbols())
+    syms = sorted({s for v in mapping.values() for s in v})
+    items = [x for x in FA.plan(syms, [], int(grid0) - SF.WARM_DAYS * SF.DAY_MS, int(cfg['end_ms'])) if x[0] == 'funding']
+    cache = cfg.get('futarchive_dir') or os.path.join(os.path.dirname(os.path.abspath(cfg['workdir'])), 'futarchive')
+    st = FA.fetch(items, cache, time_limit_s=cfg.get('futarchive_hours', 4) * 3600, get=cfg.get('futarchive_get'), log=log)
+    if st['bad'] or st['stopped_by_time']:
+        raise JobError('s0feat', f"funding files incomplete: {st['bad']} checksum failure(s), stopped by time: {bool(st['stopped_by_time'])} (NEEDS DECISION)")
+    funding = {}
+    for _ds, key, _fb in items:
+        if st['by_key'].get(key) in ('ok', 'cached', 'repaired'):
+            funding.setdefault(key.split('/')[-2], []).append(SF.read_zip(os.path.join(cache, *key.split('/'))))
+    funding = {s: a[np.argsort(a[:, 0], kind='stable')] for s, a in ((s, np.concatenate(v)) for s, v in funding.items())}
+    holes = FA.holes(st['by_key'])
+    head = [f"FUNDING DATA: {len(funding)} of {len(syms)} contracts have files ({sum(1 for c in D['coins'] if any(s in funding for s in mapping.get(c, [])))} of {len(D['coins'])} coins); "
+            f"new {st['ok']}, cached {st['cached']}, not published {st['missing']}; {len(holes)} missing month(s) inside a coin's history (kept missing)"]
+    log(head[0])
+    mats = SF.funding_panel(list(D['coins']), funding, mapping, raw, (pit or {}).get('member'), grid0, n_h)
+    D2 = SF.augment(D, mats)
+    del mats
+    fut = _pseries_futures(D, grid0, cfg, log)
+    ctx = LB.context(D, raw, grid0, n_h)
+    wf_ctl, wf_fund, wf_abl = _brain_wf(D, cfg, guard_fn), _brain_wf(D2, cfg, guard_fn), _brain_wf(D, cfg, guard_fn, feat_idx=keep)
+
+    def wf_shuf(i):
+        rng = np.random.default_rng(SF.R0_SEED + i)
+        D3 = dict(D2, RL=np.asarray(D2['RL'])[rng.permutation(len(D2['RL']))], RS=np.asarray(D2['RS'])[rng.permutation(len(D2['RS']))])
+        return _brain_wf(D3, cfg, guard_fn)
+    lines, _res = SF.run_study(D, D2, ctx, raw, grid0, folds, TIER_USD, slip or S1.STRESS_DEFAULT, wf_ctl, wf_fund, wf_abl, wf_shuf, expected_halves(folds, grid0), fut, S1.N_WINDOWS,
+                               SRp.STAB_STEP_H, BR.SEEDS, funding=funding, mapping=mapping, log=log)
+    return chr(10).join(head + lines)
 
 
 def _brain(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3=None):
@@ -1639,6 +1688,15 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 finally:
                     XR.STOP_SLIP_R = slip
                 log(text_gp)
+            text_sf = ''
+            if cfg.get('s0feat'):
+                try:
+                    text_sf = st.run('s0feat', _s0feat, D, raw, grid0, folds, cfg, slip, guard_fn, log, pit)
+                except Exception as e:  # noqa: BLE001
+                    text_sf = f'S0 FEATURE STUDIES: NOT AVAILABLE / STOPPED ({e.__class__.__name__}: {str(e)[:300]})'
+                finally:
+                    XR.STOP_SLIP_R = slip
+                log(text_sf)
             batch2, text_b2 = {}, ''
             if cfg.get('batch2', True):
                 try:
@@ -1688,7 +1746,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + (chr(10) + text_lb if text_lb else '') + (chr(10) + text_br if text_br else '') + (chr(10) + text_ec if text_ec else '') + (chr(10) + text_wp if text_wp else '') + (chr(10) + text_gp if text_gp else '') + (chr(10) + text_fa if text_fa else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
+                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + (chr(10) + text_lb if text_lb else '') + (chr(10) + text_br if text_br else '') + (chr(10) + text_ec if text_ec else '') + (chr(10) + text_wp if text_wp else '') + (chr(10) + text_gp if text_gp else '') + (chr(10) + text_sf if text_sf else '') + (chr(10) + text_fa if text_fa else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
@@ -1959,7 +2017,7 @@ def startup_summary(cfg, go, why, env=None):
 
 BRAIN_DAY, BRAIN_DEADMAN_DAY = 4, 5                            # MONTHLY_BRAIN_AUTO: the cron must be `20 3 2,3,4,5 * *` (Ahmed's dashboard; days 2-3 unchanged)
 BRAIN_MARKER = 'brain_last.json'
-BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks', 'entry_checks2', 'gpanel', 'window_parity')
+BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks', 'entry_checks2', 'gpanel', 'window_parity', 's0feat')
 
 
 def brain_schedule(workdir, env=None, now=None):
