@@ -19,7 +19,8 @@ SINCE = pd.Timestamp(sys.argv[1] if len(sys.argv) > 1 else '2026-12-08')
 BARS = [int(x) for x in sys.argv[2:]] or [1500, 2500]
 df = pd.read_csv(os.path.join(config.DATA_DIR, 'research', 'predictions.csv'))
 df['time'] = pd.to_datetime(df['time'], utc=True).dt.tz_localize(None)
-df = df.drop_duplicates(['time', 'symbol'], keep='first')                  # a re-run of a cycle logs the same scores again; the first row is the live decision
+df['sent'] = df.groupby(['time', 'symbol'])['sent'].transform(lambda x: 'yes' if (x == 'yes').any() else 'no')
+df = df.drop_duplicates(['time', 'symbol'], keep='first')                  # the first row is the live decision; sent in ANY copy counts as sent
 sent = df[(df['side'] == 'SHORT') & (df['time'] >= SINCE) & (df['pS'] > df['thrS'])].sort_values('time')
 sent = sent[sent['sent'] == 'yes']
 model = Model()

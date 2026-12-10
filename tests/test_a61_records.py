@@ -31,6 +31,14 @@ def test_real_fill_replaces_the_planned_price_slippage(monkeypatch):
     assert sig['live_entry_price'] == 100.0                           # record only: the position's price is untouched
 
 
+def test_a_partial_set_of_fills_leaves_the_slippage_alone(monkeypatch):
+    monkeypatch.setattr(config, 'ENTRY_FILL_RECORD', True)
+    monkeypatch.setattr(execution, 'ENTRY_FILL_RETRY_S', 0)
+    sig = {'id': 'X', 'side': 'SHORT', 'live_qty': 2.0, 'live_entry_price': 100.0, 'live_signal_entry': 100.0, 'live_entry_slippage_bps': 0.0}
+    execution._record_entry_fill_now(sig, 'XUSDT', {'orderId': 7}, 'planned', _Ctx([{'orderId': 7, 'price': '99.0', 'qty': '0.5'}]))
+    assert sig['live_entry_slippage_bps'] == 0.0
+
+
 def _frame(symbol='AAAUSDT'):
     return pd.DataFrame([dict(symbol=symbol, pL=0.1, pS=0.2, edge=0.0, side='LONG', atrp=0.01, ret24=0.0)])
 
