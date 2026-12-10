@@ -20,5 +20,5 @@ Q-018,proposal,"F-SLW: SL width at entry 2.5 / 3 / 4 ATR, same R risk (I-010)",3
 Q-019,proposal,Time exit 72 h / 96 h vs 48 h (I-011; links Q-006),4,DONE,2026-12-09,after Q-015,no,"Ahmed 2026-12-09: folded into Q-006 (F-HOR); the look (72 h +1.10 / 96 h +0.85 R / month, t about 0.2) is the cheap horizon arm there"
 Q-020,proposal,"Committee of 3 (umbrella over G-PANEL, F-COOLDOWN, F-BRAKE, F-SIDECAP, F-SLW) (I-012)",5,QUEUED,2026-12-09,after the components,no,built only from components that each passed their own frozen prereg; not a test of its own
 Q-021,proposal,"L2 live window parity: WINDOW_BARS 2500 -> 4000 (Lane A, HIGH tier, flag default off)",5,QUEUED,2026-12-10,-,yes,"low priority; at 2500: max score diff 0.036 / 0.043, 0 threshold flips in 600 rows; at 4000: 0.000"
-Q-022,proposal,S0 + per-coin funding (I-013),2,QUEUED,2026-12-10,-,no,"prereg FROZEN 2026-12-10; one job (MONTHLY_S0FEAT), shared control, Holm across Q-022 / Q-023"
+Q-022,proposal,S0 + per-coin funding (I-013),2,QUEUED,2026-12-10,-,no,"prereg FROZEN v2 2026-12-10 (1-second rule); one job (MONTHLY_S0FEAT), shared control, Holm across Q-022 / Q-023"
 Q-023,proposal,"S0 without market-wide columns, ablation (I-014)",2,QUEUED,2026-12-10,-,no,"prereg FROZEN 2026-12-10; one job (MONTHLY_S0FEAT), shared control, Holm across Q-022 / Q-023"
