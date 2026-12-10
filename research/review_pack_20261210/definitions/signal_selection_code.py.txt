@@ -1,0 +1,70 @@
+
+# ---- bot.py lines 2035-2048 ----
+    pL, pS = MODEL.predict(X)
+    X['pL'] = pL
+    X['pS'] = pS
+    X['eL'] = pL - MODEL.thrL
+    X['eS'] = pS - MODEL.thrS
+    X['edge'] = X[['eL', 'eS']].max(axis=1)
+    X['side'] = np.where(X.eL >= X.eS, 'LONG', 'SHORT')
+    # Finding J-4: a coin with exactly zero (or non-finite) ATR must never become a candidate -
+    # trades.sizing()'s qty = risk_usd / dist_disp would divide by zero for it, and atr==0.0 isn't
+    # NaN so the per-coin NaN-feature guard above doesn't already catch it.
+    cand = X[(X.edge > 0) & np.isfinite(X.atr) & (X.atr > 0) &
+             (~X.symbol.isin({o['symbol'] for o in STATE['open']}))].sort_values('edge', ascending=False)
+
+    vol24_fut = {}
+
+# ---- trades.py lines 37-46 ----
+EXIT_PLAN_LABELS = {'TP1': '🎯 TP1', 'TP2': '🎯 TP2', 'TP3': '🎯 TP3', 'CURRENT': '🎯 الحالية'}
+EXIT_PLAN_LEGS = {
+    'TP1': [(1, 1.0)],
+    'TP2': [(1, 0.5), (2, 0.5)],
+    'TP3': [(1, 1 / 3), (2, 1 / 3), (3, 1 / 3)],
+    'CURRENT': [(2, 0.5), (3, 0.5)],
+}
+# Historical win% / avg R per plan (walk-forward backtest constants) - display-only, never used
+# for any accounting math.
+EXIT_PLAN_STATS = {'TP1': (54, 0.035), 'TP2': (44, 0.062), 'TP3': (43, 0.077), 'CURRENT': (41, 0.099)}
+
+# ---- trades.py lines 263-302 ----
+def new_signal(sym, base, tick, side, t_open, close, atr, edge, futures, min_notional=None, step_size=None,
+               price_scale=1, model_version=None, entry_fut=None, exit_plan=None):
+    """t_open: open time (UTC, naive) of the signal candle. Entry = its close (= next candle open).
+    min_notional/step_size: the futures symbol's exchange limits (if known), used only to size the
+    displayed quantity realistically and warn if a 50%-at-TP2 partial close would be too small.
+    price_scale: futures_price/spot_price rounded to 1/1000/1000000 (e.g. 1000PEPEUSDT) - fallback
+    multiplier for the DISPLAYED entry/SL/TP/liq/quantity when entry_fut (below) isn't available.
+    entry_fut: the LIVE futures price at send time (see bot._price_scale_and_mismatches) - when
+    present, this (not price_scale) anchors the displayed/sized entry/SL/TP/liq to the real
+    futures price, basis included (see _futures_anchor). entry/sl/tp stay in spot terms and TP/SL
+    hits are tracked against spot candles exactly as before - never used to change edge.
+    exit_plan: one of EXIT_PLAN_LEGS' keys (defaults to config.DEFAULT_EXIT_PLAN) - governs how
+    much closes at each TP for the user layer and (if executed) the order-execution engines; the
+    bot-wide model-evaluation layer (realized_R/hits/remaining below) always behaves like CURRENT,
+    unaffected by this choice."""
+    risk = 2.0 * atr
+    s = 1 if side == 'LONG' else -1
+    entry_time = t_open + timedelta(hours=1)
+    deadline = entry_time + timedelta(hours=config.ENTRY_WINDOW_HOURS)
+    return {'id': f'{sym}-{t_open:%Y%m%d%H}', 'symbol': sym, 'base': base, 'tick': tick, 'futures': futures,
+            'side': side, 'signal_time': t_open.isoformat(), 'entry_time': entry_time.isoformat(),
+            'entry': close, 'atr': atr, 'sl': close - s * risk,
+            'tp': [close + s * k * risk for k in (1, 2, 3)], 'edge': edge,
+            'hits': 0, 'remaining': 1.0, 'realized_R': 0.0, 'bars': 0, 'last_checked': t_open.isoformat(),
+            'min_notional': min_notional, 'step_size': step_size, 'price_scale': price_scale or 1,
+            'entry_fut': entry_fut, 'model_version': model_version,
+            'exit_plan': exit_plan or config.DEFAULT_EXIT_PLAN,
+            'risk_pct_at_entry': config.RISK_PCT,
+            # user layer
+            'user_status': 'pending', 'entry_deadline': deadline.isoformat(),
+            'user_exit_price': None, 'user_exit_reason': None, 'user_R': None,
+            'user_taken_at': None, 'user_closed_at': None,
+            'user_banked_R': 0.0, 'user_banked_frac': 0.0, 'user_plan_legs_done': [],
+            'message_id': None, 'message_text': None, 'msgs': {},
+            'reminder_48h_sent': False}
+
+
+def _futures_anchor(sig):
+    """The displayed/sized entry, SL and TP1-3: anchored to the live futures price captured at
+    signal time (sig['entry_fut']) rather than assumed from the spot close - SL/TP are

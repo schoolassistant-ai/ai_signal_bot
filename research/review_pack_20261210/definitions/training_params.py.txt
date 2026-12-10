@@ -1,0 +1,8 @@
+
+# ---- train_futures.py lines 49-54 ----
+PARAMS = dict(objective='regression', learning_rate=0.03, num_leaves=15, min_data_in_leaf=5000, feature_fraction=0.7,
+              bagging_fraction=0.5, bagging_freq=1, lambda_l2=10, verbose=-1, num_threads=2, seed=7)
+ROUNDS = 150
+STRIDE = 3
+SL_ATR, TP_ATR, MAX_HOLD_H, QUANTILE = 2.0, [2.0, 4.0, 6.0], 48, 0.95
+

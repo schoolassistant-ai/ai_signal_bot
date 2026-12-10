@@ -1,0 +1,27 @@
+id,title,status,verdict,opened,decided
+T2.0,Exit potential (oracle upper bound),DONE,oracle (upper bound) uplift +0.846 R,2026-11-17,2026-11-17
+T2.1,Exit rules a1-b6 and exposure rules c1-c2,DONE,exit rules NO EVIDENCE; half size for the 4th / 5th same-side position IMPROVEMENT,2026-11-17,2026-11-17
+B1,SL management s1-s5,DONE,NO EVIDENCE,2026-11-18,2026-11-18
+B2,Macro events FOMC/CPI/NFP,DONE,NO EVIDENCE,2026-11-18,2026-11-18
+B3,Concentration control h1-h3,DONE,NO EVIDENCE,2026-11-19,2026-11-19
+R0,Market-relative model feasibility (T1.7r),DONE,STOP: net decile spread not > 0 with t >= 2,2026-11-19,2026-11-19
+L0,Archive listing probe (futures data coverage),DONE,data coverage table,2026-12-02,2026-12-02
+GATE0-PIT,Point-in-time universe re-print,DONE,point-in-time mean +0.111 R vs +0.153 on the survivor list; lb95 +0.015,2026-12-03,2026-12-04
+S0L,Selection label = live CURRENT plan,DONE,NO EVIDENCE,2026-12-04,2026-12-05
+BATCH1-PIT,B1/B2/B3 re-run on PIT,DONE,no pass,2026-12-05,2026-12-05
+EQSTOP,Equity-stop frequency study (report only),DONE,descriptive,2026-12-05,2026-12-05
+P-SERIES,"P7 seed bagging, P4, P3, P5 on PIT",DONE,NO EVIDENCE (7 comparisons),2026-11-24,2026-12-05
+S1,Market-neutral books (PIT),DROPPED,not read (0 pairs),2026-12-05,2026-12-07
+RM1,Unified risk manager sizing overlay,DONE,NO EVIDENCE (Holm p 0.79),2026-12-05,2026-12-07
+UNIVERSE-EXCL,Research-universe exclusion E1-E3,DONE,current research control; stressed lb95 of its mean R -0.0117,2026-12-07,2026-12-07
+R-MODEL,"R-model regime, 48 h market direction (PIT)",DONE,"NOT PASSED (AUC 0.5247, t 1.34)",2026-12-05,2026-12-07
+EXIT-MODEL,Exit model X1 learned reviewer (+H1-H3 report only),DONE,"NOT PASSED (IC +0.036, t 1.34)",2026-12-06,2026-12-07
+I-001,Concentration-only sizing (beta),DONE,NO EVIDENCE (Holm p 0.66),2026-12-06,2026-12-07
+I-002,Direction-only (BTC/ETH/basket on the market signal),PARKED,not run,2026-12-06,2026-12-07
+S7,Futures-data features and rules (draft),DRAFT,"draft, not run",2026-12-02,
+S4,Limit-entry model,DROPPED,not run,2026-12-01,2026-12-07
+TOURNAMENT,Shadow tournament plumbing,DROPPED,not run,2026-12-01,2026-12-07
+AUTOPILOT,"Research autopilot (""brain"") design",FROZEN,"(process design, not a test)",2026-12-07,
+FUT1,fut1 futures challenger (shadow vs live model),DROPPED,shadow challenger vs live model: -0.56 R over 528 h,2026-11-11,2026-12-08
+R-MODEL-V3,R-model v3: + funding / premium / OI (archive),FROZEN,not run,2026-12-08,
+S0-PANEL,S0 + BTC / ETH multi-horizon panel (model features),PREREG FROZEN,IMPROVEMENT NO EVIDENCE (paired difference -0.116 R),2026-12-08,

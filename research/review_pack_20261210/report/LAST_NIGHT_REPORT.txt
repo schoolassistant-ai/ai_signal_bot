@@ -1,0 +1,122 @@
+Run of 2026-12-09 18:22 UTC, report only, code 4f41149b (train_q95 walk-forward, window parity, G-PANEL, PIT membership). Copied from the trainer's log.
+
+monthly job finished: report_only REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published): === T1.5 SPOT xs1-ref WALK-FORWARD REPORT ===
+189 coins
+train_q95 thresholds, purge>=48h, quarterly folds, vol24 >= 5M$ tier, portfolio cap 5, risk 0.25%/trade, label cost 0.0008
+PORTFOLIO n=2643 meanR=+0.098 SE=0.026 win=42% PF=1.17 /mo=110.5 maxDD=-14.3% maxDD(MTM)=-14.0% return=+88% Calmar=6.327
+by half: 2024H2: n=97 0.1138 | 2025H1: n=625 0.1038 | 2025H2: n=564 0.1405 | 2026H1: n=763 0.0574 | 2026H2: n=594 0.1017
+long/short: long: n=1223 0.0266 | short: n=1420 0.1598
+folds: 1: thrL 0.274 thrS 0.410 rate 0.1037 | 2: thrL 0.262 thrS 0.407 rate 0.0778 | 3: thrL 0.269 thrS 0.415 rate 0.0901 | 4: thrL 0.262 thrS 0.360 rate 0.107 | 5: thrL 0.237 thrS 0.339 rate 0.1471 | 6: thrL 0.181 thrS 0.333 rate 0.0984 | 7: thrL 0.165 thrS 0.320 rate 0.1152 | 8: thrL 0.154 thrS 0.299 rate 0.0951
+LIVE SETUP (descriptive, not a verdict): the walk-forward signals (vol24 >= 5M$) traded like the live bot: plan TP1, cap 5, one position per coin, label cost; 3833 trades (160.3/month), mean R +0.049 (SE 0.016), win 56 %, c2 halved 2150 of them
+  risk 0.35% per trade, c2 on: return +55.3 %, maxDD realised -14.6 %, MTM maxDD -15.1 % (equity %; the bot's equity stop is 15 %)
+  risk 0.35% per trade, c2 off: return +88.3 %, maxDD realised -19.1 %, MTM maxDD -19.5 % (equity %; the bot's equity stop is 15 %)
+  risk 0.25% per trade, c2 on: return +37.3 %, maxDD realised -10.7 %, MTM maxDD -11.0 % (equity %; the bot's equity stop is 15 %)
+  risk 0.25% per trade, c2 off: return +57.9 %, maxDD realised -14.0 %, MTM maxDD -14.3 % (equity %; the bot's equity stop is 15 %)
+DECISION TABLE (descriptive, not a verdict) - the LIVE SPOT setup: the xs1 walk-forward signals (vol24 >= 5M$, 88651 signals), cap 5, one position per coin, label cost, plan legs without maker rebate. Per cell: compounded return | MTM maxDD in equity % (peak to trough) | worst equity vs the START | the date the bot's 15 % stop (equity below 85 % of the START baseline) would FIRST have fired | the date the drawdown from the PEAK first exceeded 15 %.
+-- plan TP1: 3833 trades (160.3/month), mean R +0.049, c2 halves 2150 of them --
+  TP1     c2 on  risk 0.25%: return    +37.3 % | MTM maxDD  -11.0 % | worst vs start   -2.0 % | STOP first never | DD>15 % from peak first never
+  TP1     c2 on  risk 0.35%: return    +55.3 % | MTM maxDD  -15.1 % | worst vs start   -2.8 % | STOP first never | DD>15 % from peak first 2026-08-13
+  TP1     c2 on  risk  0.5%: return    +86.1 % | MTM maxDD  -20.8 % | worst vs start   -3.9 % | STOP first never | DD>15 % from peak first 2026-02-05
+  TP1     c2 on  risk 0.75%: return   +148.8 % | MTM maxDD  -29.6 % | worst vs start   -5.9 % | STOP first never | DD>15 % from peak first 2025-03-06
+  TP1     c2 on  risk    1%: return   +228.3 % | MTM maxDD  -37.5 % | worst vs start   -7.8 % | STOP first never | DD>15 % from peak first 2024-12-16
+  TP1     c2 off risk 0.25%: return    +57.9 % | MTM maxDD  -14.3 % | worst vs start   -3.5 % | STOP first never | DD>15 % from peak first never
+  TP1     c2 off risk 0.35%: return    +88.3 % | MTM maxDD  -19.5 % | worst vs start   -4.9 % | STOP first never | DD>15 % from peak first 2026-02-05
+  TP1     c2 off risk  0.5%: return   +143.6 % | MTM maxDD  -26.7 % | worst vs start   -7.0 % | STOP first never | DD>15 % from peak first 2025-02-28
+  TP1     c2 off risk 0.75%: return   +267.2 % | MTM maxDD  -37.3 % | worst vs start  -10.4 % | STOP first never | DD>15 % from peak first 2024-12-15
+  TP1     c2 off risk    1%: return   +440.9 % | MTM maxDD  -47.1 % | worst vs start  -13.6 % | STOP first never | DD>15 % from peak first 2024-12-14
+-- plan TP2: 2643 trades (110.5/month), mean R +0.071, c2 halves 1438 of them --
+  TP2     c2 on  risk 0.25%: return    +41.4 % | MTM maxDD   -9.4 % | worst vs start   -2.8 % | STOP first never | DD>15 % from peak first never
+  TP2     c2 on  risk 0.35%: return    +61.9 % | MTM maxDD  -12.9 % | worst vs start   -3.9 % | STOP first never | DD>15 % from peak first never
+  TP2     c2 on  risk  0.5%: return    +97.7 % | MTM maxDD  -18.1 % | worst vs start   -5.6 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP2     c2 on  risk 0.75%: return   +173.0 % | MTM maxDD  -26.1 % | worst vs start   -8.2 % | STOP first never | DD>15 % from peak first 2025-02-25
+  TP2     c2 on  risk    1%: return   +272.7 % | MTM maxDD  -33.5 % | worst vs start  -10.9 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP2     c2 off risk 0.25%: return    +58.5 % | MTM maxDD  -13.1 % | worst vs start   -4.2 % | STOP first never | DD>15 % from peak first never
+  TP2     c2 off risk 0.35%: return    +89.4 % | MTM maxDD  -17.9 % | worst vs start   -5.8 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP2     c2 off risk  0.5%: return   +146.1 % | MTM maxDD  -24.8 % | worst vs start   -8.3 % | STOP first never | DD>15 % from peak first 2025-02-25
+  TP2     c2 off risk 0.75%: return   +274.8 % | MTM maxDD  -35.1 % | worst vs start  -12.2 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP2     c2 off risk    1%: return   +459.4 % | MTM maxDD  -44.3 % | worst vs start  -15.9 % | STOP first 2024-12-18 | DD>15 % from peak first 2024-12-15  <-- crosses the 15 % stop
+-- plan TP3: 2288 trades (95.7/month), mean R +0.080, c2 halves 1230 of them --
+  TP3     c2 on  risk 0.25%: return    +37.7 % | MTM maxDD   -7.4 % | worst vs start   -3.0 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 on  risk 0.35%: return    +56.0 % | MTM maxDD  -10.2 % | worst vs start   -4.2 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 on  risk  0.5%: return    +87.4 % | MTM maxDD  -14.3 % | worst vs start   -6.0 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 on  risk 0.75%: return   +151.8 % | MTM maxDD  -20.7 % | worst vs start   -8.9 % | STOP first never | DD>15 % from peak first 2025-02-25
+  TP3     c2 on  risk    1%: return   +234.2 % | MTM maxDD  -26.6 % | worst vs start  -11.7 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP3     c2 off risk 0.25%: return    +56.1 % | MTM maxDD  -10.4 % | worst vs start   -4.4 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 off risk 0.35%: return    +85.4 % | MTM maxDD  -14.3 % | worst vs start   -6.2 % | STOP first never | DD>15 % from peak first never
+  TP3     c2 off risk  0.5%: return   +138.6 % | MTM maxDD  -19.8 % | worst vs start   -8.7 % | STOP first never | DD>15 % from peak first 2025-02-24
+  TP3     c2 off risk 0.75%: return   +257.3 % | MTM maxDD  -28.3 % | worst vs start  -12.8 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP3     c2 off risk    1%: return   +424.1 % | MTM maxDD  -36.0 % | worst vs start  -16.7 % | STOP first 2024-12-18 | DD>15 % from peak first 2024-12-15  <-- crosses the 15 % stop
+-- plan CURRENT: 2288 trades (95.7/month), mean R +0.097, c2 halves 1230 of them --
+  CURRENT c2 off risk    1%: return   +632.5 % | MTM maxDD  -43.1 % | worst vs start  -18.5 % | STOP first 2024-12-18 | DD>15 % from peak first 2024-12-15  <-- crosses the 15 % stop
+EXIT_PLAN_STATS (report only; the SAME taken trades as the decision table above: cap 5, one position per coin, label cost, no maker rebate). n | win % (R > 0) | mean R | median R are PER TRADE and do NOT include the c2 halving (c2 only scales the size of the 4th/5th same-direction trade; it cannot change a trade's R) and do not depend on the risk per trade; 'mean R c2-weighted' = sum(w*R)/sum(w) with the c2 sizes (c2 on). The table's 'c2 off' rows are the live setup (c2 off); every c2-off row has these n / win / mean / median.
+  CURRENT c2 on  risk 0.25%: return    +47.6 % | MTM maxDD   -8.9 % | worst vs start   -3.5 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 on  risk 0.35%: return    +71.6 % | MTM maxDD  -12.2 % | worst vs start   -4.8 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 on  risk  0.5%: return   +114.0 % | MTM maxDD  -17.1 % | worst vs start   -6.8 % | STOP first never | DD>15 % from peak first 2025-03-28
+  CURRENT c2 on  risk 0.75%: return   +205.1 % | MTM maxDD  -24.6 % | worst vs start  -10.1 % | STOP first never | DD>15 % from peak first 2025-02-18
+  CURRENT c2 on  risk    1%: return   +327.8 % | MTM maxDD  -31.5 % | worst vs start  -13.3 % | STOP first never | DD>15 % from peak first 2024-12-18
+  CURRENT c2 off risk 0.25%: return    +71.8 % | MTM maxDD  -13.0 % | worst vs start   -4.9 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 off risk 0.35%: return   +111.5 % | MTM maxDD  -17.7 % | worst vs start   -6.9 % | STOP first never | DD>15 % from peak first 2025-02-28
+  CURRENT c2 off risk  0.5%: return   +186.6 % | MTM maxDD  -24.4 % | worst vs start   -9.7 % | STOP first never | DD>15 % from peak first 2025-02-20
+  CURRENT c2 off risk 0.75%: return   +364.8 % | MTM maxDD  -34.4 % | worst vs start  -14.2 % | STOP first never | DD>15 % from peak first 2024-12-18
+  TP1     n=3833 | win 55.5 % | mean R +0.049 | median R +0.894 | mean R c2-weighted +0.047
+  TP2     n=2643 | win 44.5 % | mean R +0.071 | median R -0.057 | mean R c2-weighted +0.073
+  TP3     n=2288 | win 43.7 % | mean R +0.080 | median R -0.389 | mean R c2-weighted +0.078
+  CURRENT n=2288 | win 41.9 % | mean R +0.097 | median R -1.028 | mean R c2-weighted +0.095
+c2 OFF at risk 0.35 % (the live setting; rows repeated from the table above):
+  TP1     c2 off risk 0.35%: return +88.3 % | MTM maxDD -19.5 % | worst vs start -4.9 % | STOP first never | DD>15 % from peak first 2026-02-05
+  TP2     c2 off risk 0.35%: return +89.4 % | MTM maxDD -17.9 % | worst vs start -5.8 % | STOP first never | DD>15 % from peak first 2026-02-11
+  TP3     c2 off risk 0.35%: return +85.4 % | MTM maxDD -14.3 % | worst vs start -6.2 % | STOP first never | DD>15 % from peak first never
+  CURRENT c2 off risk 0.35%: return +111.5 % | MTM maxDD -17.7 % | worst vs start -6.9 % | STOP first never | DD>15 % from peak first 2025-02-28
+GATE 0 NUMBERS - arm PIT (CURRENT plan, taken trades, c2 off; descriptive; S-5 / S-30 charge the dead-pair forced close an extra 5 % / 30 % adverse move and are NEVER part of the verdict):
+  base  n=2288 meanR=0.0971 dayblockSE=0.0477 lb95=0.0036 halves+ 5/5 by half {'2024H2': 0.0138, '2025H1': 0.0633, '2025H2': 0.1178, '2026H1': 0.1007, '2026H2': 0.1239} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-5   n=2288 meanR=0.0971 dayblockSE=0.0477 lb95=0.0036 halves+ 5/5 by half {'2024H2': 0.0138, '2025H1': 0.0633, '2025H2': 0.1178, '2026H1': 0.1007, '2026H2': 0.1239} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+  S-30  n=2288 meanR=0.0971 dayblockSE=0.0477 lb95=0.0036 halves+ 5/5 by half {'2024H2': 0.0138, '2025H1': 0.0633, '2025H2': 0.1178, '2026H1': 0.1007, '2026H2': 0.1239} | forced closes: n=0 meanR=None share of losses -0.0 % (of that sensitivity's loss total) | entries already in padding: 0
+GATE0_JSON {"arm": "PIT", "g0": {"S-30": {"by_half": {"2024H2": 0.0138, "2025H1": 0.0633, "2025H2": 0.1178, "2026H1": 0.1007, "2026H2": 0.1239}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 5, "lb95": 0.0036, "mean_R": 0.0971, "n": 2288, "se_day": 0.0477}, "S-5": {"by_half": {"2024H2": 0.0138, "2025H1": 0.0633, "2025H2": 0.1178, "2026H1": 0.1007, "2026H2": 0.1239}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 5, "lb95": 0.0036, "mean_R": 0.0971, "n": 2288, "se_day": 0.0477}, "base": {"by_half": {"2024H2": 0.0138, "2025H1": 0.0633, "2025H2": 0.1178, "2026H1": 0.1007, "2026H2": 0.1239}, "forced": {"entry_in_padding": 0, "mean_R": null, "n": 0, "share_of_losses_pct": -0.0}, "halves_n": 5, "halves_pos": 5, "lb95": 0.0036, "mean_R": 0.0971, "n": 2288, "se_day": 0.0477}}}
+WINDOW PARITY (report only; Lane Q L2 / Lane A live parity check 2026-12-09): 600 random training rows of 143 coins, features recomputed on the last W bars ending at the row (W = 1500, 2500, 4000; live = 2500) vs the full-history row; "differs" = relative difference > 0.001; the cross-sectional columns are taken from the training row
+W = 1500: 5 of 57 features differ on at least one row:
+  h12_dist_ema50 differs on 94.8% of 600 rows, max rel diff 0.522, p99 0.131
+  h12_st_age     differs on 24.7% of 600 rows, max rel diff 0.4339, p99 0.294
+  h12_adx        differs on 28.3% of 600 rows, max rel diff 0.03788, p99 0.0096
+  h12_ret6       differs on 0.2% of 600 rows, max rel diff 0.0033, p99 0.00023
+  h12_rsi14      differs on 0.2% of 600 rows, max rel diff 0.001366, p99 0.00048
+  champion score |p(window) - p(full)|: long median 0.0000, p95 0.0139, max 0.0374, 18 rows > 0.02; short median 0.0000, p95 0.0129, max 0.0782, 18 rows > 0.02; above-threshold flips: long 1 of 600 rows, short 1 of 600 rows (thr L 0.177, S 0.240)
+W = 2500: 2 of 57 features differ on at least one row:
+  h12_st_age     differs on 4.3% of 600 rows, max rel diff 2.614, p99 0.106
+  h12_dist_ema50 differs on 25.7% of 600 rows, max rel diff 0.0229, p99 0.00392
+  champion score |p(window) - p(full)|: long median 0.0000, p95 0.0000, max 0.0359, 6 rows > 0.02; short median 0.0000, p95 0.0000, max 0.0426, 2 rows > 0.02; above-threshold flips: long 0 of 600 rows, short 0 of 600 rows (thr L 0.177, S 0.240)
+W = 4000: 1 of 57 features differ on at least one row:
+  h12_st_age     differs on 0.5% of 600 rows, max rel diff 0.02131, p99 4.55e-08
+  champion score |p(window) - p(full)|: long median 0.0000, p95 0.0000, max 0.0000, 0 rows > 0.02; short median 0.0000, p95 0.0000, max 0.0000, 0 rows > 0.02; above-threshold flips: long 0 of 600 rows, short 0 of 600 rows (thr L 0.177, S 0.240)
+WINDOW PARITY: done in 146 s
+G-PANEL (report only; PREREG_DRAFT_S0_BTC_PANEL): S0 + 12 market columns (btc_ret1, btc_ret2, btc_ret6, btc_d_ema50d, btc_d_ema200d, eth_ret1, eth_ret2, eth_ret6, eth_ret24, eth_ret168, xs_up1, xs_up4) vs the same recipe refitted WITHOUT them; F0x (PIT + exclusion), 8 windows x seeds 7, 11, 13, stress 0.03 R; full walk-forward span of window 0 / seed 7 for the paired gate
+  NaN share of the daily-EMA columns over the training rows (the early rows have no 200 completed days yet): btc_d_ema50d 3.2%, btc_d_ema200d 15.8%
+  base: arm mean R -0.0165 (n 1682, lb95 -0.1197) vs control +0.0995 (n 2288, lb95 +0.0059); paired diff -0.1159 (SE 0.0653, t -1.777, lb95 -0.2414, hi95 0.0143)
+    IMPROVEMENT criteria: i diff >= +0.02 R: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO | ii lb95 of the paired difference > 0 (7-day block bootstrap): NO | seeds 11 / 13: the 8-window mean difference has seed 7's sign: yes
+  stress: arm mean R -0.0344 (n 1682, lb95 -0.1386) vs control +0.0827 (n 2288, lb95 -0.0117); paired diff -0.1172 (SE 0.0659, t -1.779, lb95 -0.2436, hi95 0.0143)
+    IMPROVEMENT criteria: i diff >= +0.02 R: NO | iii MTM maxDD at 0.35 % not worse by > 1 point: NO | iv diff > 0 in >= 4 of 5 half-years: NO | v not negative on long and on short: NO | vii trades/month not reduced by > 30 %: yes | viii beats the control in >= 6 of 8 windows: NO | ii lb95 of the paired difference > 0 (7-day block bootstrap): NO | seeds 11 / 13: the 8-window mean difference has seed 7's sign: yes
+  seed 7 per window (arm - control mean R, base): -0.1159 -0.1271 -0.1461 -0.0956 -0.1277 -0.1334 -0.0560 -0.1335
+  seed 11 per window (arm - control mean R, base): -0.1957 -0.1206 -0.1408 -0.1036 -0.0828 -0.1257 -0.0565 -0.1177
+  seed 13 per window (arm - control mean R, base): -0.0940 -0.1486 -0.1190 -0.0981 -0.1039 -0.1838 -0.1493 -0.1275
+  per window seed 7 (stress): -0.1172 -0.1283 -0.1474 -0.0965 -0.1288 -0.1346 -0.0564 -0.1347
+  report only: share of the total gain on the 12 G-PANEL columns (all arm fits, summed): long model 0.5332, short model 0.5065
+  R-0 shuffled-target refit 1/3: arm(shuffled) - control -0.1472 (SE 0.0575), tolerance 0.1725 -> OK
+  R-0 shuffled-target refit 2/3: arm(shuffled) - control -0.1983 (SE 0.0555), tolerance 0.1665 -> OK
+  R-0 shuffled-target refit 3/3: arm(shuffled) - control -0.1849 (SE 0.0579), tolerance 0.1737 -> OK
+G-PANEL VERDICT: IMPROVEMENT NO EVIDENCE
+BATCH 2: skipped (default off; MONTHLY_BATCH2=true runs it)
+PIT UNIVERSE (point-in-time, rule of PREREG_GATE0_PIT): 724 candidate pairs, 68 excluded bases, 189 pairs ever a member, 25 ended before the end of the window (padded flat), 2 skipped by the data rules
+  2023-07-01: ranked 64, kept 63 members, 21 in today's 64-list; DROPPED by the SV data rules: TOMOUSDT (only 1851 bars)
+  2023-10-01: ranked 64, kept 63 members, 24 in today's 64-list, 20 new / 20 out; DROPPED by the SV data rules: TOMOUSDT (only 1851 bars)
+  2024-01-01: ranked 64, kept 63 members, 23 in today's 64-list, 18 new / 18 out; DROPPED by the SV data rules: STRAXUSDT (0.69 % of the hourly bars are missing)
+  2024-04-01: ranked 64, kept 64 members, 28 in today's 64-list, 16 new / 15 out
+  2024-07-01: ranked 64, kept 64 members, 28 in today's 64-list, 17 new / 17 out
+  2024-10-01: ranked 64, kept 64 members, 32 in today's 64-list, 13 new / 13 out
+  2025-01-01: ranked 64, kept 64 members, 34 in today's 64-list, 13 new / 13 out
+  2025-04-01: ranked 64, kept 64 members, 34 in today's 64-list, 11 new / 11 out
+  2025-07-01: ranked 64, kept 64 members, 34 in today's 64-list, 10 new / 10 out
+  2025-10-01: ranked 64, kept 64 members, 37 in today's 64-list, 9 new / 9 out
+  2026-01-01: ranked 64, kept 64 members, 39 in today's 64-list, 12 new / 12 out
+  2026-04-01: ranked 64, kept 64 members, 41 in today's 64-list, 9 new / 9 out
+  2026-07-01: ranked 64, kept 64 members, 40 in today's 64-list, 10 new / 10 out
+  2026-10-01: ranked 64, kept 64 members, 38 in today's 64-list, 13 new / 13 out
+  ended pairs: AGIXUSDT@2024-07-01, AKROUSDT@2024-12-25, BAKEUSDT@2025-09-17, BLZUSDT@2024-12-25, BNXUSDT@2025-03-18, EOSUSDT@2025-05-26, FTMUSDT@2025-01-13, HIGHUSDT@2026-06-19, HOOKUSDT@2026-04-01, LINAUSDT@2025-03-28, LOOMUSDT@2024-08-26, MATICUSDT@2024-09-10, MKRUSDT@2025-09-15, NFPUSDT@2026-07-10, OMUSDT@2026-03-02, RDNTUSDT@2026-04-01, RNDRUSDT@2024-07-22, STGUSDT@2026-10-06, STMXUSDT@2025-02-24, STORJUSDT@2026-09-03, SXPUSDT@2026-04-01, TONUSDT@2026-06-30, UNFIUSDT@2024-11-06, WAVESUSDT@2024-06-17, XMRUSDT@2024-02-20

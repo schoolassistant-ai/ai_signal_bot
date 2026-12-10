@@ -1,0 +1,14 @@
+id,date,tested,verdict_or_result
+I-001,2026-12-06,Position size by market concentration (beta 0 / 0.15 / 0.3),NO EVIDENCE. Holm p 0.66; maxDD -16.7 vs -17.1 %; return +108.2 vs +109.7 %; 24 windows
+I-002,2026-12-06,Trade BTC / ETH / an equal-weight basket on the market-direction signal,NOT RUN (parked)
+I-003,2026-12-08,"Re-entry on the same coin and side within 6 / 12 / 24 / 48 h after a stop (look, 639 simulated trades)","24 h: n 65, mean -0.312 R vs +0.098 for others, difference -0.410, t -2.35; 6 / 12 / 48 h: t -1.3 / -2.0 / -1.7"
+I-004,2026-12-08,"Entries after a large BTC 1 h move, and against a BTC turn (look)","24 cells, |t| <= 1.4 except cells with n 5-6. CLOSED"
+I-005,2026-12-08,Alignment with BTC daily EMA trend (look),BTC vs daily EMA200: aligned n 260 mean -0.080 vs counter n 379 +0.150 (t -1.18); EMA50 + EMA200 + 168 h: aligned n 137 -0.056 vs counter n 191 +0.245 (t -0.59). CLOSED
+I-006,2026-12-08,"12 BTC / ETH / breadth features added to the model, vs the same recipe without them (walk-forward, 8 windows x 3 seeds)","IMPROVEMENT NO EVIDENCE. Paired difference -0.116 R (base) and -0.117 R (stress), t -1.78; arm stressed lb95 of mean R -0.139 vs control -0.012; 24 of 24 window x seed differences negative; shuffled-target check passed. CLOSED"
+I-007,2026-12-08,Stop and targets at swing highs / lows,NOT RUN (queued)
+A-2026-12-01,2026-12-09,No re-entry on a coin and side for 24 h after a stop (pre-registered),"FROZEN, not yet run"
+I-008,2026-12-09,"Pause one side after 2 / 3 / 4 consecutive stops for 6 / 12 / 24 h (look, portfolio re-run)",9 cells: difference -4.0 to +0.15 R per month vs a base of +5.2; |t| <= 1.0. CLOSED
+I-009,2026-12-09,"At most 2 / 3 / 4 positions on one side, or half size from the 2nd (look)","-4.39 / -2.42 / +0.95 R per month, half size -1.63; |t| <= 0.8. CLOSED"
+I-010,2026-12-09,Stop width 2.5 / 3 / 4 ATR at the same R risk (look),"+1.27 / +1.87 / -2.89 R per month (t 0.4 / 0.5 / -0.6); stressed +1.89 / +2.83 / -1.62. Of stopped trades, 10 % later reached TP1 within 48 h (base rate 35 %). 3 ATR pre-registration drafted, not frozen"
+I-011,2026-12-09,Time exit 72 h / 96 h instead of 48 h (look),+1.10 / +0.85 R per month (t 0.25 / 0.18). No pre-registration
+I-012,2026-12-09,Combination of entry filters,NOT RUN (registered only)
