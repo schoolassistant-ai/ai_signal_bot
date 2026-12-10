@@ -154,7 +154,7 @@ def rr_criteria(sa, sc, boot, holm_ok, windows, seed_means):
     ca, cc = sa['cells'][S1.CELL], sc['cells'][S1.CELL]
     ratio = lambda c: c['return_pct'] / max(abs(c['maxdd_mtm_pct']), 1e-9)
     means = list(seed_means.values())
-    return {'MTM maxDD at 0.35 % better by >= 2 points': ca['maxdd_mtm_pct'] - cc['maxdd_mtm_pct'] >= RR_DD_PTS,
+    return {'MTM maxDD at 0.35 % better by >= 2 points': round(ca['maxdd_mtm_pct'] - cc['maxdd_mtm_pct'], 2) >= RR_DD_PTS,
             'mean-R paired diff >= -0.01 R': boot['diff'] is not None and boot['diff'] >= RR_MIN_DIFF,
             'lb95 of the paired diff > -0.03 R': boot['lo95'] is not None and boot['lo95'] > RR_LB,
             'return / maxDD better': ratio(ca) > ratio(cc),

@@ -1220,6 +1220,12 @@ def test_selection_risk_reduction_rule():
     bad = SP.rr_criteria(cell(-13.5, 40.0), cell(-15.0, 60.0), dict(diff=-0.02, lo95=-0.05), False, [1.0] * 5 + [-1.0] * 3, {7: 1.0, 11: -0.5, 13: 2.0})
     assert [v for k, v in bad.items() if k != 'trades/month not reduced by > 30 %'] == [False] * 7, bad
     assert SP.PREREG_FROZEN == '2026-12-10'
+    exact = SP.rr_criteria(cell(-13.01, 60.0), cell(-15.01, 60.0), boot, True, [1.0] * 8, {7: 1.0})
+    assert exact['MTM maxDD at 0.35 % better by >= 2 points']                # exactly 2.00 points passes
+    h = np.arange(0, 4000, 20, dtype=np.int64)
+    book = lambda R: dict(sig=dict(h=h), sim=dict(R=R, hold=np.full(len(h), 10)), tk=np.arange(len(h)))
+    mild, deep = book(np.where(np.arange(len(h)) % 2, 1.5, -1.0)), book(np.where(np.arange(len(h)) % 2, 1.5, -3.0))
+    assert SP.maxdd_p(mild, deep, 4000) < 0.05 and SP.maxdd_p(deep, mild, 4000) > 0.95      # small p = the arm's drawdown is smaller
 
 
 def test_selection_switch_pin_and_default_off():
