@@ -60,3 +60,14 @@ LOW tier: new standalone file/service, no key at all (public endpoints only), im
 
 ## 8. Open questions for Ahmed (universe and 1-minute depth: decided 2026-12-01)
 - OK that the ratio/OI history before the start date is limited to Binance's ~30 days?
+
+## Known gaps (recorder's own files)
+Open interest is missing for three hours; premium and universe were saved. Each time a master push redeployed the service in the first minutes of the hour, while the OI loop was running, and the new container waited for the next hour. The hour has no manifest entry (no gap rows).
+
+| Hour (UTC) | Redeploy |
+|---|---|
+| 2026-12-08 09:00 | 09:03 |
+| 2026-12-09 17:00 | 17:02 |
+| 2026-12-10 06:00 | 06:02 |
+
+Since A63 a startup catch-up records the current hour if it is not complete. `tools/futrec_backfill_oi.py` can fill the three hours into a separate `oi_backfill` series (5-minute point at HH:00 from openInterestHist, marked `backfill`, not the same measurement as the recorder's sample; a reader opts in). Binance serves about 30 days: run it before about 2027-01-07. Not run yet.

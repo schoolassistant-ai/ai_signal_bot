@@ -36,6 +36,7 @@ WEIGHT_PAUSE_FRAC = 0.5                    # the design's budget: pause at 50 % 
 SYMBOL_RE = re.compile(r'^[A-Z0-9]{1,20}USDT$')
 ALWAYS = ('BTCUSDT', 'ETHUSDT')
 OI_GAP_S = 0.5
+CATCHUP_MARGIN_S = 600               # no startup catch-up when the next scheduled run is closer than this (a long cycle must not swallow it)
 
 
 def _env(name, default):
@@ -401,8 +402,20 @@ class Recorder:
         t = base + offset_s()
         return t if t > now else t + 3600
 
+    def catch_up(self):
+        """At startup: a redeploy / crash mid-hour leaves the current hour unrecorded, so record it now (cycle() skips a complete hour). Never raises."""
+        try:
+            now = self.clock()
+            if now >= (now - now % 3600) + offset_s() and self.next_at(now) - now >= CATCHUP_MARGIN_S:
+                if self.cycle(now) is not None:
+                    log.info('futrec: startup catch-up recorded the %s:00 UTC hour', _hh(now))
+        except Exception as e:  # noqa: BLE001
+            log.warning('futrec: startup catch-up failed (%s)', e.__class__.__name__)
+
     def run(self):
         log.info('futrec: recording to %s (min volume %.0f, offset %.0f s)', self.root, self.floor, offset_s())
+        if not self.stop.is_set():
+            self.catch_up()
         while not self.stop.is_set():
             now = self.clock()
             at = max(self.next_at(now), self.f.ban_until)

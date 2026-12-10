@@ -157,3 +157,66 @@ def test_next_at_is_the_next_hour_offset(tmp_path, monkeypatch):
     r, _ = rec(tmp_path, Fake([]))
     base = T0 - 75
     assert r.next_at(base + 10) == base + 75 and r.next_at(base + 100) == base + 3675
+
+
+# ---------------------------------------------------------------- A63: startup catch-up and the OI backfill tool
+def test_startup_catch_up_records_an_incomplete_current_hour_once(tmp_path, monkeypatch):
+    monkeypatch.delenv('FUTREC_OFFSET_S', raising=False)
+    fake = Fake(_tick(BTCUSDT=1e9, ETHUSDT=1e9))
+    r, c = rec(tmp_path, fake, now=T0 + 120)                       # HH:03, the old instance died mid-hour
+    r.catch_up()
+    assert futrec.load_manifest(str(tmp_path), T0)['hours'][futrec._hh(T0)]['complete']
+    n = len(fake.calls)
+    r.catch_up()                                                   # a second restart: the hour is complete, nothing is fetched
+    assert len(fake.calls) == n
+
+
+@pytest.mark.parametrize('off', [-45, 3600 - 75 - 100])            # before the offset; too close to the next run
+def test_startup_catch_up_leaves_the_scheduled_run_alone(tmp_path, monkeypatch, off):
+    monkeypatch.delenv('FUTREC_OFFSET_S', raising=False)
+    fake = Fake(_tick(BTCUSDT=1e9))
+    r, _c = rec(tmp_path, fake, now=T0 + off)
+    r.catch_up()
+    assert fake.calls == []
+
+
+def _tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('futrec_backfill_oi', os.path.join(os.path.dirname(futrec.__file__), 'tools', 'futrec_backfill_oi.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class Hist:
+    def __init__(self, hour):
+        self.hour, self.calls = hour, 0
+
+    def get(self, path, params=None):
+        self.calls += 1
+        if params['symbol'] == 'BBBUSDT':
+            return []
+        return [dict(symbol=params['symbol'], sumOpenInterest='5', sumOpenInterestValue='50', timestamp=self.hour * 1000)]
+
+
+def test_the_backfill_writes_a_separate_marked_series_and_touches_nothing_else(tmp_path):
+    t = _tool()
+    hour = T0 - T0 % 3600
+    root = str(tmp_path)
+    futrec.write_part(root, 'premium', hour, [dict(symbol='AAAUSDT'), dict(symbol='BBBUSDT')])
+    h = Hist(hour)
+    assert t.backfill_hour(root, hour, h, write=False) == 'would fetch 2 coins' and h.calls == 0
+    before = sorted(os.listdir(root))
+    assert t.backfill_hour(root, hour, h, write=True, sleep=lambda s: None).startswith('written: 2 rows, 1 gaps')
+    assert sorted(os.listdir(root)) == sorted(before + ['oi_backfill'])          # no manifest, no oi series
+    d = os.path.join(root, 'oi_backfill', f'dt={futrec._day(hour)}')
+    rows = futrec.read_part(os.path.join(d, f'part-{futrec._hh(hour)}.jsonl.gz'))
+    assert rows[0]['backfill'] is True and rows[0]['ts_exchange'] == hour * 1000 and rows[1]['gap'] is True
+    assert t.backfill_hour(root, hour, h, write=True) == 'skipped: already backfilled'
+
+
+def test_the_backfill_leaves_a_recorded_hour_alone(tmp_path):
+    t = _tool()
+    hour = T0 - T0 % 3600
+    futrec.save_manifest(str(tmp_path), hour, {'hours': {futrec._hh(hour): {'series': {'oi': {}}, 'complete': True}}})
+    assert t.backfill_hour(str(tmp_path), hour, Hist(hour), write=True) == 'skipped: the recorder has this hour'
