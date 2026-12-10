@@ -1201,11 +1201,25 @@ def test_selection_decisions_and_correlations_ignore_later_data():
         full = fn(h, cid, hold, score, side, r)
         cutd = fn(h[early], cid[early], hold[early], score[early], side[early], r2)
         assert np.array_equal(full[early], cutd)
+        later = np.where(h + hold > cut, cut - h + 1, hold)                   # a trade still open at the cut exits at another later hour
+        assert np.array_equal(fn(h, cid, later, score, side, r)[early], full[early])
+    assert SP.corr_portfolio(h, cid, hold, np.zeros(n), side, SP.Rho(r).mean).any()   # a score of exactly 0 does not stop the study
     rho = SP.Rho(r)
     assert rho.pair(0, 1, 900) > 0.9 and abs(rho.pair(0, 2, 900)) < 0.2 and rho.pair(0, 1, 900) == SP.Rho(r2).pair(0, 1, 900)
     assert rho.pair(0, 1, 100) is None and rho.mean(0, [1], 100) == 0.0 and rho.missing == 1 and rho.mean(0, [], 900) == 0.0
     want = np.corrcoef(r[0, 900 - 719:901], r[1, 900 - 719:901])[0, 1]
     assert np.isclose(rho.pair(0, 1, 900), want, atol=1e-6)
+
+
+def test_selection_risk_reduction_rule():
+    import selpace as SP
+    cell = lambda dd, ret: {'cells': {S1.CELL: dict(maxdd_mtm_pct=dd, return_pct=ret)}, 'trades_per_month': 100.0}
+    boot = dict(diff=0.0, lo95=-0.02)
+    ok = SP.rr_criteria(cell(-12.0, 60.0), cell(-15.0, 60.0), boot, True, [1.0] * 6 + [-1.0] * 2, {7: 1.0, 11: 0.5, 13: 2.0})
+    assert all(ok.values()), ok
+    bad = SP.rr_criteria(cell(-13.5, 40.0), cell(-15.0, 60.0), dict(diff=-0.02, lo95=-0.05), False, [1.0] * 5 + [-1.0] * 3, {7: 1.0, 11: -0.5, 13: 2.0})
+    assert [v for k, v in bad.items() if k != 'trades/month not reduced by > 30 %'] == [False] * 7, bad
+    assert SP.PREREG_FROZEN == '2026-12-10'
 
 
 def test_selection_switch_pin_and_default_off():
@@ -1229,5 +1243,5 @@ def test_selection_stage_runs_end_to_end_on_the_tiny_world(world, tmp_path, monk
     d = r['digest']
     assert 'FACTOR-AWARE SELECTION (report only' in d, d[-3000:]
     for s in ('R-0a identity passed', 'P1 PACING: max 1 new same-side entry per 3 h VERDICT', 'P2 PACING: max 2 new same-side entries per 6 h VERDICT',
-              'P3 CORRELATION-ADJUSTED RANKING VERDICT', 'trades changed', 'Holm: p'):
+              'P3 CORRELATION-ADJUSTED RANKING VERDICT', 'VERDICT: RISK REDUCTION', 'RISK-REDUCTION criteria', 'Holm (risk reduction)', 'trades changed', 'Holm: p'):
         assert s in d, (s, d[d.index('FACTOR-AWARE'):][:6000])

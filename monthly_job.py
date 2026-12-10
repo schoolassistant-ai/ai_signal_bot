@@ -936,10 +936,12 @@ def _select(D, raw, grid0, folds, cfg, slip, guard_fn, log, pit):
     import spot_report as SRp
     if not (cfg.get('pit_universe') and cfg.get('pit_exclude') and cfg.get('end_ms') == S1.PINNED_END_MS and pit) and not cfg.get('brain_test_unpinned'):
         return f'FACTOR-AWARE SELECTION: NOT RUN - pin MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true and MONTHLY_END_MS={S1.PINNED_END_MS} (the brain control)'
+    if not SP.PREREG_FROZEN and not cfg.get('brain_test_unpinned'):
+        return 'FACTOR-AWARE SELECTION: NOT RUN - the prereg is still a DRAFT (selpace.PREREG_FROZEN is not set)'
     n_h = int(D['hidx'].max()) + 1
     fut = _pseries_futures(D, grid0, cfg, log)
     ctx = LB.context(D, raw, grid0, n_h)
-    lines, _res = SP.run_study(D, ctx, raw, grid0, folds, TIER_USD, slip or S1.STRESS_DEFAULT, _brain_wf(D, cfg, guard_fn), expected_halves(folds, grid0), fut, S1.N_WINDOWS,
+    lines, _res = SP.run_study(D, ctx, raw, grid0, folds, TIER_USD, S1.STRESS_DEFAULT, _brain_wf(D, cfg, guard_fn), expected_halves(folds, grid0), fut, S1.N_WINDOWS,
                                SRp.STAB_STEP_H, BR.SEEDS, log=log)
     return chr(10).join(lines)
 
