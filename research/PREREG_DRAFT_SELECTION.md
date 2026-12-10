@@ -24,14 +24,14 @@ coin id), one position per coin, cap 5, plan CURRENT. No arm refits anything: ea
 one-sided. IMPROVEMENT needs, in BOTH base and stress: (i) diff >= +0.02 R; (ii) lb95 of the paired difference > 0 and Holm rejects; (iii) MTM maxDD at 0.35 % not worse by more
 than 1 point; (iv) diff > 0 in >= 4 of 5 half-years; (v) not negative on long and on short; (vii) trades/month not reduced by more than 30 %; (viii) beats the control in >= 6 of 8
 windows (seed 7); seeds 11 / 13: the 8-window mean difference has seed 7's sign.
-An arm that changes fewer than 40 of the control's trades (window 0 / seed 7): "underpowered, no verdict".
+An arm that changes fewer than 40 of the control's trades (window 0 / seed 7): "underpowered, no verdict" (it stays one of the three in Holm).
 
 ## Checks in place of S0FEAT's shuffled-target R-0 (nothing is refitted here)
 - R-0a identity: with no pacing limit, and with rho = 0, the arm code takes exactly the control's trades (every window; else STOP).
 - R-0b truncation: decisions up to hour H do not change when the signals and candles after H are removed (tests).
 
 ## Reported, never part of the verdict
-MTM maxDD, return, Calmar at 0.25 and 0.35 %; trades/month; long / short; half-years; trades skipped (P1, P2) or swapped (P3); mean R of the control trades an arm did not take.
+MTM maxDD, return and return / maxDD at 0.35 %; trades/month; long / short; half-years; trades skipped (P1, P2) or swapped (P3); mean R of the control trades an arm did not take.
 
 ## What was already looked at (these count as earlier trials)
 - B3 h1, at most 2 new same-direction entries per signal HOUR: NO EVIDENCE (survivor universe and PIT). P1 / P2 are the nearest relatives.

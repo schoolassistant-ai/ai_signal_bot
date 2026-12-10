@@ -1136,3 +1136,98 @@ def test_s0feat_funding_paid_sign_units_and_window():
     assert np.isclose(v, -(0.001 + 0.002) / (2 * 0.01), rtol=1e-5)           # a long pays a positive rate; the coin without a contract is left out
     v = SF.funding_paid_R(dict(sig=dict(sig, side=np.array([-1, -1]))), T, D, funding, {'AUSDT': ['AUSDT'], 'BUSDT': []}, g, 0)
     assert v > 0
+
+
+# ------------------------------------------------------------------------------------------------ factor-aware selection (selpace.py)
+def _sel_args(rows):
+    """rows of (h, cid, hold, score, side) -> the portfolio arrays."""
+    a = np.array(rows, float)
+    return a[:, 0].astype(np.int64), a[:, 1].astype(np.int64), a[:, 2].astype(np.int64), a[:, 3], a[:, 4].astype(np.int64)
+
+
+def test_selection_pacing_window_side_and_cap():
+    import selpace as SP
+    h, cid, hold, score, side = _sel_args([(10, 0, 48, 3, 1), (10, 1, 48, 2, 1), (10, 2, 48, 1, -1), (12, 3, 48, 1, 1), (13, 4, 48, 1, 1), (16, 5, 48, 1, 1)])
+    tk, sk = SP.pace_portfolio(h, cid, hold, score, side, 1, 3)
+    assert tk.tolist() == [True, False, True, False, True, True]             # hour 10: best long + the short; hour 12 is inside (9, 12], hour 13 is outside (10, 13]
+    assert sk.tolist() == [False, True, False, True, False, False]
+    tk2, _ = SP.pace_portfolio(h, cid, hold, score, side, 2, 6)
+    assert tk2.tolist() == [True, True, True, False, False, True]            # two longs at hour 10, the next only after hour 16 - 6 >= 10
+    tk3, _ = SP.pace_portfolio(h, cid, hold, score, side, SP.NO_LIMIT, 1, cap=2)
+    assert int(tk3.sum()) == 2                                               # the cap still holds
+
+
+def test_selection_no_limit_equals_the_control_portfolio():
+    import exit_research as XR
+    import selpace as SP
+    rng = np.random.default_rng(5)
+    for _ in range(20):
+        n = 400
+        h = np.sort(rng.integers(0, 300, n))
+        cid, hold = rng.integers(0, 12, n), rng.integers(1, 49, n)
+        score, side = rng.random(n) + 0.01, rng.choice([-1, 1], n)
+        want = XR.portfolio(h, cid, hold, score, side, cap=5)
+        assert np.array_equal(SP.pace_portfolio(h, cid, hold, score, side, SP.NO_LIMIT, 1, cap=5)[0], want)
+        assert np.array_equal(SP.corr_portfolio(h, cid, hold, score, side, lambda _c, _o, _h: 0.0, cap=5), want)
+
+
+def test_selection_correlation_reorders_only_against_the_same_side():
+    import selpace as SP
+    rho = lambda c, others, _h: 0.9 if c == 1 and 0 in others else 0.0
+    h, cid, hold, score, side = _sel_args([(10, 0, 48, 3, 1), (11, 1, 48, 2, 1), (11, 2, 48, 1.5, 1)])
+    assert SP.corr_portfolio(h, cid, hold, score, side, rho, cap=2).tolist() == [True, False, True]     # 2 / 1.9 < 1.5
+    side[0] = -1
+    assert SP.corr_portfolio(h, cid, hold, score, side, rho, cap=2).tolist() == [True, True, False]     # the open position is on the other side
+    with pytest.raises(SP.SelStop):
+        SP.corr_portfolio(h, cid, hold, -score, side, rho)
+
+
+def test_selection_decisions_and_correlations_ignore_later_data():
+    import selpace as SP
+    rng = np.random.default_rng(9)
+    r = rng.normal(size=(8, 1200)).astype(np.float32)
+    r[1] = r[0] + 0.1 * r[1]
+    n = 500
+    h = np.sort(rng.integers(800, 1150, n))
+    cid, hold = rng.integers(0, 8, n), rng.integers(1, 49, n)
+    score, side = rng.random(n) + 0.01, rng.choice([-1, 1], n)
+    cut = 1000
+    early = h <= cut
+    r2 = r.copy()
+    r2[:, cut + 1:] = 99.0                                                    # later candles changed
+    for fn in (lambda hh, c, ho, sc, sd, m: SP.corr_portfolio(hh, c, ho, sc, sd, SP.Rho(m).mean),
+               lambda hh, c, ho, sc, sd, m: SP.pace_portfolio(hh, c, ho, sc, sd, 1, 3)[0],
+               lambda hh, c, ho, sc, sd, m: SP.pace_portfolio(hh, c, ho, sc, sd, 2, 6)[0]):
+        full = fn(h, cid, hold, score, side, r)
+        cutd = fn(h[early], cid[early], hold[early], score[early], side[early], r2)
+        assert np.array_equal(full[early], cutd)
+    rho = SP.Rho(r)
+    assert rho.pair(0, 1, 900) > 0.9 and abs(rho.pair(0, 2, 900)) < 0.2 and rho.pair(0, 1, 900) == SP.Rho(r2).pair(0, 1, 900)
+    assert rho.pair(0, 1, 100) is None and rho.mean(0, [1], 100) == 0.0 and rho.missing == 1 and rho.mean(0, [], 900) == 0.0
+    want = np.corrcoef(r[0, 900 - 719:901], r[1, 900 - 719:901])[0, 1]
+    assert np.isclose(rho.pair(0, 1, 900), want, atol=1e-6)
+
+
+def test_selection_switch_pin_and_default_off():
+    import monthly_job as MJ
+    assert M.make_cfg(env={})['select'] is False and M.make_cfg(env={'MONTHLY_SELECT': 'true'})['select'] is True and 'select' in MJ.BRAIN_STUDY_FLAGS
+    assert 'NOT RUN' in MJ._select(None, None, 0, None, M.make_cfg(env={'MONTHLY_SELECT': 'true'}), 0.0, None, print, None)
+
+
+def test_selection_stage_runs_end_to_end_on_the_tiny_world(world, tmp_path, monkeypatch):
+    import rmodel_research as RM
+    import selpace as SP
+    raw = world['raw']
+    monkeypatch.setattr(RM, 'CHECK_MIN_ROWS', 2)
+    monkeypatch.setattr(S1, 'N_WINDOWS', 2)
+    monkeypatch.setattr(S1, 'MIN_FIT_TRADES', 10)
+    monkeypatch.setattr(SP, 'MIN_CHANGED', 1)
+    end = int(max(a[-1, 0] for a in raw.values()))
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), report_only=True, select=True, brain_test_unpinned=True, pseries_fut_source=(list(raw), lambda s: raw.get(s)),
+                  batch2=False, stability_windows=0, stop_slip_r=0.03, end_ms=end)
+    r = M.run_monthly(cfg, loader=loader_for(raw), s3=StoreS3(), notify=lambda t: None, log=lambda *a: None)
+    d = r['digest']
+    assert 'FACTOR-AWARE SELECTION (report only' in d, d[-3000:]
+    for s in ('R-0a identity passed', 'P1 PACING: max 1 new same-side entry per 3 h VERDICT', 'P2 PACING: max 2 new same-side entries per 6 h VERDICT',
+              'P3 CORRELATION-ADJUSTED RANKING VERDICT', 'trades changed', 'Holm: p'):
+        assert s in d, (s, d[d.index('FACTOR-AWARE'):][:6000])
