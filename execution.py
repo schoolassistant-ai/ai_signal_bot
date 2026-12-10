@@ -1201,6 +1201,8 @@ def _record_entry_fill_now(sig, fsym, order, price_source, ctx):
         sig[f'{p}_entry_fill_source'] = 'trades'
         ep = float(sig.get(f'{p}_entry_price') or 0.0)
         sig[f'{p}_entry_fill_diff_bps'] = round((avg - ep) / ep * 1e4, 2) if ep else None
+        if sig.get(f'{p}_signal_entry') and (not want or qty >= want * 0.99):       # a partial set of fills is not the average
+            _record_entry_slippage(sig, p, sig[f'{p}_signal_entry'], avg)     # the figure written at entry could use the planned price (then it reads 0): the REAL fill replaces it
     except Exception as e:  # noqa: BLE001
         log.warning('%s [%s]: entry fill record failed (%s)', fsym, p, e.__class__.__name__)
 

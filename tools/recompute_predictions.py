@@ -28,11 +28,9 @@ def main():
     df['time'] = pd.to_datetime(df['time'])
     last_time = df['time'].max()
     cycle_all = df[df['time'] == last_time]
-    # A restart mid-hour makes the bot reprocess the same already-closed candle again (harmless -
-    # see VERIFY_REPORT Section A.1), which can log >1 row per (time, symbol): the CSV is
-    # append-only, so the LAST physical occurrence is the most recent real cycle run and is what
-    # production actually acted on - keep only that one per symbol before comparing.
-    cycle = cycle_all.drop_duplicates('symbol', keep='last')
+    # A restart mid-hour reprocesses the same closed candle. Since A61 a re-run logs nothing (except a first 'sent' row); older files hold
+    # one row per run. The FIRST row per symbol is the live decision.
+    cycle = cycle_all.drop_duplicates('symbol', keep='first')
     if len(cycle) < len(cycle_all):
         print(f'note: {len(cycle_all)} rows at this timestamp, {len(cycle_all) - len(cycle)} were '
               f'duplicate (time,symbol) rows from an overlapping restart - kept the latest of each')
