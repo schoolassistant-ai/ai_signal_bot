@@ -844,6 +844,8 @@ class FutFeed:
                 self._warn_empty_frame(int(t_ms), res['frame'])
             except Exception:  # noqa: BLE001
                 pass
+        elif res.get('status') == 'no_features':                                # no futures challenger to build for: idle, not a failure
+            log.info('futfeed idle for hour %s: no active futures challenger with a feature list', int(t_ms))
         else:
             log.warning('futfeed child build FAILED for hour %s: %s after %ss%s', int(t_ms), res.get('status'), res.get('seconds', '?'),
                         (' | stderr tail: ' + redact_text(str(res.get('stderr', '')).strip().replace('\n', ' | '))) if res.get('stderr') else '')
@@ -1162,6 +1164,8 @@ class FutFeed:
         lb = self.last_build or {}
         if not lb:
             return 'فيد الفيوتشرز: جاهز، مستني أول بناء'
+        if lb.get('status') == 'no_features':
+            return 'فيد الفيوتشرز: خامل - مفيش challenger فيوتشرز شغال (طبيعي)'
         if lb.get('status') != 'ok':
             return f"فيد الفيوتشرز: آخر بناء فشل ({lb.get('status')})"
         fr = lb.get('frame')

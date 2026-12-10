@@ -3320,7 +3320,8 @@ def _sl_existence_sweep(st, ctx):
         sl_id = sig.get(f'{p}_sl_client_algo_id')
         has = any((a.get('clientAlgoId') == sl_id) or str(a.get('clientAlgoId') or '').startswith(f"{sig['id']}-SL") for a in (algos or []))
         if not has:
-            log.error('%s: SL existence sweep found NO stop-loss order - marked missing, restoring', fsym)
+            # INFO, not ERROR: this also happens at a normal exit (the stop just filled / the 48 h close). A really missing stop is logged as ERROR by the restore path.
+            log.info('%s: SL existence sweep: no stop-loss listed - verifying the position on the exchange (normal right after an exit)', fsym)
             with trades.LOCK:
                 sig[f'{p}_sl_missing'] = True
 

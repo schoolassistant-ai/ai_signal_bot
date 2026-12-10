@@ -133,12 +133,16 @@ def test_child_timeout_and_spawn_failure_are_warnings(tmp_path, monkeypatch, cap
     assert sum(1 for r in caplog.records if r.levelno == logging.WARNING and 'child build FAILED' in r.getMessage() and status in r.getMessage()) == 1
 
 
-def test_no_features_and_disk_full_are_warnings_too(tmp_path, caplog):
+def test_no_futures_challenger_is_idle_not_a_failure(tmp_path, monkeypatch, caplog):
     feed, _ = _feed3(tmp_path)
-    caplog.set_level(logging.WARNING, logger='futfeed')
+    caplog.set_level(logging.INFO, logger='futfeed')
     feed._features_fn = lambda: None
     assert feed.build(T_NOW)['status'] == 'no_features'
-    assert any('no_features' in r.getMessage() for r in caplog.records)
+    assert any('idle' in r.getMessage() and r.levelno == logging.INFO for r in caplog.records)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    feed._seeded_all = True
+    monkeypatch.setattr(feed, 'seed_progress', lambda io=False: (1, 1))
+    assert 'خامل' in feed.status_line() and 'فشل' not in feed.status_line()
 
 
 def test_ok_build_records_the_child_peak_rss_from_its_meta_and_does_not_warn(tmp_path, monkeypatch, caplog):
