@@ -43,7 +43,7 @@ def test_log_predictions_writes_header_once_and_all_rows():
     import datetime
     t = datetime.datetime(2026, 1, 1)
     research.log_predictions(X, 0.15, 0.2, {'AUSDT'}, t)
-    research.log_predictions(X.iloc[[0]], 0.15, 0.2, set(), t)
+    research.log_predictions(X.iloc[[0]], 0.15, 0.2, set(), t + datetime.timedelta(hours=1))   # a later cycle (a re-run of the same one adds nothing, A61)
 
     rows = _read_csv(research.PREDICTIONS_CSV)
     assert rows[0] == research.PREDICTIONS_HEADER
