@@ -85,6 +85,28 @@ def _append_csv(path, header, rows):
         w.writerows(rows)
 
 
+PRED_TAIL_BYTES = 256 * 1024          # a few thousand rows: far more than the cycles a restart can repeat
+
+
+def _logged_recently(path):
+    """{(time, symbol): sent 'yes'?} of the rows at the END of predictions.csv (a restart re-runs the last cycle). Never raises; {} when unreadable."""
+    seen = {}
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - PRED_TAIL_BYTES))
+            text = f.read().decode('utf-8', errors='ignore')
+        lines = text.splitlines()[1:]          # the first line is the header or a cut row
+        si = PREDICTIONS_HEADER.index('sent')
+        for r in csv.reader(lines):
+            if len(r) == len(PREDICTIONS_HEADER):
+                seen[(r[0], r[2])] = seen.get((r[0], r[2]), False) or r[si] == 'yes'
+    except Exception:  # noqa: BLE001
+        return {}
+    return seen
+
+
 def log_predictions(X, thrL, thrS, sent_symbols, last_closed, cycle_id=''):
     """X: this cycle's per-coin features+predictions frame (needs symbol/pL/pS/edge/side/atrp/
     ret24). Never raises - a malformed/missing column just skips logging for this cycle.
@@ -95,6 +117,9 @@ def log_predictions(X, thrL, thrS, sent_symbols, last_closed, cycle_id=''):
         rows = [[last_closed.isoformat(), cycle_id, r.symbol, float(r.pL), float(r.pS), float(thrL), float(thrS),
                 float(r.edge), r.side, 'yes' if r.symbol in sent_symbols else 'no',
                 float(r.atrp), float(r.ret24)] for r in X.itertuples()]
+        seen = _logged_recently(PREDICTIONS_CSV)
+        # a re-run of the same candle adds nothing - except a row that is the first to say this coin was SENT
+        rows = [r for r in rows if (r[0], r[2]) not in seen or (r[9] == 'yes' and not seen[(r[0], r[2])])]
         _append_csv(PREDICTIONS_CSV, PREDICTIONS_HEADER, rows)
     except Exception as e:
         log.warning('predictions logging failed: %s', e)
