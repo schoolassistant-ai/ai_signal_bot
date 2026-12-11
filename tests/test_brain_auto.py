@@ -1428,3 +1428,100 @@ def test_coinsel_stage_runs_end_to_end_on_the_tiny_world(world, tmp_path, monkey
     assert 'COIN SELECTION (report only' in d, d[-3000:]
     for s in ('FUNDING / PREMIUM DATA:', 'TEST 0 VERDICT:', 'X1 shuffled-target check, long', 'X1 long VERDICT', 'X5 short VERDICT', 'Holm over the 10 tests', 'single X2 variants, short', 'STAGE A:'):
         assert s in d, (s, d[d.index('COIN SELECTION'):][:6000])
+
+
+# ------------------------------------------------------------------------------------------------ seed committee and held-out threshold (committee.py)
+def _cm_world():
+    n = 6
+    D = dict(hidx=np.array([10, 10, 11, 11, 12, 12]), cid=np.array([0, 1, 0, 1, 0, 1]), RL=np.arange(n) * 1.0, RS=-np.arange(n) * 1.0, HL=np.full(n, 5), HS=np.full(n, 7), V=np.full(n, 1e7))
+    thr = np.full(n, 0.10)
+    keep = lambda pL, pS: dict(pL=np.array(pL), pS=np.array(pS), thrL=thr.copy(), thrS=thr.copy())
+    return D, np.arange(n), keep
+
+
+def test_coinsel_committee_rules_and_identity():
+    import committee as CM
+    import wf_futures as W
+    D, rows, keep = _cm_world()
+    #      row:      0     1     2     3     4     5
+    a = keep([0.30, 0.30, 0.10, 0.05, 0.40, 0.05], [0.0, 0.0, 0.0, 0.00, 0.50, 0.30])
+    b = keep([0.20, 0.05, 0.10, 0.05, 0.40, 0.05], [0.0, 0.0, 0.0, 0.00, 0.50, 0.30])
+    c = keep([0.12, 0.30, 0.10, 0.05, 0.40, 0.05], [0.0, 0.0, 0.0, 0.00, 0.50, 0.00])
+    one = CM.committee_signals(D, rows, [a, b, c], 'all')
+    assert CM.signal_keys(one) == {(0, 1, 10), (0, 1, 11), (0, -1, 12)}                  # row 1: one seed below -> no signal; row 5: one seed's short is below
+    assert np.isclose(one['score_abs'][0], (0.20 + 0.10 + 0.02) / 3) and one['score_abs'][1] == 0.0          # a tie with the threshold counts (>=), as in the control
+    assert one['side'][2] == -1 and np.isclose(one['score_abs'][2], 0.40) and one['R'][2] == -4.0 and one['hold'][2] == 7      # both sides qualify: the larger margin
+    two = CM.committee_signals(D, rows, [a, b, c], 'mean')
+    assert CM.signal_keys(two) == {(0, 1, 10), (1, 1, 10), (0, 1, 11), (0, -1, 12), (1, -1, 12)}
+    for k in (a, b):
+        side, score = W.pick_signals(k['pL'], k['pS'], 0.10, 0.10)
+        sel = side != 0
+        tr = dict(h=D['hidx'][sel], cid=D['cid'][sel], side=side[sel].astype(np.int64), score_abs=np.where(side[sel] == 1, k['pL'][sel] - 0.10, k['pS'][sel] - 0.10))
+        CM.identity_check(D, rows, k, tr)
+        with pytest.raises(CM.CommitteeStop):
+            CM.identity_check(D, rows, k, {x: v[1:] for x, v in tr.items()})
+    bad = dict(a, pL=a['pL'].copy())
+    bad['pL'][0] = np.nan
+    with pytest.raises(CM.CommitteeStop):
+        CM.committee_signals(D, rows, [a, b, bad], 'all')
+
+
+def test_coinsel_committee_calib_purge_and_truncation():
+    import committee as CM
+    import train_futures as T
+    rng = np.random.default_rng(6)
+    n_h = 2400
+    D = dict(hidx=np.tile(np.arange(n_h), 3), cid=np.repeat(np.arange(3), n_h), X=rng.normal(size=(3 * n_h, 4)).astype(np.float32), V=np.full(3 * n_h, 1e7))
+    D['RL'], D['RS'] = rng.normal(size=3 * n_h), rng.normal(size=3 * n_h)
+    D['HL'] = D['HS'] = np.full(3 * n_h, 48)
+    params = dict(T.PARAMS, min_data_in_leaf=20, num_threads=1)
+    folds = [(1800, 2100), (2100, 2400)]
+    run = lambda d, f: T.run_walk_forward(d, f, 0, params, 5, thr_policy='calib30', calib_days=CM.CALIB_DAYS, log=lambda *a: None)[1]
+    info = run(D, folds)
+    CM.purge_check(D, folds, 0, info, T.STRIDE)
+    with pytest.raises(CM.CommitteeStop):
+        CM.purge_check(D, folds, 0, [dict(info[0], train_rows=info[0]['train_rows'] + 1)], T.STRIDE)
+    m = D['hidx'] < 1800 + 1                                                            # the first fold's test rows but one, and everything later, removed
+    cut = {k: v[m] for k, v in D.items()}
+    c0 = run(cut, [folds[0]])[0]
+    assert (c0['thr_L'], c0['thr_S']) == (info[0]['thr_L'], info[0]['thr_S'])
+    q = lambda d, f: T.run_walk_forward(d, f, 0, params, 5, thr_policy='train_q95', log=lambda *a: None)[1][0]   # the control's thresholds too
+    full, short = q(D, folds), q(cut, [folds[0]])
+    assert (full['thr_L'], full['thr_S']) == (short['thr_L'], short['thr_S'])
+
+
+def test_coinsel_committee_lean_books_and_rr_verdicts():
+    import committee as CM
+    book = dict(sig={}, sim=dict(path=[[1.0], [2.0], [3.0]]), tk=np.array([2, 0]))
+    assert CM.lean(book)['sim']['path'] == [[1.0], None, [3.0]]
+    yes, no, flat = dict(a=True), dict(a=False), dict(diff=0.0, t=0.0)
+    assert CM.rr_verdict(yes, yes, flat) == 'PASS' and CM.rr_verdict(yes, no, flat).startswith('FRAGILE') and CM.rr_verdict(no, no, flat) == 'NO EVIDENCE'
+    assert CM.rr_verdict(no, no, dict(diff=-0.05, t=-3.0)) == 'WORSE' and CM.rr_verdict(no, no, dict(diff=-0.05, t=-1.0)) == 'NO EVIDENCE'
+
+
+def test_coinsel_committee_switch_pin_and_default_off():
+    import monthly_job as MJ
+    assert M.make_cfg(env={})['committee'] is False and M.make_cfg(env={'MONTHLY_COMMITTEE': 'true'})['committee'] is True and 'committee' in MJ.BRAIN_STUDY_FLAGS
+    assert 'NOT RUN' in MJ._committee(None, None, 0, None, M.make_cfg(env={'MONTHLY_COMMITTEE': 'true'}), 0.0, None, print, None)
+
+
+def test_coinsel_committee_stage_runs_end_to_end_on_the_tiny_world(world, tmp_path, monkeypatch):
+    import committee as CM
+    import rmodel_research as RM
+    raw = world['raw']
+    monkeypatch.setattr(RM, 'CHECK_MIN_ROWS', 2)
+    monkeypatch.setattr(S1, 'N_WINDOWS', 2)
+    monkeypatch.setattr(S1, 'MIN_FIT_TRADES', 10)
+    monkeypatch.setattr(CM, 'GROUPS', ((7, 11, 13), (17, 19, 23)))
+    monkeypatch.setattr(CM, 'T_SEEDS', (7, 11))
+    monkeypatch.setattr(CM, 'MIN_CHANGED', 1)
+    end = int(max(a[-1, 0] for a in raw.values()))
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), report_only=True, committee=True, brain_test_unpinned=True, pseries_fut_source=(list(raw), lambda s: raw.get(s)),
+                  batch2=False, stability_windows=0, stop_slip_r=0.03, end_ms=end)
+    r = M.run_monthly(cfg, loader=loader_for(raw), s3=StoreS3(), notify=lambda t: None, log=lambda *a: None)
+    d = r['digest']
+    assert 'SEED COMMITTEE AND HELD-OUT THRESHOLD (report only' in d, d[-3000:]
+    for s in ('C1 VERDICT: IMPROVEMENT', 'C1 VERDICT: RISK REDUCTION', 'C2 COMMITTEE, MEAN (report only)', 'T HELD-OUT THRESHOLD', 'signal rate per month', 'threshold per fold', 'control signals kept'):
+        assert s in d, (s, d[d.index('SEED COMMITTEE'):][:6000])
+    assert d.count('VERDICT: IMPROVEMENT') == 1 and 'C2 VERDICT' not in d and 'T VERDICT' not in d
+    assert 'last test hour 20' in d and 'tier rows' in d
