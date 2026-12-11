@@ -117,6 +117,24 @@ def signal_rates(D, rows, tr, tier_usd, month_of_row):
     return out, base
 
 
+def lean(book):
+    """Keeps the price paths of the TAKEN trades only (all the statistics read): a path per candidate signal of every retained book would not fit in memory."""
+    keep = set(np.asarray(book['tk']).tolist())
+    book['sim']['path'] = [p if i in keep else None for i, p in enumerate(book['sim']['path'])]
+    return book
+
+
+def rr_verdict(base_ok, stress_ok, boot_base):
+    """RISK REDUCTION: PASS needs base and stress; WORSE when diff <= -0.02 R with t <= -2 (base)."""
+    import pseries_research as PS
+    if all(base_ok.values()) and all(stress_ok.values()):
+        return 'PASS'
+    if all(base_ok.values()):
+        return 'FRAGILE (passes unstressed, fails under the stress): NOT a pass'
+    d, t = boot_base['diff'], boot_base['t']
+    return 'WORSE' if d is not None and t is not None and d <= PS.WORSE_DIFF and t <= -2 else 'NO EVIDENCE'
+
+
 def run_study(D, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, wf_cal, halves, fut, n_windows, step_h, log=print, groups=None, t_seeds=None):
     """wf_ctl / wf_cal(shift_h, seed, keep, None) -> (signal table, folds[, info]): S0's walk-forward with train_q95 / calib30 thresholds. Returns (lines, res)."""
     import exit_research as XR
@@ -144,7 +162,7 @@ def run_study(D, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, wf_cal, halves,
         for a, s in (('base', 0.0), ('stress', stress)):
             sA, mA = PS.simulate(coins, tr, raw, grid0_ms, tier_usd, s)
             sA['fvol'], sA['fok'] = PS.fut_lookup(fut, coins, sA['cid'], sA['h'])
-            out[a] = PS.variant(sA, mA, mask=sA['fok'], score=sA['score_abs'])
+            out[a] = lean(PS.variant(sA, mA, mask=sA['fok'], score=sA['score_abs']))
         if not np.array_equal(out['stress']['tk'], out['base']['tk']):
             raise CommitteeStop('the stressed book took a different set of trades than the unstressed one')
         return out
@@ -184,7 +202,8 @@ def run_study(D, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, wf_cal, halves,
                 compare(arm, head, k, arm_books[arm], ctl)
                 if k == 0 and gi == 0:
                     rates[arm] = signal_rates(D, rows, ctr, tier_usd, month_of_row)[0]
-                    kept_share[arm] = len(signal_keys(ctr) & signal_keys(ctl_tr)) / max(len(signal_keys(ctl_tr)), 1)
+                    tier = lambda t: signal_keys({x: np.asarray(t[x])[np.asarray(t['vol']) >= tier_usd] for x in ('cid', 'side', 'h')})
+                    kept_share[arm] = len(tier(ctr) & tier(ctl_tr)) / max(len(tier(ctl_tr)), 1)
             if gi == 0:
                 for a in ('base', 'stress'):
                     m3 = [float(c[0][a]['sim']['R'][c[0][a]['tk']].mean()) for c in ctls.values()]
@@ -195,6 +214,8 @@ def run_study(D, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, wf_cal, halves,
                     thrs['control'] = thr_by_fold(f, hidx, keeps[0])
                 for seed in t_seeds:                           # T: the same windows, calib30 walk-forwards, against the control of the same seed
                     (ttr, tf, info), tkeep = walk(k, seed, wf_cal)
+                    if len(info) != len(tf):
+                        raise CommitteeStop(f'T: {len(tf) - len(info)} fold(s) were skipped (empty training or calibration rows)')
                     purge_check(D, tf, wf_cal.lo_h + k * step_h, info, T.STRIDE)
                     books = books_of(ttr)
                     compare('T', seed, k, books, ctls[seed][0])
@@ -260,7 +281,7 @@ def run_study(D, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, wf_cal, halves,
             L.append('    RISK-REDUCTION criteria: ' + ' | '.join(f"{n}: {'yes' if ok else 'NO'}" for n, ok in rr.items()))
         kc, ka = SP.keys_of(ctl['base']), SP.keys_of(books['base'])
         L.append(f'  trades changed (window 0): control trades not taken {len(kc - ka)}, new trades {len(ka - kc)}; p(diff) {p:.4f}, p(maxDD) {pr:.4f}'
-                 + (f'; control signals kept {kept_share[arm] * 100:.1f} %' if arm in kept_share else ''))
+                 + (f'; control signals kept {kept_share[arm] * 100:.1f} % (tier rows)' if arm in kept_share else ''))
         for s in keys[arm]:
             L.append(f"  seed {s} per window (arm - control mean R, base): " + ' '.join(f3(x['base'], '+.4f') for x in win[arm][s]))
             L.append(f"  seed {s} per window (MTM maxDD change, points, positive = better; base): " + ' '.join(f3(x['base'], '+.1f') for x in ddw[arm][s]))
@@ -274,8 +295,7 @@ def run_study(D, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, wf_cal, halves,
         else:
             v = PS.verdict('imp', ci['base'], ci['stress'], boot['base'])
             res['verdict'] = 'PASS' if v.startswith('PASS') else v.split(' (')[0]
-            res['verdict_rr'] = ('PASS' if all(cr['base'].values()) and all(cr['stress'].values())
-                                 else 'FRAGILE (passes unstressed, fails under the stress): NOT a pass' if all(cr['base'].values()) else 'NO EVIDENCE')
+            res['verdict_rr'] = rr_verdict(cr['base'], cr['stress'], boot['base'])
         L.append(f"C1 VERDICT: IMPROVEMENT {res['verdict']}")
         L.append(f"C1 VERDICT: RISK REDUCTION {res['verdict_rr']}")
     L.append(f"  C1 minus the mean of the controls {', '.join(map(str, primary))}, per window (base): " + ' '.join(f3(x, '+.4f') for x in vs_mean['base']))
@@ -283,7 +303,7 @@ def run_study(D, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, wf_cal, halves,
     L.append('  == threshold per fold (window 0, long / short) ==')
     for name in ('control', 'T'):
         L.append(f'  {name} seed {p0}: ' + ' '.join('n/a' if x is None else f'{x[0]:.3f}/{x[1]:.3f}' for x in thrs[name]))
-    L.append(f'  == signal rate per month, long % / short % of the tier test rows (vol24 >= {tier_usd / 1e6:g} M$; window 0; the last month holds only the days inside the pinned window) ==')
+    L.append(f'  == signal rate per month, long % / short % of the tier test rows (vol24 >= {tier_usd / 1e6:g} M$; window 0; last test hour {np.datetime_as_string(np.datetime64(int(grid0_ms) + (int(folds[-1][1]) - 1) * HOUR_MS, "ms"), unit="h")} UTC: later days of the pinned window are in no test fold) ==')
     for m in sorted(rates['rows']):
         n = rates['rows'][m]
         L.append(f"  {m} (rows {n}): " + ' | '.join(

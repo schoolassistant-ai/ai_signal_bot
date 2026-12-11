@@ -1485,6 +1485,18 @@ def test_coinsel_committee_calib_purge_and_truncation():
     cut = {k: v[m] for k, v in D.items()}
     c0 = run(cut, [folds[0]])[0]
     assert (c0['thr_L'], c0['thr_S']) == (info[0]['thr_L'], info[0]['thr_S'])
+    q = lambda d, f: T.run_walk_forward(d, f, 0, params, 5, thr_policy='train_q95', log=lambda *a: None)[1][0]   # the control's thresholds too
+    full, short = q(D, folds), q(cut, [folds[0]])
+    assert (full['thr_L'], full['thr_S']) == (short['thr_L'], short['thr_S'])
+
+
+def test_coinsel_committee_lean_books_and_rr_verdicts():
+    import committee as CM
+    book = dict(sig={}, sim=dict(path=[[1.0], [2.0], [3.0]]), tk=np.array([2, 0]))
+    assert CM.lean(book)['sim']['path'] == [[1.0], None, [3.0]]
+    yes, no, flat = dict(a=True), dict(a=False), dict(diff=0.0, t=0.0)
+    assert CM.rr_verdict(yes, yes, flat) == 'PASS' and CM.rr_verdict(yes, no, flat).startswith('FRAGILE') and CM.rr_verdict(no, no, flat) == 'NO EVIDENCE'
+    assert CM.rr_verdict(no, no, dict(diff=-0.05, t=-3.0)) == 'WORSE' and CM.rr_verdict(no, no, dict(diff=-0.05, t=-1.0)) == 'NO EVIDENCE'
 
 
 def test_coinsel_committee_switch_pin_and_default_off():
@@ -1512,4 +1524,4 @@ def test_coinsel_committee_stage_runs_end_to_end_on_the_tiny_world(world, tmp_pa
     for s in ('C1 VERDICT: IMPROVEMENT', 'C1 VERDICT: RISK REDUCTION', 'C2 COMMITTEE, MEAN (report only)', 'T HELD-OUT THRESHOLD', 'signal rate per month', 'threshold per fold', 'control signals kept'):
         assert s in d, (s, d[d.index('SEED COMMITTEE'):][:6000])
     assert d.count('VERDICT: IMPROVEMENT') == 1 and 'C2 VERDICT' not in d and 'T VERDICT' not in d
-    open(os.environ['CM_DUMP'], 'w', encoding='utf-8').write(d) if os.environ.get('CM_DUMP') else None
+    assert 'last test hour 20' in d and 'tier rows' in d
