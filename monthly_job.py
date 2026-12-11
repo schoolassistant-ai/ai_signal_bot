@@ -82,6 +82,7 @@ def make_cfg(env=None, workdir=None):
                 s0feat=(e.get('MONTHLY_S0FEAT') or '').lower() == 'true',                  # report-only run: s0feat.py (S0 + per-coin funding; S0 without the market-wide columns; frozen preregs 2026-12-10)
                 select=(e.get('MONTHLY_SELECT') or '').lower() == 'true',                  # report-only run: selpace.py (pacing 1/3h, 2/6h, correlation-adjusted ranking vs F0x); default off
                 coinsel=(e.get('MONTHLY_COINSEL') or '').lower() == 'true',                # report-only run: coinsel.py (Test 0 + Stage A coin-ranking signals, frozen 2026-12-11); default off
+                committee=(e.get('MONTHLY_COMMITTEE') or '').lower() == 'true',            # report-only run: committee.py (seed committee C1, C2 / calib30 report arms, frozen 2026-12-11); default off
                 gpanel=(e.get('MONTHLY_GPANEL') or '').lower() == 'true',                  # report-only run: G-PANEL (gpanel.py, PREREG_DRAFT_S0_BTC_PANEL): S0 + 12 BTC / ETH / breadth columns vs the same recipe without them, 8 windows x 3 seeds; default off
                 entry_checks2=(e.get('MONTHLY_ENTRY_CHECKS2') or '').lower() == 'true',     # report-only run: Ahmed's ideas 1-4 of 2026-12-09 (brain.entry_checks2: loss-streak brake, same-side limit, whipsaw + SL width, time exit; descriptive looks, scan segment only); default off
                 entry_checks=(e.get('MONTHLY_ENTRY_CHECKS') or '').lower() == 'true',      # report-only run: Ahmed's entry checks 1-3 (brain.entry_checks, descriptive looks on F0x window 0 / seed 7); default off
@@ -995,6 +996,39 @@ def _coinsel(D, raw, grid0, folds, cfg, slip, guard_fn, log, pit):
     return chr(10).join(head + lines)
 
 
+def _wf_calib30(D, cfg, guard_fn):
+    """_brain_wf with the calib30 threshold policy (committee.py's report arm T): (shift_h, seed, keep, s_gate) -> (signals, folds, fold info)."""
+    import committee as CM
+    import train_futures as T
+    lo_h = cfg['warmup_days'] * 24
+    end_h = int(D['hidx'].max()) + 1
+
+    def wf_fn(shift_h, seed, keep, s_gate):
+        f = W.make_folds(lo_h + int(shift_h), end_h, int(cfg['wf_min_train_days'] * 24), int(cfg['wf_test_days'] * 24))
+        if not f:
+            raise JobError('wf', f'not enough data for a shifted walk-forward fold (shift {shift_h} h)')
+        params = dict(T.PARAMS, num_threads=cfg['threads'])
+        if seed is not None:
+            params['seed'] = int(seed)
+        tr, info = T.run_walk_forward(D, f, lo_h + int(shift_h), params, T.ROUNDS, guard_fn=guard_fn, thr_policy='calib30', calib_days=CM.CALIB_DAYS, log=lambda *a: None, keep=keep, abs_score=True)
+        return tr, f, info
+    wf_fn.lo_h = lo_h
+    return wf_fn
+
+
+def _committee(D, raw, grid0, folds, cfg, slip, guard_fn, log, pit):
+    """MONTHLY_COMMITTEE (report only): committee.run_study. Pinned like the brain, else NOT RUN."""
+    import committee as CM
+    import s1rm1_research as S1
+    import spot_report as SRp
+    if not (cfg.get('pit_universe') and cfg.get('pit_exclude') and cfg.get('end_ms') == S1.PINNED_END_MS and pit) and not cfg.get('brain_test_unpinned'):
+        return f'SEED COMMITTEE: NOT RUN - pin MONTHLY_PIT_UNIVERSE=true, MONTHLY_PIT_EXCLUDE=true and MONTHLY_END_MS={S1.PINNED_END_MS} (the brain control)'
+    fut = _pseries_futures(D, grid0, cfg, log)
+    lines, _res = CM.run_study(D, raw, grid0, folds, TIER_USD, S1.STRESS_DEFAULT, _brain_wf(D, cfg, guard_fn), _wf_calib30(D, cfg, guard_fn), expected_halves(folds, grid0), fut,
+                               S1.N_WINDOWS, SRp.STAB_STEP_H, log=log)
+    return chr(10).join(lines)
+
+
 def _brain(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3=None):
     """Research brain v1 (report only): runs the verified frozen ideas of cfg['brain_month'] on PIT + the exclusion. Writes RESULTS.txt, summary.json and the dashboard rows to
     <workdir>/out/brain/<month>/. Returns (text, results or None). Never raises."""
@@ -1784,6 +1818,15 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 finally:
                     XR.STOP_SLIP_R = slip
                 log(text_cs)
+            text_cm = ''
+            if cfg.get('committee'):
+                try:
+                    text_cm = st.run('committee', _committee, D, raw, grid0, folds, cfg, slip, guard_fn, log, pit)
+                except Exception as e:  # noqa: BLE001
+                    text_cm = f'SEED COMMITTEE: NOT AVAILABLE / STOPPED ({e.__class__.__name__}: {str(e)[:300]})'
+                finally:
+                    XR.STOP_SLIP_R = slip
+                log(text_cm)
             batch2, text_b2 = {}, ''
             if cfg.get('batch2', True):
                 try:
@@ -1833,7 +1876,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + (chr(10) + text_lb if text_lb else '') + (chr(10) + text_br if text_br else '') + (chr(10) + text_ec if text_ec else '') + (chr(10) + text_wp if text_wp else '') + (chr(10) + text_gp if text_gp else '') + (chr(10) + text_sf if text_sf else '') + (chr(10) + text_sel if text_sel else '') + (chr(10) + text_cs if text_cs else '') + (chr(10) + text_fa if text_fa else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
+                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + (chr(10) + text_lb if text_lb else '') + (chr(10) + text_br if text_br else '') + (chr(10) + text_ec if text_ec else '') + (chr(10) + text_wp if text_wp else '') + (chr(10) + text_gp if text_gp else '') + (chr(10) + text_sf if text_sf else '') + (chr(10) + text_sel if text_sel else '') + (chr(10) + text_cs if text_cs else '') + (chr(10) + text_cm if text_cm else '') + (chr(10) + text_fa if text_fa else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
@@ -2104,7 +2147,7 @@ def startup_summary(cfg, go, why, env=None):
 
 BRAIN_DAY, BRAIN_DEADMAN_DAY = 4, 5                            # MONTHLY_BRAIN_AUTO: the cron must be `20 3 2,3,4,5 * *` (Ahmed's dashboard; days 2-3 unchanged)
 BRAIN_MARKER = 'brain_last.json'
-BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks', 'entry_checks2', 'gpanel', 'window_parity', 'select', 'coinsel', 's0feat')
+BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks', 'entry_checks2', 'gpanel', 'window_parity', 'select', 'coinsel', 'committee', 's0feat')
 
 
 def brain_schedule(workdir, env=None, now=None):
