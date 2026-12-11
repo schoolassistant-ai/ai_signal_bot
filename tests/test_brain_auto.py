@@ -1313,6 +1313,55 @@ def test_coinsel_signals_and_labels_ignore_later_data():
     assert np.isnan(y[hidx == 90]).all() and np.isnan(y[(cid == 2) & (hidx == 10)]).all() and np.allclose(y[(cid != 2) & (hidx == 10)], 0.0)
 
 
+def test_coinsel_funding_premium_x1_and_outcomes_ignore_later_data(monkeypatch):
+    import coinsel as CS
+    import rel_research as REL
+    import s0feat as SF
+    n_h, cut = 600, 400
+    rng = np.random.default_rng(5)
+    # premium and funding: rows after the cut removed -> nothing up to the cut changes
+    prem = np.stack([np.arange(n_h) * 3_600_000.0, rng.normal(size=n_h)], axis=1)
+    a = CS.premium_matrix(['A'], {'AUSDT': prem}, {'A': ['AUSDT']}, 0, n_h)
+    b = CS.premium_matrix(['A'], {'AUSDT': prem[:cut + 1]}, {'A': ['AUSDT']}, 0, n_h)
+    np.testing.assert_array_equal(a[:, :cut + 1], b[:, :cut + 1])
+    assert np.isfinite(a[0, cut])
+    t = np.arange(0, n_h, 8) * 3_600_000.0
+    fund = np.stack([t, np.full(len(t), 8.0), rng.normal(size=len(t)) * 1e-4], axis=1)
+    fa = SF.funding_panel(['A'], {'AUSDT': fund}, {'A': ['AUSDT']}, {}, None, 0, n_h)['fund_sum24']
+    fb = SF.funding_panel(['A'], {'AUSDT': fund[t <= (cut + 1) * 3_600_000]}, {'A': ['AUSDT']}, {}, None, 0, n_h)['fund_sum24']
+    np.testing.assert_array_equal(fa[:, :cut + 1], fb[:, :cut + 1])
+    assert np.isfinite(fa[0, cut])
+    # X1: labels and features at or after a fold's start changed -> that fold's and the earlier folds' predictions at earlier rows are unchanged
+    n = 4000
+    hidx = np.tile(np.arange(1000), 4)
+    cid = np.repeat(np.arange(4), 1000)
+    X, y = rng.normal(size=(n, 3)).astype(np.float32), rng.normal(size=n)
+    folds, params = [(600, 800), (800, 1000)], dict(objective='regression', min_data_in_leaf=20, num_leaves=4, verbose=-1, num_threads=1, seed=7)
+    p1 = REL.fit_predict_folds(X, hidx, cid, y, folds, 0, params, 5, log=lambda *a: None)
+    y2, X2 = y.copy(), X.copy()
+    y2[hidx >= 600 - 47] += 10.0                                                         # inside the 48 h purge and later: never trained on by the first fold
+    X2[hidx >= 800] += 1.0
+    p2 = REL.fit_predict_folds(X2, hidx, cid, y2, folds, 0, params, 5, log=lambda *a: None)
+    m = (hidx >= 600) & (hidx < 800)
+    np.testing.assert_array_equal(p1[m], p2[m])
+    # outcomes: bars after h + 49 do not touch the R of an entry at h
+    bars = np.zeros((n_h, 7))
+    bars[:, 0] = np.arange(n_h) * 3_600_000
+    c = 100.0 * np.exp(np.cumsum(rng.normal(0, 0.01, n_h)))
+    bars[:, 1], bars[:, 4] = np.r_[100.0, c[:-1]], c
+    bars[:, 2], bars[:, 3] = np.maximum(bars[:, 1], c) * 1.004, np.minimum(bars[:, 1], c) * 0.996
+    elig = np.zeros((1, n_h), bool)
+    elig[0, 50:cut] = True
+    other = bars.copy()
+    other[cut + 49:, 1:5] *= 3.0
+    r1 = CS.pool_table(['A'], elig, {'A': bars}, 0, 50, 0.03, 5e6, log=lambda *a: None)
+    r2 = CS.pool_table(['A'], elig, {'A': other}, 0, 50, 0.03, 5e6, log=lambda *a: None)
+    for arm in ('base', 'stress'):
+        for side in ('long', 'short'):
+            assert np.isfinite(r1[arm][side][0, 50:cut]).all()
+            np.testing.assert_array_equal(r1[arm][side], r2[arm][side])
+
+
 def test_coinsel_test0_pool_identity_and_held_coins():
     import coinsel as CS
     n_c, n_h = 30, 200

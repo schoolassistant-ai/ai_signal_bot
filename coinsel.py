@@ -186,12 +186,12 @@ def price_matrices(coins, raw, grid0_ms, n_h):
     return O, C, Q
 
 
-def build_signals(r, btc, member_rows, qv, fund_sum24, prem24):
-    """The feature side of X2..X5 as coins x hours matrices. r = hourly log returns, btc = row of BTCUSDT, member_rows = bool (coin had a tier-volume feature row at that hour: the
-    equal-weight benchmark, known at h)."""
+def build_signals(r, btc, pool_rows, qv, fund_sum24, prem24):
+    """The feature side of X2..X5 as coins x hours matrices. r = hourly log returns, btc = row of BTCUSDT, pool_rows = bool (tier-volume feature row AND a futures contract at that
+    hour: the coins of the equal-weight benchmark, known at h)."""
     r = np.asarray(r, np.float64)
     with np.errstate(all='ignore'):
-        use = np.where(member_rows & np.isfinite(r), r, np.nan)
+        use = np.where(pool_rows & np.isfinite(r), r, np.nan)
         cnt = np.isfinite(use).sum(axis=0)
         basket = np.where(cnt > 0, np.nansum(use, axis=0) / np.maximum(cnt, 1), np.nan)
     zb = residual_z(r, r[btc], tuple(sorted(set(X2_H) | set(X3_H))), skip=btc)
@@ -419,8 +419,6 @@ def run_study(D, ctx, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, halves, fu
     tier_row = np.asarray(D['V']) >= tier_usd
     fok_rows = np.zeros(len(hidx), bool)
     fok_rows[:] = PS.fut_lookup(fut, coins, cid, hidx)[1]
-    member = np.zeros((len(coins), n_h), bool)
-    member[cid[tier_row], hidx[tier_row]] = True
     elig = np.zeros((len(coins), n_h), bool)
     elig[cid[tier_row & fok_rows], hidx[tier_row & fok_rows]] = True
     atrp = np.full((len(coins), n_h), np.nan, np.float32)
@@ -435,7 +433,7 @@ def run_study(D, ctx, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, halves, fu
     x1 = np.full((len(coins), n_h), np.nan, np.float32)
     x1s = x1.copy()
     x1[cid, hidx], x1s[cid, hidx] = pred, shuf
-    S = build_signals(ctx['r'], list(coins).index('BTCUSDT'), member, Q, fund_sum24, prem24)
+    S = build_signals(ctx['r'], list(coins).index('BTCUSDT'), elig, Q, fund_sum24, prem24)
     fwd = {}
     for H in FWD_H:
         f = np.full(C.shape, np.nan, np.float32)
@@ -521,7 +519,7 @@ def run_study(D, ctx, raw, grid0_ms, folds, tier_usd, stress, wf_ctl, halves, fu
         j = J[(n, sname)]
         j['crit'][f'Holm over the {len(names)} tests'] = bool(rej[i])
         verdict = 'PASS' if all(j['crit'].values()) else 'NO PASS'
-        if n == 'X1' and not shuf_ok[sname]:
+        if n == 'X1' and not all(shuf_ok.values()):                           # one model serves both sides: a leak seen on either stops both
             verdict = 'STOP (shuffled-target check failed: NEEDS DECISION)'
         if verdict == 'PASS':
             passed.append(f'{n} {sname}')
