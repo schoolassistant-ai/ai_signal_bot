@@ -1,6 +1,7 @@
-# Cross-sectional coin selection: PRE-REGISTRATION (DRAFT, not frozen)
+# Cross-sectional coin selection: PRE-REGISTRATION (FROZEN 2026-12-11)
 
-Written 2026-12-11 before any number of Test 0 or Stage A exists. Report only; nothing here can reach the bot. Idea: keep S0 as the timing engine and test a separate layer that
+Written and frozen 2026-12-11 before any number of Test 0 or Stage A exists (Ahmed approved the draft: one composite each for X2 and X3; the IC t on 7-day blocks; pool = the
+PIT-64 universe; Test 0 and Stage A in one job, no gating). Any change from here is a new version. (The file name keeps "DRAFT".) Report only; nothing here can reach the bot. Idea: keep S0 as the timing engine and test a separate layer that
 chooses the coin.
 
 ## Shared definitions
@@ -13,7 +14,8 @@ chooses the coin.
 
 ## Test 0: does S0 pick coins better than chance?
 For each taken trade of the control: R_random = the mean R over 100 coins drawn without replacement from the pool of the same hour and side, excluding the chosen coin and coins the
-book already holds at h (pool of 100 or fewer: all of it, so no randomness). **D = mean over trades of (R_S0 - R_random)**, t from day blocks (signal day, UTC), by half-year and side.
+book already holds at h (pool of 100 or fewer: all of it, so no randomness). **D = mean over trades of (R_S0 - R_random)**, t from day blocks (signal day, UTC), by half-year and side
+(the t on 7-day blocks is printed beside it and decides nothing).
 - **ATR-matched draw:** the same from coins whose ATR % is 0.8 to 1.25 times the chosen coin's; fewer than 10 such coins: the 10 nearest in log ATR %.
 
 Reading, fixed now (base arm, plain draw):
@@ -41,17 +43,18 @@ at h (at least 168).
 Hours: **S0-active hours of that side** (the control emitted at least one signal of that side), pool of at least 10. Outcome: side-relative R = coin R - pool mean R.
 All of:
 1. mean within-hour rank IC (Spearman, signal vs side-relative R) >= +0.02;
-2. day-block t of the IC >= 2.5;
+2. t of the IC on 7-day blocks >= 2.5 (the day-block t is reported too);
 3. the IC has the same positive sign in >= 4 of 5 half-years;
 4. mean R of the top 5 by the signal minus the pool mean >= +0.03 R (base and stressed);
 5. Holm over the 10 tests, 0.025 one-sided.
 
 **Reported, never part of the pass:** each X2 / X3 variant alone; IC against forward returns at 6 / 12 / 24 / 48 h; net spread of the top minus bottom quintile after costs; mean
-side-relative R per decile; by half-year; the t on 7-day blocks; coins per hour.
+side-relative R per decile; by half-year; the day-block t; coins per hour.
 
 ## Stop rule (fixed now)
 If no signal x side passes, the coin-selection direction is CLOSED for holding periods of 1 to 48 h: no new signal variant, horizon or universe is tried on this data without a new
-reason and Ahmed's decision. A pass is only a SCREEN: using it in the book is a separate prereg (Stage B), with the cap of 5 and the same gate rules, then a forward check.
+reason and Ahmed's decision. A pass is only a SCREEN: using it in the book is a separate prereg (Stage B), with the cap of 5 and the same gate rules, then a forward check. Stage B also
+re-checks the signal on the wider live universe (this test ranks only the PIT-64).
 
 ## Checks before any number is read
 Truncation tests (later candles, funding and signals removed: nothing earlier changes); X1 shuffled-target refit gives IC within 0 +- max(0.02, 3 x SE); Test 0 with the pool set
