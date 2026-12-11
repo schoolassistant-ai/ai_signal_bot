@@ -311,6 +311,15 @@ def stream_url(symbols, base=None):
     return f'{base}/stream?streams=' + '/'.join(f'{s.lower()}@kline_1h' for s in symbols)
 
 
+def market_url(url):
+    """A64: Binance split the futures stream routes - the old `/stream` address still accepts a kline subscription but delivers NOTHING (measured 2026-12-11); market streams are under
+    `/market/stream`. Only an address on the FUTURES host is rewritten: the spot feed swaps in its own host before it reaches the connection."""
+    base = config.BINANCE_FUTURES_WS_BASE.rstrip('/')
+    if url.startswith(base + '/stream?') and not base.endswith('/market'):
+        return base + '/market' + url[len(base):]
+    return url
+
+
 def chunk(symbols, n):
     symbols = list(symbols)
     return [symbols[i:i + n] for i in range(0, len(symbols), max(1, n))]
@@ -379,7 +388,7 @@ class WsStreams:
             app = None
 
             def run(self_inner):
-                self_inner.app = websocket.WebSocketApp(url, on_message=lambda ws, m: on_message(m),
+                self_inner.app = websocket.WebSocketApp(market_url(url), on_message=lambda ws, m: on_message(m),
                                                         on_error=lambda ws, e: log.warning('futfeed websocket error: %s', e))
                 self_inner.app.run_forever(ping_interval=150, ping_timeout=10)
 
@@ -1146,6 +1155,9 @@ class FutFeed:
         self._status_t = now
         for k in [k for k in list(self._ws_bars) if k < hour_floor_ms(now * 1000) - 6 * HOUR_MS]:
             self._ws_bars.pop(k, None)
+        ws = self.ws
+        if self._seeded_all and ws is not None and getattr(ws, 'connects', 0) and getattr(ws, 'last_message_at', None) is None:
+            log.warning('futfeed: the WebSocket is subscribed but has delivered NO message - no live candles, no real-time posts')     # A64: this failed silently
         try:
             msg = self.status_text(now)
         except Exception as e:  # noqa: BLE001

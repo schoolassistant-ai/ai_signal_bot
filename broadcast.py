@@ -13,6 +13,7 @@ Isolation: the hooks (on_signal / on_event) only build a string and put it on a 
 sends, rate-limited. Any failure is logged by exception class only (the token is part of the request URL and must never reach a log) and is dropped: it can never delay or change
 trading or Ahmed's messages. This module NEVER reads updates (no polling, no webhook) and has no command handler. BROADCAST_ENABLED defaults to false.
 """
+import hashlib
 import json
 import logging
 import os
@@ -70,6 +71,7 @@ def _load():
     return _state
 
 
+_LABELS = {}      # A64: queued text -> 'card <id>' / 'tp1 <id> (real-time)', for the sent / failed log line only
 _UNSENT = {}      # QA #18: text -> (signal id, 'sl' | target number) of a hit/SL message that is queued but not yet sent
 
 
@@ -109,6 +111,8 @@ def _reset_for_tests():
     global _state, _thread
     _state, _thread = None, None
     _UNSENT.clear()
+    _LABELS.clear()
+    _SEEN_TICK.clear()
     while True:
         try:
             _q.get_nowait()
@@ -187,12 +191,13 @@ def on_signal(sig):
             st['sigs'][sig['id']] = {'plan': sig.get('exit_plan') or 'CURRENT', 'hits': [], 'sl': False}
             for k in list(st['sigs'])[:-STATE_KEEP]:
                 st['sigs'].pop(k, None)
-        _enqueue(text)
+        _enqueue(text, label=f"card {sig['id']}")
     except Exception as e:  # noqa: BLE001
         log.warning('broadcast: card not queued (%s)', e.__class__.__name__)
 
 
 # ---------------------------------------------------------------- A47: near real-time targets / SL from the futures kline stream (BROADCAST_REALTIME)
+_SEEN_TICK = []                   # A64: one log line when the first update for a watched coin arrives
 _W = {}                           # futures symbol -> {signal id: watcher}; built ONLY from the signal's own view (privacy unchanged)
 HOUR_MS = 3600 * 1000
 
@@ -242,8 +247,11 @@ def rt_sync(open_sigs):
                     new.setdefault(w['v'].get('futures') or w['v']['symbol'], {})[sig['id']] = w
                 except Exception as e:  # noqa: BLE001
                     log.warning('broadcast: no real-time watcher for %s (%s)', sig.get('id'), e.__class__.__name__)
+            changed = {(s, i) for s, d in new.items() for i in d} != {(s, i) for s, d in _W.items() for i in d}
             _W.clear()
             _W.update(new)
+        if changed:
+            log.info('broadcast: real-time watching %d signal(s) on %d futures symbol(s)', sum(len(d) for d in new.values()), len(new))
     except Exception as e:  # noqa: BLE001
         log.warning('broadcast: real-time watchers not synced (%s)', e.__class__.__name__)
 
@@ -255,6 +263,9 @@ def on_tick(sym, t_ms, high, low):
         ws = _W.get(sym)
         if not ws:
             return
+        if not _SEEN_TICK:
+            _SEEN_TICK.append(sym)
+            log.info('broadcast: real-time updates are arriving (first: %s)', sym)
         fire = []
         with _lock:
             for sid, w in list(ws.items()):
@@ -278,7 +289,7 @@ def on_tick(sym, t_ms, high, low):
                 if w['k'] >= 3:
                     ws.pop(sid, None)
         for v, kind in fire:
-            on_event(v, {'kind': kind})
+            on_event(v, {'kind': kind, 'rt': True})
     except Exception as e:  # noqa: BLE001
         log.warning('broadcast: real-time check failed (%s)', e.__class__.__name__)
 
@@ -312,12 +323,16 @@ def on_event(sig, ev):
                 rec['hits'].append(n)
                 text = hit_text(sig, plan, n)
                 mark = (sig['id'], n)
-        _enqueue(text, mark)
+        _enqueue(text, mark, label=f"{kind} {sig['id']} ({'real-time' if ev.get('rt') else 'candle close'})")
     except Exception as e:  # noqa: BLE001
         log.warning('broadcast: event not queued (%s)', e.__class__.__name__)
 
 
-def _enqueue(text, mark=None):
+def _enqueue(text, mark=None, label=''):
+    if label:
+        _LABELS[text] = label
+        for k in list(_LABELS)[:-QUEUE_MAX]:
+            _LABELS.pop(k, None)
     if mark is not None:
         with _lock:
             _UNSENT[text] = mark
@@ -344,6 +359,13 @@ def _post(text):
         log.warning('broadcast: send failed (%s)', e.__class__.__name__)
         return False, 0.0
     if r.status_code == 200:
+        try:                                             # A64: where it went and what it was - a wrong destination shows at once (the chat id and the credential are never logged)
+            res = (r.json() or {}).get('result') or {}
+            chat = res.get('chat') or {}
+            log.info('broadcast: sent %s to %s \'%s\' (message %s)', _LABELS.pop(text, 'disclaimer' if text == DISCLAIMER else 'message'), chat.get('type'),
+                     str(chat.get('title') or '')[:60], res.get('message_id'))
+        except Exception:  # noqa: BLE001
+            log.info('broadcast: sent %s', _LABELS.pop(text, 'message'))
         return True, 0.0
     ra = 0.0
     if r.status_code == 429:
@@ -357,7 +379,7 @@ def _post(text):
         why = ''
     if config.BROADCAST_BOT_TOKEN:
         why = why.replace(config.BROADCAST_BOT_TOKEN, '***')
-    log.warning('broadcast: send refused (HTTP %s) %s', r.status_code, why)
+    log.warning('broadcast: send refused (HTTP %s) %s [%s]', r.status_code, why, _LABELS.get(text, ''))
     return False, ra
 
 
@@ -371,10 +393,17 @@ def _send_with_retry(text, sleep):
     return False
 
 
+def _chat_mark():
+    return hashlib.sha256(str(config.BROADCAST_CHAT_ID).encode('utf-8')).hexdigest()[:12]
+
+
 def send_one(text, sleep=time.sleep):
     """The disclaimer goes first, once. Until it has been delivered nothing else is sent (the message is dropped and logged)."""
+    chat = _chat_mark()
     with _lock:
         st = _load()
+        if st['disclaimer_ok'] and st.setdefault('disclaimer_chat', chat) != chat:
+            st['disclaimer_ok'] = False                   # A64: another chat id than the one that got it: it gets the disclaimer first
         done = st['disclaimer_ok']
     if not done:
         if not _send_with_retry(DISCLAIMER, sleep):
@@ -382,6 +411,7 @@ def send_one(text, sleep=time.sleep):
             return False
         with _lock:
             st['disclaimer_ok'] = True
+            st['disclaimer_chat'] = chat
         _save()
         log.info('broadcast: disclaimer delivered')
         if text == DISCLAIMER:
@@ -423,7 +453,8 @@ def start():
                 log.warning('broadcast: BROADCAST_ENABLED is on but the bot token or the chat id is missing - off')
             return False
         with _lock:
-            need = not _load()['disclaimer_ok']                 # the state file is read once, here at startup
+            st = _load()                                         # the state file is read once, here at startup
+            need = not st['disclaimer_ok'] or st.get('disclaimer_chat', _chat_mark()) != _chat_mark()
         if need:
             _enqueue(DISCLAIMER)
         log.info('broadcast: friends channel enabled')
