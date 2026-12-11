@@ -311,11 +311,14 @@ def stream_url(symbols, base=None):
     return f'{base}/stream?streams=' + '/'.join(f'{s.lower()}@kline_1h' for s in symbols)
 
 
+WS_SILENT_S = 300                   # A64: with hundreds of coins subscribed, this long without any message means the stream is dead
+
+
 def market_url(url):
     """A64: Binance split the futures stream routes - the old `/stream` address still accepts a kline subscription but delivers NOTHING (measured 2026-12-11); market streams are under
     `/market/stream`. Only an address on the FUTURES host is rewritten: the spot feed swaps in its own host before it reaches the connection."""
     base = config.BINANCE_FUTURES_WS_BASE.rstrip('/')
-    if url.startswith(base + '/stream?') and not base.endswith('/market'):
+    if url.startswith(base + '/stream?') and not base.endswith('/market') and base != config.SPOT_WS_BASE.rstrip('/'):
         return base + '/market' + url[len(base):]
     return url
 
@@ -997,7 +1000,7 @@ class FutFeed:
             if arch is None or not len(arch):
                 skipped.append(s)
                 continue
-            per[s] = AU.compare_coin(self.cache.load(s), arch, day, ws_times=self._ws_seen.get(s) or None)
+            per[s] = AU.compare_coin(self.cache.load(s), arch, day, ws_times=set(self._ws_seen.get(s) or ()) or None)
             self._sleep(0.05)
         res = AU.summarize(day, per, skipped)
         try:
@@ -1156,8 +1159,10 @@ class FutFeed:
         for k in [k for k in list(self._ws_bars) if k < hour_floor_ms(now * 1000) - 6 * HOUR_MS]:
             self._ws_bars.pop(k, None)
         ws = self.ws
-        if self._seeded_all and ws is not None and getattr(ws, 'connects', 0) and getattr(ws, 'last_message_at', None) is None:
-            log.warning('futfeed: the WebSocket is subscribed but has delivered NO message - no live candles, no real-time posts')     # A64: this failed silently
+        last = getattr(ws, 'last_message_at', None)
+        if self._seeded_all and ws is not None and getattr(ws, 'connects', 0) and (last is None or self._clock() - last > WS_SILENT_S):
+            log.warning('futfeed: the WebSocket is subscribed but delivers nothing (%s) - no live candles, no real-time posts',
+                        'never a message' if last is None else f'last message {self._clock() - last:.0f}s ago')                    # A64: this failed silently
         try:
             msg = self.status_text(now)
         except Exception as e:  # noqa: BLE001
