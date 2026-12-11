@@ -6,7 +6,7 @@ Prereg PREREG_DRAFT_COINSEL.md (frozen 2026-12-11). Trainer run on 027d332, repo
 - Test 0: MIXED, no claim (plain D +0.028 R, t 1.18: INCONCLUSIVE; ATR-matched D +0.019: NEUTRAL). No sign that S0's coin is worse than a random one of the same hour.
 - Stage A: no signal x side passed. X2 long and X4 long meet the IC criteria and Holm but their top 5 earns no more R than the pool.
 - X1: the shuffled-target check FAILED on the short side (IC -0.046, tolerance 0.030). X1's verdicts are STOP. X1 also fails criterion 4 (top 5 minus pool) on both sides on its own numbers.
-- OPEN: the stop rule waits for Ahmed's decision on the failed check.
+- DECIDED (Ahmed, 2026-12-11): the stop rule applies. Coin selection for holding periods of 1 to 48 h is CLOSED. X1: leak check failed (tolerance likely too tight), did not pass anyway.
 - Likely cause of the failed check (NOT verified): the tolerance's SE counts only hour-to-hour noise, not the randomness of one shuffled-target model, whose predictions can by
   chance follow lasting coin traits that move R on both sides (they correlate positively with long AND short R). A flaw in the check as written in the prereg.
 
