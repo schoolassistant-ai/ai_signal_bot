@@ -1251,3 +1251,131 @@ def test_selection_stage_runs_end_to_end_on_the_tiny_world(world, tmp_path, monk
     for s in ('R-0a identity passed', 'P1 PACING: max 1 new same-side entry per 3 h VERDICT', 'P2 PACING: max 2 new same-side entries per 6 h VERDICT',
               'P3 CORRELATION-ADJUSTED RANKING VERDICT', 'VERDICT: RISK REDUCTION', 'RISK-REDUCTION criteria', 'Holm (risk reduction)', 'trades changed', 'Holm: p'):
         assert s in d, (s, d[d.index('FACTOR-AWARE'):][:6000])
+
+
+# ------------------------------------------------------------------------------------------------ cross-sectional coin selection (coinsel.py)
+def test_coinsel_statistics_and_reading_table():
+    import pandas as pd
+    import coinsel as CS
+    rng = np.random.default_rng(3)
+    for _ in range(20):
+        a, b = rng.integers(0, 5, 30).astype(float), rng.normal(size=30)
+        assert np.isclose(CS.spearman(a, b), pd.Series(a).corr(pd.Series(b), method='spearman'))
+        assert np.allclose(CS.rank_avg(a), pd.Series(a).rank().to_numpy())
+    m, t = CS.cluster_t(np.r_[np.full(50, 1.0), np.full(50, 3.0), np.nan], np.r_[np.zeros(50), np.ones(50), 2])
+    assert m == 2.0 and np.isclose(t, 2.0 / (np.sqrt(2 * 50.0 ** 2 * 2) / 100))
+    assert CS.cluster_t([1.0, 2.0], [0, 0]) == (1.5, None) and CS.cluster_t([np.nan], [0]) == (None, None)
+    assert CS.reading(-0.03, -2.0).endswith('HURTS') and CS.reading(0.019, 9.0).endswith('NEUTRAL') and CS.reading(0.03, 2.0).endswith('WELL')
+    assert all(CS.reading(d, t) == 'INCONCLUSIVE' for d, t in ((-0.05, -1.9), (0.025, 5.0), (0.05, 1.0), (None, None)))
+
+
+def test_coinsel_signals_and_labels_ignore_later_data():
+    import coinsel as CS
+    rng = np.random.default_rng(4)
+    n_c, n_h, cut = 12, 1400, 1100
+    r = rng.normal(0, 0.01, (n_c, n_h))
+    r[3, 500:520] = np.nan
+    qv = rng.lognormal(10, 1, (n_c, n_h))
+    fs, pm = rng.normal(size=(n_c, n_h)).astype(np.float32), rng.normal(size=(n_c, n_h)).astype(np.float32)
+    member = np.ones((n_c, n_h), bool)
+    a = CS.build_signals(r, 0, member, qv, fs, pm)
+    r2, q2 = r.copy(), qv.copy()
+    r2[:, cut + 1:], q2[:, cut + 1:] = 0.5, 1.0
+    m2 = member.copy()
+    m2[:, cut + 1:] = False
+    b = CS.build_signals(r2, 0, m2, q2, fs, pm)
+    for key in ('X2', 'X3'):
+        for name in a[key]:
+            np.testing.assert_array_equal(a[key][name][:, :cut + 1], b[key][name][:, :cut + 1])
+            assert np.isfinite(a[key][name][1:, cut]).all()
+    np.testing.assert_array_equal(a['X4'][:, :cut + 1], b['X4'][:, :cut + 1])
+    assert np.isnan(a['X2']['btc_6h'][0]).all() and np.isfinite(a['X2']['pool_6h'][0, cut])      # BTC has no residual against itself
+    assert np.isnan(a['X2']['btc_24h'][3, 500:543]).all() and np.isfinite(a['X2']['btc_24h'][3, 544])  # a sum with a missing hour is NaN
+    # the residual itself, by hand
+    x, y = r[0, cut - 719:cut + 1], r[1, cut - 719:cut + 1]
+    beta = np.cov(x, y, bias=True)[0, 1] / x.var()
+    res_var = y.var() - beta ** 2 * x.var()
+    want = (y[-6:].sum() - beta * x[-6:].sum()) / np.sqrt(res_var * 6)
+    assert np.isclose(a['X2']['btc_6h'][1, cut], want, rtol=1e-5)
+    # volume shock: 6 hours against the 168 before them
+    s = CS.volume_shock(qv)
+    assert np.isclose(s[1, cut], np.log(qv[1, cut - 5:cut + 1].sum() / (qv[1, cut - 173:cut - 5].sum() * 6 / 168))) and np.isnan(s[1, :173]).all() and np.isfinite(s[1, 173])
+    # premium: mean of the last 24 hourly candles, nothing later
+    prem = {'AUSDT': np.stack([np.arange(100) * 3_600_000.0, np.arange(100.0)], axis=1)}
+    P = CS.premium_matrix(['A', 'B'], prem, {'A': ['AUSDT'], 'B': []}, 0, 120)
+    assert P[0, 50] == np.arange(27, 51).mean() and np.isnan(P[1]).all() and np.isnan(P[0, 5]) and P[0, 11] == 5.5
+    assert CS.parse_premium(b'open_time,open,high,low,close\n3600000,1,2,0,1.5,0\n').tolist() == [[3600000.0, 1.5]]
+    # the X1 label: gap = no label, never a shifted one
+    O, C = np.full((n_c, 100), 10.0), np.tile(np.arange(100.0) + 10.0, (n_c, 1))
+    C[2, 34] = np.nan
+    cid, hidx = np.repeat(np.arange(n_c), 2), np.tile([10, 90], n_c)
+    y = CS.x1_labels(O, C, np.full(len(cid), 0.1), cid, hidx, np.ones(len(cid), bool))
+    assert np.isnan(y[hidx == 90]).all() and np.isnan(y[(cid == 2) & (hidx == 10)]).all() and np.allclose(y[(cid != 2) & (hidx == 10)], 0.0)
+
+
+def test_coinsel_test0_pool_identity_and_held_coins():
+    import coinsel as CS
+    n_c, n_h = 30, 200
+    R = {a: {s: np.tile(np.arange(n_c, dtype=float)[:, None], (1, n_h)) * (1 if s == 'long' else -1) for s in ('long', 'short')} for a in ('base', 'stress')}
+    pool = {s: np.ones((n_c, n_h), bool) for s in ('long', 'short')}
+    atrp = np.tile(np.linspace(0.01, 0.04, n_c)[:, None], (1, n_h))
+    book = dict(sig=dict(h=np.array([10, 20]), cid=np.array([5, 7]), side=np.array([1, 1])), sim=dict(R=np.array([5.0, 7.0]), hold=np.array([48, 48])), tk=np.array([0, 1]))
+    out = CS.test0_trades(book, book, R, pool, atrp, np.random.default_rng(0))
+    assert np.isclose(out['plain_base'][0], 5.0 - (sum(range(30)) - 5) / 29)               # the chosen coin is not in its own pool
+    assert np.isclose(out['plain_base'][1], 7.0 - (sum(range(30)) - 5 - 7) / 28)           # coin 5 is still held at hour 20
+    near = [c for c in range(30) if c != 5 and 0.8 <= atrp[c, 0] / atrp[5, 0] <= 1.25]
+    assert len(near) < 10 and np.isfinite(out['atr_base'][0])                              # the 10 nearest in log ATR
+    bad = dict(book, sim=dict(book['sim'], R=np.array([5.5, 7.0])))
+    with pytest.raises(CS.CoinSelStop):
+        CS.test0_trades(bad, bad, R, pool, atrp, np.random.default_rng(0))
+
+
+def test_coinsel_switch_pin_and_default_off():
+    import monthly_job as MJ
+    assert M.make_cfg(env={})['coinsel'] is False and M.make_cfg(env={'MONTHLY_COINSEL': 'true'})['coinsel'] is True and 'coinsel' in MJ.BRAIN_STUDY_FLAGS
+    assert 'NOT RUN' in MJ._coinsel(None, None, 0, None, M.make_cfg(env={'MONTHLY_COINSEL': 'true'}), 0.0, None, print, None)
+
+
+def test_coinsel_stage_runs_end_to_end_on_the_tiny_world(world, tmp_path, monkeypatch):
+    import zlib
+    import pandas as pd
+    import coinsel as CS
+    import futarchive as FA
+    import rel_research as REL
+    import rmodel_research as RM
+    raw = world['raw']
+    monkeypatch.setattr(RM, 'CHECK_MIN_ROWS', 2)
+    monkeypatch.setattr(S1, 'N_WINDOWS', 2)
+    monkeypatch.setattr(S1, 'MIN_FIT_TRADES', 10)
+    monkeypatch.setattr(CS, 'MIN_POOL', 2)
+    monkeypatch.setattr(CS, 'TOP', 1)
+    monkeypatch.setattr(CS, 'ATR_NEAREST', 2)
+    monkeypatch.setattr(REL, 'MIN_ELIGIBLE', 2)
+    end = int(max(a[-1, 0] for a in raw.values()))
+
+    def fake_fetch(items, cache, time_limit_s=None, get=None, log=print):
+        assert {ds for ds, _k, _f in items} == {'funding', 'premium'}
+        by = {}
+        for ds, key, _fb in items:
+            ym = key[-11:-4]
+            lo = int(pd.Timestamp(ym + '-01').value // 10**6)
+            hi = int((pd.Timestamp(ym + '-01') + pd.offsets.MonthBegin(1)).value // 10**6)
+            rng = np.random.RandomState(zlib.crc32(key.encode()) % 2**31)
+            if ds == 'funding':
+                rows = 'calc_time,funding_interval_hours,last_funding_rate\n' + ''.join(f'{t},8,{rng.randn() * 1e-4:.8f}\n' for t in range(lo, hi, 8 * H))
+            else:
+                rows = ''.join(f'{t},0,0,0,{rng.randn() * 1e-3:.8f},0\n' for t in range(lo, hi, H))
+            path = os.path.join(cache, *key.split('/'))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with zipfile.ZipFile(path, 'w') as z:
+                z.writestr('f.csv', rows)
+            by[key] = 'ok'
+        return dict(by_key=by, ok=len(by), cached=0, missing=0, bad=0, stopped_by_time=False, failures=[])
+    monkeypatch.setattr(FA, 'fetch', fake_fetch)
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), report_only=True, coinsel=True, brain_test_unpinned=True, pseries_fut_source=(list(raw), lambda s: raw.get(s)),
+                  batch2=False, stability_windows=0, stop_slip_r=0.03, end_ms=end, futarchive_dir=str(tmp_path / 'fa'))
+    r = M.run_monthly(cfg, loader=loader_for(raw), s3=StoreS3(), notify=lambda t: None, log=lambda *a: None)
+    d = r['digest']
+    assert 'COIN SELECTION (report only' in d, d[-3000:]
+    for s in ('FUNDING / PREMIUM DATA:', 'TEST 0 VERDICT:', 'X1 shuffled-target check, long', 'X1 long VERDICT', 'X5 short VERDICT', 'Holm over the 10 tests', 'single X2 variants, short', 'STAGE A:'):
+        assert s in d, (s, d[d.index('COIN SELECTION'):][:6000])
