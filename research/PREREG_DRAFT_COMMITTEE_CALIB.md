@@ -12,9 +12,9 @@ Pinned: MONTHLY_END_MS=1796169600000, 8 refit windows (3-day steps). Window 0 / 
 
 ## Arms (3, fixed, no tuning)
 Each model i has its own prediction p_i and its own threshold thr_i (q95 of its TRAIN predictions); e_i = p_i - thr_i.
-- **C1 committee, all agree:** a coin and side is a signal only when e_i > 0 for all 3 models (seeds 7, 11, 13). Ranking score = mean of e_i.
-- **C2 committee, mean:** signal when mean(p_i) > mean(thr_i). Ranking score = mean(p_i) - mean(thr_i).
-- Both sides of one coin qualifying in the same hour: resolved by the control's own side rule, applied to the committee's scores.
+- **C1 committee, all agree:** a coin and side is a signal only when p_i >= thr_i for all 3 models (seeds 7, 11, 13). Ranking score = mean of e_i.
+- **C2 committee, mean:** signal when mean(p_i) >= mean(thr_i). Ranking score = mean(p_i) - mean(thr_i).
+- Both sides of one coin qualifying in the same hour: resolved as the control does (the larger score wins, long on a tie).
 - **T held-out threshold:** per fold, one model trains on rows whose 48 h label window ends before a calibration slice (the 30 days before the test fold), and
   thr = q95 of its predictions on that slice (no labels of the slice are used). This is the existing `calib30` policy, unchanged.
 
