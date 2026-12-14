@@ -13,3 +13,7 @@ research/champion/xs1-ref/*.json -text
 research/autopilot/**/*.md -text
 research/autopilot/**/*.json -text
 research/autopilot/templates/*.md -text
+
+# seed committee member artefacts: byte-exact like the champion (sha256 in research/committee/g1/README.md)
+research/committee/**/model_*.txt -text
+research/committee/**/*.json -text
