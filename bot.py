@@ -1505,7 +1505,7 @@ def _promotion_eval(rid):
 
 def _promo_challenger_ids():
     """A40: ids of the registry's spot/futures challengers (read-only)."""
-    return [e['id'] for e in _promo_registry().challengers()]
+    return [e['id'] for e in _promo_registry().challengers() if not e.get('members')]
 
 
 def _promotion_eval_light(rid):
@@ -1542,6 +1542,8 @@ def _cmd_promote(m):
         ptr, _ = promotion.load_pointer()
         lines = ['🔁 <b>الترقية</b>', f"الموديل النشط: {ptr['active'] or 'الافتراضي'} | السابق: {ptr['previous'] or '-'}", 'المرشّحين:']
         for e in reg.challengers():
+            if e.get('members'):
+                continue                                   # A65: a seed committee is never promoted
             cmp, ev, _, _ = _promotion_eval(e['id'])
             lines.append(f"• {html.escape(e['id'])} ({e.get('feed', 'spot')}) - " + (f"{len(ev['unmet'])} شرط مش متحقق" if ev else 'مفيش بيانات'))
         if len(lines) == 3:
@@ -2044,6 +2046,7 @@ def run_cycle():
     # NaN so the per-coin NaN-feature guard above doesn't already catch it.
     cand = X[(X.edge > 0) & np.isfinite(X.atr) & (X.atr > 0) &
              (~X.symbol.isin({o['symbol'] for o in STATE['open']}))].sort_values('edge', ascending=False)
+    cand = _committee_c1_filter(X, cand, last_closed)     # A65 (LIVE_COMMITTEE_C1, default OFF): drops champion signals the other committee members do not confirm; never adds one
 
     vol24_fut = {}
     if config.JOURNAL_P1 and len(cand):       # A5: one bulk read per cycle with candidates, BEFORE trades.LOCK; journal-only, a failure is just an empty map
@@ -2396,6 +2399,42 @@ def _drift_features_hook(X, train_syms=(), dropped=None):
         log.warning('drift feature hook failed (%s)', e.__class__.__name__)
 
 
+_COMMITTEE_ALERT = {'since': None}
+
+
+def _committee_c1_filter(X, cand, last_closed):
+    """A65 (HIGH tier, LIVE_COMMITTEE_C1, default OFF): C1 as a FILTER on the champion's own candidates. A candidate stays only if every OTHER member of the active
+    committee (registry entry, seeds 11 and 13) is at or above its own threshold on the candidate's side. It never adds, reorders or resizes anything: the survivors keep the
+    champion's order. FAIL-SAFE: any problem (no/suspended entry, members of another champion, missing or unloadable files, a failed score) = `cand` unchanged for this hour
+    (the champion's normal behaviour) + ONE alert per episode (again after 24 h); it can never block all entries silently. Never raises."""
+    if not config.LIVE_COMMITTEE_C1 or cand is None or not len(cand):
+        return cand
+    try:
+        import shadow_committee as SCM
+        reg = _promo_registry()
+        entry = reg.active_committee()
+        sub = X.loc[cand.index]
+        mask = SCM.live_c1(reg.root, entry, sub, str((getattr(MODEL, 'meta', None) or {}).get('trained_at', '')))
+        _COMMITTEE_ALERT['since'] = None
+        kept = cand[np.asarray(mask, bool)]
+        dropped = [f'{r.symbol}({r.side})' for r in cand[~np.asarray(mask, bool)].itertuples()]
+        log.info('committee C1 (live) hour %s: %d champion candidate(s), %d confirmed (%.0f%%)%s', last_closed, len(cand), len(kept),
+                 100.0 * len(kept) / len(cand), (' - dropped: ' + ', '.join(dropped)) if dropped else '')
+        return kept
+    except Exception as e:  # noqa: BLE001
+        reason = getattr(e, 'reason', e.__class__.__name__)
+        log.warning('committee C1 (live): %s - this hour the champion\'s candidates are used UNFILTERED', reason)
+        try:
+            now = time.time()
+            if _COMMITTEE_ALERT['since'] is None or now - _COMMITTEE_ALERT['since'] > 86400:
+                _COMMITTEE_ALERT['since'] = now
+                telegram.send(f'⚠️ لجنة C1 (LIVE_COMMITTEE_C1) مش شغّالة الساعة دي: {reason}. البوت شغّال بإشارات الموديل الأساسي زي ما هي (من غير فلتر). '
+                              'تنبيه واحد لحد ما تتصلح أو بعد 24 ساعة.')
+        except Exception:  # noqa: BLE001
+            pass
+        return cand
+
+
 def _run_shadow_hour(X, data, info, last_closed, stale, blocked, cycle_id):
     """T1.2: hands the cycle's read-only inputs to the shadow runner. OFF by default. Everything is copied, nothing is shared with the
     live cycle, and no exception (including a failing import) can leave this function."""
@@ -2416,7 +2455,8 @@ def _run_shadow_hour(X, data, info, last_closed, stale, blocked, cycle_id):
         shadow.run_hour(dict(cycle_id=cycle_id, last_closed=last_closed, X=X.copy(), data=dict(data), info=dict(info), stale=bool(stale),
                              blocked=bool(blocked), max_open=config.MAX_OPEN, alert_fn=_shadow_alert,
                              model_version=MODEL.model_version, champion_meta=_shadow_champion_meta(),
-                             champion_features=list(getattr(MODEL, 'features', None) or []), fut_take=fut_take, fut_poll=fut_poll, fut_data=fut_data))
+                             champion_features=list(getattr(MODEL, 'features', None) or []), fut_take=fut_take, fut_poll=fut_poll, fut_data=fut_data,
+                             champion_trained_at=str((getattr(MODEL, 'meta', None) or {}).get('trained_at', ''))))
     except Exception as e:  # noqa: BLE001
         log.warning('shadow hook failed: %s', e.__class__.__name__)
 

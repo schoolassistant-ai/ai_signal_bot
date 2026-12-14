@@ -9,6 +9,7 @@ import pandas as pd
 
 import config
 import registry as R
+import shadow_committee as SCM
 
 LABEL = '🧪 ظل | '
 CHAMPION = 'champion'
@@ -72,12 +73,21 @@ def gap_hours(gaps, start, end=None):
 
 def collect(root, registry, both_futures=None, champ_since=None):
     """{'period': (start, end) | None, 'hours': int, 'books': [row, ...]} - champion first, then every challenger slot (suspended too)."""
-    ids = [CHAMPION] + [e['id'] for e in registry.challengers()]
-    meta = {e['id']: e for e in registry.challengers()}
+    ids, meta = [CHAMPION], {}
+    for e in registry.challengers():
+        if SCM.is_committee(e):                           # A65: one entry = the books C1 / C2 (counts only, see the forward prereg)
+            for k in SCM.KINDS:
+                b = SCM.book_id(e['id'], k)
+                ids.append(b)
+                meta[b] = dict(e, committee=k)
+        else:
+            ids.append(e['id'])
+            meta[e['id']] = e
     raw = {b: _load(root, b) for b in ids}
-    firsts = [_first_t(st) for st in raw.values() if st]
+    base_raw = [st for b, st in raw.items() if st and not (meta.get(b) or {}).get('committee')]   # the comparison period never shrinks to a committee's start
+    firsts = [_first_t(st) for st in base_raw]
     firsts = [f for f in firsts if f is not None]
-    ends = [pd.Timestamp(st['last_t']) for st in raw.values() if st and st.get('last_t')]
+    ends = [pd.Timestamp(st['last_t']) for st in base_raw if st.get('last_t')]
     period = (max(firsts), max(ends)) if firsts and ends and max(ends) >= max(firsts) else None
     hours = int((period[1] - period[0]) / HOUR) + 1 if period else 0
     rows = []
@@ -87,7 +97,12 @@ def collect(root, registry, both_futures=None, champ_since=None):
         row = dict(id=b, name=CHAMPION_NAME if b == CHAMPION else b, status='champion' if b == CHAMPION else e['status'],
                    feed='spot' if b == CHAMPION else e.get('feed', 'spot'), drift=bool((e or {}).get('flags', {}).get('drift')) if e else bool((st or {}).get('rate', {}).get('drift')),
                    has_state=st is not None)
-        if st and period:
+        if e and e.get('committee') and st:
+            row.update(committee=e['committee'], name=f"لجنة {e['committee']} ({e['id']})", ccount=_committee_counts(st), open=len(st.get('open') or []),
+                       rate=_rate(st), gaps=len(gap_hours(st.get('gaps'), _first_t(st))) if _first_t(st) is not None else 0)
+        elif e and e.get('committee'):
+            row.update(committee=e['committee'], name=f"لجنة {e['committee']} ({e['id']})")
+        elif st and period:
             closed = [t for t in st.get('closed') or [] if pd.Timestamp(t['entry_time']) >= period[0]]
             row.update(all=_stats(closed), open=len(st.get('open') or []), rate=_rate(st), burst=(st.get('rate') or {}).get('burst_share'),
                        gaps=len(gap_hours(st.get('gaps'), period[0], period[1])), fails=st.get('fails', 0))
@@ -100,12 +115,28 @@ def collect(root, registry, both_futures=None, champ_since=None):
     return dict(period=period, hours=hours, books=rows, pairs=_pairs(raw, ids, meta, champ_since))
 
 
+def _committee_counts(st):
+    """Counts only (PREREG_FORWARD_COMMITTEE section 4): closed trades, days since START, agreement of the other members with the champion's candidates."""
+    ag = st.get('agree') or []
+    tot_n, tot_k = sum(a[1] for a in ag), sum(a[2] for a in ag)
+    last = [a for a in ag[-24:]]
+    n24, k24 = sum(a[1] for a in last), sum(a[2] for a in last)
+    ft = _first_t(st)
+    days = None
+    if ft is not None and st.get('last_t'):
+        days = (pd.Timestamp(st['last_t']) - ft) / pd.Timedelta(days=1)
+    return dict(closed=len(st.get('closed') or []), first_t=ft, days=days, agree=(tot_k / tot_n if tot_n else None), agree24=(k24 / n24 if n24 else None),
+                hours=len(ag), cands=tot_n)
+
+
 def _pairs(raw, ids, meta, champ_since=None):
     """Each challenger vs the champion over THEIR OWN overlap (same start logic as promotion.compare: the later first_t of the two, and for the
     champion only after the last applied switch; end = the earlier last_t). Registering another model never shortens this window. Display only."""
     champ = raw.get(CHAMPION)
     out = []
     for b in ids[1:]:
+        if (meta.get(b) or {}).get('committee'):
+            continue                                       # A65: no comparison lines for the committee books (counts only until the prereg's Stage 1)
         st = raw.get(b)
         row = dict(id=b, window=None)
         if champ and st:
@@ -138,6 +169,18 @@ def _verdict(a, b):
     return f'الفرق عن الأساسي: {d:+.2f}R - {tail}'
 
 
+def _committee_line(r):
+    c = r.get('ccount')
+    st = '' if r['status'] in ('champion', 'challenger') else f" [{r['status']}]"
+    if not r.get('has_state') or not c:
+        return f"{r['name']}{st}: لسه مفيش بيانات"
+    pc = lambda x: '؟' if x is None else f'{x * 100:.0f}%'
+    start = '؟' if c['first_t'] is None else f"{c['first_t']:%Y-%m-%d %H:%M}"
+    days = '؟' if c['days'] is None else f"{c['days']:.1f}"
+    return (f"{r['name']}{st}: عدد بس - صفقات مقفولة {c['closed']} | مفتوحة {r['open']} | معدل الإشارات {pc(r['rate'])} | فجوات {r['gaps']} | "
+            f"البداية {start} UTC ({days} يوم) | أعضاء اللجنة وافقوا على {pc(c['agree'])} من مرشّحي الأساسي (آخر 24س {pc(c['agree24'])}، {c['cands']} مرشّح)")
+
+
 def shadow_text(data):
     if not data['period']:
         return LABEL + 'لسه مفيش بيانات كفاية للمقارنة (الظل بيجمّع).' + (f"\n{data['feed_line']}" if data.get('feed_line') else '')
@@ -148,6 +191,9 @@ def shadow_text(data):
         lines.append(data['feed_line'])
     champ = next((r for r in data['books'] if r['id'] == CHAMPION), None)
     for r in data['books']:
+        if r.get('committee'):
+            lines.append(_committee_line(r))
+            continue
         if not r['has_state'] or 'all' not in r:
             lines.append(f"{r['name']}: لسه مفيش بيانات")
             continue
@@ -173,6 +219,8 @@ def shadow_text(data):
             lines.append(f"  الأساسي: {_fmt(p['champ'])}")
             lines.append(f"  {p['id']}: {_fmt(p['chall'])}")
             lines.append('  ' + _verdict(p['chall'], p['champ']))
+    if any(r.get('committee') for r in data['books']):
+        lines.append('اللجنة (C1/C2): أرقام عدد بس لحد المرحلة 1 من الـ prereg (PREREG_FORWARD_COMMITTEE) - مفيش متوسط R ولا فرق ولا حكم قبلها.')
     lines.append('ملحوظة: الإشارات مش نفسها بين الموديلات (مقارنة مش مزدوجة). صافي R بعد التكلفة.')
     if any(r.get('drift') for r in data['books']):
         lines.append(DRIFT_NOTE)

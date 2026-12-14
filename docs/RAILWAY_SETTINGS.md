@@ -70,6 +70,8 @@ Rule: a variable that is not listed here is not set, so the code default applies
 | `LIVE_USER_STREAM` | live user-data stream (reconcile on every order event) | flag |
 | `FUTFEED_ENABLED` | futures kline feed | flag |
 | `SHADOW_ENABLED` | shadow (challenger) comparison | flag |
+| `SHADOW_COMMITTEE` | A65: the seed-committee shadow books C1/C2 (one registry entry, 3 members; needs SHADOW_ENABLED and the registered entry); never trades; default off | flag |
+| `LIVE_COMMITTEE_C1` | A65 (HIGH): a champion signal is kept only if the other committee members agree; a filter, never adds a trade; any problem = unfiltered + one alert; default off, NOT to be switched on before Ahmed's decision | flag |
 | `SPOT_FEED` | spot kline WebSocket feed (`off` / `audit` / `on`) | flag |
 | `HEALTHCHECK_URL` | external heartbeat ping URL (the hourly check) | secret |
 | `WATCHDOG_ENABLED` | the 5-minute read-only verifier (default off) | flag |

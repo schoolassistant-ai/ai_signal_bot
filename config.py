@@ -275,6 +275,8 @@ HEALTHCHECK_BAN_FAIL_AFTER = min(6, max(1, _i('HEALTHCHECK_BAN_FAIL_AFTER', 3)))
 # The shadow runner never sends a signal, never executes, never counts toward any limit; it runs AFTER all live work of the cycle,
 # outside trades.LOCK, in one worker thread the live cycle waits for at most SHADOW_BUDGET_S seconds.
 SHADOW_ENABLED = _b('SHADOW_ENABLED', False)
+SHADOW_COMMITTEE = _b('SHADOW_COMMITTEE', False)                  # A65: the seed-committee shadow books C1/C2 (one registry entry, 3 members); needs SHADOW_ENABLED; never trades; default OFF
+LIVE_COMMITTEE_C1 = _b('LIVE_COMMITTEE_C1', False)              # A65: HIGH tier - a champion signal is kept only if the committee's other members agree (a FILTER, never adds a trade; any problem = the champion's normal behaviour + one alert); default OFF, NOT to be switched on before Ahmed's decision
 SHADOW_MAX_CHALLENGERS = 3                                      # not an env var: the registry refuses a 4th
 SHADOW_FUT_DEADLINE_S = _f('SHADOW_FUT_DEADLINE_S', 3000.0)       # T1.3f: a futures book whose frame is not there this long after the hour closed (:50) records a gap
 SHADOW_FUT_POLL_S = _f('SHADOW_FUT_POLL_S', 2.0)                 # T1.3f: how often the deferred-hour thread looks for the frame

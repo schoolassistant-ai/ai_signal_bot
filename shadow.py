@@ -27,6 +27,7 @@ import pandas as pd
 
 import config
 import registry as R
+import shadow_committee as SCM
 import trades
 
 log = logging.getLogger('shadow')
@@ -375,7 +376,8 @@ class Runner:
                     data=dict(ctx['data']), info=dict(ctx['info']), stale=bool(ctx.get('stale')), blocked=bool(ctx.get('blocked')),
                     max_open=int(ctx.get('max_open', config.MAX_OPEN)), alert_fn=ctx.get('alert_fn'),
                     model_version=ctx.get('model_version'), champion_meta=ctx.get('champion_meta'), champion_features=ctx.get('champion_features'),
-                    fut_take=ctx.get('fut_take'), fut_poll=ctx.get('fut_poll'), fut_data=ctx.get('fut_data'), _fut_cache={})
+                    fut_take=ctx.get('fut_take'), fut_poll=ctx.get('fut_poll'), fut_data=ctx.get('fut_data'), _fut_cache={},
+                    champion_trained_at=ctx.get('champion_trained_at'), _cm_cache={})
 
     def _check(self, abort, deadline):
         if abort.is_set() or time.monotonic() > deadline:
@@ -393,7 +395,13 @@ class Runner:
                     self.registry.ensure_champion(c['champion_meta'], kind='spot')
                 except Exception as e:  # noqa: BLE001
                     log.warning('shadow: champion registration failed (%s)', e.__class__.__name__)
-            books = [CHAMPION] + [e['id'] for e in self.registry.active_challengers()]
+            books = [CHAMPION]
+            for e in self.registry.active_challengers():
+                if SCM.is_committee(e):                    # A65: one entry = the two books C1 / C2; never scored (nor suspended) while SHADOW_COMMITTEE is off
+                    if config.SHADOW_COMMITTEE:
+                        books += [SCM.book_id(e['id'], k) for k in SCM.KINDS]
+                    continue
+                books.append(e['id'])
             stop = False
             for bid in books:
                 if stop:
@@ -499,6 +507,48 @@ class Runner:
         status, _ = self._guarded(bid, c2, abort, time.monotonic() + self.budget_s)
         log.info('shadow: deferred hour of %s: %s', bid, status)
 
+    def _entry_of(self, bid):
+        sp = SCM.split_book_id(bid)
+        return self.registry.get(sp[0] if sp else bid)
+
+    def _committee_frames(self, eid, X, c):
+        """A65: the C1 / C2 frames of one hour, scored ONCE for both books (cached in the cycle context). Raises _Bad."""
+        cache = c['_cm_cache'] if c is not None else {}
+        if eid not in cache:
+            try:
+                entry = self.registry.get(eid)
+                if entry is None:
+                    raise SCM.CommitteeError('unknown_challenger')
+                SCM.check_champion(entry, (c or {}).get('champion_trained_at'))
+                cm = SCM.get_committee(self.registry.root, entry)
+                scores = cm.score(X)
+                frames = SCM.committee_frames(X, scores)
+                atr = X['atr'].astype(float)
+                valid = np.isfinite(atr) & (atr > 0) & (X['edge'].astype(float) > 0)
+                cache[eid] = dict(frames=frames, agree=SCM.agreement(X, valid, scores), sha=cm.sha_info())
+            except SCM.CommitteeError as ce:
+                cache[eid] = dict(err=ce.reason)
+        got = cache[eid]
+        if 'err' in got:
+            raise _Bad(got['err'])
+        return got
+
+    def _cm_note(self, bid, st, c, lc):
+        """A65: the members' file hashes (once, with first_t = the prereg's START) and the hour's agreement of the champion's candidates (bounded list)."""
+        eid, kind = SCM.split_book_id(bid)
+        got = c['_cm_cache'].get(eid) or {}
+        if 'sha' in got:
+            st.setdefault('members', got['sha'])
+        n, kept = got.get('agree', (0, 0))
+        ag = st.setdefault('agree', [])
+        key = lc.isoformat()
+        if not ag or ag[-1][0] != key:
+            ag.append([key, int(n), int(kept)])
+            del ag[:-24 * 400]
+        if kind == 'C1':
+            log.info('shadow committee: hour %s - %d of the champion\'s %d candidate(s) confirmed by the other members (%s)', key, kept, n,
+                     'no candidates' if not n else f'{100.0 * kept / n:.0f}%')
+
     def _model(self, entry):
         with self._models_lock:                                       # the hourly worker and the deferred-hour thread must not both load the same model
             m = self._models.get(entry['id'])
@@ -507,13 +557,16 @@ class Runner:
                 self._models[entry['id']] = m
             return m
 
-    def _predict(self, bid, X):
+    def _predict(self, bid, X, c=None):
         """Returns frame columns pL, pS, eL, eS, edge, side, thr for this book (baseline: the live model's own columns)."""
         if bid == CHAMPION:
             for col in ('pL', 'pS', 'eL', 'eS', 'edge', 'side'):
                 if col not in X.columns:
                     raise _Bad('champion_columns_missing')
             return X[['pL', 'pS', 'eL', 'eS', 'edge', 'side']].copy()
+        sp = SCM.split_book_id(bid)
+        if sp:
+            return self._committee_frames(sp[0], X, c)['frames'][sp[1]]
         entry = self.registry.get(bid)
         if entry is None:
             raise _Bad('unknown_challenger')
@@ -549,7 +602,7 @@ class Runner:
             diff = (lc - pd.Timestamp(st['last_t'])) / pd.Timedelta(hours=1)
             if diff > 1.5:
                 self._gap(st, 'missed_hours', c, hours=int(round(diff)) - 1)
-        entry = None if bid == CHAMPION else self.registry.get(bid)
+        entry = None if bid == CHAMPION else self._entry_of(bid)
         futures = bool(entry and entry.get('feed') == 'futures')
         elig = trade = None
         if futures:
@@ -568,7 +621,9 @@ class Runner:
             self._advance_open(st, c)
             X = c['X']
         self._check(abort, deadline)
-        pred = self._predict(bid, X)
+        pred = self._predict(bid, X, c)
+        if SCM.split_book_id(bid):
+            self._cm_note(bid, st, c, lc)
         self._check(abort, deadline)
         valid = np.isfinite(X['atr'].astype(float)) & (X['atr'].astype(float) > 0) & (pred['edge'].astype(float) > 0)
         n_cand = int((valid & elig).sum()) if futures else int(valid.sum())         # futures: the train-row population (5M$), as the 5 % rate is defined on it
@@ -716,7 +771,7 @@ class Runner:
                 st['fails'] = st.get('fails', 0) + 1
                 if bid != CHAMPION and st['fails'] >= self.fail_limit:
                     try:
-                        self.registry.set_status(bid, 'suspended', by='runner')
+                        self.registry.set_status((SCM.split_book_id(bid) or (bid,))[0], 'suspended', by='runner')
                         suspended = True
                     except Exception as e:  # noqa: BLE001
                         log.warning('shadow: could not suspend %s (%s)', bid, e.__class__.__name__)
@@ -731,7 +786,7 @@ class Runner:
         for ev in events:
             if bid != CHAMPION:
                 try:
-                    self.registry.set_flag(bid, 'drift', ev == 'drift')
+                    self.registry.set_flag((SCM.split_book_id(bid) or (bid,))[0], 'drift', ev == 'drift')
                 except Exception as e:  # noqa: BLE001
                     log.warning('shadow: drift flag for %s not stored (%s)', bid, e.__class__.__name__)
             if ev == 'drift':

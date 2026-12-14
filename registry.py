@@ -240,6 +240,83 @@ class Registry:
                 raise
             return rid
 
+    def register_committee(self, rid, for_trained_at, member_dirs, champion_seed=7, notes=''):
+        """A65: ONE challenger slot holding a seed committee. `member_dirs` = {seed: directory with model_L.txt, model_S.txt, meta.json} for the EXTRA members; the
+        champion member is the live model (scored from the cycle frame). Every member's meta.json must carry the same trained_at as `for_trained_at` (the champion
+        it was fitted beside) and finite thr_L / thr_S. Files are copied to registry/<rid>/m<seed>/ (whole, via a temp dir). Returns the id. Never promotable."""
+        import hashlib
+        files = ('model_L.txt', 'model_S.txt', 'meta.json')
+        with self._lock:
+            rid = str(rid)
+            if not _ID_RE.match(rid) or '__' in rid:
+                raise RegistryError('invalid id (letters, digits, . _ - only, no double underscore)')
+            if self._find(rid):
+                raise RegistryError(f'id {rid} already exists')
+            if any(e.get('members') and e['status'] in ('challenger', 'suspended') for e in self._entries):
+                raise RegistryError('a committee already occupies a slot: retire it first')
+            if len(self.challengers()) >= MAX_CHALLENGERS:
+                raise RegistryError(f'at most {MAX_CHALLENGERS} challengers (suspended ones count): retire one first')
+            if not member_dirs:
+                raise RegistryError('a committee needs at least one extra member')
+            members = [dict(role='champion', seed=int(champion_seed))]
+            copies = []
+            fset = None
+            for seed in sorted(member_dirs):
+                d = member_dirs[seed]
+                if not all(os.path.isfile(os.path.join(d, f)) for f in files):
+                    raise RegistryError(f'member {seed}: model_L.txt, model_S.txt and meta.json are all needed')
+                try:
+                    with open(os.path.join(d, 'meta.json'), encoding='utf-8') as f:
+                        meta = json.load(f)
+                except Exception:  # noqa: BLE001
+                    raise RegistryError(f'member {seed}: meta.json is not valid JSON')
+                if str(meta.get('trained_at')) != str(for_trained_at):
+                    raise RegistryError(f'member {seed}: trained_at does not match the champion it belongs to')
+                feats = meta.get('features')
+                if not (isinstance(feats, list) and feats and all(isinstance(x, str) for x in feats)):
+                    raise RegistryError(f'member {seed}: meta.json needs a feature list')
+                for k in ('thr_L', 'thr_S'):
+                    v = meta.get(k)
+                    if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v:
+                        raise RegistryError(f'member {seed}: meta.json needs a numeric {k}')
+                fset = fset or meta.get('feature_set')
+                sha = {fn: hashlib.sha256(open(os.path.join(d, fn), 'rb').read()).hexdigest() for fn in files}
+                members.append(dict(seed=int(seed), dir=f'm{int(seed)}', sha=sha))
+                copies.append((int(seed), d))
+            e = dict(id=rid, type='entry', kind='spot', feature_set=str(fset or 'base'), trained_at=str(for_trained_at), for_trained_at=str(for_trained_at),
+                     members=members, wf=None, status='challenger', feed='spot', created_at=_now_iso(), source='committee', notes=notes or 'seed committee (C1/C2 books)',
+                     flags={})
+            dest = self.model_dir(rid)
+            tmp = dest + '.tmp'
+            shutil.rmtree(tmp, ignore_errors=True)
+            shutil.rmtree(dest, ignore_errors=True)
+            try:
+                for seed, d in copies:
+                    td = os.path.join(tmp, f'm{seed}')
+                    os.makedirs(td)
+                    for fn in files:
+                        shutil.copyfile(os.path.join(d, fn), os.path.join(td, fn))
+                os.replace(tmp, dest)
+                self._entries.append(e)
+                try:
+                    self._save()
+                except BaseException:
+                    self._entries.pop()
+                    raise
+            except BaseException:
+                shutil.rmtree(tmp, ignore_errors=True)
+                shutil.rmtree(dest, ignore_errors=True)
+                raise
+            return rid
+
+    def active_committee(self):
+        """The committee entry that occupies a slot as an ACTIVE challenger (copy), else None."""
+        with self._lock:
+            for e in self._entries:
+                if e.get('members') and e['status'] == 'challenger':
+                    return copy.deepcopy(e)
+        return None
+
     def ensure_champion(self, meta, kind='spot'):
         """Registers the model the bot is trading as the read-only champion (idempotent). A NEW model (different trained_at/feature set)
         becomes the champion and the previous champion is kept as 'retired' (history). Artifacts are not copied: the live model lives
@@ -321,6 +398,8 @@ class Registry:
                 raise RegistryError(f'unknown id {rid}')
             if e['status'] == 'champion':
                 return rid
+            if e.get('members'):
+                raise RegistryError('a seed committee is never promoted (A65)')
             if e['status'] != 'challenger' and not (allow_inactive and e['status'] in ('suspended', 'retired')):
                 raise RegistryError(f'{rid} is {e["status"]}: only an active challenger can become the champion')
             cur = next((x for x in self._entries if x['status'] == 'champion'), None)
