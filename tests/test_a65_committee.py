@@ -298,6 +298,11 @@ def test_live_filter_fails_safe_to_the_champions_candidates_with_one_alert(live,
     for _ in range(3):                                                                     # three hours in a row: ALL candidates every time, ONE alert
         out = bot._committee_c1_filter(live['X'], live['cand'], T0)
         assert out is live['cand'] and len(out) == 4
+    import time
+    for _ in range(50):
+        if live['sent']:
+            break
+        time.sleep(0.02)
     assert len(live['sent']) == 1
 
 
@@ -307,6 +312,11 @@ def test_live_alert_comes_again_after_24_hours_and_recovery_resets_it(live, monk
     bot._committee_c1_filter(live['X'], live['cand'], T0)
     bot._COMMITTEE_ALERT['since'] -= 90000
     bot._committee_c1_filter(live['X'], live['cand'], T0)
+    import time
+    for _ in range(50):
+        if len(live['sent']) == 2:
+            break
+        time.sleep(0.02)
     assert len(live['sent']) == 2
     FakeMember.BROKEN = set()
     SC.clear_cache()
@@ -354,3 +364,9 @@ def test_register_tool_is_a_dry_run_until_write(tmp_path, capsys):
     assert R.Registry(str(tmp_path / 'reg')).active_committee() is None
     assert tool.main(args + ['--write']) == 0 and 'Restart the bot' in capsys.readouterr().out
     assert R.Registry(str(tmp_path / 'reg')).active_committee()['id'] == 'committee-g1'
+
+
+def test_an_ordinary_challenger_id_cannot_collide_with_a_committee_book_id(tmp_path):
+    reg = R.Registry(str(tmp_path / 'r'))
+    with pytest.raises(R.RegistryError):
+        reg.register(dict(id='x__C1', type='entry', kind='spot', wf={'embargo_hours': 99, 'purged': True}))

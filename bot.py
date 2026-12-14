@@ -2428,8 +2428,9 @@ def _committee_c1_filter(X, cand, last_closed):
             now = time.time()
             if _COMMITTEE_ALERT['since'] is None or now - _COMMITTEE_ALERT['since'] > 86400:
                 _COMMITTEE_ALERT['since'] = now
-                telegram.send(f'⚠️ لجنة C1 (LIVE_COMMITTEE_C1) مش شغّالة الساعة دي: {reason}. البوت شغّال بإشارات الموديل الأساسي زي ما هي (من غير فلتر). '
-                              'تنبيه واحد لحد ما تتصلح أو بعد 24 ساعة.')
+                _txt = (f'⚠️ لجنة C1 (LIVE_COMMITTEE_C1) مش شغّالة الساعة دي: {reason}. البوت شغّال بإشارات الموديل الأساسي زي ما هي (من غير فلتر). '
+                        'تنبيه واحد لحد ما تتصلح أو بعد 24 ساعة.')
+                threading.Thread(target=telegram.send, args=(_txt,), daemon=True, name='committee-alert').start()      # never a Telegram retry on the cycle thread
         except Exception:  # noqa: BLE001
             pass
         return cand

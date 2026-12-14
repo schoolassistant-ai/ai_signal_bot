@@ -155,12 +155,14 @@ def get_committee(root, entry, loader=None):
     key = (entry.get('id'), _stamp(root, entry), str(entry.get('for_trained_at')), tuple(str(m.get('seed')) for m in entry.get('members') or []))
     with _LOCK:
         c = _CACHE.get(key)
-        if c is None:
-            c = Committee(root, entry, loader)
-            for k in [k for k in _CACHE if k[0] == key[0]]:
-                _CACHE.pop(k, None)
-            _CACHE[key] = c
+    if c is not None:
         return c
+    c = Committee(root, entry, loader)                           # loaded OUTSIDE the lock: a slow first load never blocks the other thread's cache read
+    with _LOCK:
+        for k in [k for k in _CACHE if k[0] == key[0]]:
+            _CACHE.pop(k, None)
+        _CACHE[key] = c
+    return c
 
 
 def clear_cache():

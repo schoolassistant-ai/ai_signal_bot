@@ -198,6 +198,8 @@ class Registry:
             rid = str(e.get('id', ''))
             if not _ID_RE.match(rid):
                 raise RegistryError('invalid id (letters, digits, . _ - only)')
+            if '__' in rid:
+                raise RegistryError('invalid id: a double underscore is reserved for the committee books (A65)')
             if self._find(rid):
                 raise RegistryError(f'id {rid} already exists')
             if e.get('type') not in TYPES:
