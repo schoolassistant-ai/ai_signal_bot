@@ -82,6 +82,7 @@ def make_cfg(env=None, workdir=None):
                 s0feat=(e.get('MONTHLY_S0FEAT') or '').lower() == 'true',                  # report-only run: s0feat.py (S0 + per-coin funding; S0 without the market-wide columns; frozen preregs 2026-12-10)
                 select=(e.get('MONTHLY_SELECT') or '').lower() == 'true',                  # report-only run: selpace.py (pacing 1/3h, 2/6h, correlation-adjusted ranking vs F0x); default off
                 coinsel=(e.get('MONTHLY_COINSEL') or '').lower() == 'true',                # report-only run: coinsel.py (Test 0 + Stage A coin-ranking signals, frozen 2026-12-11); default off
+                seedvariants=(e.get('MONTHLY_SEEDVARIANTS') or '').lower() == 'true',      # seedvariants.py: seeds 11 / 13 of the champion recipe as shadow-only packages (with report only: the standalone job on the champion's window; without: after a published refit); default off
                 committee=(e.get('MONTHLY_COMMITTEE') or '').lower() == 'true',            # report-only run: committee.py (seed committee C1, C2 / calib30 report arms, frozen 2026-12-11); default off
                 gpanel=(e.get('MONTHLY_GPANEL') or '').lower() == 'true',                  # report-only run: G-PANEL (gpanel.py, PREREG_DRAFT_S0_BTC_PANEL): S0 + 12 BTC / ETH / breadth columns vs the same recipe without them, 8 windows x 3 seeds; default off
                 entry_checks2=(e.get('MONTHLY_ENTRY_CHECKS2') or '').lower() == 'true',     # report-only run: Ahmed's ideas 1-4 of 2026-12-09 (brain.entry_checks2: loss-streak brake, same-side limit, whipsaw + SL width, time exit; descriptive looks, scan segment only); default off
@@ -1171,10 +1172,12 @@ def fit_window_idx(D, end_ms, years=YEARS, upto_ms=None):
     return np.nonzero(ok)[0][::3]
 
 
-def fit_models(D, idx, feats, threads, rounds=None):
+def fit_models(D, idx, feats, threads, rounds=None, seed=None):
     import lightgbm as lgb
     import train_futures as T
     params = dict(T.PARAMS, num_threads=threads)
+    if seed is not None:                                   # seedvariants.py only: the LightGBM seed is the one thing that changes; None = the recipe unchanged (seed 7)
+        params['seed'] = int(seed)
     out = {}
     for side in 'LS':
         y = D['R' + side][idx].clip(-2, 2.2)
@@ -1951,7 +1954,11 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             notify(f'monthly retrain PUBLISHED {version} but state.json could not be written ({e.__class__.__name__}): the next run will lack the previous/reference numbers')
             return dict(status='published', version=version, digest=digest, g5=st.rows, warning='state not saved', package_path=os.path.join(out_dir, 'package.tar.gz'), package_sha256=SP.sha(package))
         notify('monthly retrain PUBLISHED as a challenger for shadow. ' + digest)
-        return dict(status='published', version=version, digest=digest, g5=st.rows, package_path=os.path.join(out_dir, 'package.tar.gz'), package_sha256=SP.sha(package))
+        ship = None
+        if cfg.get('seedvariants') and not cfg.get('report_only'):         # run by main() AFTER the marker, the package send and the healthchecks ping (a failure or an OOM kill there changes nothing that was published)
+            import seedvariants as SV
+            ship = lambda: SV.ship_for_refit_safe(D, idx, feats, meta, fit, cfg, notify, log=log, version=version, guard_fn=guard_fn)      # noqa: E731
+        return dict(status='published', ship_variants=ship, version=version, digest=digest, g5=st.rows, package_path=os.path.join(out_dir, 'package.tar.gz'), package_sha256=SP.sha(package))
     except FD.RateLimited as e:
         wait = getattr(e, 'retry_after', None) or (86400 if getattr(e, 'status', None) == 418 else 3600)
         state['rate_limited_until'] = time.time() + min(max(int(wait), 3600), 7 * 86400)         # honour Retry-After (at least an hour, at most a week)
@@ -2147,7 +2154,7 @@ def startup_summary(cfg, go, why, env=None):
 
 BRAIN_DAY, BRAIN_DEADMAN_DAY = 4, 5                            # MONTHLY_BRAIN_AUTO: the cron must be `20 3 2,3,4,5 * *` (Ahmed's dashboard; days 2-3 unchanged)
 BRAIN_MARKER = 'brain_last.json'
-BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks', 'entry_checks2', 'gpanel', 'window_parity', 'select', 'coinsel', 'committee', 's0feat')
+BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks', 'entry_checks2', 'gpanel', 'window_parity', 'select', 'coinsel', 'committee', 's0feat', 'seedvariants')
 
 
 def brain_schedule(workdir, env=None, now=None):
@@ -2288,6 +2295,12 @@ def main(workdir=None, now=None):
             telegram_notifier()(btxt)
             print('monthly: brain dead-man alert sent', flush=True)
         return 0
+    if cfg.get('seedvariants') and cfg.get('report_only'):      # the standalone seed-variant job (seedvariants.py): the champion's window, two packages to the research chat, nothing published
+        import seedvariants as SV
+        print('monthly: MONTHLY_SEEDVARIANTS + REPORT_ONLY = the seed-variant job only; every other study switch in this run is ignored', flush=True)
+        r = SV.standalone(cfg, notify=telegram_notifier(), log=lambda *a: print(*a, flush=True))
+        print(f"monthly: seed variants {r.get('status')}", flush=True)
+        return 0 if r.get('status') == 'shipped' else 1
     real = not cfg.get('report_only')                          # the healthchecks check watches the monthly retrain only, never a research (report-only) run
     if real:
         print(f"monthly: healthchecks /start ping: {hc_ping('/start')}", flush=True)
@@ -2300,6 +2313,8 @@ def main(workdir=None, now=None):
         t = time.gmtime(time.time() if now is None else now)
         _atomic(os.path.join(cfg['workdir'], MARKER), json.dumps({'month': f'{t.tm_year:04d}-{t.tm_mon:02d}', 'status': r.get('status'), 'version': r.get('version'), 'at': time.time()}))
         send_published_package(r, cfg, log=lambda *a: print(*a, flush=True))
+    if callable(r.get('ship_variants')):                       # MONTHLY_SEEDVARIANTS: generation 2 of the seed committee, after everything else is done and recorded
+        r['ship_variants']()
     return 0 if finished or r.get('status') == 'report_only' else 1
 
 
