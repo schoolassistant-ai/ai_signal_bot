@@ -13,6 +13,7 @@
 | Read-only verifier (`WATCHDOG_ENABLED`): every position has a closing stop, the loops are alive | 5 min | its own healthchecks check | per Railway variable |
 | Daily backup and daily report | daily | Telegram | ON |
 | Shadow runner: champion and challengers scored in shadow, signal-rate drift monitor | hourly | /shadow, daily line | ON (`SHADOW_ENABLED`) |
+| Seed committee shadow books C1/C2 (A65; counts only until the prereg's Stage 1) | hourly | /shadow, dashboard Models table | ON since 12-14 (`SHADOW_COMMITTEE`); the live filter `LIVE_COMMITTEE_C1` stays OFF |
 | futrec (futures data recorder, its own Railway service) | continuous | its own healthchecks check | ON since 2026-12-07 07:02 UTC |
 | Monthly trainer job: retrain, walk-forward evidence, package publish (never live without /promote) | day 2 03:20 UTC; dead-man check day 3 03:20 | Telegram package + verdict | ON |
 | Reconciler (A32): exchange vs bot, read-only | daily 00:30 UTC + /reconcile | Telegram (loud on crit) | ON since 2026-12-07 (/reconcile: all matched) |
@@ -110,6 +111,8 @@ Compare with the live `/flags`; any difference is a QA issue. The code defaults 
 | SL_ALGO_SWEEP, SL_ALGO_STREAM, MARGIN_CAP_REAL_LEVERAGE, MODE_SWITCH_SAFETY_GATES, STARTUP_LIVE_RECONCILE | false until the QA fix train is deployed, then switched on one per hour window (Ahmed) | default |
 | STATUS_EXPORT_BTC, STATUS_EXPORT_DOLLARS, BRAIN_SHADOW | confirm live (default false) | - |
 | WEIGHT_PROBE | false | env (12-08) |
+| SHADOW_COMMITTEE | true (the seed-committee shadow books C1/C2, paper only) | env (12-14) |
+| LIVE_COMMITTEE_C1 | **false** (default; never set before Ahmed's decision at the early-January review: a true here is a QA issue) | default |
 | RISK_PCT / LEVERAGE / MAX_OPEN_LIVE | 0.35 / 10 / 5 (source env, no override) | env |
 Every other flag: its code default (`config.FEATURE_FLAGS`). No line may say "env value ignored".
 

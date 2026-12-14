@@ -370,3 +370,11 @@ def test_an_ordinary_challenger_id_cannot_collide_with_a_committee_book_id(tmp_p
     reg = R.Registry(str(tmp_path / 'r'))
     with pytest.raises(R.RegistryError):
         reg.register(dict(id='x__C1', type='entry', kind='spot', wf={'embargo_hours': 99, 'purged': True}))
+
+
+def test_both_committee_flags_are_in_flags_and_the_live_one_defaults_off():
+    assert 'SHADOW_COMMITTEE' in config.FEATURE_FLAGS and 'LIVE_COMMITTEE_C1' in config.FEATURE_FLAGS
+    rows = {n: (v, src) for n, v, src in config.effective_flags()}
+    assert 'LIVE_COMMITTEE_C1' in rows and 'SHADOW_COMMITTEE' in rows
+    if not os.environ.get('LIVE_COMMITTEE_C1'):
+        assert rows['LIVE_COMMITTEE_C1'] == ('false', 'default')
