@@ -365,3 +365,17 @@ def test_reconciler_last_is_rebound_not_mutated(monkeypatch):
     monkeypatch.setattr(reconciler.binance_account, 'enabled', lambda: False)
     reconciler.run({'open': [], 'closed': []})
     assert reconciler.LAST is not first and reconciler.LAST['ok'] is False and set(reconciler.LAST) == {'at', 'ok', 'weight', 'sl_none', 'crit', 'warn', 'info'}
+
+
+def test_committee_books_are_counts_only_and_carry_the_stage1_minimums():
+    cm = [dict(id='committee-g1__C1', status='challenger', feed='spot', committee='C1', rate=0.031, gaps=2, drift=False, open=3,
+               ccount=dict(closed=41, first_t=None, days=12.34, agree=0.683, agree24=0.5, hours=290, cands=88)),
+          dict(id='committee-g1__C2', status='challenger', feed='spot', committee='C2', has_state=False)]
+    snap = _build(facts=_facts(books=_facts()['books'] + cm))
+    b = {x['id']: x for x in snap['models']['books']}
+    c1, c2, ch = b['committee-g1__C1'], b['committee-g1__C2'], b['champion']
+    assert tuple(c1) == se.BOOK_KEYS and tuple(c2) == se.BOOK_KEYS and tuple(ch) == se.BOOK_KEYS
+    assert (c1['n'], c1['open'], c1['days'], c1['agree'], c1['agree24'], c1['gaps'], c1['rate']) == (41, 3, 12.3, 0.683, 0.5, 2, 0.031)
+    assert c1['mean_R'] is None and c1['win'] is None and c1['role'] == 'shadow' and (c1['min_days'], c1['min_trades']) == (56, 150)
+    assert c2['n'] is None and c2['mean_R'] is None and c2['agree'] is None
+    assert ch['agree'] is None and ch['mean_R'] == 0.1

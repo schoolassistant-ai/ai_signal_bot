@@ -81,7 +81,8 @@ BOT_KEYS = ('cycle_age_s', 'sl_tick_age_s', 'uptime_s')
 CHECK_KEYS = ('name', 'status', 'last_ping_age_s')
 RECON_KEYS = ('at', 'crit', 'warn', 'info', 'weight', 'ok')
 MODEL_KEYS = ('live_version', 'active_id', 'books')
-BOOK_KEYS = ('id', 'status', 'feed', 'n', 'mean_R', 'win', 'rate', 'gaps', 'drift', 'role', 'days', 'trades_window', 'min_days', 'min_trades')
+BOOK_KEYS = ('id', 'status', 'feed', 'n', 'mean_R', 'win', 'rate', 'gaps', 'drift', 'role', 'days', 'trades_window', 'min_days', 'min_trades', 'open', 'agree', 'agree24')
+COMMITTEE_STAGE1 = (56, 150)      # A65: PREREG_FORWARD_COMMITTEE Stage 1 = >= 56 days since START and >= 150 closed trades per book (counts only: a committee row never carries a mean R, a win rate or a difference)
 HC_CACHE_S = 300                   # A52: the healthchecks.io API is read at most once per 5 minutes (the export itself runs every STATUS_EXPORT_INTERVAL_S)
 _HC = {'at': 0.0, 'val': None}
 RESEARCH_KEYS = ('studies', 'ledger', 'n_trials')
@@ -307,11 +308,18 @@ def build(facts, account, hc, files, now, dollars=False):
         a = b.get('all') or {}
         live = b.get('status') == 'champion'
         pr = pairs.get(b.get('id')) or {}                    # a challenger's common window with the champion = what /promote's gates count
+        if b.get('committee'):                               # A65: counts only (PREREG_FORWARD_COMMITTEE section 4): closed, open, signal rate, gaps, days since START, agreement; no mean R / win / difference
+            cc = b.get('ccount') or {}
+            books.append(dict(id=clean_cell(b.get('id'))[:60], status=b.get('status'), feed='spot', n=cc.get('closed'), mean_R=None, win=None, rate=_num(b.get('rate'), 4),
+                              gaps=b.get('gaps'), drift=False, role='shadow', days=_num(cc.get('days'), 1), trades_window=cc.get('closed'),
+                              min_days=COMMITTEE_STAGE1[0], min_trades=COMMITTEE_STAGE1[1], open=b.get('open'), agree=_num(cc.get('agree'), 3), agree24=_num(cc.get('agree24'), 3)))
+            continue
         books.append(dict(id=clean_cell(b.get('id'))[:60], status=b.get('status'), feed=b.get('feed'), n=a.get('n'), mean_R=_num(a.get('mean'), 3),
                           win=_num(a.get('win'), 3), rate=_num(b.get('rate'), 4), gaps=b.get('gaps'), drift=bool(b.get('drift')),
                           role='live' if live else 'shadow', days=None if live else _num((pr.get('hours') or 0) / 24.0, 1),
                           trades_window=None if live else (pr.get('chall') or {}).get('n'),
-                          min_days=None if live else _num(pmin.get('min_days'), 1), min_trades=None if live else pmin.get('min_trades')))
+                          min_days=None if live else _num(pmin.get('min_days'), 1), min_trades=None if live else pmin.get('min_trades'),
+                          open=b.get('open'), agree=None, agree24=None))
     models = dict(live_version=clean_cell(f.get('model_version'))[:80] or None, active_id=clean_cell(f.get('active_id'))[:80] or None, books=books)
 
     def rows(name):

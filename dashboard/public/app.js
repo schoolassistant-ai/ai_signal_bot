@@ -180,6 +180,7 @@ function render(data) {
     ['days', 'days in shadow (min)', prog((r) => r.days, (r) => r.min_days, 'days')], ['trades_window', 'trades in shadow (min)', prog((r) => r.trades_window, (r) => r.min_trades, 'trades')],
     ['feed', 'feed'], ['n', 'n'], ['mean_R', 'mean R', (r) => signed(r.mean_R, 3)],
     ['win', 'win', (r) => (r.win === null ? '–' : `${Math.round(r.win * 100)} %`)], ['rate', 'rate', (r) => (r.rate === null ? '–' : `${(r.rate * 100).toFixed(1)} %`)],
+    ['open', 'open'], ['agree', 'members agree (24h)', (r) => (r.agree === null || r.agree === undefined ? '–' : `${Math.round(r.agree * 100)} % (${r.agree24 === null || r.agree24 === undefined ? '–' : Math.round(r.agree24 * 100) + ' %'})`)],
     ['gaps', 'gaps'], ['drift', 'drift', (r) => (r.drift ? 'DRIFT' : '')]], m.books,
   (k, r) => (k === 'mean_R' ? tone(r.mean_R) : k === 'drift' && r.drift ? 'bad' : (k === 'days' || k === 'trades_window') && met(r) ? 'ok' : '')));
   main.appendChild(s);
