@@ -142,7 +142,9 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('SL_ALGO_STREAM', 'true' if config.SL_ALGO_STREAM else 'false', 'default'),
                                         ('MARGIN_CAP_REAL_LEVERAGE', 'true' if config.MARGIN_CAP_REAL_LEVERAGE else 'false', 'default'),
                                         ('MODE_SWITCH_SAFETY_GATES', 'true' if config.MODE_SWITCH_SAFETY_GATES else 'false', 'default'),
-                                        ('STARTUP_LIVE_RECONCILE', 'true' if config.STARTUP_LIVE_RECONCILE else 'false', 'default')]
+                                        ('STARTUP_LIVE_RECONCILE', 'true' if config.STARTUP_LIVE_RECONCILE else 'false', 'default'),
+                                        ('SHADOW_COMMITTEE', 'true' if config.SHADOW_COMMITTEE else 'false', 'default'),
+                                        ('LIVE_COMMITTEE_C1', 'true' if config.LIVE_COMMITTEE_C1 else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -228,6 +230,8 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• MARGIN_CAP_REAL_LEVERAGE = false (default)\n'
                                          '• MODE_SWITCH_SAFETY_GATES = false (default)\n'
                                          '• STARTUP_LIVE_RECONCILE = false (default)\n'
+                                         '• SHADOW_COMMITTEE = false (default)\n'
+                                         '• LIVE_COMMITTEE_C1 = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 
