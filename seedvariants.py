@@ -28,9 +28,14 @@ LABEL = 'SHADOW ONLY'
 
 
 # ------------------------------------------------------------------------------------------------ fits and packages
-def fit_variants(D, idx, feats, threads, seeds=SEEDS):
-    """{seed: fit} - MJ.fit_models with only the LightGBM seed changed."""
-    return {int(s): MJ.fit_models(D, idx, feats, threads, seed=int(s)) for s in seeds}
+def fit_variants(D, idx, feats, threads, seeds=SEEDS, guard_fn=None):
+    """{seed: fit} - MJ.fit_models with only the LightGBM seed changed. guard_fn (the job's memory guard) is called before each fit."""
+    out = {}
+    for s in seeds:
+        if guard_fn:
+            guard_fn(f'seed {int(s)} fit')
+        out[int(s)] = MJ.fit_models(D, idx, feats, threads, seed=int(s))
+    return out
 
 
 def _champion_anchor(champion_dir):
@@ -127,7 +132,7 @@ def agreement(preds, thrs):
         c1 = (p >= t).all(axis=0)
         c2 = p.mean(axis=0) >= t.mean(axis=0)
         n = int(champ.sum())
-        out[side] = dict(rows=int(p.shape[1]), champion=n, c1=int((champ & c1).sum()), c2=int((champ & c2).sum()), c1_only=int((~champ & c1).sum()), c2_only=int((~champ & c2).sum()),
+        out[side] = dict(rows=int(p.shape[1]), champion=n, c1=int((champ & c1).sum()), c2=int((champ & c2).sum()), c2_only=int((~champ & c2).sum()),
                          c1_share=(float((champ & c1).sum()) / n) if n else None, c2_share=(float((champ & c2).sum()) / n) if n else None)
     return out
 
@@ -145,16 +150,16 @@ def format_report(res):
     for s in res['seeds']:
         v = res['variants'][s]
         L.append(f'  seed {s}: thr_L {v["thr_L"]:.5f} thr_S {v["thr_S"]:.5f} (champion {res["champion_thr"]["L"]:.5f} / {res["champion_thr"]["S"]:.5f}); rank corr with the champion on the last '
-                 f'{TAIL_DAYS} days of the fit window (in sample) L {v["corr_tail"]["L"]:.4f} S {v["corr_tail"]["S"]:.4f}; on the rows after trained_at (out of sample, {res["oos_rows"]} rows) '
+                 f'{TAIL_DAYS} days of the fit window (in sample except the last 48 h) L {v["corr_tail"]["L"]:.4f} S {v["corr_tail"]["S"]:.4f}; on the rows after trained_at (out of sample, {res["oos_rows"]} rows) '
                  f'{"L %.4f S %.4f" % (v["corr_oos"]["L"], v["corr_oos"]["S"]) if v.get("corr_oos") else "n/a"}')
-    for name, ag in (('after trained_at (OUT of sample)', res.get('agree_oos')), (f'last {TAIL_DAYS} days of the fit window (IN sample, not evidence)', res.get('agree_tail'))):
+    for name, ag in (('after trained_at (OUT of sample)', res.get('agree_oos')), (f'last {TAIL_DAYS} days of the fit window (in sample except the last 48 h, not evidence)', res.get('agree_tail'))):
         if not ag:
             L.append(f'  agreement {name}: no rows')
             continue
         for side, a in ag.items():
             sh = lambda x: 'n/a' if x is None else f'{x * 100:.1f} %'     # noqa: E731
             L.append(f'  agreement {name}, {"long" if side == "L" else "short"}: rows {a["rows"]}, champion signals {a["champion"]}, C1 keeps {a["c1"]} ({sh(a["c1_share"])}), '
-                     f'C2 keeps {a["c2"]} ({sh(a["c2_share"])}); signals only the committee has: C1 {a["c1_only"]}, C2 {a["c2_only"]}')
+                     f'C2 keeps {a["c2"]} ({sh(a["c2_share"])}); signals only C2 has (the champion is below its own threshold): {a["c2_only"]}')
     for it in res['items']:
         L.append(f'  package {it["version"]} sha256 {it["sha256"]}')
     L.append(f'  sent to the research chat: {res.get("sent", 0)} of {len(res["items"])}; nothing uploaded to the bucket; spot/latest.json untouched. Import with /import_model as a shadow challenger; never promote.')
@@ -186,9 +191,11 @@ def _numbers(D, champion, fits, end_c, threads, log):
 
 # ------------------------------------------------------------------------------------------------ the standalone job
 def grid_years(cfg, anchor_end_ms, end_ms):
-    """cfg['years'] so that fetch_all's grid0 for end_ms equals the grid0 it would have for anchor_end_ms with the configured years (the champion's own data start), i.e. the champion's
-    fit window is recreated exactly while the data runs on to end_ms (the rows after trained_at are the out-of-sample check). A hair is subtracted so the hour floor lands on the target."""
-    target = int(anchor_end_ms - (cfg['years'] * 365 + cfg['warmup_days']) * DAY_MS) // HOUR_MS * HOUR_MS
+    """The `years` value for fetch_all so that its grid0 for end_ms equals the grid0 for anchor_end_ms with the recipe's 3 years (MJ.YEARS, the value fit_window_idx and gate a use): the data
+    start is the champion's APPROXIMATE one (the champion's own end_ms is not recorded, so the anchor is the day of its trained_at); the fit rows are chosen by time, so only the feature
+    warm-up can differ, and gate a (the recipe control) decides whether the recreation is good enough. The data runs on to end_ms: the rows after trained_at are the out-of-sample check.
+    A hair is subtracted so the hour floor lands on the target."""
+    target = int(anchor_end_ms - (MJ.YEARS * 365 + cfg['warmup_days']) * DAY_MS) // HOUR_MS * HOUR_MS
     return ((end_ms - target) / DAY_MS - cfg['warmup_days']) / 365 - 1e-9, target
 
 
@@ -216,8 +223,6 @@ def standalone(cfg, notify=None, log=print, loader=None, send=None, budget=None)
         c = dict(cfg, years=years_eff, end_ms=end_ms)
         stage = 'fetch'
         raw, grid0, skipped = st.run('fetch', MJ.fetch_all, c, MJ.coin_list(c), loader or SD.load_symbol, budget or SD.RestBudget(), log, guard_fn)
-        if grid0 != target:
-            raise MJ.JobError('fetch', f'the data start {grid0} differs from the champion window start {target}')
         stage = 'build'
         D, _xi, _xs = st.run('build', MJ.build_dataset, raw, feats, grid0, guard_fn)
         D['feats'] = feats
@@ -231,7 +236,7 @@ def standalone(cfg, notify=None, log=print, loader=None, send=None, budget=None)
             return dict(status='stopped', reason='control failed', control=control)
         stage = 'fit'
         idx = MJ.fit_window_idx(D, end_c, upto_ms=end_c)
-        fits = st.run('fit', fit_variants, D, idx, feats, cfg['threads'])
+        fits = st.run('fit', fit_variants, D, idx, feats, cfg['threads'], SEEDS, guard_fn)
         stage = 'package'
         anchor = _champion_anchor(cfg['champion_dir'])
         prov = {'code_commit': MJ.code_commit(), 'threads': cfg['threads'], 'window': {'end_c_ms': end_c, 'years': MJ.YEARS, 'purge_h': MJ.PURGE_H, 'grid_start_ms': int(grid0)},
@@ -262,9 +267,9 @@ def standalone(cfg, notify=None, log=print, loader=None, send=None, budget=None)
 
 
 # ------------------------------------------------------------------------------------------------ the monthly hook
-def ship_for_refit(D, idx, feats, meta, fit_ref, cfg, notify, log=print, send=None, seeds=SEEDS, version=None):
+def ship_for_refit(D, idx, feats, meta, fit_ref, cfg, notify, log=print, send=None, seeds=SEEDS, version=None, guard_fn=None):
     """Seeds 11 and 13 of the refit's own fit rows. fit_ref = the refit's seed-7 fit (rank correlation reference). Returns the list of shipped items."""
-    fits = fit_variants(D, idx, feats, cfg['threads'], seeds)
+    fits = fit_variants(D, idx, feats, cfg['threads'], seeds, guard_fn=guard_fn)
     anchor = {'trained_at': str(meta.get('trained_at', '')), 'thr_L': meta.get('thr_L'), 'thr_S': meta.get('thr_S'), 'refit_version': version}
     prov = {'code_commit': MJ.code_commit(), 'threads': cfg['threads'], 'train_rows': int(len(idx)), 'refit_version': version}
     items = []

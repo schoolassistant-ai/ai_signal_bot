@@ -68,13 +68,13 @@ def test_agreement_counts_c1_all_three_and_c2_mean_per_side():
     p = [{'L': [0.3, 0.3, 0.3, 0.1], 'S': [0, 0, 0, 0]}, {'L': [0.3, 0.1, 0.9, 0.3], 'S': [0, 0, 0, 0]}, {'L': [0.3, 0.3, 0.1, 0.3], 'S': [0, 0, 0, 0]}]
     t = [{'L': 0.2, 'S': 1}] * 3
     a = SV.agreement(p, t)['L']
-    assert a['champion'] == 3 and a['c1'] == 1                                     # row 0 only: all three above their own threshold
+    assert 'c1_only' not in a and a['champion'] == 3 and a['c1'] == 1                                     # row 0 only: all three above their own threshold
     assert a['c2'] == 3 and a['c2_only'] == 1                                      # means 0.3, 0.233, 0.433 >= 0.2 and row 3 (mean 0.233) the committee has but the champion does not
     assert SV.agreement(p, t)['S']['champion'] == 0 and SV.agreement(p, t)['S']['c1_share'] is None
 
 
 def test_grid_years_lands_on_the_champions_own_data_start():
-    cfg = dict(years=3, warmup_days=90)
+    cfg = dict(years=0.5, warmup_days=90)                                          # the configured years do not matter: the recipe's 3 years (MJ.YEARS) are used
     anchor = 1_793_318_400_000
     for end in (anchor + 45 * 86400_000, anchor + 44 * 86400_000 + 5 * HOUR_MS, anchor + 61 * 86400_000):
         y, target = SV.grid_years(cfg, anchor, end)
@@ -135,15 +135,17 @@ def test_the_monthly_run_ships_variants_after_the_publish_and_a_failure_changes_
     s3, said = FakeS3(), []
     cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']), publish=True, seedvariants=True)
     r = M.run_monthly(cfg, loader=loader_for(world['raw']), s3=s3, notify=said.append, log=lambda *a: None)
-    assert r['status'] == 'published' and len(calls) == 2 and any('generation 2' in s for s in said)
+    assert r['status'] == 'published' and calls == [] and callable(r['ship_variants'])          # nothing yet: main() runs it after the marker / send / ping
+    r['ship_variants']()
+    assert len(calls) == 2 and any('generation 2' in s for s in said)
     assert [k for k, _ in s3.puts][-1] == 'spot/latest.json' and len(s3.puts) == 3                  # package, manifest, latest: the variants are NOT in the bucket
     monkeypatch.setattr(seedvariants, 'fit_variants', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('boom')))
     s3b, said2 = FakeS3(), []
     r2 = M.run_monthly(dict(cfg, workdir=str(tmp_path / 'b')), loader=loader_for(world['raw']), s3=s3b, notify=said2.append, log=lambda *a: None)
-    assert r2['status'] == 'published' and any('unaffected' in s for s in said2)
+    assert r2['status'] == 'published' and r2['ship_variants']() == [] and any('unaffected' in s for s in said2)
     off = cfg_for(tmp_path / 'c', champion_dir=str(world['cdir']), publish=True)
     calls.clear()
     monkeypatch.undo()
     monkeypatch.setattr(M, 'recipe_ok', _ok_block)
     M.run_monthly(off, loader=loader_for(world['raw']), s3=FakeS3(), notify=lambda t: None, log=lambda *a: None)
-    assert calls == []                                                                              # default off: no variant work at all
+    assert calls == [] and M.run_monthly(off, loader=loader_for(world['raw']), s3=FakeS3(), notify=lambda t: None, log=lambda *a: None)['ship_variants'] is None      # default off: no variant work at all

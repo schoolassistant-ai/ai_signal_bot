@@ -1954,10 +1954,11 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             notify(f'monthly retrain PUBLISHED {version} but state.json could not be written ({e.__class__.__name__}): the next run will lack the previous/reference numbers')
             return dict(status='published', version=version, digest=digest, g5=st.rows, warning='state not saved', package_path=os.path.join(out_dir, 'package.tar.gz'), package_sha256=SP.sha(package))
         notify('monthly retrain PUBLISHED as a challenger for shadow. ' + digest)
-        if cfg.get('seedvariants') and not cfg.get('report_only'):         # after the publish and the state file: a failure here changes nothing (seedvariants.ship_for_refit_safe)
+        ship = None
+        if cfg.get('seedvariants') and not cfg.get('report_only'):         # run by main() AFTER the marker, the package send and the healthchecks ping (a failure or an OOM kill there changes nothing that was published)
             import seedvariants as SV
-            SV.ship_for_refit_safe(D, idx, feats, meta, fit, cfg, notify, log=log, version=version)
-        return dict(status='published', version=version, digest=digest, g5=st.rows, package_path=os.path.join(out_dir, 'package.tar.gz'), package_sha256=SP.sha(package))
+            ship = lambda: SV.ship_for_refit_safe(D, idx, feats, meta, fit, cfg, notify, log=log, version=version, guard_fn=guard_fn)      # noqa: E731
+        return dict(status='published', ship_variants=ship, version=version, digest=digest, g5=st.rows, package_path=os.path.join(out_dir, 'package.tar.gz'), package_sha256=SP.sha(package))
     except FD.RateLimited as e:
         wait = getattr(e, 'retry_after', None) or (86400 if getattr(e, 'status', None) == 418 else 3600)
         state['rate_limited_until'] = time.time() + min(max(int(wait), 3600), 7 * 86400)         # honour Retry-After (at least an hour, at most a week)
@@ -2296,6 +2297,7 @@ def main(workdir=None, now=None):
         return 0
     if cfg.get('seedvariants') and cfg.get('report_only'):      # the standalone seed-variant job (seedvariants.py): the champion's window, two packages to the research chat, nothing published
         import seedvariants as SV
+        print('monthly: MONTHLY_SEEDVARIANTS + REPORT_ONLY = the seed-variant job only; every other study switch in this run is ignored', flush=True)
         r = SV.standalone(cfg, notify=telegram_notifier(), log=lambda *a: print(*a, flush=True))
         print(f"monthly: seed variants {r.get('status')}", flush=True)
         return 0 if r.get('status') == 'shipped' else 1
@@ -2311,6 +2313,8 @@ def main(workdir=None, now=None):
         t = time.gmtime(time.time() if now is None else now)
         _atomic(os.path.join(cfg['workdir'], MARKER), json.dumps({'month': f'{t.tm_year:04d}-{t.tm_mon:02d}', 'status': r.get('status'), 'version': r.get('version'), 'at': time.time()}))
         send_published_package(r, cfg, log=lambda *a: print(*a, flush=True))
+    if callable(r.get('ship_variants')):                       # MONTHLY_SEEDVARIANTS: generation 2 of the seed committee, after everything else is done and recorded
+        r['ship_variants']()
     return 0 if finished or r.get('status') == 'report_only' else 1
 
 
