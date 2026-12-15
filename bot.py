@@ -344,13 +344,42 @@ def refresh_universe(force=False):
     return UNIVERSE['rows']
 
 
+QUIET_BAN_END_S = 57 * 60              # A67: a spot ban that ends before :57 of its hour can not reach the candle-close cycle (:00:46 .. :07 retry)
+_QUIET_BANS = []                       # A67: (UTC 'HH:MM', minutes, code) of the quiet bans since the last daily report (memory only, at most 50)
+
+
+def _ban_is_quiet(group, until_epoch):
+    """A67 (BAN_ALERT_QUIET): True for a SPOT ban that ends in the same hour it was seen, before :57. A ban that reaches :57 or later (the cycle window) is never quiet."""
+    if not config.BAN_ALERT_QUIET or group != 'spot':
+        return False
+    now = time.time()
+    return until_epoch > now and int(until_epoch // 3600) == int(now // 3600) and until_epoch % 3600 < QUIET_BAN_END_S
+
+
+def _quiet_ban_line():
+    """A67: ONE daily-report line for the bans that did not alert ('' when none or the flag is off). Never raises."""
+    try:
+        if not config.BAN_ALERT_QUIET or not _QUIET_BANS:
+            return ''
+        return '🛰 Binance حظر السبوت (' + ', '.join(f'{t} UTC {m} د' for t, m, _c in _QUIET_BANS[-6:]) + f') - عدد {len(_QUIET_BANS)}، خلصوا قبل الشمعة ومفيش تأثير على الإشارات.'
+    except Exception:  # noqa: BLE001
+        return ''
+
+
 def _notify_ban(group, until_epoch, code):
     """binance.BAN_NOTIFIER: ONE Telegram alert per ban window (binance._register_ban rate-limits the calls)."""
     mins = max(1, int((until_epoch - time.time()) // 60))
     until_txt = datetime.fromtimestamp(until_epoch, timezone.utc).strftime('%H:%M')
+    if _ban_is_quiet(group, until_epoch):
+        _QUIET_BANS.append((datetime.now(timezone.utc).strftime('%H:%M'), mins, code))
+        del _QUIET_BANS[:-50]
+        log.info('Binance spot ban (%s) until %s UTC (~%d min) ends before the candle-close window - no alert (BAN_ALERT_QUIET)', code, until_txt, mins)
+        return
     what = 'السبوت (شموع السوق)' if group == 'spot' else 'بيانات الفيوتشرز'
+    tail = ('الصفقات المفتوحة والـ SL مش متأثرة. الإشارات الجديدة: لو فيد الشموع مغطّي الدورة مش متأثرة، وإلا بتتأخر لحد ما يخلص الحظر.' if config.BAN_ALERT_QUIET
+            else 'الصفقات المفتوحة والـ SL مش متأثرة، بس مفيش إشارات جديدة لحد ما تخلص.')
     telegram.send(f"⚠️ Binance رفض الطلبات ({code}) على {what} - وقفنا كل الطلبات لمدة ~{mins} دقيقة (لحد {until_txt} UTC). "
-                  f"الصفقات المفتوحة والـ SL مش متأثرة، بس مفيش إشارات جديدة لحد ما تخلص."
+                  + tail
                   + _early_ban_note(group))
 
 
@@ -907,6 +936,7 @@ def maybe_send_daily_report():
         return
     today = now_local.date()
     _shadow_line = _shadow_daily_line()          # T1.3: read-only file reads, done BEFORE trades.LOCK is taken
+    _ban_line = _quiet_ban_line()                # A67: '' unless BAN_ALERT_QUIET and a quiet ban happened
     _live_extra = None
     if STATE.get('last_daily_report_date') == today.isoformat():
         return                                    # already sent today: no wallet / positions reads (the locked re-check below stays)
@@ -924,6 +954,9 @@ def maybe_send_daily_report():
             log.warning('health block skipped: %s', e)
         if _shadow_line:
             text += '\n\n' + _shadow_line
+        if _ban_line:
+            text += '\n\n' + _ban_line
+            _QUIET_BANS.clear()
         STATE['last_daily_report_date'] = today.isoformat()
         _safe_save()
     health.prune()

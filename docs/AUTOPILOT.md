@@ -113,6 +113,7 @@ Compare with the live `/flags`; any difference is a QA issue. The code defaults 
 | WEIGHT_PROBE | false | env (12-08) |
 | SHADOW_COMMITTEE | true (the seed-committee shadow books C1/C2, paper only) | env (12-14) |
 | LIVE_COMMITTEE_C1 | **false** (default; never set before Ahmed's decision at the early-January review: a true here is a QA issue) | default |
+| BAN_ALERT_QUIET | default false until Ahmed sets it (A67); true = quiet spot bans | default |
 | RISK_PCT / LEVERAGE / MAX_OPEN_LIVE | 0.35 / 10 / 5 (source env, no override) | env |
 Every other flag: its code default (`config.FEATURE_FLAGS`). No line may say "env value ignored".
 
