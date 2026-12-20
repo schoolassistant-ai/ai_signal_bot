@@ -1,10 +1,15 @@
-// Smart Bot - iPhone widget for Scriptable (A70). Read-only. No secret is stored in this file:
+// Smart Bot - iPhone widget for Scriptable (A70, design v2, English). Read-only. No secret is stored in this file:
 // run the script once inside Scriptable and it asks for the Cloudflare Access service token, then keeps it in the iOS Keychain.
 const URL_API = 'https://smartbot-dash.pages.dev/api/widget';
 const K_ID = 'smartbot_cf_id';
 const K_SECRET = 'smartbot_cf_secret';
 
-const C = { bg: new Color('#0f1720'), text: Color.white(), dim: new Color('#8b98a5'), green: new Color('#3ddc84'), red: new Color('#ff6b6b'), amber: new Color('#ffb020') };
+const C = {
+  bgTop: new Color('#131c2e'), bgBottom: new Color('#07090f'),
+  card: new Color('#ffffff', 0.06), line: new Color('#ffffff', 0.08),
+  text: Color.white(), dim: new Color('#8a96a8'), faint: new Color('#5c6678'),
+  green: new Color('#34d399'), red: new Color('#f87171'), amber: new Color('#fbbf24'), blue: new Color('#60a5fa'),
+};
 
 const hasToken = () => Keychain.contains(K_ID) && Keychain.contains(K_SECRET);
 
@@ -26,7 +31,7 @@ async function askToken() {
 }
 
 async function load() {
-  if (!hasToken()) return { error: 'افتح السكريبت في Scriptable وادخل التوكن' };
+  if (!hasToken()) return { error: 'Open in Scriptable and enter the token' };
   const r = new Request(URL_API);
   r.headers = { 'CF-Access-Client-Id': Keychain.get(K_ID), 'CF-Access-Client-Secret': Keychain.get(K_SECRET) };
   r.timeoutInterval = 15;
@@ -34,66 +39,252 @@ async function load() {
   try {
     const d = await r.loadJSON();
     if (d && d.widget) return d;
-    return { error: (d && d.error) || 'رد غير متوقع' };
+    return { error: (d && d.error) || 'Unexpected reply' };
   } catch (e) {
     const code = r.response && r.response.statusCode;
-    if (code === 401 || code === 403 || code === 302) return { error: 'التوكن مرفوض', rejected: true };
-    return { error: 'مفيش اتصال' };
+    if (code === 401 || code === 403 || code === 302) return { error: 'Token rejected', rejected: true };
+    return { error: 'No connection' };
   }
 }
 
-const has = (x) => x !== null && x !== undefined;
-const money = (x) => (has(x) ? `${x.toFixed(2)}$` : '؟');
-const signed = (x, unit) => (has(x) ? `${x > 0 ? '+' : ''}${x.toFixed(2)}${unit}` : '؟');
-const color = (x) => (!has(x) || x === 0 ? C.text : x > 0 ? C.green : C.red);
-const short = (s) => s.replace('USDT', '');
+// ---------- helpers ----------
+const has = (x) => x !== null && x !== undefined && !Number.isNaN(x);
+const usd = (x) => (has(x) ? `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—');
+const sUsd = (x) => (has(x) ? `${x >= 0 ? '+' : '−'}$${Math.abs(x).toFixed(2)}` : '—');
+const sR = (x) => (has(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(2)}R` : '—');
+const sPct = (x) => (has(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(1)}%` : '—');
+const tone = (x) => (!has(x) || Math.abs(x) < 0.005 ? C.dim : x > 0 ? C.green : C.red);
+const short = (s) => String(s || '?').replace(/USDT$/, '');
+const ageText = (h) => (!has(h) ? '—' : h < 1 ? `${Math.max(1, Math.round(h * 60))}m` : `${Math.round(h)}h`);
+const minsText = (s) => (!has(s) ? '?' : s < 90 ? 'just now' : `${Math.round(s / 60)}m ago`);
 
-function line(w, text, col, size, bold) {
-  const t = w.addText(text);
+function txt(st, s, font, col, opts = {}) {
+  const t = st.addText(s);
+  t.font = font;
   if (col) t.textColor = col;
-  t.font = bold ? Font.boldSystemFont(size) : Font.systemFont(size);
   t.lineLimit = 1;
-  t.minimumScaleFactor = 0.6;
+  t.minimumScaleFactor = opts.scale || 0.7;
+  if (opts.right) t.rightAlignText();
   return t;
 }
 
-function position(w, p, long) {
-  const noSl = p.sl_on_exchange === 'no';
-  const sl = p.sl_on_exchange === 'yes' ? 'SL✓' : noSl ? 'SL✗' : 'SL؟';
-  const tp = p.tp_of ? `TP ${p.tp_hit}/${p.tp_of}` : 'TP ؟';
-  line(w, `${p.side === 'LONG' ? '▲' : '▼'} ${short(p.symbol)}  ${signed(p.upnl_usd, '$')}  ${signed(p.R, 'R')}`, noSl ? C.amber : color(p.upnl_usd), 12, true);
-  if (long) line(w, `   ${has(p.age_h) ? Math.round(p.age_h) : '؟'}h · ${sl} · ${tp}`, noSl ? C.amber : C.dim, 10);
+function row(parent) {
+  const s = parent.addStack();
+  s.layoutHorizontally();
+  s.centerAlignContent();
+  return s;
 }
 
+function symbol(st, name, size, col) {
+  const sf = SFSymbol.named(name);
+  if (!sf) return;
+  sf.applyFont(Font.systemFont(size));
+  const im = st.addImage(sf.image);
+  im.imageSize = new Size(size, size);
+  im.tintColor = col;
+}
+
+function pill(parent, label, col) {
+  const p = parent.addStack();
+  p.setPadding(2, 6, 2, 6);
+  p.cornerRadius = 6;
+  p.backgroundColor = new Color(col.hex, 0.18);
+  txt(p, label, Font.boldRoundedSystemFont(9), col);
+  return p;
+}
+
+function dots(st, hit, of) {
+  if (!has(of) || !of) return;
+  let s = '';
+  for (let i = 0; i < of; i++) s += i < (hit || 0) ? '●' : '○';
+  txt(st, s, Font.systemFont(9), (hit || 0) > 0 ? C.green : C.faint);
+}
+
+// ---------- parts ----------
+function header(w, x, d, off) {
+  const h = row(w);
+  symbol(h, 'chart.line.uptrend.xyaxis', 11, C.blue);
+  h.addSpacer(4);
+  txt(h, 'SMART BOT', Font.heavyRoundedSystemFont(10), C.dim);
+  h.addSpacer();
+  if (off) return pill(h, 'OFFLINE', C.amber);
+  const warn = d.stale;
+  pill(h, warn ? 'STALE' : (x.mode || 'LIVE').toUpperCase(), warn ? C.amber : C.green);
+}
+
+function hero(w, x, size) {
+  const eq = has(x.equity) ? x.equity : x.balance;
+  const chg = has(eq) && has(x.baseline) && x.baseline > 0 ? (eq / x.baseline - 1) * 100 : null;
+  txt(w, usd(eq), Font.boldRoundedSystemFont(size), C.text, { scale: 0.5 });
+  const r = row(w);
+  txt(r, sPct(chg), Font.semiboldRoundedSystemFont(11), tone(chg));
+  txt(r, '  since start', Font.mediumSystemFont(10), C.faint);
+}
+
+function todayBar(w, x, pos) {
+  const r = row(w);
+  const a = r.addStack();
+  a.layoutVertically();
+  txt(a, 'TODAY', Font.boldSystemFont(8), C.faint);
+  txt(a, sR(x.today_R), Font.semiboldRoundedSystemFont(13), tone(x.today_R));
+  r.addSpacer();
+  const b = r.addStack();
+  b.layoutVertically();
+  txt(b, 'OPEN P/L', Font.boldSystemFont(8), C.faint);
+  const sum = pos.reduce((t, p) => (has(p.upnl_usd) ? t + p.upnl_usd : t), 0);
+  txt(b, pos.length ? sUsd(sum) : '—', Font.semiboldRoundedSystemFont(13), pos.length ? tone(sum) : C.dim);
+  r.addSpacer();
+  const c = r.addStack();
+  c.layoutVertically();
+  txt(c, 'TRADES', Font.boldSystemFont(8), C.faint);
+  txt(c, `${pos.length}/5`, Font.semiboldRoundedSystemFont(13), C.text);
+}
+
+function position(parent, p, detail) {
+  const noSl = p.sl_on_exchange === 'no';
+  const card = parent.addStack();
+  card.layoutVertically();
+  card.setPadding(4, 8, 4, 8);
+  card.cornerRadius = 10;
+  card.backgroundColor = noSl ? new Color(C.amber.hex, 0.15) : C.card;
+  const top = row(card);
+  const long = p.side === 'LONG';
+  pill(top, long ? 'L' : 'S', long ? C.green : C.red);
+  top.addSpacer(6);
+  txt(top, short(p.symbol), Font.boldRoundedSystemFont(13), C.text);
+  top.addSpacer();
+  txt(top, sUsd(p.upnl_usd), Font.semiboldRoundedSystemFont(13), tone(p.upnl_usd), { right: true });
+  if (!detail) return;
+  card.addSpacer(2);
+  const bot = row(card);
+  txt(bot, ageText(p.age_h), Font.mediumSystemFont(10), C.dim);
+  bot.addSpacer(8);
+  symbol(bot, noSl ? 'exclamationmark.shield.fill' : p.sl_on_exchange === 'yes' ? 'checkmark.shield.fill' : 'shield', 10, noSl ? C.amber : p.sl_on_exchange === 'yes' ? C.green : C.faint);
+  txt(bot, noSl ? ' NO SL' : ' SL', Font.mediumSystemFont(10), noSl ? C.amber : C.dim);
+  bot.addSpacer(8);
+  txt(bot, 'TP ', Font.mediumSystemFont(10), C.dim);
+  dots(bot, p.tp_hit, p.tp_of);
+  bot.addSpacer();
+  txt(bot, sR(p.R), Font.mediumRoundedSystemFont(10), tone(p.R), { right: true });
+}
+
+function footer(w, d, pos) {
+  const noSl = pos.filter((p) => p.sl_on_exchange === 'no').length;
+  const f = row(w);
+  if (noSl) {
+    symbol(f, 'exclamationmark.triangle.fill', 9, C.amber);
+    txt(f, ` ${noSl} position(s) without SL`, Font.semiboldSystemFont(9), C.amber);
+  } else {
+    txt(f, `Updated ${minsText(d.age_s)}`, Font.mediumSystemFont(9), d.stale ? C.amber : C.faint);
+  }
+  f.addSpacer();
+}
+
+function errorView(w, d, lock) {
+  if (!lock) header(w, {}, {}, true);
+  w.addSpacer();
+  txt(w, d.error, Font.semiboldSystemFont(12), lock ? null : C.amber);
+  w.addSpacer();
+}
+
+// ---------- layouts ----------
 function build(d, family) {
   const w = new ListWidget();
   w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000);
-  const lock = family === 'accessoryRectangular';
-  if (!lock) w.backgroundColor = C.bg;
+  const lock = family.startsWith('accessory');
+  if (!lock) {
+    const g = new LinearGradient();
+    g.colors = [C.bgTop, C.bgBottom];
+    g.locations = [0, 1];
+    g.startPoint = new Point(0, 0);
+    g.endPoint = new Point(1, 1);
+    w.backgroundGradient = g;
+    w.setPadding(14, 14, 12, 14);
+  }
   if (d.error) {
-    line(w, 'Smart Bot', lock ? null : C.dim, 11, true);
-    line(w, d.error, lock ? null : C.amber, 11);
+    errorView(w, d, lock);
     return w;
   }
   const x = d.widget;
   const pos = x.positions || [];
-  const noSl = pos.filter((p) => p.sl_on_exchange === 'no').length;
-  const age = has(d.age_s) ? Math.round(d.age_s / 60) : '؟';
-  if (lock) {
-    line(w, `${money(x.equity)} · ${signed(x.today_R, 'R')}`, null, 14, true);
-    line(w, pos.length ? pos.slice(0, 3).map((p) => `${short(p.symbol)} ${signed(p.R, 'R')}`).join(' · ') : 'مفيش صفقات', null, 11);
-    line(w, noSl ? `⚠️ ${noSl} بدون SL` : d.stale ? `⚠️ بيانات قديمة ${age}د` : `مفتوحة ${pos.length}`, null, 11);
+  const eq = has(x.equity) ? x.equity : x.balance;
+
+  if (family === 'accessoryInline') {
+    txt(w, `${usd(eq)} · ${sR(x.today_R)} · ${pos.length} open`, Font.systemFont(12));
     return w;
   }
-  line(w, `الرصيد ${money(x.balance)}`, C.text, family === 'small' ? 15 : 17, true);
-  line(w, `البداية ${money(x.baseline)} · النهارده ${signed(x.today_R, 'R')}`, color(x.today_R), 11);
-  w.addSpacer(4);
-  const max = family === 'large' ? 8 : 3;
-  if (!pos.length) line(w, 'مفيش صفقات مفتوحة', C.dim, 12);
-  pos.slice(0, max).forEach((p) => position(w, p, family === 'large'));
-  if (pos.length > max) line(w, `+${pos.length - max} كمان`, C.dim, 10);
+  if (family === 'accessoryCircular') {
+    w.addSpacer();
+    txt(w, `${pos.length}`, Font.boldRoundedSystemFont(18), null).centerAlignText();
+    txt(w, 'open', Font.systemFont(9), null).centerAlignText();
+    w.addSpacer();
+    return w;
+  }
+  if (lock) {
+    txt(w, `${usd(eq)}`, Font.boldRoundedSystemFont(15), null);
+    txt(w, `Today ${sR(x.today_R)} · ${pos.length}/5 open`, Font.mediumSystemFont(11), null);
+    txt(w, pos.length ? pos.slice(0, 3).map((p) => `${short(p.symbol)} ${sR(p.R)}`).join(' · ') : 'No open trades', Font.systemFont(11), null);
+    return w;
+  }
+
+  header(w, x, d);
+  w.addSpacer(family === 'small' ? 6 : 8);
+
+  if (family === 'small') {
+    hero(w, x, 24);
+    w.addSpacer();
+    const r = row(w);
+    const a = r.addStack();
+    a.layoutVertically();
+    txt(a, 'TODAY', Font.boldSystemFont(8), C.faint);
+    txt(a, sR(x.today_R), Font.semiboldRoundedSystemFont(13), tone(x.today_R));
+    r.addSpacer();
+    const b = r.addStack();
+    b.layoutVertically();
+    txt(b, 'OPEN', Font.boldSystemFont(8), C.faint);
+    txt(b, `${pos.length}/5`, Font.semiboldRoundedSystemFont(13), C.text, { right: true });
+    return w;
+  }
+
+  if (family === 'medium') {
+    const body = row(w);
+    body.topAlignContent();
+    const left = body.addStack();
+    left.layoutVertically();
+    left.size = new Size(120, 0);
+    hero(left, x, 22);
+    left.addSpacer(6);
+    txt(left, 'TODAY', Font.boldSystemFont(8), C.faint);
+    txt(left, sR(x.today_R), Font.semiboldRoundedSystemFont(13), tone(x.today_R));
+    body.addSpacer(10);
+    const right = body.addStack();
+    right.layoutVertically();
+    right.spacing = 4;
+    if (!pos.length) txt(right, 'No open trades', Font.mediumSystemFont(12), C.dim);
+    pos.slice(0, 3).forEach((p) => position(right, p, false));
+    if (pos.length > 3) txt(right, `+${pos.length - 3} more`, Font.mediumSystemFont(9), C.dim);
+    w.addSpacer();
+    return w;
+  }
+
+  // large / extraLarge
+  hero(w, x, 30);
+  w.addSpacer(8);
+  todayBar(w, x, pos);
+  w.addSpacer(8);
+  const list = w.addStack();
+  list.layoutVertically();
+  list.spacing = 5;
+  if (!pos.length) {
+    const e = row(list);
+    e.addSpacer();
+    txt(e, 'No open trades right now', Font.mediumSystemFont(12), C.dim);
+    e.addSpacer();
+  }
+  pos.slice(0, 5).forEach((p) => position(list, p, true));
+  if (pos.length > 5) txt(list, `+${pos.length - 5} more`, Font.mediumSystemFont(9), C.dim);
   w.addSpacer();
-  line(w, noSl ? `⚠️ ${noSl} صفقة بدون SL على المنصة` : d.stale ? `⚠️ بيانات قديمة (${age} د)` : `من ${age} د`, noSl || d.stale ? C.amber : C.dim, 10);
+  footer(w, d, pos);
   return w;
 }
 
@@ -101,7 +292,10 @@ const inWidget = config.runsInWidget || config.runsInAccessoryWidget;
 if (!inWidget && !hasToken()) await askToken();
 let data = await load();
 if (!inWidget && data.rejected && (await askToken())) data = await load(); // a wrong or rotated token can be entered again
-const widget = build(data, config.widgetFamily || 'large');
+const fam = config.widgetFamily || 'large';
+const widget = build(data, fam);
 if (inWidget) Script.setWidget(widget);
+else if (fam === 'small') await widget.presentSmall();
+else if (fam === 'medium') await widget.presentMedium();
 else await widget.presentLarge();
 Script.complete();
