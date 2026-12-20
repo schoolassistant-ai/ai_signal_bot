@@ -73,6 +73,7 @@ Rule: a variable that is not listed here is not set, so the code default applies
 | `SHADOW_COMMITTEE` | A65: the seed-committee shadow books C1/C2 (one registry entry, 3 members; needs SHADOW_ENABLED and the registered entry); never trades; default off | flag |
 | `LIVE_COMMITTEE_C1` | A65 (HIGH): a champion signal is kept only if the other committee members agree; a filter, never adds a trade; any problem = unfiltered + one alert; default off, NOT to be switched on before Ahmed's decision | flag |
 | `BAN_ALERT_QUIET` | A67 (LOW): a spot 418/429 ban that ends before :57 of its hour is logged and counted in the daily report instead of a Telegram alert; longer bans alert as before; default off | flag |
+| `STATUS_EXPORT_WIDGET` | A70 (LOW): a `widget` block in status.json for the iPhone widget ($ balance / equity / baseline, today R, open positions); read by GET /api/widget; default off | flag |
 | `SPOT_FEED` | spot kline WebSocket feed (`off` / `audit` / `on`) | flag |
 | `HEALTHCHECK_URL` | external heartbeat ping URL (the hourly check) | secret |
 | `WATCHDOG_ENABLED` | the 5-minute read-only verifier (default off) | flag |

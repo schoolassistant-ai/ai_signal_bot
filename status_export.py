@@ -13,7 +13,7 @@ What it reads:
     studies_rows.csv / brain_queue_rows.csv, each checked against the sha256 + size latest.json lists; at most once per BRAIN_REFRESH_S, one try,
     BRAIN_COOLDOWN_S after a failure; GET only, only keys under research/brain/. They replace the repo copies of the studies / brain panels.
 What it never does: place, cancel or edit an order (no order module is imported; a test pins it), write the bot's state, hold trades.LOCK during a
-network call, or export qty, $ (unless STATUS_EXPORT_DOLLARS), order/client/chat/account ids, URLs or environment values (the key set is pinned by a test).
+network call, or export qty, $ (unless STATUS_EXPORT_DOLLARS, or the widget block of STATUS_EXPORT_WIDGET), order/client/chat/account ids, URLs or environment values (the key set is pinned by a test).
 Every failure is logged by exception CLASS only and retried at the next tick; nothing here can reach trading.
 """
 import csv
@@ -243,7 +243,7 @@ def build(facts, account, hc, files, now, dollars=False):
     for p in open_live:
         k = p.get('futures') or p.get('symbol')
         per_sym[k] = per_sym.get(k, 0) + 1
-    positions = []
+    positions, wpos = [], []
     for p in open_live:
         sym = p.get('futures') or p.get('symbol')
         entry, sl, risk = p.get('entry'), p.get('sl'), p.get('risk_usd')
@@ -259,6 +259,8 @@ def build(facts, account, hc, files, now, dollars=False):
                               sl_distance_pct=_num((sl - entry) / entry * 100, 2) if entry and sl is not None else None,
                               sl_on_exchange=sl_state,
                               unrealised_R=_num(u / risk, 2) if clean and u is not None and risk else None))
+        wpos.append(dict(symbol=sym, side=p.get('side'), upnl_usd=_num(u, 2) if clean and u is not None else None, R=positions[-1]['unrealised_R'],
+                         age_h=positions[-1]['age_h'], sl_on_exchange=sl_state, tp_hit=p.get('tp_hit'), tp_of=p.get('tp_of')))
 
     # pnl
     closed = [c for c in f.get('closed_live') or [] if _parse(c.get('closed_at')) is not None and c.get('R') is not None]
@@ -333,6 +335,10 @@ def build(facts, account, hc, files, now, dollars=False):
     snap = dict(schema=SCHEMA, generated_at=_iso(now), seq=int(time.time() * 1000), interval_s=_interval_s(), account=acc, positions=positions, pnl=pnl, limits=limits,
                 flags=flags, services=services, models=models, research=research, brain=rows('brain'), calendar=rows('calendar'), costs=rows('costs'),
                 errors=errors)
+    if config.STATUS_EXPORT_WIDGET:                       # A70: the iPhone widget's own block ($ without STATUS_EXPORT_DOLLARS); numbers from the reads above, nothing new is asked of the exchange
+        snap['widget'] = dict(balance=_num(account.get('wallet'), 2) if account is not None else None, equity=_num(eq, 2), baseline=_num(base, 2),
+                              today_R=pnl['today_R'], mode=acc['mode'], positions=wpos)
+        snap['errors'] = snap.pop('errors')               # 'errors' stays the last key
     if config.STATUS_EXPORT_BTC:
         snap = _with_market(snap, f.get('btc'), now)
     return snap

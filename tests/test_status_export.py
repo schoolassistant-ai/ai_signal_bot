@@ -379,3 +379,27 @@ def test_committee_books_are_counts_only_and_carry_the_stage1_minimums():
     assert c1['mean_R'] is None and c1['win'] is None and c1['role'] == 'shadow' and (c1['min_days'], c1['min_trades']) == (56, 150)
     assert c2['n'] is None and c2['mean_R'] is None and c2['agree'] is None
     assert ch['agree'] is None and ch['mean_R'] == 0.1
+
+
+def test_a70_widget_block_only_with_its_flag_and_without_new_reads(monkeypatch):
+    now = datetime(2026, 12, 20, 12, 0)
+    pos = dict(symbol='HYPEUSDT', side='LONG', entry=62.23, sl=60.3, risk_usd=1.0, seen_amt=0.29, opened_at='2026-12-20T09:00:00', sl_bot='unknown', tp_hit=1, tp_of=2)
+    facts = dict(mode='AUTO', baseline=300.0, today_R=0.5, open_live=[pos])
+    account = dict(wallet=320.0, upnl_total=1.5, upnl={'HYPEUSDT': 1.5}, amt={'HYPEUSDT': 0.29}, rows={'HYPEUSDT': 1}, stops={'HYPEUSDT': True})
+    monkeypatch.setattr(config, 'STATUS_EXPORT_WIDGET', False)
+    off = se.build(facts, account, None, {}, now)
+    assert 'widget' not in off and '320' not in json.dumps(off['account'])
+    monkeypatch.setattr(config, 'STATUS_EXPORT_WIDGET', True)
+    on = se.build(facts, account, None, {}, now)
+    w = on['widget']
+    assert (w['balance'], w['equity'], w['baseline'], w['today_R']) == (320.0, 321.5, 300.0, 0.5)
+    assert w['positions'] == [dict(symbol='HYPEUSDT', side='LONG', upnl_usd=1.5, R=1.5, age_h=3.0, sl_on_exchange='yes', tp_hit=1, tp_of=2)]
+    assert on['account']['dollars'] is None and list(on)[-1] == 'errors'
+    none = se.build(facts, None, None, {}, now)['widget']
+    assert none['balance'] is None and none['positions'][0]['upnl_usd'] is None
+
+
+def test_a70_widget_targets_count_the_plans_filled_legs():
+    import bot
+    assert bot._widget_targets({'exit_plan': 'CURRENT'}) == dict(tp_hit=0, tp_of=2)
+    assert bot._widget_targets({'exit_plan': 'CURRENT', 'live_tp2_filled_at': 'x', 'live_tp1_filled_at': 'x'}) == dict(tp_hit=1, tp_of=2)

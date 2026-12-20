@@ -2305,6 +2305,15 @@ def _feature_flags_text():
 STATUS_EXPORT_LOCK_WAIT_S = 5.0
 
 
+def _widget_targets(s):
+    """A70: how many of the plan's live TP legs have filled, and how many the plan has (CURRENT: TP2 half + TP3 half -> of 2). Never raises."""
+    try:
+        legs = [n for n, _f in trades.EXIT_PLAN_LEGS[trades.exit_plan(s)]]
+        return dict(tp_hit=sum(1 for n in legs if s.get(f'live_tp{n}_filled_at')), tp_of=len(legs))
+    except Exception:  # noqa: BLE001
+        return dict(tp_hit=None, tp_of=None)
+
+
 def _status_export_facts():
     """A35: the bot's own facts for the dashboard snapshot (status_export). Copies under trades.LOCK with a bounded wait (after that, without it: a
     read-only snapshot may be a moment stale, it must never block a trading thread). No network call, no state write; runs on the export thread."""
@@ -2319,7 +2328,8 @@ def _status_export_facts():
         rolling = execution.live_rolling_avg_R(st)
         rows = st['open'] + st['closed']
         open_live = [dict(symbol=s.get('symbol'), futures=s.get('futures'), side=s.get('side'), opened_at=s.get('live_opened_at'), entry=s.get('entry'),
-                          sl=s.get('sl'), risk_usd=s.get('live_risk_usd'), seen_amt=s.get('live_seen_amt') or s.get('live_qty'), sl_missing=bool(s.get('live_sl_missing')))
+                          sl=s.get('sl'), risk_usd=s.get('live_risk_usd'), seen_amt=s.get('live_seen_amt') or s.get('live_qty'), sl_missing=bool(s.get('live_sl_missing')),
+                          **(_widget_targets(s) if config.STATUS_EXPORT_WIDGET else {}))
                      for s in rows if s.get('live_status') == 'open']
         closed_live = [dict(symbol=s.get('futures') or s.get('symbol'), side=s.get('side'), R=s.get('live_realized_R'), exit=s.get('live_exit_reason'),
                             closed_at=s.get('live_closed_at')) for s in rows if s.get('live_status') == 'closed' and s.get('live_realized_R') is not None]

@@ -245,6 +245,47 @@ def test_shadow_text_shows_counts_only_for_the_committee(tmp_path):
     assert data['pairs'] == []                                                           # no comparison lines for the committee books
 
 
+def test_a_committee_book_never_raises_the_champions_rate_band_alert(tmp_path, monkeypatch):
+    reg = _reg(tmp_path)
+    rn = _runner(tmp_path, reg)
+    rn.run_hour(_ctx()[0])
+    alerts = []
+    monkeypatch.setattr(rn, '_alert', lambda book, kind, *a, **k: alerts.append((book, kind)))
+    monkeypatch.setattr(rn, '_save', lambda *a, **k: None)
+    st = {'rate': {'last_rate': 0.013, 'drift': True}}
+    for kind in ('C1', 'C2'):
+        rn._after(f'committee-g1__{kind}', st, {'last_closed': T0}, ['drift'])
+    assert alerts == [] and not reg.get('committee-g1').get('flags', {}).get('drift')
+    reg.set_flag('committee-g1', 'drift', True)                                       # a flag stored before A69 is ignored by the report
+    data = SR.collect(str(tmp_path / 'shadow'), reg)
+    assert [r['drift'] for r in data['books'] if r.get('committee')] == [False, False]
+    assert SR.DRIFT_NOTE not in SR.shadow_text(data)
+    rn._after('champion', st, {'last_closed': T0}, ['drift'])                            # the champion keeps its alert
+    assert alerts == [('champion', 'drift')]
+
+
+def test_member_probabilities_are_logged_once_per_champion_candidate(tmp_path):
+    reg = _reg(tmp_path)
+    rn = _runner(tmp_path, reg)
+    rn.run_hour(_ctx()[0])
+    rn.run_hour(_ctx()[0])                                                              # same hour again: no duplicate lines
+    with open(tmp_path / 'shadow' / 'committee-g1' / 'members.jsonl', encoding='utf-8') as f:
+        rows = [json.loads(ln) for ln in f]
+    assert sorted(r['symbol'] for r in rows) == SYMS and len({r['id'] for r in rows}) == 4
+    assert all([m['seed'] for m in r['members']] == [7, 11, 13] and r['side'] in ('LONG', 'SHORT') for r in rows)
+    assert all(r['confirmed'] == all(m['p'] >= m['thr'] for m in r['members'][1:]) for r in rows)
+    assert sum(r['confirmed'] for r in rows) == 2                                        # = the hour's agreement count
+
+
+def test_a_failing_member_log_never_fails_the_books(tmp_path, monkeypatch):
+    monkeypatch.setattr(SC, 'candidate_rows', lambda *a, **k: 1 / 0)
+    reg = _reg(tmp_path)
+    rn = _runner(tmp_path, reg)
+    out = rn.run_hour(_ctx()[0])
+    assert out['books']['committee-g1__C1'] == 'ok' and out['books']['committee-g1__C2'] == 'ok'
+    assert not os.path.exists(tmp_path / 'shadow' / 'committee-g1' / 'members.jsonl')
+
+
 # ---------------------------------------------------------------- the live C1 filter
 class _FakeReg:
     def __init__(self, entry, root):
