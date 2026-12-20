@@ -225,6 +225,24 @@ def agreement(X, valid, extras_scores):
     return n, int((keep & v).sum())
 
 
+def candidate_rows(X, valid, extras_scores, seeds, champion_seed):
+    """A69: one plain dict per champion candidate (`valid` rows): symbol, side, and every member's probability on that side with that member's OWN threshold.
+    Pure record-keeping for the shadow books: nothing reads it back."""
+    v = np.asarray(valid, bool)
+    if not v.any():
+        return []
+    thr = dict(zip(('L', 'S'), champion_thr(X)))
+    side_long = (X['side'].astype(str).to_numpy() == 'LONG')
+    out = []
+    for i in np.flatnonzero(v):
+        k = 'L' if side_long[i] else 'S'
+        members = [dict(seed=int(champion_seed), p=float(X['p' + k].iloc[i]), thr=thr[k])]
+        members += [dict(seed=int(s), p=float((pL if k == 'L' else pS)[i]), thr=float(tL if k == 'L' else tS)) for s, (pL, pS, tL, tS) in zip(seeds, extras_scores)]
+        out.append(dict(symbol=str(X['symbol'].iloc[i]), side='LONG' if side_long[i] else 'SHORT', members=members,
+                        confirmed=all(m['p'] >= m['thr'] for m in members[1:])))
+    return out
+
+
 def live_mask(X, extras_scores):
     """Boolean per row of X: every extra member is >= its OWN threshold on the champion's side of that row."""
     side_long = (X['side'].astype(str).to_numpy() == 'LONG')

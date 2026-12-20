@@ -526,6 +526,11 @@ class Runner:
                 atr = X['atr'].astype(float)
                 valid = np.isfinite(atr) & (atr > 0) & (X['edge'].astype(float) > 0)
                 cache[eid] = dict(frames=frames, agree=SCM.agreement(X, valid, scores), sha=cm.sha_info())
+                try:                                                             # A69: record-keeping only, never the reason a book fails
+                    champ = next((m.get('seed') for m in entry.get('members') or [] if m.get('role') == 'champion'), 7)
+                    cache[eid]['rows'] = SCM.candidate_rows(X, valid, scores, list(cache[eid]['sha']), champ)
+                except Exception as e:  # noqa: BLE001
+                    log.warning('shadow committee: member probabilities not recorded (%s)', e.__class__.__name__)
             except SCM.CommitteeError as ce:
                 cache[eid] = dict(err=ce.reason)
         got = cache[eid]
@@ -546,8 +551,22 @@ class Runner:
             ag.append([key, int(n), int(kept)])
             del ag[:-24 * 400]
         if kind == 'C1':
+            self._cm_log_members(eid, got.get('rows'), c, key)
             log.info('shadow committee: hour %s - %d of the champion\'s %d candidate(s) confirmed by the other members (%s)', key, kept, n,
                      'no candidates' if not n else f'{100.0 * kept / n:.0f}%')
+
+    def _cm_log_members(self, eid, rows, c, hour):
+        """A69: appends one line per champion candidate to <shadow>/<entry>/members.jsonl (deduped by hour + symbol). Never raises."""
+        if not rows:
+            return
+        try:
+            path = os.path.join(self.root, eid, 'members.jsonl')
+            have = _tail_ids(path)
+            lines = [json.dumps(dict(id=f"{hour}:{r['symbol']}", t=hour, cycle_id=c.get('cycle_id'), **r), default=_json_default) for r in rows if f"{hour}:{r['symbol']}" not in have]
+            if lines:
+                _append_lines(path, lines)
+        except Exception as e:  # noqa: BLE001
+            log.warning('shadow committee: member probabilities not written (%s)', e.__class__.__name__)
 
     def _model(self, entry):
         with self._models_lock:                                       # the hourly worker and the deferred-hour thread must not both load the same model
