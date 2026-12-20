@@ -98,7 +98,7 @@ def collect(root, registry, both_futures=None, champ_since=None):
                    feed='spot' if b == CHAMPION else e.get('feed', 'spot'), drift=bool((e or {}).get('flags', {}).get('drift')) if e else bool((st or {}).get('rate', {}).get('drift')),
                    has_state=st is not None)
         if e and e.get('committee') and st:
-            row.update(committee=e['committee'], name=f"لجنة {e['committee']} ({e['id']})", ccount=_committee_counts(st), open=len(st.get('open') or []),
+            row.update(committee=e['committee'], name=f"لجنة {e['committee']} ({e['id']})", ccount=_committee_counts(st), open=len(st.get('open') or []), drift=False,      # A69: the champion's rate band does not apply to a filter book (a flag stored before A69 is ignored)
                        rate=_rate(st), gaps=len(gap_hours(st.get('gaps'), _first_t(st))) if _first_t(st) is not None else 0)
         elif e and e.get('committee'):
             row.update(committee=e['committee'], name=f"لجنة {e['committee']} ({e['id']})")

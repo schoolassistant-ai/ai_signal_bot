@@ -783,6 +783,8 @@ class Runner:
 
     def _after(self, bid, st, c, events):
         changed = False
+        if SCM.split_book_id(bid):          # A69: a committee book is a FILTER on the champion, its signal rate is below the champion's band by construction - no drift flag, no alert (the rate is still tallied and shown)
+            return
         for ev in events:
             if bid != CHAMPION:
                 try:
