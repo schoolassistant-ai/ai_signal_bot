@@ -32,3 +32,11 @@ def test_function_gates(tmp_path):
     r = subprocess.run([node, os.path.join(ROOT, 'dashboard', 'tests', 'function.test.mjs'), str(body)], capture_output=True, text=True, timeout=120, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr
     assert 'PASSED' in r.stdout and 'FAIL ' not in r.stdout
+
+
+def test_widget_function_gates():
+    node = _node()
+    if node is None:
+        pytest.skip('node >= 18 not installed')
+    r = subprocess.run([node, os.path.join(ROOT, 'dashboard', 'tests', 'widget.test.mjs')], capture_output=True, text=True, timeout=120, cwd=ROOT)
+    assert r.returncode == 0 and 'checks OK' in r.stdout, r.stdout + r.stderr
