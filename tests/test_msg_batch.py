@@ -146,7 +146,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('SHADOW_COMMITTEE', 'true' if config.SHADOW_COMMITTEE else 'false', 'default'),
                                         ('LIVE_COMMITTEE_C1', 'true' if config.LIVE_COMMITTEE_C1 else 'false', 'default'),
                                         ('BAN_ALERT_QUIET', 'true' if config.BAN_ALERT_QUIET else 'false', 'default'),
-                                        ('STATUS_EXPORT_WIDGET', 'true' if config.STATUS_EXPORT_WIDGET else 'false', 'default')]
+                                        ('STATUS_EXPORT_WIDGET', 'true' if config.STATUS_EXPORT_WIDGET else 'false', 'default'),
+                                        ('PROMOTE_REFIT_EVIDENCE', 'true' if config.PROMOTE_REFIT_EVIDENCE else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -236,6 +237,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• LIVE_COMMITTEE_C1 = false (default)\n'
                                          '• BAN_ALERT_QUIET = false (default)\n'
                                          '• STATUS_EXPORT_WIDGET = false (default)\n'
+                                         '• PROMOTE_REFIT_EVIDENCE = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 
