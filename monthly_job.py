@@ -66,6 +66,7 @@ def make_cfg(env=None, workdir=None):
                 pit_universe=(e.get('MONTHLY_PIT_UNIVERSE') or '').lower() == 'true',     # report-only run: the point-in-time universe (pit_universe.py, PREREG_GATE0_PIT), default off
                 stability_windows=int(e.get('MONTHLY_STABILITY_WINDOWS', 8)),      # report-only run: shifted walk-forward windows (0 = off)
                 attr_dump=(e.get('MONTHLY_ATTR_DUMP') or '').lower() == 'true',      # report-only run: the P2 attribute dump (attr_dump.py), default off
+                stoprules=(e.get('MONTHLY_STOPRULES') or '').lower() == 'true',            # report-only run: false-stop rate / detection time / rollback table of the candidate stop rules (stoprules.py, reviewer round 2026-12-26), default off
                 eqstop_study=(e.get('MONTHLY_EQSTOP_STUDY') or '').lower() == 'true',      # report-only run: the equity-stop frequency study (spot_report.equity_stop_study), default off
                 batch2=(e.get('MONTHLY_BATCH2') or '').lower() == 'true',      # report-only run: batch 2 (rolling starts / SL variants / funding / caps), default OFF since 2026-12-09 (Ahmed): 'true' runs it; the normal monthly run never reaches it
                 s0l=(e.get('MONTHLY_S0L') or '').lower() == 'true',      # report-only run: S0L, the label = the live CURRENT plan (s0l_research.py, PREREG_S0L_LABEL), default off
@@ -1717,6 +1718,17 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                 finally:
                     XR.STOP_SLIP_R = slip
                 log(text_eqs)
+            text_sr, srs = '', None
+            if cfg.get('stoprules'):
+                try:
+                    import stoprules as SRU
+                    srs = st.run('stoprules', SRU.stoprules_study, D, raw, grid0, folds, TIER_USD, slip or 0.03)
+                    text_sr = chr(10).join(SRU.fmt_study(srs))
+                except Exception as e:  # noqa: BLE001
+                    text_sr = f'STOP-RULE NUMBERS (report only): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
+                finally:
+                    XR.STOP_SLIP_R = slip
+                log(text_sr)
             text_s0l, s0l = '', None
             if cfg.get('s0l'):
                 text_s0l, s0l = _s0l(D, raw, grid0, folds, cfg, slip, guard_fn, st, log)
@@ -1843,6 +1855,8 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
             log(text_b2)
             if eqs is not None:
                 batch2['eqstop'] = eqs
+            if srs is not None:
+                batch2['stoprules'] = srs
             if s0l is not None:
                 batch2['s0l'] = s0l
             if b1 is not None:
@@ -1880,7 +1894,7 @@ def run_monthly(cfg, loader=SD.load_symbol, s3=None, notify=None, log=print, bud
                     text_stab = f'STABILITY OVER SHIFTED WINDOWS (descriptive): NOT AVAILABLE ({e.__class__.__name__}: {str(e)[:160]})'
                 log(text_stab)
             digest = ('REPORT ONLY (MONTHLY_REPORT_ONLY=true; no fit, no gates, nothing published)' + (f' - STRESS: {slip:g} R extra stop-market slippage on every stop-loss exit of the simulated cells below (the walk-forward block above is unchanged)' if slip else '') + ': ' + format_wf_report(summary, f'{len(raw)} coins') + chr(10) + format_live_setup(live) + chr(10) + text_table
-                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + (chr(10) + text_lb if text_lb else '') + (chr(10) + text_br if text_br else '') + (chr(10) + text_ec if text_ec else '') + (chr(10) + text_wp if text_wp else '') + (chr(10) + text_gp if text_gp else '') + (chr(10) + text_sf if text_sf else '') + (chr(10) + text_sel if text_sel else '') + (chr(10) + text_cs if text_cs else '') + (chr(10) + text_cm if text_cm else '') + (chr(10) + text_fa if text_fa else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
+                      + (chr(10) + text_eqs if text_eqs else '') + (chr(10) + text_sr if text_sr else '') + (chr(10) + text_s0l if text_s0l else '') + (chr(10) + text_b1 if text_b1 else '') + (chr(10) + text_ps if text_ps else '') + (chr(10) + text_s1 if text_s1 else '') + (chr(10) + text_rm if text_rm else '') + (chr(10) + text_lb if text_lb else '') + (chr(10) + text_br if text_br else '') + (chr(10) + text_ec if text_ec else '') + (chr(10) + text_wp if text_wp else '') + (chr(10) + text_gp if text_gp else '') + (chr(10) + text_sf if text_sf else '') + (chr(10) + text_sel if text_sel else '') + (chr(10) + text_cs if text_cs else '') + (chr(10) + text_cm if text_cm else '') + (chr(10) + text_fa if text_fa else '') + chr(10) + text_b2 + (chr(10) + text_attr if text_attr else '') + (chr(10) + text_stab if text_stab else '') + (chr(10) + pit_text if pit_text else ''))
             notify(digest)
             return dict(status='report_only', digest=digest, g5=st.rows, live_setup=live, decision_table=table, batch2=batch2, summary=summary)
         stage = 'fit'
@@ -2155,7 +2169,7 @@ def startup_summary(cfg, go, why, env=None):
 
 BRAIN_DAY, BRAIN_DEADMAN_DAY = 4, 5                            # MONTHLY_BRAIN_AUTO: the cron must be `20 3 2,3,4,5 * *` (Ahmed's dashboard; days 2-3 unchanged)
 BRAIN_MARKER = 'brain_last.json'
-BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks', 'entry_checks2', 'gpanel', 'window_parity', 'select', 'coinsel', 'committee', 's0feat', 'seedvariants')
+BRAIN_STUDY_FLAGS = ('attr_dump', 'eqstop_study', 'stoprules', 's0l', 'batch1_pit', 'pseries', 's1rm1', 'rmodel', 'exitmodel', 'i001', 'futarchive', 'entry_checks', 'entry_checks2', 'gpanel', 'window_parity', 'select', 'coinsel', 'committee', 's0feat', 'seedvariants')
 
 
 def brain_schedule(workdir, env=None, now=None):
