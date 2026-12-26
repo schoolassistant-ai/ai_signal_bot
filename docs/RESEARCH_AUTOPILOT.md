@@ -57,7 +57,7 @@ An idea is `{family, parameters}`; the family code is written by Lane B, passes 
  * **Stop rules:** integrity failure -> that idea STOPS (NEEDS DECISION) and the family is paused until a human looks; 2 integrity failures in one month -> the whole month stops; time / memory guard hit -> NOT COMPLETED; budget used -> the rest moves to next month's queue (re-ranked).
 
 ## 7. Statistics and the path of a winner
- * **Holm across all ideas tested in the month** (each idea's primary test, base and stress separately), alpha 0.05; DSR with N = all ledger rows; the multi-seed and window rules of each family.
+ * **Holm across all ideas tested in the month** (each idea's primary test, base and stress separately), yearly alpha 0.05, so each month tests at 0.05 / 12 = 0.0042 (from template v2, 2026-12-26); DSR with N = all ledger rows; the multi-seed and window rules of each family.
  * **Sealed holdout:** all spot history up to the pinned END_MS 2026-12-01 has been looked at, so it cannot be a holdout. Proposal: the holdout is the data AFTER the autopilot freeze (forward), sealed by date and hash; first look possible when 120 days exist (about 2027-04); one look per candidate, logged; a looked-at block joins the search window afterwards (Lab design 2.1).
  * **Winner path:** monthly Holm pass -> one holdout look (must not be worse than the control on mean R and stressed lb95) -> shadow (150 trades AND 20 signal days after the freeze) -> report to Ahmed -> Ahmed decides; any live change is a HIGH-tier branch by Lane A.
 

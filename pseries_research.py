@@ -191,8 +191,8 @@ def _cells(s):
     return s['cells'][f'c2_off|{DECISION_RISK * 100:g}%']
 
 
-def crit_imp(sa, sc, boot, holm_p, halves, wins):
-    """P-series 0.5 (i)-(viii) for ONE stress arm."""
+def crit_imp(sa, sc, boot, holm_p, halves, wins, alpha=0.05):
+    """P-series 0.5 (i)-(viii) for ONE stress arm. `alpha` is the Holm level of criterion (ii): 0.05 for every frozen study (unchanged); the brain passes its monthly level (yearly 0.05 / 12)."""
     ca, cc = _cells(sa), _cells(sc)
     need_h = XR._need_pos(len(halves))
     pos_h = sum(1 for k in halves if sa['by_half'].get(k) is not None and sc['by_half'].get(k) is not None and sa['by_half'][k] - sc['by_half'][k] > 0)
@@ -200,7 +200,7 @@ def crit_imp(sa, sc, boot, holm_p, halves, wins):
     ds = None if sa['short']['mean_R'] is None or sc['short']['mean_R'] is None else sa['short']['mean_R'] - sc['short']['mean_R']
     wpos = sum(1 for d in wins if d is not None and d > 0)
     out = {'i diff >= +0.02 R': boot['diff'] is not None and boot['diff'] >= MIN_DIFF,
-           'ii t >= 2 and Holm p < 0.05': boot['t'] is not None and boot['t'] >= 2 and holm_p < 0.05,
+           ('ii t >= 2 and Holm p < 0.05' if alpha == 0.05 else f'ii t >= 2 and Holm p < {alpha:.4f}'): boot['t'] is not None and boot['t'] >= 2 and holm_p < alpha,
            'iii MTM maxDD at 0.35 % not worse by > 1 point': ca['maxdd_mtm_pct'] >= cc['maxdd_mtm_pct'] - DD_WORSE_PTS,
            f'iv diff > 0 in >= {need_h} of {len(halves)} half-years': pos_h >= need_h,
            'v not negative on long and on short': (dl is None or dl >= 0) and (ds is None or ds >= 0),

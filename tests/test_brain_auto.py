@@ -483,6 +483,23 @@ def test_cumulative_looks_count_each_brain_idea_once_with_its_family_tests():
                                                   dict(verdicts={}, status={}), '2027-01-04', looks='cumulative looks 5 tests')[0]['note']
 
 
+def test_monthly_alpha_is_a_twelfth_of_the_yearly_level_and_human_looks_are_counted_from_ledger_markers():
+    assert BR.ALPHA == 0.05 and BR.ALPHA_MONTH == pytest.approx(0.05 / 12)
+    rows = [dict(id='I-003', note='[looks 36] one run, all 36 cells'), dict(id='I-004', note='same run, counted on I-003'), dict(id='I-008', note='[looks 26] one run'),
+            dict(id='A-2027-01-01', family='F-FILTER', note='[looks 99] never counted here'), dict(id='I-015', note=None), dict(id='I-016', note='[looks N] no number')]
+    assert BR.human_looks(rows) == 62
+    txt = BR.looks_text(rows)
+    assert '+ 62 human looks' in txt and '0.0042' in txt and '1 brain ideas' in txt
+    repo = BR.read_csv(BR.LEDGER)
+    assert BR.human_looks(repo) == 63          # entry checks 1-3 (36 cells) + entry checks 2 (26 cells) + the short autopsy (1 look)
+
+
+def test_crit_imp_holm_level_defaults_to_0_05_for_every_frozen_study():
+    import inspect
+    import pseries_research as PS
+    assert inspect.signature(PS.crit_imp).parameters['alpha'].default == 0.05
+
+
 def test_the_auto_path_never_proposes_into_a_month_frozen_by_hand_in_the_repo(tmp_path):
     mdir = tmp_path / 'autopilot' / '2027-01'
     mdir.mkdir(parents=True)

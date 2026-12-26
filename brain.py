@@ -46,7 +46,8 @@ def month_end_ms(month):
 
 
 SEEDS = (7, 11, 13)
-ALPHA = 0.05
+ALPHA = 0.05                              # the YEARLY family level of the brain (Holm covers one month at a time)
+ALPHA_MONTH = ALPHA / 12                  # reviewer round 2026-12-26: each month spends 1/12 of the yearly level, so twelve months of looks do not add up to ~46 % of a false win; the verdict bar of a month
 MAX_IDEAS = 6                             # Ahmed 2026-12-08: 4-8 ideas a month
 IDEA_LIMIT_S = 90 * 60                    # RESEARCH_AUTOPILOT section 6: <= 90 min per idea (its own share; the shared walk-forward is counted once for the month)
 MONTH_LIMIT_S = 8 * 3600
@@ -324,7 +325,7 @@ def holm_month(pvals):
     out = {}
     for arm in sorted({k[2] for k in pvals}):
         keys = [k for k in pvals if k[2] == arm]
-        adj, _ = XR.holm([pvals[k] for k in keys], ALPHA)
+        adj, _ = XR.holm([pvals[k] for k in keys], ALPHA_MONTH)
         out.update(zip(keys, adj))
     return out
 
@@ -548,7 +549,7 @@ def filter_verdict(it, pre, r0, win, adj, halves_c):
         sa, sc = pre['st'][a]
         if sa is None or sc is None:
             return [f'  {a}: no trade in the confirmation segment'], 'NO TRADE'
-        ci[a], _ = PS.crit_imp(sa, sc, pre['bt'][a], float(adj[(it['id'], 'IMP', a)]), halves_c, [None if d is None else round(d, 4) for d in w7[a]])
+        ci[a], _ = PS.crit_imp(sa, sc, pre['bt'][a], float(adj[(it['id'], 'IMP', a)]), halves_c, [None if d is None else round(d, 4) for d in w7[a]], alpha=ALPHA_MONTH)
         ci[a]["seeds 11 / 13: mean R difference has seed 7's sign (8-window mean)"] = cons
         b = pre['bt'][a]
         L.append(f"  {a} (confirmation segment {', '.join(halves_c)}): mean R {sa['mean_R']:+.4f} (n {sa['n']}) vs F0x {sc['mean_R']:+.4f} (n {sc['n']}); diff {b['diff']} "
@@ -1179,7 +1180,7 @@ def run_month(month, ideas, D, raw, grid0_ms, folds, tier_usd, stress, wf_fn, ha
         v = {}
         for test, key in (('RR', 'rr'), ('IMP', 'imp')):
             for a in ('base', 'stress'):
-                crit[i][key][a][f'Holm p < {ALPHA} (month family of {len(pv) // 2} per arm)'] = adj[(i, test, a)] < ALPHA
+                crit[i][key][a][f'Holm p < {ALPHA_MONTH:.4f} (yearly {ALPHA} / 12; month family of {len(pv) // 2} per arm)'] = adj[(i, test, a)] < ALPHA_MONTH
             v[test] = S1._pass(crit[i][key]['base'], crit[i][key]['stress']).split(' (')[0]
             L.append(f"    {test} criteria (base): " + ' | '.join(f"{n}: {'yes' if ok else 'NO'}" for n, ok in crit[i][key]['base'].items()))
             L.append(f"    {test} month-Holm p: base {adj[(i, test, 'base')]:.4f}, stress {adj[(i, test, 'stress')]:.4f}")
@@ -1284,7 +1285,7 @@ def winners(res, ideas):
 
 def cumulative_looks(ledger_rows):
     """(tests, ideas, months): every brain idea (id A-YYYY-MM-NN, counted once per id, whatever its status) times the tests of its family. Holm is per month only, so this running count
-    (QA finding 2) is printed with every month and written into the ledger note; the sealed forward holdout + shadow stay the final judge. Human entry-check cells are in the ledger text, not counted here."""
+    (QA finding 2) is printed with every month and written into the ledger note; the sealed forward holdout + shadow stay the final judge. Human looks are counted by human_looks (ledger [looks N] markers), reported next to this number."""
     seen = {}
     for r in ledger_rows:
         m = re.match(r'^A-(\d{4}-\d{2})-\d+$', r.get('id') or '')
@@ -1294,9 +1295,27 @@ def cumulative_looks(ledger_rows):
     return tests, len(seen), len({m for m, _f in seen.values()})
 
 
+HUMAN_LOOK_RE = re.compile(r'\[looks (\d+)\]')
+
+
+def human_looks(ledger_rows):
+    """Looks taken by humans outside the brain (entry-check cells, autopsies): the sum of the `[looks N]` markers in the NOTE of every non-brain ledger row (one marker per row; a group of
+    rows from one run carries the marker once, on its first row). Brain ids (A-YYYY-MM-NN) are counted by cumulative_looks, never here. No marker = not counted (a row must say how many)."""
+    n = 0
+    for r in ledger_rows:
+        if re.match(r'^A-\d{4}-\d{2}-\d+$', r.get('id') or ''):
+            continue
+        m = HUMAN_LOOK_RE.search(r.get('note') or '')
+        if m:
+            n += int(m.group(1))
+    return n
+
+
 def looks_text(ledger_rows):
     t, n, m = cumulative_looks(ledger_rows)
-    return f'BRAIN CUMULATIVE LOOKS: {t} tests in {n} brain ideas over {m} month(s) so far (Holm covers one month at a time; the sealed forward holdout + shadow are the final judge, not any single month)'
+    h = human_looks(ledger_rows)
+    return (f'BRAIN CUMULATIVE LOOKS: {t} tests in {n} brain ideas over {m} month(s) so far + {h} human looks (entry-check cells, autopsies) '
+            f'(Holm covers one month at a time at yearly alpha {ALPHA} / 12 = {ALPHA_MONTH:.4f}; the sealed forward holdout + shadow are the final judge, not any single month)')
 
 
 def result_rows(ideas, res, today, looks=None):
