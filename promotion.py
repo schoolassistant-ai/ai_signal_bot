@@ -352,10 +352,38 @@ def compare(champ_state, chall_state, champ_since=None):
     return dict(window=(start, end), hours=hours, days=hours / 24.0, champ=_view(champ_state, start, end, hours), chall=_view(chall_state, start, end, hours))
 
 
+def _int_field(v):
+    """A real whole number (bool, NaN, text and floats with a fraction are all refused) or None."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and v == v and v not in (float('inf'), float('-inf')) and v == int(v):
+        return int(v)
+    return None
+
+
+def _wf_check_refit(wf):
+    """A76 (flag PROMOTE_REFIT_EVIDENCE): a same-recipe refit is judged on its OWN walk-forward evidence, because its difference to the champion recipe is 0 by construction.
+    Needs, ALL of: the producer's top-level verdict 'pass' AND recipe_ok.verdict 'pass', dd_not_worse exactly True, half-years >= 4 of >= 5 (the same minimums as the strict path),
+    and a positive trade count. Anything missing, null, NaN or of the wrong type = not passed (fail-closed)."""
+    M = MINIMUMS
+    hp, ht = _int_field(wf.get('half_years_pass')), _int_field(wf.get('half_years_total'))
+    rok = wf.get('recipe_ok')
+    summ = wf.get('summary')
+    n = _int_field(summ.get('n')) if isinstance(summ, dict) else None
+    ok = (wf.get('verdict') == 'pass' and isinstance(rok, dict) and rok.get('verdict') == 'pass' and wf.get('dd_not_worse') is True
+          and hp is not None and ht is not None and ht >= M['wf_total_half_years'] and hp >= M['wf_min_half_years'] and hp <= ht and n is not None and n > 0)
+    return ok, (f"تقييم الـ refit نفسه (فرق عن الأساسي = 0 بالتصميم) | نصف سنوي {'؟' if hp is None else hp}/{'؟' if ht is None else ht} | "
+                f"سحب مش أسوأ: {'نعم' if wf.get('dd_not_worse') is True else 'لا'} | الحكم: {wf.get('verdict')} | صفقات: {'؟' if n is None else n}")
+
+
 def _wf_check(wf):
     M = MINIMUMS
     if not isinstance(wf, dict):
         return False, 'مفيش بلوك walk-forward'
+    if config.PROMOTE_REFIT_EVIDENCE and wf.get('evidence_kind') == 'refit':
+        return _wf_check_refit(wf)
     try:
         d, se, hp, ht = float(wf['diff_R']), float(wf['diff_se']), int(wf['half_years_pass']), int(wf['half_years_total'])
     except (KeyError, TypeError, ValueError):
