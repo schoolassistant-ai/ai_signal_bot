@@ -372,7 +372,10 @@ def _wf_check_refit(wf):
     rok = wf.get('recipe_ok')
     summ = wf.get('summary')
     n = _int_field(summ.get('n')) if isinstance(summ, dict) else None
-    ok = (wf.get('verdict') == 'pass' and isinstance(rok, dict) and rok.get('verdict') == 'pass' and wf.get('dd_not_worse') is True
+    crit = rok.get('criteria') if isinstance(rok, dict) else None
+    hyc = crit.get('half_years_positive') if isinstance(crit, dict) else None
+    agree = isinstance(hyc, dict) and _int_field(hyc.get('n_pos')) == hp and _int_field(hyc.get('n_total')) == ht          # the top-level numbers must match the recipe_ok they were copied from
+    ok = (wf.get('verdict') == 'pass' and isinstance(rok, dict) and rok.get('verdict') == 'pass' and agree and wf.get('dd_not_worse') is True
           and hp is not None and ht is not None and ht >= M['wf_total_half_years'] and hp >= M['wf_min_half_years'] and hp <= ht and n is not None and n > 0)
     return ok, (f"تقييم الـ refit نفسه (فرق عن الأساسي = 0 بالتصميم) | نصف سنوي {'؟' if hp is None else hp}/{'؟' if ht is None else ht} | "
                 f"سحب مش أسوأ: {'نعم' if wf.get('dd_not_worse') is True else 'لا'} | الحكم: {wf.get('verdict')} | صفقات: {'؟' if n is None else n}")

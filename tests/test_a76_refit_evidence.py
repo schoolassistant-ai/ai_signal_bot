@@ -76,6 +76,7 @@ def _bad(b, **kw):
     dict(half_years_total=4), dict(half_years_total='DEL'), dict(half_years_total=float('nan')), dict(half_years_total=None),
     dict(half_years_pass=6, half_years_total=5),
     dict(recipe_ok='DEL'), dict(recipe_ok='pass'), dict(recipe_ok={'verdict': 'fail'}), dict(recipe_ok={}),
+    dict(half_years_pass=4),                                                                   # disagrees with recipe_ok.criteria (5 of 5)
     dict(summary='DEL'), dict(summary={}), dict(summary={'n': 0}), dict(summary={'n': float('nan')}), dict(summary={'n': None}), dict(summary={'n': True}),
     dict(evidence_kind='DEL'), dict(evidence_kind='variant'), dict(evidence_kind='something'),
 ])
