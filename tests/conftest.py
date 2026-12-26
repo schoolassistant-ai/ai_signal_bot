@@ -76,6 +76,23 @@ def _telegram_defaults(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _callbacks_come_from_the_owner(monkeypatch):
+    """A73: handle_callback itself now requires the sender (callback.from) to be the owner; real Telegram always sends it, but most older tests build a bare callback. Those get the
+    owner as sender here; a test that sets 'from' itself (a non-owner) is passed through untouched, and `bot.handle_callback.__wrapped__` is the real function."""
+    import bot
+    import config
+    orig = bot.handle_callback
+
+    def wrapped(cq):
+        if isinstance(cq, dict) and 'from' not in cq and str(config.TELEGRAM_CHAT_ID or '').strip().isdigit():
+            cq = dict(cq, **{'from': {'id': int(str(config.TELEGRAM_CHAT_ID).strip())}})
+        return orig(cq)
+    wrapped.__wrapped__ = orig
+    monkeypatch.setattr(bot, 'handle_callback', wrapped)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def isolate_bot_state():
     """bot.STATE is a module-level singleton loaded once at import time. Tests that import bot
     and use its handlers should not leak signals (or pause/report bookkeeping) between tests, so
