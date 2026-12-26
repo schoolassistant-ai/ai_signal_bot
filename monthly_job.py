@@ -800,6 +800,7 @@ def _brain_auto(D, raw, grid0, folds, cfg, slip, guard_fn, st, log, wd, s3):
         tg, summ, studies, queue = BR.report(r, ok, [dict(family=x['family'], params=x.get('params'), reason=x['reason']) for x in prop.get('rejected', [])], today)
         summ['autopsy'] = prop.get('autopsy')
         summ['cumulative_looks'] = dict(zip(('tests', 'ideas', 'months'), BR.cumulative_looks(BR.read_csv(led))))
+        summ['cumulative_looks']['human_looks'] = BR.human_looks(BR.read_csv(led))
         files = {'RESULTS.txt': chr(10).join(head + lines).encode('utf-8'), 'summary.json': json.dumps(summ, indent=1, sort_keys=True, default=str).encode('utf-8'),
                  'studies_rows.csv': BR.rows_csv(studies).encode('utf-8'), 'brain_queue_rows.csv': BR.rows_csv(queue).encode('utf-8'),
                  'ledger_rows.csv': BR.rows_csv(BR.result_rows(ok, r, today, looks=looks.replace('BRAIN CUMULATIVE LOOKS: ', 'cumulative looks ').split(' (Holm')[0])).encode('utf-8')}
