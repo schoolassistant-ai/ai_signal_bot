@@ -129,9 +129,39 @@ def log_suppressed(text):
     _log_sent(text, False, suppressed=True)
 
 
+_DEAD = {'send': 0, 'poll': 0}                   # A72: consecutive failures per kind
+_DEAD_ALERTED = {}                               # kind -> epoch seconds of the last dead-channel alarm
+_DEAD_LOCK = threading.Lock()
+
+
+def _channel_result(kind, ok, now=None):
+    """A72: counts consecutive Telegram failures per kind ('send' / 'poll'). The Nth in a row (config.TELEGRAM_DEAD_ALARM_N, 0 = off) pings the healthcheck FAIL URL (an email
+    from healthchecks.io), then at most once an hour while it stays dead. A success resets the count. Never raises, never blocks, no Telegram call."""
+    try:
+        n = config.TELEGRAM_DEAD_ALARM_N
+        if n <= 0:
+            return
+        with _DEAD_LOCK:
+            if ok:
+                _DEAD[kind] = 0
+                return
+            _DEAD[kind] = _DEAD.get(kind, 0) + 1
+            count = _DEAD[kind]
+            t = time.time() if now is None else now
+            if count < n or t - _DEAD_ALERTED.get(kind, -1e12) < 3600:
+                return
+            _DEAD_ALERTED[kind] = t
+        import healthcheck
+        healthcheck.ping_fail(f'telegram dead channel: {count} {kind} failures in a row')
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def send(text, reply_markup=None):
     mid = _send(text, reply_markup)
     _log_sent(text, mid is not None)
+    if config.TELEGRAM_BOT_TOKEN and not config.DRY_RUN:
+        _channel_result('send', mid is not None)
     return mid
 
 
@@ -296,7 +326,14 @@ def get_updates(offset):
         r = requests.get(API.format(config.TELEGRAM_BOT_TOKEN, 'getUpdates'),
                          params={'offset': offset, 'timeout': 50, 'allowed_updates': '["message","callback_query"]'},
                          timeout=60)
-        return r.json().get('result', [])
+        body = r.json()
+        if r.status_code != 200 or not body.get('ok', True):          # A72: a rejected poll (401, 409, 5xx) is a failure too
+            _channel_result('poll', False)
+            time.sleep(5)
+            return []
+        _channel_result('poll', True)
+        return body.get('result', [])
     except Exception:
+        _channel_result('poll', False)
         time.sleep(5)
         return []

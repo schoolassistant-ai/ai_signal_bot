@@ -956,12 +956,17 @@ def maybe_send_daily_report():
             text += '\n\n' + _shadow_line
         if _ban_line:
             text += '\n\n' + _ban_line
-            _QUIET_BANS.clear()
-        STATE['last_daily_report_date'] = today.isoformat()
-        _safe_save()
     health.prune()
     with telegram.quiet():                                          # the daily report is information (its health block is a summary, not an alert): no sound
-        telegram.send_long(text)
+        _sent_ids = telegram.send_long(text)
+    if _sent_ids:                                                   # A72: the day counts as reported only after Telegram really accepted the report (a dead channel used to mark it sent and lose it)
+        with trades.LOCK:
+            if _ban_line:
+                _QUIET_BANS.clear()
+            STATE['last_daily_report_date'] = today.isoformat()
+            _safe_save()
+    else:
+        log.warning('daily report for %s was not delivered (Telegram send failed); not marked as sent', today.isoformat())
 
 
 BACKUP_UNCONFIGURED_TEXT = ('⚠️ النسخ الاحتياطي اليومي مش شغال: BACKUP_CHAT_ID مش متحدد.\n'
@@ -2681,6 +2686,8 @@ def handle_callback(cq):
     owner_chat = str(config.TELEGRAM_CHAT_ID or '').strip()
     if not owner_chat or chat_id != owner_chat:
         return  # not us (or no owner configured) - ignore entirely
+    if not (_owner_id_ok() and _sender_is_owner(cq)):
+        return  # A73: defence in depth - dispatch_update already checks, but every button action (panic / baseline / mode confirms) must itself be owner-only
     cq_id = cq['id']
     msg = cq.get('message') or {}
     mid = msg.get('message_id')
