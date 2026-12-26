@@ -59,26 +59,75 @@ def test_lb_rule_is_false_for_a_strong_edge_and_true_for_a_losing_one():
 
 def test_study_structure_and_monotone_sanity():
     eh, R = _book()
-    res = SR.study(eh, R, draws=40, seed=11)
+    res = SR.study(eh, R, draws=40, seed=11, block_sens=())
     fs = res['false_stops']
     assert set(fs) == {r[0] for r in SR.RULES}
-    assert fs['c6']['p_any'] >= fs['c12']['p_any'] and all(0.0 <= v['p_any'] <= 1.0 for v in fs.values())
+    assert fs['c6@0.35']['p_any'] >= fs['c12@0.35']['p_any'] and all(0.0 <= v['p_any'] <= 1.0 for v in fs.values())
     d0, dm = res['detection']['0.0'], res['detection']['-0.25']
-    assert dm['a2']['detected'] >= d0['a2']['detected'] and dm['c6']['detected'] >= d0['c6']['detected']
+    assert dm['a2']['detected'] >= d0['a2']['detected'] and dm['c6@0.35']['detected'] >= d0['c6@0.35']['detected']
     assert dm['a1']['detected'] > 0.9                         # a mean of -0.25 R is far under -0.15 on 50 trades
     rb = res['rollback']
     assert [r['n'] for r in rb] == list(SR.ROLL_NS)
     assert rb[-1]['thr_fixed'] > rb[0]['thr_fixed'] and all(r['thr_any_look'] <= r['thr_fixed'] + 1e-12 for r in rb)
     assert rb[-1]['caught_fixed']['-0.1'] >= rb[-1]['caught_fixed']['0.0']
     txt = '\n'.join(SR.fmt(res))
-    for s in ('STOP-RULE NUMBERS', '1) FALSE STOPS', '2) DETECTION', '3) ROLLBACK TABLE', 'a1 PERF_GUARD', 'd  lb95'):
+    for s in ('STOP-RULE NUMBERS', '1) FALSE STOPS', '1b) COMBINATIONS', '2) DETECTION (shift)', '2b) DETECTION (cap', '3) ROLLBACK TABLE', '4) EMPIRICAL', 'a1 PERF_GUARD', 'd  lb95',
+              'CLOSED-TRADE drawdown', 'first n with about 80 %'):
         assert s in txt
+
+
+def test_a_lower_risk_gives_shallower_closed_trade_drawdowns_and_fewer_firings():
+    R = np.array([1.0] * 3 + [-1.0] * 12 + [1.0] * 3)
+    day = np.arange(len(R))
+    n = {rk: len(SR.rule_points('dd', R, day, 0.03, rk)[0]) for rk in SR.RISKS}
+    assert n[0.0025] <= n[0.003] <= n[0.0035]
+    assert SR.rule_points('dd', R, day, 0.03, 0.0035)[0].size > 0 and SR.rule_points('dd', R, day, 0.03, 0.0025)[0].size == 0
+
+
+def test_pause_intervals_merge_and_combination_never_pauses_less_than_a_member():
+    eh, R = _book(weeks=70)
+    book = SR.make_book(eh, R)
+    fs, cmb, _m = SR.false_stops(book, draws=30, seed=2)
+    members = dict(SR.COMBOS)
+    for nm, mem in members.items():
+        for m in mem:
+            assert cmb[nm]['days_paused_per_year'] + 1e-9 >= fs[m]['days_paused_per_year']
+            assert cmb[nm]['p_any'] + 1e-12 >= fs[m]['p_any']
+    assert SR._merge([(0, 5), (4, 9), (20, 22)]) == [[0, 9], [20, 22]]
+    assert SR._pause_days([(0, 10), (30, 40)], 5, 35) == 10
+
+
+def test_cap_scenario_hits_the_target_mean_and_is_none_when_unreachable():
+    rng = np.random.default_rng(4)
+    R = rng.normal(0.1, 1.0, size=2000)
+    for t in (0.0, -0.10, -0.25):
+        c = SR.cap_for_target(R, t)
+        assert c is not None and abs(float(np.minimum(R, c).mean()) - t) < 1e-6
+    assert SR.cap_for_target(R, 0.5) is None and SR.cap_for_target(R, float(R.min()) - 1.0) is None
+    eh, R2 = _book()
+    det = SR.detection(SR.make_book(eh, R2), -0.10, draws=10, seed=3, rules=SR.RULES[:4], mode='cap')
+    assert det['_cap'] < float(R2.max()) and det['a1']['detected'] >= 0.0
+
+
+def test_empirical_numbers_match_a_hand_check_and_block_sensitivity_runs():
+    R = np.array([0.0] * 5 + [-1.0] * 5 + [0.0] * 90)
+    eh = np.arange(len(R)) * 6
+    book = SR.make_book(eh, R)
+    em = SR.empirical(book)
+    assert abs(em['worst']['mean50'] - (-0.1)) < 1e-12 and abs(em['worst']['mean100'] - (-0.05)) < 1e-12
+    assert abs(em['worst']['dd@0.35'] - ((1 - 0.0035) ** 5 - 1)) < 1e-12
+    assert em['rules']['a1']['firings'] == 0 and em['rules']['a2']['firings'] == 0       # -0.10 is not under -0.15 and -0.05 is not under -0.10
+    assert em['rules']['c6@0.35']['firings'] == 0 and em['days'] == 25
+    eh2, R2 = _book(weeks=60)
+    res = SR.study(eh2, R2, draws=6, seed=9, block_sens=(14, 28))
+    assert set(res['sens']) == {'14', '28'} and 'first_n' in res['sens']['14']
+    assert any('BLOCK-LENGTH SENSITIVITY, 28-day' in x for x in SR.fmt(res))
 
 
 def test_same_seed_same_numbers():
     eh, R = _book(weeks=30)
-    a = SR.study(eh, R, draws=10, seed=5)
-    b = SR.study(eh, R, draws=10, seed=5)
+    a = SR.study(eh, R, draws=10, seed=5, block_sens=())
+    b = SR.study(eh, R, draws=10, seed=5, block_sens=())
     assert a == b
 
 
