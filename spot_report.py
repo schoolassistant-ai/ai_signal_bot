@@ -135,6 +135,43 @@ def funding_adjust(R, path, side, e, risk, te_ms, ev):
     return float(R - scale * cum[-1]), path - scale * cum, float(scale * cum[-1])
 
 
+# ------------------------------------------------------------------------------------------------ funding INSIDE the simulation (B3, research switch, default OFF)
+FUNDING_EVENTS = None        # {symbol: float64 [n,2] (time ms, rate)} -> simulate_all charges funding to every trade; None = no funding (default: every frozen study and every number unchanged)
+FUND_INTERVAL_MS = 8 * HOUR_MS
+
+
+def set_funding(events):
+    """Turn the funding charge of simulate_all on (a dict of per-symbol events) or off (None). Returns the previous setting so a caller can restore it in a finally."""
+    global FUNDING_EVENTS
+    prev, FUNDING_EVENTS = FUNDING_EVENTS, events
+    return prev
+
+
+def charge_funding(sig, sims, coins, fund):
+    """In place, for every spec: R and path net of funding (funding_adjust: a long pays a positive rate, a short receives it, the FULL notional for the whole hold, an event exactly at the entry
+    is not charged). Keeps the old values (sim['R_nofund'], sim['path_nofund']) and the cost in R (sim['fund_cost'], positive = a cost). sig['fund_covered'][k] is True when the coin has funding
+    events and the trade ends no later than one funding interval after its last event: a trade past the published archive pays 0 for the missing weeks (understated cost), so a study can drop
+    or flag it; nothing here drops a trade."""
+    n = len(sig['h'])
+    last = np.full(n, -1.0)
+    for j in np.unique(sig['cid']):
+        ev = fund.get(coins[int(j)])
+        if ev is not None and len(ev):
+            last[sig['cid'] == j] = float(ev[-1, 0])
+    for name, s in sims.items():
+        R = s['R']
+        s['R_nofund'], s['path_nofund'] = R.copy(), list(s['path'])
+        cost = np.zeros(n)
+        for k in np.nonzero(np.isfinite(R))[0]:
+            ev = fund.get(coins[int(sig['cid'][k])])
+            if ev is not None and len(ev):
+                R[k], s['path'][k], cost[k] = funding_adjust(R[k], s['path'][k], int(sig['side'][k]), sig['e'][k], sig['risk'][k], int(sig['te'][k]), ev)
+        s['fund_cost'] = cost
+    te_end = sig['te'] + np.max([s['hold'] for s in sims.values()], axis=0) * HOUR_MS          # the longest hold of any spec
+    sig['fund_covered'] = (last >= 0) & (te_end <= last + FUND_INTERVAL_MS)
+    sig['fund_on'] = True
+
+
 # ------------------------------------------------------------------------------------------------ the simulation of every spec on every tier signal
 def spec_list():
     out = {p: dict(plan=p, moves=(), tie='pess') for p in PLANS}
@@ -169,6 +206,8 @@ def simulate_all(D, raw, grid0_ms, specs, tier_usd):
                 r = SR.simulate_sl(o, hi, lo, cl, i, atr[i], int(side[k]), SR.PLANS[sp['plan']], sp['moves'], tie=sp['tie'])
                 s = sims[name]
                 s['R'][k], s['hold'][k], s['path'][k] = r['R'], r['hold'], r['path']
+    if FUNDING_EVENTS is not None:
+        charge_funding(sig, sims, coins, FUNDING_EVENTS)
     return sig, sims
 
 
@@ -504,7 +543,11 @@ def run_batch2(D, raw, grid0_ms, span_h, folds, workdir, tier_usd, log=print, lo
     """Returns (dict, text). Parts: sl_variants (exploratory), funding (decision table with funding), rolling (rolling-start risk)."""
     specs = spec_list()
     out, text = {}, []
-    sig, sims = simulate_all(D, raw, grid0_ms, specs, tier_usd)
+    prev_fund = set_funding(None)                    # this batch charges funding itself (with / without next to each other): never twice
+    try:
+        sig, sims = simulate_all(D, raw, grid0_ms, specs, tier_usd)
+    finally:
+        set_funding(prev_fund)
     n = len(sig['h'])
     log(f'  batch2: {n} tier signals simulated under {len(specs)} specs')
     # ---- 3: funding
