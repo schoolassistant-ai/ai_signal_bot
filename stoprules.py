@@ -45,8 +45,8 @@ ROLL_NMIN = 20
 ROLL_Q = 0.10
 ROLL_POWER = 0.80
 PAUSE_DD_DAYS = 14                   # assumed pause after a drawdown firing (Ahmed's manual resume)
-LIVE_TRADES = 159                    # live trades so far (Ahmed, 2026-12-26) ...
-LIVE_SPAN_DAYS = 60                  # ... over about this many days (first live trade 2026-10-29 to the run, about 12-28): ASSUMED, to turn n trades into days
+LIVE_TRADES = 81                     # live trades under the CURRENT plan (Ahmed, 2026-12-27) ...
+LIVE_SPAN_DAYS = 24.5                # ... over this many days = 3.3 a day (all 159 live trades over 38 days = 4.2 a day; December 60 in 18.5 days = 3.2 a day)
 
 
 def _dd_rules(risks=RISKS):
@@ -438,7 +438,7 @@ def fmt(res, title='', live_rate=LIVE_TRADES / LIVE_SPAN_DAYS):
                 L.append(_row_det(r[4], det[r[0]]))
     L.append(f"3) ROLLBACK TABLE for a new model (threshold on the mean R of its first n closed trades; a model as good as the book falls under it in about {ROLL_Q * 100:.0f} % of cases): "
              f"one look at n | any look from {ROLL_NMIN} trades up to n | caught when the true mean is 0.00 / -0.10 (one look; any look) | days at the live rate {live_rate:.2f} trades a day "
-             f"({LIVE_TRADES} live trades over about {LIVE_SPAN_DAYS} days, ASSUMED) / at the book rate {b['per_day']:.2f}")
+             f"({LIVE_TRADES} live trades of the CURRENT plan over {LIVE_SPAN_DAYS:g} days, Ahmed's figure) / at the book rate {b['per_day']:.2f}")
     for r in res['rollback']:
         c1, c2 = r['caught_fixed'], r['caught_any_look']
         L.append(f"   n {r['n']:>3}: one look {r['thr_fixed']:+.3f} | any look {r['thr_any_look']:+.3f} | caught " + ' / '.join(f"{c1[k] * 100:.0f} %" for k in c1) + ' ; '
