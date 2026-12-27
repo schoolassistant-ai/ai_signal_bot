@@ -139,3 +139,20 @@ def test_the_download_stage_is_opt_in_and_report_only(world, tmp_path):
     r2 = M.run_monthly(cfg_for(tmp_path / 'b', champion_dir=str(world['cdir']), report_only=True, batch2=False, stability_windows=0), loader=loader_for(raw), s3=FakeS3(),
                        notify=lambda t: None, log=lambda *a: None)
     assert 'FUTARCHIVE' not in r2['digest'] and 'futarchive' not in [g['stage'] for g in r2['g5']]
+
+
+def test_metrics_for_every_member_is_a_separate_opt_in(world, tmp_path):
+    assert M.make_cfg({})['futarchive_metrics_all'] is False and M.make_cfg({'MONTHLY_FUTARCHIVE_METRICS': 'all'})['futarchive_metrics_all'] is True
+    assert M.make_cfg({'MONTHLY_FUTARCHIVE_METRICS': 'btceth'})['futarchive_metrics_all'] is False
+    raw = world['raw']
+    listing = [c for c in raw] + ['BTCUSDT']
+
+    def run(sub, **kw):
+        get, calls = fake_archive({})
+        (tmp_path / sub).mkdir()
+        cfg = cfg_for(tmp_path / sub, champion_dir=str(world['cdir']), report_only=True, futarchive=True, futarchive_get=get, futarchive_dir=str(tmp_path / ('fa' + sub)),
+                      pseries_fut_source=(listing, lambda s: None), batch2=False, stability_windows=0, **kw)
+        M.run_monthly(cfg, loader=loader_for(raw), s3=FakeS3(), notify=lambda t: None, log=lambda *a: None)
+        return {c.split('/metrics/')[1].split('/')[0] for c in calls if '/metrics/' in c}
+    assert run('a') <= {'BTCUSDT', 'ETHUSDT'}                                        # default: BTC / ETH only
+    assert len(run('b', futarchive_metrics_all=True)) > 2                 # every futures-listed member
