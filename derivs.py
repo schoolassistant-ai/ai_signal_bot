@@ -1,10 +1,10 @@
 """Derivatives positioning features, point in time (research/PREREG_DRAFT_POSITIONING_FILTER.md, I-020). REPORT ONLY, research; reads ONLY the checksummed files that futarchive.py cached
 (public data.binance.vision; no REST, no key). Nothing here is imported by the bot.
 
-Decision time T of a signal = the open of its entry bar (sig['te']) = the close of the signal bar. Every number uses data that was published at or before T - 5 minutes:
+Decision time T of a signal = the open of its entry bar (sig['te']) = the close of the signal bar. The metrics measures use rows stamped at or before T - 5 minutes; the premium measure uses a bar that closed at T - 1 h or earlier:
   oi24 = OI(T - 5 min) / OI(T - 24 h - 5 min) - 1                      OI = sum_open_interest (contracts); the last row at or before the target, at most 30 min older than it
   tk24 = mean over the 5-min rows in (T - 24 h - 5 min, T - 5 min] of (r - 1) / (r + 1),  r = sum_taker_long_short_vol_ratio (> 0, finite); fewer than 200 valid rows = missing
-  prem = close of the 1 h premium-index kline that OPENED at T - 1 h (the premium index kline's close IS the premium (mark - index) / index); that bar closed at T
+  prem = close of the 1 h premium-index kline that OPENED at T - 2 h (it closed at T - 1 h, a full bar before the decision; the premium kline's close IS the premium (mark - index) / index)
 A missing value is NaN and is never forward-filled; a signal with a NaN is never filtered by that measure. The files hold their rows in NO guaranteed order (a real metrics day starts 00:00,
 00:45, 00:10 ...): rows are sorted, duplicates dropped (first kept) before use. Two contracts of one coin (plain and 1000x) are tried in the order of the mapping; a NaN of the first is
 filled from the next (the plain contract is the one the bot trades)."""
@@ -177,18 +177,20 @@ def tk24(m, T):
 def prem(p, T):
     T = np.asarray(T, dtype=np.int64)
     c = np.where(np.isfinite(p['c']), p['c'], np.nan)
-    return _last_at(p['t'], c, (T // HOUR_MS) * HOUR_MS - HOUR_MS, 0)         # the bar that opened exactly one hour before the entry bar
+    return _last_at(p['t'], c, (T // HOUR_MS) * HOUR_MS - 2 * HOUR_MS, 0)         # the bar that opened exactly two hours before the entry bar (closed at T - 1 h)
 
 
 def contract_features(m, p, T):
     return dict(oi24=oi24(m, T), tk24=tk24(m, T), prem=prem(p, T))
 
 
-def build_features(sig, coins, mapping, cache, start_ms, end_ms, log=print):
+def build_features(sig, coins, mapping, cache, start_ms, end_ms, log=print, plain_only=False):
     """Per signal of `sig` (needs cid, te): dict(oi24, tk24, prem) float arrays (NaN = missing) plus a coverage dict. One coin at a time (memory), contracts in mapping order, NaN of the first
-    filled from the next. coins[cid] -> mapping[coin] = [futures symbols]."""
+    filled from the next. coins[cid] -> mapping[coin] = [futures symbols]. plain_only=True (the prereg's sensitivity line) uses the FIRST contract only. Also returns, per measure, which contract
+    each value came from (feat_src[k]: -1 missing, 0 first / plain, 1 next ...) and cov['alt_share'] = the share of finite values taken from a later contract (a 1000x one)."""
     n = len(sig['te'])
     feat = {k: np.full(n, np.nan) for k in MEASURES}
+    src = {k: np.full(n, -1, dtype=np.int8) for k in MEASURES}
     cid, te = np.asarray(sig['cid']), np.asarray(sig['te'], dtype=np.int64)
     cov = dict(coins=0, coins_with_data=0, metrics_days_found=0, metrics_days_wanted=0)
     t0 = time.time()
@@ -197,7 +199,7 @@ def build_features(sig, coins, mapping, cache, start_ms, end_ms, log=print):
         syms = mapping.get(coins[int(j)]) or []
         cov['coins'] += 1
         got = False
-        for sym in syms:
+        for ci, sym in enumerate(syms[:1] if plain_only else syms):
             m, nf, nw = load_metrics(cache, sym, int(te[ix].min()), int(te[ix].max()) + 1)
             p = load_premium(cache, sym, int(te[ix].min()), int(te[ix].max()) + 1)
             cov['metrics_days_found'] += nf
@@ -205,11 +207,17 @@ def build_features(sig, coins, mapping, cache, start_ms, end_ms, log=print):
             f = contract_features(m, p, te[ix])
             for k in MEASURES:
                 miss = ~np.isfinite(feat[k][ix])
-                feat[k][ix[miss]] = f[k][miss]
+                take = miss & np.isfinite(f[k])
+                feat[k][ix[take]] = f[k][take]
+                src[k][ix[take]] = ci
             got = got or len(m['t']) > 0 or len(p['t']) > 0
         cov['coins_with_data'] += int(got)
         if cov['coins'] % 20 == 0:
             log(f"  derivs {cov['coins']} coins, {int(time.time() - t0)} s")
+    tot = sum(int((src[k] >= 0).sum()) for k in MEASURES)
+    cov['alt_share'] = round(sum(int((src[k] > 0).sum()) for k in MEASURES) / tot, 4) if tot else 0.0
+    feat_src = src
+    cov['src'] = feat_src
     return feat, cov
 
 
@@ -268,7 +276,7 @@ def first_covered_month(cov, share=0.80):
 
 
 def fmt_coverage(cov, c):
-    L = [f"DERIVS COVERAGE: {c['coins_with_data']} of {c['coins']} coins have any derivatives file; metrics days {c['metrics_days_found']} of {c['metrics_days_wanted']} wanted"]
+    L = [f"DERIVS COVERAGE: {c['coins_with_data']} of {c['coins']} coins have any derivatives file; metrics days {c['metrics_days_found']} of {c['metrics_days_wanted']} wanted; {100 * c.get('alt_share', 0):.1f} % of the values come from a later (1000x) contract"]
     L.append('  month   ' + '  '.join(f'{k:>6}' for k in MEASURES))
     for ym, d in cov.items():
         L.append(f'  {ym}  ' + '  '.join(f'{d[k]:6.2f}' for k in MEASURES))

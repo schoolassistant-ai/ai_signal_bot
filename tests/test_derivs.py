@@ -93,14 +93,14 @@ def test_tk24_window_bounds_and_min_rows():
     assert np.isnan(DV.tk24(dict(t=t, oi=np.ones(len(t)), r=r3), np.array([T]))[0])
 
 
-def test_prem_takes_the_bar_that_opened_one_hour_before_the_entry_bar():
+def test_prem_takes_the_bar_that_opened_two_hours_before_the_entry_bar():
     T = D0 + 5 * H
     t = np.arange(D0, D0 + 8 * H, H)
     c = np.arange(len(t), dtype=float) / 1000
     p = dict(t=t, c=c)
-    assert DV.prem(p, np.array([T]))[0] == pytest.approx(4 / 1000)   # bar opened at 04:00, closed at 05:00 = T
-    assert DV.prem(p, np.array([T + 12 * 60_000]))[0] == pytest.approx(4 / 1000)       # an entry stamp inside the hour maps to the same decision bar
-    hole = dict(t=np.delete(t, 4), c=np.delete(c, 4))
+    assert DV.prem(p, np.array([T]))[0] == pytest.approx(3 / 1000)   # bar opened at 03:00, closed at 04:00 = T - 1 h; the 04:00 bar (closes AT T) is NOT used
+    assert DV.prem(p, np.array([T + 12 * 60_000]))[0] == pytest.approx(3 / 1000)       # an entry stamp inside the hour maps to the same decision bar
+    hole = dict(t=np.delete(t, 3), c=np.delete(c, 3))
     assert np.isnan(DV.prem(hole, np.array([T]))[0])                 # never forward-filled
 
 
@@ -162,7 +162,7 @@ def test_build_features_from_a_cache_two_contracts_and_corrupt_files(tmp_path):
     t_now = ((T - 300_000 - D0) // 300_000) * 300_000
     t_old = ((T - DAY - 300_000 - D0) // 300_000) * 300_000
     assert feat['oi24'][0] == pytest.approx((100 + t_now / H) / (100 + t_old / H) - 1)
-    assert feat['tk24'][0] == pytest.approx(0.5) and feat['prem'][0] == pytest.approx(0.0001 * ((T // H * H - H - D0) // H % 5))
+    assert feat['tk24'][0] == pytest.approx(0.5) and feat['prem'][0] == pytest.approx(0.0001 * ((T // H * H - 2 * H - D0) // H % 5))
     assert np.isnan(feat['oi24'][2]) and np.isnan(feat['tk24'][2]) and np.isnan(feat['prem'][2])        # the corrupt / absent files are missing, not guessed
     assert cov['coins'] == 2 and cov['coins_with_data'] == 1
     cv = DV.coverage_by_month(feat, sig['te'])
@@ -178,3 +178,17 @@ def test_second_contract_fills_a_missing_value(tmp_path):
     sig = dict(cid=np.array([0]), te=np.array([T]))
     feat, _ = DV.build_features(sig, ['BBB'], {'BBB': ['BBBUSDT', '1000BBBUSDT']}, cache, D0, D0 + 3 * DAY, log=lambda *_: None)
     assert feat['tk24'][0] == pytest.approx(0.5) and feat['oi24'][0] == pytest.approx(0.0) and np.isnan(feat['prem'][0])
+
+
+def test_plain_only_sensitivity_and_the_share_from_the_second_contract(tmp_path):
+    cache = str(tmp_path / 'fa')
+    T = D0 + DAY + 12 * H
+    for d in (D0, D0 + DAY):
+        put(cache, FA.path('metrics', '1000BBBUSDT', stamp(d)[:10]), zipped('m.csv', metrics_csv(day_rows(d, f_r=lambda t: 3.0))))
+    sig = dict(cid=np.array([0]), te=np.array([T]))
+    mp = {'BBB': ['BBBUSDT', '1000BBBUSDT']}
+    feat, cov = DV.build_features(sig, ['BBB'], mp, cache, D0, D0 + 3 * DAY, log=lambda *_: None)
+    assert cov['alt_share'] == 1.0 and cov['src']['tk24'][0] == 1 and cov['src']['prem'][0] == -1
+    assert 'from a later (1000x) contract' in DV.fmt_coverage(DV.coverage_by_month(feat, sig['te']), cov)[0]
+    feat2, cov2 = DV.build_features(sig, ['BBB'], mp, cache, D0, D0 + 3 * DAY, log=lambda *_: None, plain_only=True)
+    assert np.isnan(feat2['tk24'][0]) and cov2['alt_share'] == 0.0
