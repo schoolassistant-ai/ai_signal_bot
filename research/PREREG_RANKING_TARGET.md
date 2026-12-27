@@ -1,6 +1,6 @@
-# PREREG DRAFT - I-021: a new ranking target (LambdaRank by hour) against the current regression
+# PREREG - I-021: a new ranking target (LambdaRank by hour) against the current regression
 
-**STATUS: DRAFT 2026-12-27 (Lane B), NOT FROZEN. Sent to Ahmed for the independent reviewer BEFORE the freeze. Version 3 of the draft (2026-12-27): Ahmed's answer (the binary arm is DROPPED; ONE arm) and the independent reviewer's read, items a-f. A change after the freeze = a new dated version. No number of this study exists.**
+**STATUS: FROZEN 2026-12-27 (Lane B; Ahmed's instruction of 2026-12-27 to freeze version 3, after the independent reviewer's read). I-021. Nothing below is changed after this freeze commit; a change = a new dated version. No number of this study exists at the freeze: no derivatives file has been joined, no arm has been run.**
 Frame: Ahmed's priority 2026-12-27. LOW tier (trainer / research; the bot and the published champion are untouched). Holm level of the month: yearly 0.05 / 12 = 0.0042.
 
 ## 1. Question
@@ -34,7 +34,7 @@ Compute: arm B groups by hour (rows must be sorted by hour per side; group sizes
 ## 6. What a pass means
 A SCREEN (as S0L): a challenger needs the sealed forward holdout and a shadow book (the model file is a champion-format change = Lane A, Ahmed's decision). No live path from this study.
 
-## 7. Open items for Ahmed and the reviewer
+## 7. Open items at the freeze (decided as written; Ahmed 2026-12-27: freeze v3)
 1. (Closed 2026-12-27: arm A dropped.)
 2. The relevance cut points (-0.5 / 0.5 / 1.5 / 2.5) and linear label_gain.
 3. +0.03 R as the margin also for the 8-window noise (the known refit-noise spread is +-0.03).

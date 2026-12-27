@@ -1,6 +1,6 @@
-# PREREG DRAFT - I-022: recency weights on the training rows, w = 0.5^(age / 180 d)
+# PREREG - I-022: recency weights on the training rows, w = 0.5^(age / 180 d)
 
-**STATUS: DRAFT 2026-12-27 (Lane B), NOT FROZEN. Version 2 (2026-12-27) after the independent reviewer's read (items a, b). Nothing is changed after the freeze commit. No number exists.**
+**STATUS: FROZEN 2026-12-27 (Lane B; Ahmed's instruction of 2026-12-27 to freeze version 3, after the independent reviewer's read). I-022. Nothing below is changed after this freeze commit; a change = a new dated version. No number of this study exists at the freeze: no derivatives file has been joined, no arm has been run.**
 LOW tier (trainer / research). Holm level of the month: yearly 0.05 / 12 = 0.0042. Family size 1.
 
 ## 1. Question
@@ -12,7 +12,7 @@ Does weighting the training rows by recency (a half-life of 180 days) make the m
 * **Report only (never a verdict, not in Holm):** half-lives 90 d and 360 d, and A1's effective sample size (sum w)^2 / sum w^2 per fold next to the row count, so a reader sees how much of the history the weights keep.
 
 ## 3. Primary statistic, decision, stress
-As PREREG_DRAFT_RANKING_TARGET section 4 with the margin of the P-series (+0.02 R, F-FILTER template v2): the CURRENT-plan portfolio each arm takes; mean R difference >= +0.02 R; paired 7-day-block t >= 2 and p < 0.0042 (Holm on one test = the raw p at the month level); MTM maxDD not worse by > 1 point; positive in >= 4 of 5 half-years; not negative on long and short; return not lower by > 10 %; trades per month not reduced by > 30 %; positive in >= 6 of 8 windows (8 windows x seeds 7 / 11 / 13); base AND stress (0.03 R). Outcomes PASS / FRAGILE / NO EVIDENCE / WORSE. Refit-noise spread printed (|difference| inside it = "not distinguishable from refit noise").
+As PREREG_RANKING_TARGET section 4 with the margin of the P-series (+0.02 R, F-FILTER template v2): the CURRENT-plan portfolio each arm takes; mean R difference >= +0.02 R; paired 7-day-block t >= 2 and p < 0.0042 (Holm on one test = the raw p at the month level); MTM maxDD not worse by > 1 point; positive in >= 4 of 5 half-years; not negative on long and short; return not lower by > 10 %; trades per month not reduced by > 30 %; positive in >= 6 of 8 windows (8 windows x seeds 7 / 11 / 13); base AND stress (0.03 R). Outcomes PASS / FRAGILE / NO EVIDENCE / WORSE. Refit-noise spread printed (|difference| inside it = "not distinguishable from refit noise").
 
 ## 3b. Near-duplicates (checked 2026-12-27 in the research notes, the queue and the code)
 No earlier study weighted training rows by recency, shortened the training window, or used a rolling window for the MODEL: the walk-forward always trains on the whole purged past with equal weights (`train_futures.PARAMS`, 365 d minimum). The only "rolling" in the notes is the evaluation / stop-rule windows (PREREG_DRAFT_SELECTION, stoprules), not training. S0L A1 changed the LABEL (NO EVIDENCE) and the committee study changed the SEED, neither the weights. The 90 d and 360 d report-only half-lives are the nearest thing to a shorter / longer window and stay report only.
@@ -31,6 +31,6 @@ The 8 paired refit windows already show that a refit shift moves the book by abo
 ## 6. What a pass means
 A SCREEN: the weights are a TRAINING change, so a pass leads to a challenger model (sealed forward holdout, shadow book, Ahmed's decision), never to a live setting.
 
-## 7. Open items for Ahmed and the reviewer
+## 7. Open items at the freeze (decided as written; Ahmed 2026-12-27: freeze v3)
 1. Age measured at the fold's training end (this draft) or at the row's own refit date (equal here: one fit per fold).
 2. Half-life 180 d is the only primary value (90 / 360 d are report only).

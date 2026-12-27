@@ -1,6 +1,6 @@
-# PREREG DRAFT - I-020: ONE entry-filter family on derivatives positioning (OI, taker flow, premium)
+# PREREG - I-020: ONE entry-filter family on derivatives positioning (OI, taker flow, premium)
 
-**STATUS: DRAFT 2026-12-27 (Lane B), NOT FROZEN. Sent to Ahmed for the independent reviewer BEFORE the freeze. Version 3 of the draft (2026-12-27: Ahmed's answers - direction fixed, whole funding-covered span - and the independent reviewer's read, items a-f). Nothing below is changed after the freeze commit; a change = a new dated version. No number of this family exists yet: no derivatives file has been downloaded for it, no signal has been joined to it.**
+**STATUS: FROZEN 2026-12-27 (Lane B; Ahmed's instruction of 2026-12-27 to freeze version 3, after the independent reviewer's read). I-020. Nothing below is changed after this freeze commit; a change = a new dated version. No number of this study exists at the freeze: no derivatives file has been joined, no arm has been run.**
 Frame: Ahmed's priority 2026-12-27 (trade selection and new indicators). Depends on: (1) funding charged inside the research simulation (B3, `spot_report.set_funding`, branch rm/B-funding-sim), (2) the derivatives archive joined point-in-time (section 3). LOW tier, research / trainer only; the bot, the champion and every limit are untouched. Alpha rule of the brain: the Holm level of the month is the yearly 0.05 / 12 = 0.0042.
 
 ## 1. Question
@@ -48,7 +48,7 @@ A stressed control that takes different trades = STOP (NEEDS DECISION). Any arch
 ## 8. What a pass means
 A SCREEN, not a result for Ahmed. A pass needs the sealed forward holdout (one look, no worse than F0x on mean R and stressed maxDD) AND a shadow book with its own live-feasible data feed (a separate build, Ahmed's decision). The SL rule is never touched; any live use is Ahmed's alone.
 
-## 9. Open items for Ahmed and the reviewer
+## 9. Open items at the freeze (decided as written; Ahmed 2026-12-27: freeze v3)
 1. (Closed 2026-12-27: direction = remove the crowded side, section 1b.)
 2. (Closed 2026-12-27: 120 days is the floor; the whole funding-covered span from 2021 is used.)
 3. Whether net-of-funding should also be the headline for the existing F-FILTER grid (this prereg does it for P1-P3 only).
