@@ -1611,7 +1611,11 @@ def sanity_text(ok_block, gates):
 
 
 def evidence_block(summary, gates, ok_block, provenance):
-    return {'schema': 1, 'embargo_hours': PURGE_H, 'purged': True, 'evidence_kind': 'refit', 'policy': 'train_q95', 'tier_usd': TIER_USD, 'summary': summary, 'recipe_ok': ok_block,
+    crit = ok_block.get('criteria') or {}
+    hy = crit.get('half_years_positive') or {}
+    return {'verdict': ok_block['verdict'], 'half_years_pass': hy.get('n_pos'), 'half_years_total': hy.get('n_total'),        # A76: the fields /promote check 7 reads for a refit; copied from the refit's own recipe_ok, additive only
+            'dd_not_worse': True if crit.get('mtm_maxdd_vs_reference') is True else (False if crit.get('mtm_maxdd_vs_reference') is False else None),      # None = no reference yet (first run) = not passing
+            'schema': 1, 'embargo_hours': PURGE_H, 'purged': True, 'evidence_kind': 'refit', 'policy': 'train_q95', 'tier_usd': TIER_USD, 'summary': summary, 'recipe_ok': ok_block,
             'sanity_warn': bool(ok_block['criteria'].get('sanity_warn')), 'sanity': sanity_numbers(gates),
             'superiority': {'verdict': 'n/a', 'reason': 'same-recipe refit: the walk-forward difference to the champion recipe is 0 by construction (judged in shadow)'},
             'gates': gates, 'provenance': provenance}
