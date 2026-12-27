@@ -68,7 +68,7 @@ def simulate_trade(s, bars):
     e = float(o[i + 1])
     risk = 2.0 * float(atr[i])
     exit_cls = 'SL' if r['R'] < 0 and r['hold'] < XR.MAXB else ('TIME' if r['hold'] >= XR.MAXB else 'TARGET')
-    return dict(sim_R=float(r['R']), sim_hold=int(r['hold']), sim_entry=e, sim_atr=float(atr[i]), sim_exit=exit_cls, entry_slip_bp=side * (float(s['live_entry_price']) / e - 1.0) * 1e4 if e else None,       # adverse = positive (a long filled above the open, a short below it)
+    return dict(sim_R=float(r['R']), sim_hold=int(r['hold']), sim_entry=e, sim_atr=float(atr[i]), sim_exit=exit_cls, entry_slip_bp=side * (float(s['live_entry_price']) / float(s.get('price_scale') or 1) / e - 1.0) * 1e4 if e else None,       # adverse = positive (a long filled above the open, a short below it); the live price is the FUTURES price, so 1000PEPE-style coins are divided by price_scale to match the spot candle (A75)
                     
                 atr_ratio=float(s.get('atr', np.nan)) / float(atr[i]) if atr[i] else None, risk=risk)
 

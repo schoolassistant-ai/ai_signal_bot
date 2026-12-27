@@ -101,3 +101,11 @@ def test_the_tool_reads_a_state_json_and_a_backup_and_writes_nothing(tmp_path):
             assert "'w'" not in src and '"w"' not in src                                          # no file is written by the tool itself
         else:
             assert bad not in src, bad
+
+
+def test_a_scaled_futures_coin_is_compared_in_spot_units():                    # A75: 1000PEPE-style coins store the futures price (x price_scale)
+    b = bars(jump=8.0)
+    o = b[:, 1]
+    s = trade('SCALED1', 'LONG', b, 0.9, live_fill_adj=0.05)
+    s['live_entry_price'] = s['live_entry_price'] * 1000.0; s['price_scale'] = 1000
+    assert L.simulate_trade(s, b)['entry_slip_bp'] == pytest.approx(0.05 / o[SIGNAL_H + 1] * 1e4)    # not +9,979,189 bp
