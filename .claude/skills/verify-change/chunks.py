@@ -28,7 +28,7 @@ CHUNKS = {
     '2': ['binance_account', 'binance_execution', 'price_rounding', 'reconcile', 'healthcheck', 'research',
           'cross_sectional', 'telegram_output', 'send_long', 'telegram_secrets'],
     '3': ['robustness', 'verify2_fixes', 'production_bugs', 'section_j_findings', 'telegram_ux',
-          'stats_status_text', 'failure_injection'],
+          'stats_status_text', 'failure_injection', 'derivs'],
     '4': ['features_meta', 'futures_scaling', 'model', 'model_version', 'no_lookahead', 'signal_levels',
           'sizing', 'time_boundaries', 'trades_update', 'user_layer', 'xs_reference_population',
           'migrate_predictions_csv'],
