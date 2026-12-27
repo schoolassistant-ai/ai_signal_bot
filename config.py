@@ -130,6 +130,8 @@ TELEGRAM_ASYNC_LIVE = _b('TELEGRAM_ASYNC_LIVE', False)                   # item 
 BALANCE_FAIL_ALERT_N = max(1, _i('BALANCE_FAIL_ALERT_N', 3))            # B3: this many consecutive hourly cycles with a failed live balance fetch (equity stop skipped) -> one loud Telegram alert
 WATCHDOG_ENABLED = _b('WATCHDOG_ENABLED', False)                         # A3: 5-minute READ-ONLY verifier (every position has a closing stop; the bot's loops are alive) that pings a second healthchecks.io check. Default off
 WATCHDOG_URL = os.getenv('WATCHDOG_URL', '')                             # the second check's ping URL: a SECRET (anyone with it can spoof the heartbeat); Railway variable only, never logged
+STALE_CYCLE_ALERT_H = max(0, _f('STALE_CYCLE_ALERT_H', 3.0))            # A79: Telegram alert when no hourly signal cycle has completed for this many hours (0 = off); alert-only
+STALE_BACKUP_ALERT_H = max(0, _f('STALE_BACKUP_ALERT_H', 26.0))        # A79: Telegram alert when the latest successful backup is older than this many hours (0 = off; only when BACKUP_CHAT_ID is set); alert-only
 WATCHDOG_INTERVAL_S = max(60, _i('WATCHDOG_INTERVAL_S', 300))
 WATCHDOG_IGNORE_SYMBOLS = tuple(x.strip().upper() for x in os.getenv('WATCHDOG_IGNORE_SYMBOLS', '').split(',') if x.strip())   # symbols whose positions may legitimately have no stop (default: none)
 FINALIZE_DOUBLE_FLAT = _mode('FINALIZE_DOUBLE_FLAT', ('off', 'testnet', 'live', 'both'), 'off')   # A1/F1: before SL/TPs are cancelled for a position read as flat, wait FLAT_CONFIRM_DELAY_S and read it again (symbol + account-wide); any position or failed read = nothing cancelled, retry next pass. Cancels only that signal's own client ids. Default off

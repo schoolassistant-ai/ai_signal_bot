@@ -1018,6 +1018,7 @@ def maybe_run_backup(now=None):
     with trades.LOCK:
         if ok:
             STATE['last_backup_date'] = today
+            health.record('backup_ok')                          # A79: record-only (never raises); the stale-backup alert reads it
             if research_ok:
                 STATE['last_research_backup_week'] = week
         alert = (not ok or research_ok is False) and STATE.get('backup_fail_alert_date') != today
@@ -3949,6 +3950,15 @@ def commands():
                 dispatch_update(u)
             except Exception as e:
                 log.exception('update handling failed: %s', e)
+        _stale_alert_tick()
+
+
+def _stale_alert_tick():
+    """A79: alert-only. Runs on the Telegram polling thread (independent of the hourly cycle thread, so a stuck cycle is still seen); throttled and never raises."""
+    try:
+        health.stale_tick(time.time(), watchdog._beats.get('cycle'), STATE.get('last_backup_date'), bool((os.getenv('BACKUP_CHAT_ID') or '').strip()), telegram.send)
+    except Exception as e:  # noqa: BLE001
+        log.warning('stale alert tick failed: %s', e.__class__.__name__)
 
 
 _HC_BAN = {'n': 0}           # A28: banned cycles in a row (memory only: a restart starts again at 0)
