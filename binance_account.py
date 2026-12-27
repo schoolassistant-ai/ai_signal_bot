@@ -31,6 +31,7 @@ from urllib.parse import urlencode
 
 import requests
 import config
+from logsafe import scrub
 
 log = logging.getLogger('binance_account')
 S = requests.Session()
@@ -93,7 +94,7 @@ def _request(method, path, params=None, signed=True, tries=3, base=None):
         except Exception as e:
             last = e
             time.sleep(1 + attempt)
-    raise RuntimeError(f'Binance account request failed {method} {path}: {last}')
+    raise RuntimeError(f'Binance account request failed {method} {path}: {scrub(last)}')
 
 
 def balance():
