@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import config
@@ -199,6 +200,14 @@ def report_block(st, since, until):
         for ctx, label in CTX_LABELS:
             parts.append(f"{label} {sum(1 for e in evs if e['k'] == kind and e.get('ctx') == ctx)}")
         lines.append(f"• {title}: {' | '.join(parts)}")
+    codes = {}
+    for e in evs:
+        if e['k'] == 'reject' and e.get('code') is not None:
+            key = (e.get('ctx'), e.get('code'))
+            codes[key] = codes.get(key, 0) + 1
+    rep = sorted(((n, c, k) for (c, k), n in codes.items() if n >= REPEAT_CODE_MIN), reverse=True)
+    if rep:                                                                  # A79: the same Binance error code again and again is a pattern, not noise
+        lines.append('• أكواد Binance متكررة: ' + ' | '.join(f"{k} ×{n} ({dict(CTX_LABELS).get(c, c)})" for n, c, k in rep[:5]))
     live_skips = skipped_by_reason(st, since, until, 'live')
     test_skips = sum(skipped_by_reason(st, since, until, 'exec').values())
     lines.append(f"• دخول اتخطى (لايف): {sum(live_skips.values())}"
@@ -221,6 +230,71 @@ def report_block(st, since, until):
         lines.append(f"• الدورة: p50 {percentile(secs, 50):.0f}ث | أقصى {max(secs):.0f}ث ({len(cyc)} دورة)"
                      + (f" | RAM {max(rss):.0f}MB" if rss else ''))
     return '\n'.join(lines)
+
+
+# ---- A79: stale alerts (alert-only: nothing here touches an order, the state or a setting) ----
+
+REPEAT_CODE_MIN = 3
+STALE_REPEAT_S = 6 * 3600          # the same alert again at most every 6 h while it persists
+STALE_TICK_S = 600                 # the check itself runs at most every 10 min
+_STARTED = time.time()
+_STALE = {'sent': {}, 'last': 0.0}
+
+
+def _backup_ts(now_ts, backup_date):
+    """Time of the latest successful backup: the newest 'backup_ok' event, or (fallback after a deploy, before the first event) 01:00 UTC of state's last_backup_date; None if unknown."""
+    cands = []
+    try:
+        evs = events(datetime.fromtimestamp(now_ts - 8 * 86400, timezone.utc).replace(tzinfo=None), datetime.fromtimestamp(now_ts + 3600, timezone.utc).replace(tzinfo=None), 'backup_ok')
+        if evs:
+            cands.append(datetime.fromisoformat(evs[-1]['t']).replace(tzinfo=timezone.utc).timestamp())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if backup_date:
+            cands.append(datetime.strptime(str(backup_date), '%Y-%m-%d').replace(hour=1, tzinfo=timezone.utc).timestamp())
+    except Exception:  # noqa: BLE001
+        pass
+    return max(cands) if cands else None
+
+
+def stale_findings(now_ts, cycle_ts, backup_date, backup_configured):
+    """[(key, text)] for the conditions that hold now. cycle_ts = time.time() of the last finished hourly cycle (None since the start = age counted from the process start)."""
+    out = []
+    ch = config.STALE_CYCLE_ALERT_H
+    if ch > 0:
+        age = (now_ts - (cycle_ts or _STARTED)) / 3600
+        if age >= ch:
+            out.append(('cycle', f"🚨 مفيش دورة إشارات اتكمّلت من {age:.1f} ساعة (الحد {ch:g}). البوت شغّال بس الدورة الساعية واقفة أو بطيئة جداً - راجع اللوج."))
+    bh = config.STALE_BACKUP_ALERT_H
+    if bh > 0 and backup_configured:
+        ts = _backup_ts(now_ts, backup_date)
+        age = (now_ts - (ts or _STARTED)) / 3600
+        if age >= bh:
+            out.append(('backup', f"🚨 آخر نسخة احتياطية ناجحة من {age:.0f} ساعة (الحد {bh:g}). افحص BACKUP_CHAT_ID و/backup."))
+    return out
+
+
+def stale_tick(now_ts, cycle_ts, backup_date, backup_configured, send):
+    """Throttled (every 10 min), never raises: sends each alert once, again every 6 h while it persists, and forgets it when the condition clears."""
+    try:
+        if now_ts - _STALE['last'] < STALE_TICK_S:
+            return []
+        _STALE['last'] = now_ts
+        found = stale_findings(now_ts, cycle_ts, backup_date, backup_configured)
+        keys = {k for k, _ in found}
+        for k in [k for k in _STALE['sent'] if k not in keys]:
+            _STALE['sent'].pop(k, None)
+        sent = []
+        for k, text in found:
+            if now_ts - _STALE['sent'].get(k, 0) >= STALE_REPEAT_S:
+                _STALE['sent'][k] = now_ts
+                send(text)
+                sent.append(k)
+        return sent
+    except Exception as e:  # noqa: BLE001
+        log.warning('stale tick failed: %s', e.__class__.__name__)
+        return []
 
 
 # ---- /health ----
