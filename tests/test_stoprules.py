@@ -1,6 +1,7 @@
 """stoprules.py (report only): the candidate stop rules on a bootstrapped walk-forward book. Synthetic trades, no network."""
 import numpy as np
 import pytest
+from test_monthly_job import small_leaves, world  # noqa: F401
 
 import monthly_job as M
 import stoprules as SR
@@ -135,3 +136,52 @@ def test_the_monthly_flag_is_off_by_default_and_registered_as_a_study_switch():
     assert M.make_cfg({})['stoprules'] is False
     assert M.make_cfg({'MONTHLY_STOPRULES': 'true'})['stoprules'] is True
     assert 'stoprules' in M.BRAIN_STUDY_FLAGS
+
+
+def test_equity_table_c2_weights_and_the_fixed_baseline_stop():
+    import numpy as np
+    import stoprules as SR
+    rng = np.random.default_rng(3)
+    n = 600
+    exit_h = np.sort(rng.integers(0, 24 * 300, size=n))
+    R = rng.normal(0.05, 1.0, size=n)
+    off = SR.equity_table(exit_h, R, draws=60)
+    on = SR.equity_table(exit_h, R * 0.5, draws=60)
+    assert set(off) == {'0.25', '0.3', '0.35'} and set(off['0.35']['p_dd']) == {'10', '12', '15', '20'}
+    assert off['0.35']['emp_vs_start'] >= off['0.35']['emp_dd'] - 1e-12                       # the peak is never below the start, so the drawdown from the peak is at least as deep as the equity below the start
+    for tb in (off, on):
+        for v in tb.values():
+            p = list(v['p_dd'].values())
+            assert p == sorted(p, reverse=True) and all(v['p_stop'][k] <= v['p_dd'][k] + 1e-12 for k in p_levels(v))    # a deeper level is rarer; below-start implies from-peak
+    assert off['0.35']['q05_dd'] <= on['0.35']['q05_dd']                                      # half-size weights: a shallower bad year
+    assert any('15 %' in x for x in SR.fmt_equity({'c2 off': off, 'c2 on': on}, 'BASE ')[:1])
+
+
+def p_levels(v):
+    return list(v['p_dd'])
+
+
+def test_equity_table_hand_case_all_losses():
+    import numpy as np
+    import stoprules as SR
+    exit_h = np.arange(0, 24 * 400, 6)                                                         # 1600 trades, 4 a day, every one a -1 R loss
+    R = -np.ones(len(exit_h))
+    t = SR.equity_table(exit_h, R, draws=5, risks=(0.0035,))['0.35']
+    assert t['emp_dd'] == t['emp_vs_start'] and t['emp_dd'] < -0.9                            # 1600 losses of 0.35 %: 0.9965^1600 - 1 = -0.996
+    assert t['p_dd']['20'] == 1.0 and t['p_stop']['15'] == 1.0
+
+
+def test_the_trainer_entry_prints_the_c2_equity_table_for_base_and_stress(world, tmp_path):
+    import monthly_job as M
+    import stoprules as SR
+    import spot_report as SRp
+    from test_monthly_job import cfg_for
+    cfg = cfg_for(tmp_path, champion_dir=str(world['cdir']))
+    D = dict(world['D'])
+    M.wf_run(D, world['grid0'], cfg, lambda *a: None)
+    r = SR.stoprules_study(D, world['raw'], world['grid0'], None, 0.0, 0.03, draws=12)
+    assert set(r) == {'base', 'stress'} and set(r['base']['eq']) == {'c2 off', 'c2 on'} and r['stress']['slip'] == 0.03
+    txt = '\n'.join(SR.fmt_study(r))
+    assert 'EQUITY AND THE 15 % EQUITY STOP' in txt and 'c2 off' in txt and 'c2 on' in txt and "c2 halves" in txt
+    on, off = r['base']['eq']['c2 on']['0.35'], r['base']['eq']['c2 off']['0.35']
+    assert on['emp_dd'] >= off['emp_dd'] - 1e-9                                                # halving trades can only make the history's drawdown shallower or equal
