@@ -1,0 +1,49 @@
+# PREREG DRAFT - I-020: ONE entry-filter family on derivatives positioning (OI, taker flow, premium)
+
+**STATUS: DRAFT 2026-12-27 (Lane B), NOT FROZEN. Sent to Ahmed for the independent reviewer BEFORE the freeze. Nothing below is changed after the freeze commit; a change = a new dated version. No number of this family exists yet: no derivatives file has been downloaded for it, no signal has been joined to it.**
+Frame: Ahmed's priority 2026-12-27 (trade selection and new indicators). Depends on: (1) funding charged inside the research simulation (B3, `spot_report.set_funding`, branch rm/B-funding-sim), (2) the derivatives archive joined point-in-time (section 3). LOW tier, research / trainer only; the bot, the champion and every limit are untouched. Alpha rule of the brain: the Holm level of the month is the yearly 0.05 / 12 = 0.0042.
+
+## 1. Question
+Does removing the control's signals that sit in the CROWDED tail of ONE positioning measure (open-interest change, taker flow, premium) improve the book, when the freed slots are refilled by the next-ranked signals, net of funding?
+
+## 2. Control, arms, family (fixed)
+* Control F0x: the futures-listed S0 book on the PIT universe with the E1-E3 exclusion, CURRENT plan, cap 5, one position per coin, c2 off, the live ranking rule, decision risk 0.35 % (as PREREG F-FILTER template v2 section 3).
+* Arm F = the same candidate signals MINUS those matching the rule, then the same ranking and cap (`pseries_research.variant`): a skipped signal frees its slot. Three arms, ONE family, all rules and directions fixed here:
+  * **P1 open interest:** remove a signal (either side) when oi24 is in the TOP tertile (a leverage build-up).
+  * **P2 taker flow:** remove a LONG when tk24 is in the top tertile and a SHORT when tk24 is in the bottom tertile (the trade chases the aggressive flow).
+  * **P3 premium:** remove a LONG when prem is in the top tertile and a SHORT when prem is in the bottom tertile (the trade is on the crowded side of the basis).
+* The direction of every rule is the crowding hypothesis above and is NOT searched. The mirror rules (remove the opposite tail) are printed as REPORT ONLY, never a verdict, never in Holm.
+* Holm family = {P1, P2, P3}, per stress arm, base and stress separately.
+
+## 3. The three measures (point-in-time; decision time T = the open of the entry bar = the close of the signal bar)
+* **oi24** = OI(T - 5 min) / OI(T - 24 h - 5 min) - 1, OI = `sum_open_interest` (contracts, not value) of the last metrics row with create_time <= the target; a row more than 30 min before its target counts as missing.
+* **tk24** = the mean over the metrics rows with create_time in (T - 24 h - 5 min, T - 5 min] of (r - 1) / (r + 1), r = `sum_taker_long_short_vol_ratio` (taker buy volume / taker sell volume of the 5-min period); rows with r not finite or <= 0 are dropped; fewer than 200 of the 288 rows = missing.
+* **prem** = the close of the 1 h premium-index kline whose close time is <= T (the bar that opened at T - 1 h): (mark - index) / index.
+* The 5-minute lag is the point-in-time guard (a metrics row stamped t may describe the period ending at t). The archive is read at its published stamps only; nothing is forward-filled across a gap longer than 30 min (missing = the signal is never filtered by that arm).
+* Tercile cuts: the cut of fold q is fitted on the futures-listed candidate signals of the folds BEFORE q only (no outcome); fewer than 300 of them with a value = the fold is unfiltered (as the F-FILTER template). The terciles are pooled over coins (not per coin).
+* Live feasibility is NOT a condition of this screen (the metrics and premium series are public REST in the bot's world; futrec records premium and OI hourly). It is the question of the shadow stage (section 8).
+
+## 4. Data and inputs (pinned)
+* Archive: `futarchive.py` extended to the metrics (daily files, 5-min rows) and premium (monthly 1 h) of EVERY PIT member that is futures-listed in the window; funding (monthly). Checksummed, cached, resumable, time-limited; one file = ~12 KB, about 100k files for 2 years of ~140 coins (the download stage runs inside the ONE combined report-only run after the 2027-01-04 brain month).
+* `MONTHLY_PIT_UNIVERSE=true`, `MONTHLY_PIT_EXCLUDE=true`, `MONTHLY_END_MS` = the start of the run month, 8 paired refit windows (3-day steps), seeds 7 / 11 / 13 in all 8 windows, STRESS 0.03 R per stop-loss exit.
+* **Funding is in the book** (primary statistic is NET of funding, arm and control alike; gross is printed next to it). Funding archive months lag; the evaluated segment ENDS at the last date fully covered by the funding files (`sig['fund_covered']`); if that segment is shorter than 120 days: NOT TESTABLE (counted, no verdict).
+* The segment STARTS where the three series exist for at least 80 % of the candidate signals of a month (coverage printed per month); earlier months are left out of BOTH arms.
+
+## 5. Verdict (the P-series / R1 IMPROVEMENT rules of F-FILTER template v2 section 4; nothing relaxed)
+On the evaluated segment, arm vs control, each on its own portfolio, per stress arm: (i) mean net-of-funding R difference >= +0.02 R; (ii) paired 7-day-block t >= 2 AND Holm p (over P1-P3, level 0.0042 for the month) rejects; (iii) MTM maxDD at 0.35 % not worse by > 1 point; (iv) difference > 0 in all but one of the half-years of the segment; (v) not negative on longs and on shorts; (vi) return at 0.35 % not lower by > 10 % of itself; (vii) trades per month not reduced by > 30 %; (viii) beats the control in >= 6 of 8 windows, seeds 11 / 13 with seed 7's sign.
+p-value: `s0l_research.paired_block_boot`, window 0 / seed 7, 2000 draws, seed 20270105. PASS needs base AND stress; base only = FRAGILE; significantly negative = WORSE. An arm that changes fewer than 40 of the control's trades = underpowered, no verdict (it stays in Holm).
+Printed beside every verdict: mean R, day-block SE and lb95 of both arms and of the difference, base and stress, net and gross; how many trades each rule removes per month, by side; the funding cost of the removed trades vs the kept ones (a rule that only avoids funding is NOT a signal and says so).
+
+## 6. Near-duplicates (checked before the draft)
+I-005 (higher-timeframe BTC alignment: aligned trades did worse), the brain's F-FILTER grid (the champion's own columns; none is OI, taker or premium), S7 / R-model v3 (futures data as MODEL features, not a filter on the champion's signals; the model arms were NO EVIDENCE). The champion's feature list holds no derivatives column, so P1-P3 are not repeats of a filter the brain could already try.
+
+## 7. Stop rules
+A stressed control that takes different trades = STOP (NEEDS DECISION). Any archive checksum failure after one refetch = STOP. Coverage below 80 % for every month = NOT TESTABLE. Over the time guard = NOT COMPLETED (counted). No trade in the segment = NO TRADE.
+
+## 8. What a pass means
+A SCREEN, not a result for Ahmed. A pass needs the sealed forward holdout (one look, no worse than F0x on mean R and stressed maxDD) AND a shadow book with its own live-feasible data feed (a separate build, Ahmed's decision). The SL rule is never touched; any live use is Ahmed's alone.
+
+## 9. Open items for Ahmed and the reviewer
+1. The direction of each rule (crowding hypothesis) and the use of the TOP tertile for oi24 on both sides.
+2. 120 days as the shortest testable segment.
+3. Whether net-of-funding should also be the headline for the existing F-FILTER grid (this prereg does it for P1-P3 only).
