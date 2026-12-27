@@ -22,3 +22,6 @@ prod_predictions.csv
 # T1.5: the Telegram backup used once to extract the champion artifact (it holds state.json = the bot trades): NEVER committed
 research/champion_backup/
 %SystemDrive%/
+
+# A78: wrangler's local cache of the dashboard deploy
+dashboard/.wrangler/

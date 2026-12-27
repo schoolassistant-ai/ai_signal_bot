@@ -63,6 +63,7 @@ from urllib.parse import urlencode
 import requests
 import config
 import health
+from logsafe import scrub
 
 log = logging.getLogger('binance_execution')
 S = requests.Session()
@@ -164,7 +165,7 @@ def _request(method, path, params=None, base=None, signed=True, tries=3):
         except Exception as e:
             last = e
             time.sleep(1 + attempt)
-    raise RuntimeError(f'Binance testnet request failed {method} {path}: {last}')
+    raise RuntimeError(f'Binance testnet request failed {method} {path}: {scrub(last)}')
 
 
 # ---- account snapshot (reads; same shape as binance_account.py, independent implementation) ----
