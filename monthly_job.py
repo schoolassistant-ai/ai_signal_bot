@@ -90,6 +90,7 @@ def make_cfg(env=None, workdir=None):
                 entry_checks=(e.get('MONTHLY_ENTRY_CHECKS') or '').lower() == 'true',      # report-only run: Ahmed's entry checks 1-3 (brain.entry_checks, descriptive looks on F0x window 0 / seed 7); default off
                 brain_auto=(e.get('MONTHLY_BRAIN_AUTO') or '').lower() == 'true',      # the brain proposes + freezes + runs by itself on day 4 (cron `20 3 2,3,4,5 * *`), report only; default off
                 futarchive=(e.get('MONTHLY_FUTARCHIVE_FETCH') or '').lower() == 'true',      # report-only run: download the R-model v3 futures archive data (futarchive.py); default off
+                futarchive_metrics_all=(e.get('MONTHLY_FUTARCHIVE_METRICS') or '').lower() == 'all',      # with MONTHLY_FUTARCHIVE_FETCH: also the daily metrics (OI / taker, 5-min rows) of EVERY futures-listed PIT member, not only BTC / ETH (I-020 positioning filter, derivs.py); default off
                 futarchive_hours=float(e.get('MONTHLY_FUTARCHIVE_HOURS') or 4),      # report-only run: I-001 concentration-only sizing (lab4_research.py, PREREG_DRAFT_I001); default off
                 stop_slip_r=min(max(float(e.get('MONTHLY_STOP_SLIP_R') or 0.0), 0.0), 0.5))      # report-only run: STRESS extra stop-market slippage in R on every stop-loss exit of the simulated cells (0 = off)
 
@@ -589,7 +590,7 @@ FUTARCHIVE_METRICS = ('BTCUSDT', 'ETHUSDT')                         # PREREG_DRA
 
 
 def _futarchive(raw, grid0, cfg, log):
-    """Download-only stage: funding + premium for the futures contracts of every PIT member, metrics for BTC / ETH, into DATA_DIR/futarchive. Returns (text, stats)."""
+    """Download-only stage: funding + premium for the futures contracts of every PIT member, metrics for BTC / ETH (all members with cfg futarchive_metrics_all), into DATA_DIR/futarchive. Returns (text, stats)."""
     import futarchive as FA
     import futures_data as FD
     import pseries_research as PS
@@ -599,9 +600,10 @@ def _futarchive(raw, grid0, cfg, log):
     syms = sorted({s for v in mapping.values() for s in v})
     start_ms, end_ms = int(grid0) - 30 * FA.DAY_MS, int(cfg['end_ms'])
     cache = cfg.get('futarchive_dir') or os.path.join(os.path.dirname(os.path.abspath(cfg['workdir'])), 'futarchive')
-    items = FA.plan(syms, [s for s in FUTARCHIVE_METRICS if s in set(listing)], start_ms, end_ms)
+    met = syms if cfg.get('futarchive_metrics_all') else [s for s in FUTARCHIVE_METRICS if s in set(listing)]      # I-020: metrics for every member, whole span (resumable, time-limited)
+    items = FA.plan(syms, met, start_ms, end_ms)
     stats = FA.fetch(items, cache, time_limit_s=cfg.get('futarchive_hours', 4) * 3600, get=cfg.get('futarchive_get'), log=log)
-    text = chr(10).join(FA.report(stats, len(syms), len(FUTARCHIVE_METRICS), start_ms, end_ms) + [f'  cache {cache}'])
+    text = chr(10).join(FA.report(stats, len(syms), len(met), start_ms, end_ms) + [f'  cache {cache}'])
     if stats['bad']:                                                   # R-0g (QA finding 8): a checksum failure after one refetch STOPS the job (NEEDS DECISION), it is not carried on past
         log(text)
         raise JobError('futarchive', f"checksum failure(s) after one refetch (NEEDS DECISION): {', '.join(stats['failures'][:5])}")
