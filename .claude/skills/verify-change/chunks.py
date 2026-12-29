@@ -31,7 +31,7 @@ CHUNKS = {
           'stats_status_text', 'failure_injection', 'derivs'],
     '4': ['features_meta', 'futures_scaling', 'model', 'model_version', 'no_lookahead', 'signal_levels',
           'sizing', 'time_boundaries', 'trades_update', 'user_layer', 'xs_reference_population',
-          'migrate_predictions_csv'],
+          'migrate_predictions_csv', 'chat_send'],
     '5': ['binance_live_execution', 'duplicate_order_safety', 'sim_sl_invariant', 'sim_fault_streams', 'mode_resume', 'fake_exchange_reduce_only',
           'symbol_ownership', 'journal', 'mode', 'a10_close_message', 'a11_msg_fixes', 'a12_manual_close_scale', 'a13_spotfeed_diag', 'a14_target_names', 'a15_broadcast', 'b_review1', 'b_review2', 'spec_gaps'],
     '6': ['seedvariants', 'stoprules', 'posfilter', 'edgestrata', 'funding_sim', 'exit_plans', 'exit_plans_execution', 'live_check', 'live_confirm_auto', 'live_risk_limits',

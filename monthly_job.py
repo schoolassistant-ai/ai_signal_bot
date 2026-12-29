@@ -2091,20 +2091,87 @@ def research_chat_set():
     return bool(os.getenv(T.RESEARCH_AUTH_VAR, '') and os.getenv('RESEARCH_CHAT_ID', ''))
 
 
+CHAT_PARTS_MAX = 12                                          # more 3500-character messages than this: the WHOLE text goes as ONE .txt document (one request) plus a short head message
+CHAT_PACE_S = 1.2                                            # pause between messages (Telegram allows about one message a second to one chat and about 20 a minute to a group)
+
+
+def chat_send(text, auth, chat, post=None, sleep=time.sleep, log=print):
+    """Best-effort delivery of a report to the research chat; NEVER raises and NEVER logs the credential (a request error text carries it in the URL: only the error CLASS, the HTTP status
+    and Telegram's own `description` are logged). The old sender dropped everything after one exception and ignored HTTP 400 / 401 / 429 silently. Now: each message is checked
+    (HTTP 200), a 429 waits `retry_after` (<= 30 s) and retries once, a failed part is logged with its number and the rest still goes out; a long text goes as one document.
+    Returns dict(parts, sent, failed (list of 'part i: reason'), as_document)."""
+    out = dict(parts=0, sent=0, failed=[], as_document=False)
+    try:
+        if post is None:
+            import requests
+            post = requests.post
+
+        def clean(x):
+            return str(x).replace(auth, '***')
+
+        def one(method, **kw):
+            for attempt in (1, 2):
+                files = kw.get('files_factory')
+                args = {k: v for k, v in kw.items() if k != 'files_factory'}
+                try:
+                    r = post(f'https://api.telegram.org/bot{auth}/{method}', timeout=30, **args, **({'files': files()} if files else {}))
+                except Exception as e:  # noqa: BLE001
+                    return False, e.__class__.__name__
+                if r.status_code == 200:
+                    return True, ''
+                desc, wait = '', 0
+                try:
+                    j = r.json()
+                    desc, wait = clean(j.get('description', ''))[:120], int((j.get('parameters') or {}).get('retry_after', 0) or 0)
+                except Exception:  # noqa: BLE001
+                    pass
+                if r.status_code == 429 and attempt == 1 and 0 < wait <= 30:
+                    sleep(wait + 1)
+                    continue
+                return False, f'HTTP {r.status_code} {desc}'.strip()
+            return False, 'gave up'
+        parts = split_message(text)
+        out['parts'] = len(parts)
+        if len(parts) > CHAT_PARTS_MAX:
+            import tempfile
+            d = tempfile.mkdtemp(prefix='chatsend_')
+            fp = os.path.join(d, 'monthly_report.txt')
+            with open(fp, 'w', encoding='utf-8') as f:
+                f.write(str(text))
+            ok, why = one('sendDocument', data={'chat_id': chat, 'caption': (str(text)[:700] + f'\n[full report: {len(parts)} parts as a file]')[:900]},
+                          files_factory=lambda: {'document': (os.path.basename(fp), open(fp, 'rb'))})
+            if ok:
+                out.update(sent=len(parts), as_document=True)
+                return out
+            out['failed'].append(f'document: {why}')
+            parts = parts[:CHAT_PARTS_MAX]                       # fall back to the head of the report
+        for i, part in enumerate(parts, 1):
+            ok, why = one('sendMessage', data={'chat_id': chat, 'text': part})
+            if ok:
+                out['sent'] += 1
+            else:
+                out['failed'].append(f'part {i}/{len(parts)}: {why}')
+            if i < len(parts):
+                sleep(CHAT_PACE_S)
+    except Exception as e:  # noqa: BLE001
+        out['failed'].append(f'sender error: {e.__class__.__name__}')
+    if out['failed']:
+        try:
+            log(f"research chat send failed (not retried beyond one 429 wait): sent {out['sent']} of {out['parts']} parts; " + '; '.join(out['failed'][:6]) + f' | text starts: {str(text)[:120]}')
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
 def telegram_notifier():
-    """The JOB's own research bot (never the live bot's token): one sendMessage, best effort, no secret in the text."""
+    """The JOB's own research bot (never the live bot's token): best effort, no secret in the text or in the log (see chat_send)."""
     import train_futures as T
     auth, chat = os.getenv(T.RESEARCH_AUTH_VAR, ''), os.getenv('RESEARCH_CHAT_ID', '')
     if not (auth and chat):
         return lambda text: print('research chat not configured: ' + text[:300], flush=True)
 
     def send(text):
-        try:
-            import requests
-            for part in split_message(text):
-                requests.post(f'https://api.telegram.org/bot{auth}/sendMessage', data={'chat_id': chat, 'text': part}, timeout=20)
-        except Exception:  # noqa: BLE001
-            print('research chat send failed (not retried): ' + text[:200], flush=True)
+        chat_send(text, auth, chat, log=lambda m: print(m, flush=True))
     return send
 
 
