@@ -10,7 +10,18 @@
 - Before: master e32c7a8 (08:20 UTC the same day, only 3 h earlier: Ahmed relaxed the 24 h rule once because these are alert-only changes).
 - Change: A78 blanks signature= in Binance request error text (logsafe.scrub) and ignores dashboard/.wrangler/; A79 adds repeated order-error codes to the health block and two alert-only Telegram messages (STALE_CYCLE_ALERT_H=3, STALE_BACKUP_ALERT_H=26, 0 = off) plus a backup_ok health event; A77 docs; B brain_queue.csv.
 - After (bot logs 11:13-11:14): clean start, no error/traceback line, state open=5 closed=293, startup recovery 0 entries, watchdog started, equity stop on (equity ~321.7 USD), PROMOTE_REFIT_EVIDENCE=false and MODEL_PROMOTION=false (defaults).
-- Still to see: the 12:00 cycle, the 00:00 UTC backup (a backup_ok event appears), and no false stale alert in the first 3 h.
+- Seen afterwards: the 12:00 UTC cycle ran at 12:01 and the 13:00 and 14:00 UTC ones too, no stale alert in the first 3 h, no errors, no further restart; first backup_ok event 2026-12-28 00:01:34 UTC (one event, no backup alert).
+
+## 2026-12-28 - master e938c2d (train 20261228b: rm/B-funding-sim-r1 + rm/B-derivs-join-r1 + rm/B-preregs-1227-r1 + A80)
+- Before: master cf5e07c (2026-12-27 11:13 UTC).
+- Change: research/trainer side only: spot_report funding simulation (default off), new derivs.py (not imported by the bot) and one default-off option MONTHLY_FUTARCHIVE_METRICS in monthly_job, frozen preregs I-020..I-022, brain_queue/ledger rows, docs. No bot, execution, state or risk code.
+- Live behaviour change expected: none. (Push time not logged at the time; the bot logs were not re-read after this push.)
+
+## 2026-12-29 13:07 UTC - master 53a11b4 (train 20261229a: rm/B-combined-wiring + rm/B-chat-send-diag + rm/B-stoprules-equity)
+- Before: master e938c2d.
+- Change: research/trainer side only, all report-only and default off: posfilter.py and edgestrata.py wired into monthly_job (MONTHLY_POSFILTER, MONTHLY_EDGESTRATA), chat-send diagnostics in monthly_job, stoprules equity variant. No bot, execution, state or risk code. Held until Lane B's trainer download finished (a master push restarts the trainer).
+- After (bot logs 13:07-13:08): clean start (one Starting Container), no error/traceback line, state open=0 closed=299, startup recovery 0 entries, watchdog started, equity stop on (wallet 317.56 USD), cycle 12:00 ran (34 coins, 1 candidate, 0 sent by the cap, peak RSS 362 MB), PROMOTE_REFIT_EVIDENCE=false and MODEL_PROMOTION=false.
+- Live behaviour change expected: none.
 
 ## Open follow-ups for A76 (before PROMOTE_REFIT_EVIDENCE is ever turned on; from the reviewer's second read)
 1. Check a real wf.json (the December package): how many by_half keys? If 4, _wf_check_refit (ht >= 5) can never pass; align with recipe_ok (need = 4 if len >= 5 else len - 1).
