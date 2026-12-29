@@ -365,7 +365,7 @@ def build_window(k, sd, ctx, D, raw, grid0_ms, tier_usd, stress, wf_fn, fut, ste
     if not np.array_equal(books['stress']['tk'], books['base']['tk']):
         raise BrainStop('BRAIN: the stressed control took a different set of trades than the unstressed one')
     T = S1.trade_table(books['base'], ctx['r'], ctx['btc_r'], fk)
-    return dict(books=books, T=T, R_b=books['base']['sim']['R'][T['tk']], P_b=[books['base']['sim']['path'][i] for i in T['tk']], fk=fk, sims=sims)
+    return dict(books=books, T=T, R_b=books['base']['sim']['R'][T['tk']], P_b=[books['base']['sim']['path'][i] for i in T['tk']], fk=fk, sims=sims, keep=keep)      # keep: the walk-forward's per-row p / threshold (edge strata)
 
 
 def size_verdict(it, c0, res0, win, grid0_ms, span_h, halves):

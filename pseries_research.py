@@ -116,7 +116,7 @@ def simulate(coins, tr, raw, grid0_ms, tier_usd, slip):
 def variant(sig, sim, mask=None, score=None):
     """A book on a subset of the signals (mask) ranked by `score` (default: the signal's own score): dict(sig, sim, tk) as s0l_research's books."""
     ix = np.arange(len(sig['h'])) if mask is None else np.nonzero(mask)[0]
-    s = {k: np.asarray(v)[ix] for k, v in sig.items()}
+    s = {k: (np.asarray(v)[ix] if np.ndim(v) else v) for k, v in sig.items()}      # a scalar flag (sig['fund_on'] with funding on) is carried as it is
     if score is not None:
         s['score'] = np.asarray(score, dtype=np.float64)[ix]
     m = dict(R=sim['R'][ix], hold=sim['hold'][ix], path=[sim['path'][i] for i in ix])
