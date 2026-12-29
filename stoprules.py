@@ -44,6 +44,7 @@ ROLL_NS = (30, 50, 75, 100, 150, 200, 250, 300, 400, 500, 600, 800)
 ROLL_NMIN = 20
 ROLL_Q = 0.10
 ROLL_POWER = 0.80
+EQ_LEVELS = (0.10, 0.12, 0.15, 0.20)       # closed-trade drawdown levels of the equity table (15 % = the bot's EQUITY_STOP_PCT)
 PAUSE_DD_DAYS = 14                   # assumed pause after a drawdown firing (Ahmed's manual resume)
 LIVE_TRADES = 81                     # live trades under the CURRENT plan (Ahmed, 2026-12-27) ...
 LIVE_SPAN_DAYS = 24.5                # ... over this many days = 3.3 a day (all 159 live trades over 38 days = 4.2 a day; December 60 in 18.5 days = 3.2 a day)
@@ -376,6 +377,40 @@ def _scenarios(book, draws, seed, rules, with_cap=True, targets=TARGETS):
     return dict(false_stops=fs, combos=cmb, meta=meta, detection=det, detection_cap=cap)
 
 
+def equity_table(exit_h, R, draws=DRAWS, seed=SEED + 3, risks=RISKS, levels=EQ_LEVELS):
+    """Closed-trade equity of ONE book (R = the result per trade already multiplied by its size weight: c2 on = R * w, c2 off = R): per risk the EMPIRICAL worst drawdown from the peak and the
+    worst equity vs the start, and over `draws` simulated years of 7-day blocks (no warm-up: every year starts at its baseline) the share of years in which (a) the drawdown FROM THE PEAK
+    reaches each level, (b) the equity falls that far BELOW THE START (the bot's EQUITY_STOP_PCT reads a fixed baseline, so (b) is the real stop), and the median / 5th-worst-percentile
+    maximum drawdown. Trades sit on their exit day; equity updates after each closed trade (not intraday)."""
+    book = make_book(exit_h, R)
+    nb = year_blocks(book)
+    rng = np.random.default_rng(seed)
+    years = [draw_series(book, nb, rng)[0] for _ in range(draws)]
+    out = {}
+    for rk in risks:
+        def stats(Rs):
+            eq = np.cumprod(1.0 + rk * Rs)
+            pk = np.maximum.accumulate(np.concatenate(([1.0], eq)))[1:]
+            return float((eq / pk - 1.0).min()), float(eq.min() - 1.0)
+        e_dd, e_vs = stats(book['R_all'])
+        sims = np.array([stats(y) for y in years])
+        dd, vs = sims[:, 0], sims[:, 1]
+        out[f"{rk * 100:g}"] = dict(emp_dd=e_dd, emp_vs_start=e_vs, med_dd=float(np.median(dd)), q05_dd=float(np.quantile(dd, 0.05)), med_vs_start=float(np.median(vs)),
+                                    p_dd={f"{lv * 100:g}": float((dd <= -lv).mean()) for lv in levels}, p_stop={f"{lv * 100:g}": float((vs <= -lv).mean()) for lv in levels})
+    return out
+
+
+def fmt_equity(eq, title):
+    """eq = {'c2 off': equity_table(...), 'c2 on': ...}."""
+    L = [f"6) {title}EQUITY AND THE 15 % EQUITY STOP, closed-trade equity of the walk-forward book, c2 OFF (the live setting) vs c2 ON (same-direction trades beyond 3 at half size): worst drawdown from the peak / worst equity vs the START of the history (the bot's equity stop reads a fixed start baseline), and over simulated years of 7-day blocks the share of years whose drawdown from the peak reaches 10 / 12 / 15 / 20 % and the share whose equity falls 10 / 12 / 15 / 20 % below the START (= the equity stop at 15 %); median and 5th-worst-percentile yearly drawdown"]
+    for name, tb in eq.items():
+        for rk, v in tb.items():
+            L.append(f"   {name:<7} risk {rk:>4} %: history {v['emp_dd'] * 100:6.1f} % / {v['emp_vs_start'] * 100:6.1f} % | from peak "
+                     + ' / '.join(f"{v['p_dd'][k] * 100:4.0f} %" for k in v['p_dd']) + ' | below start ' + ' / '.join(f"{v['p_stop'][k] * 100:4.0f} %" for k in v['p_stop'])
+                     + f" | year dd median {v['med_dd'] * 100:.1f} % / 5th worst {v['q05_dd'] * 100:.1f} %")
+    return L
+
+
 def study(exit_h, R, draws=DRAWS, seed=SEED, block_sens=SENS_BLOCKS):
     book = make_book(exit_h, R)
     main = _scenarios(book, draws, seed, RULES)
@@ -486,7 +521,11 @@ def stoprules_study(D, raw, grid0_ms, folds, tier_usd, stress, draws=DRAWS):
             sim = sims['CURRENT']
             ix = np.nonzero(np.isfinite(sim['R']))[0]
             tk = ix[XR.portfolio(sig['h'][ix], sig['cid'][ix], sim['hold'][ix], sig['score'][ix], sig['side'][ix], cap=SRp.EQS_CAP)]
-            out[arm] = study(sig['h'][tk] + sim['hold'][tk], sim['R'][tk], draws=draws, block_sens=(SENS_BLOCKS if arm == 'base' else ()))
+            eh, Rk = sig['h'][tk] + sim['hold'][tk], sim['R'][tk]
+            out[arm] = study(eh, Rk, draws=draws, block_sens=(SENS_BLOCKS if arm == 'base' else ()))
+            wc2 = XR.same_direction_weights(sig['h'][tk], sim['hold'][tk], sig['side'][tk], cid=sig['cid'][tk], score=sig['score'][tk])
+            out[arm]['eq'] = {'c2 off': equity_table(eh, Rk, draws=draws), 'c2 on': equity_table(eh, Rk * wc2, draws=draws)}
+            out[arm]['c2_halved'] = int((wc2 < 1).sum())
             out[arm]['slip'] = slip
     finally:
         XR.STOP_SLIP_R = prev
@@ -496,5 +535,8 @@ def stoprules_study(D, raw, grid0_ms, folds, tier_usd, stress, draws=DRAWS):
 def fmt_study(r):
     L = []
     for arm, res in r.items():
-        L += fmt(res, title=('BASE ' if arm == 'base' else f"STRESS {res.get('slip', 0):g} R "))
+        ttl = 'BASE ' if arm == 'base' else f"STRESS {res.get('slip', 0):g} R "
+        L += fmt(res, title=ttl)
+        if res.get('eq'):
+            L += fmt_equity(res['eq'], ttl) + [f"   (c2 halves {res.get('c2_halved')} of {res['book']['trades']} trades; the weights are fixed per trade and carried through the block shuffle, so the concurrency that triggers them is not re-simulated)"]
     return L
