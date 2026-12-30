@@ -23,6 +23,12 @@
 - After (bot logs 13:07-13:08): clean start (one Starting Container), no error/traceback line, state open=0 closed=299, startup recovery 0 entries, watchdog started, equity stop on (wallet 317.56 USD), cycle 12:00 ran (34 coins, 1 candidate, 0 sent by the cap, peak RSS 362 MB), PROMOTE_REFIT_EVIDENCE=false and MODEL_PROMOTION=false.
 - Live behaviour change expected: none.
 
+## 2026-12-30 ~05:19 UTC - Railway variable (no code push): SAME_DIR_HALF_SIZE testnet -> both
+- Before: SAME_DIR_HALF_SIZE=testnet (env); master 53a11b4.
+- Change: Ahmed set SAME_DIR_HALF_SIZE=both on the bot service (Railway Variables). The second and later same-direction entries now get half size on the live account too, not only on testnet. No code change.
+- After (bot logs 05:19): one container start, no error/traceback line, startup recovery 0 entries, watchdog started, equity stop on (wallet 317.56 USD), cycle 04:00 ran (36 coins, 0 candidates, open 0), feature flags line shows SAME_DIR_HALF_SIZE=both (env).
+- Still to see: the first live entry that is not the first of its direction (half size, SL placed as usual).
+
 ## Open follow-ups for A76 (before PROMOTE_REFIT_EVIDENCE is ever turned on; from the reviewer's second read)
 1. Check a real wf.json (the December package): how many by_half keys? If 4, _wf_check_refit (ht >= 5) can never pass; align with recipe_ok (need = 4 if len >= 5 else len - 1).
 2. Recipe fingerprint guard: use the refit path only if the package's recipe / feature set / params (or code commit) match the champion's; otherwise the strict path.
