@@ -78,3 +78,18 @@ def test_guard_alert_never_raises(monkeypatch):
         raise RuntimeError('telegram down')
     monkeypatch.setattr(bot.telegram, 'send', boom)
     bot._guard_alert('a2', 'x')
+
+
+def test_a_failed_send_is_retried_next_cycle(monkeypatch):
+    monkeypatch.setattr(bot, '_GUARD_ALERT_AT', {})
+    calls = []
+
+    def flaky(text, reply_markup=None):
+        calls.append(text)
+        if len(calls) == 1:
+            raise RuntimeError('telegram down')
+        return 1
+    monkeypatch.setattr(bot.telegram, 'send', flaky)
+    bot._guard_alert('a2', 'x')
+    bot._guard_alert('a2', 'x')
+    assert len(calls) == 2
