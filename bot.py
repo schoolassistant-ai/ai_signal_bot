@@ -848,8 +848,9 @@ def _guard_alert(key, text):
         now = time.time()
         if now - _GUARD_ALERT_AT.get(key, 0.0) < GUARD_ALERT_REPEAT_S:
             return
-        telegram.send(text)
-        _GUARD_ALERT_AT[key] = now          # only after a send that did not raise: a failed send is retried next cycle
+        if telegram.send(text) is None:          # telegram.send never raises: after its retries it returns None
+            return                                # not delivered: no timestamp, the next cycle tries again
+        _GUARD_ALERT_AT[key] = now
     except Exception as e:  # noqa: BLE001
         log.warning('guard alert failed: %s', e.__class__.__name__)
 

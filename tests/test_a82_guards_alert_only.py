@@ -87,7 +87,7 @@ def test_a_failed_send_is_retried_next_cycle(monkeypatch):
     def flaky(text, reply_markup=None):
         calls.append(text)
         if len(calls) == 1:
-            raise RuntimeError('telegram down')
+            return None                      # the real telegram.send never raises: it returns None after its retries
         return 1
     monkeypatch.setattr(bot.telegram, 'send', flaky)
     bot._guard_alert('a2', 'x')
