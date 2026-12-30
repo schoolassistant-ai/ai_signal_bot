@@ -36,6 +36,13 @@
 - NOTE: remove PERF_GUARD_THRESHOLD (back to the default -0.15) when A82 is live and GUARDS_ALERT_ONLY is on; otherwise the a1 alert never fires.
 - Also still in force: a2 (live last-100 average < -0.10 forces MANUAL) until A82 is live with the flag on; the equity stop and the daily loss limit always.
 
+## 2026-12-30 ~11:08 UTC - master ae78829 (train 20261231a: A82 GUARDS_ALERT_ONLY + A81 docs)
+- Before: master 53a11b4 (12-29 13:07 UTC); Railway variables PERF_GUARD_THRESHOLD=-9 and SAME_DIR_HALF_SIZE=both since the morning.
+- Change: new flag GUARDS_ALERT_ONLY (default OFF). When on: a1 PERF_GUARD and a2 (live rolling-R) only send one Telegram alert per 24 h instead of pausing new signals / forcing MANUAL; the /mode switch and both resumes do not refuse on a bad rolling average; the /promote safety check still counts it; equity stop and daily loss limit unchanged. Flag off = behaviour unchanged. Local gate PASS, full GitHub matrix (run 52692429967) all green, two safety reviews: no blockers.
+- After (bot logs 11:08): one container start, no error/traceback, state open=5 closed=299, startup recovery 0 entries, watchdog started, equity stop on (wallet 317.44 USD), paused=False, mode AUTO, GUARDS_ALERT_ONLY=false (default), PROMOTE_REFIT_EVIDENCE=false, MODEL_PROMOTION=false.
+- Timing note: the push landed at about 11:07-11:08 UTC, 2-3 minutes before the :10 window start (nothing was running then; the trainer cron days are 2-5).
+- Live behaviour change expected: none (flag off). To use it: set GUARDS_ALERT_ONLY=true AND remove PERF_GUARD_THRESHOLD (back to the default -0.15), otherwise the a1 alert never fires.
+
 ## Open follow-ups for A76 (before PROMOTE_REFIT_EVIDENCE is ever turned on; from the reviewer's second read)
 1. Check a real wf.json (the December package): how many by_half keys? If 4, _wf_check_refit (ht >= 5) can never pass; align with recipe_ok (need = 4 if len >= 5 else len - 1).
 2. Recipe fingerprint guard: use the refit path only if the package's recipe / feature set / params (or code commit) match the champion's; otherwise the strict path.
