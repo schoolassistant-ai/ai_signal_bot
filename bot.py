@@ -1541,8 +1541,8 @@ def _promotion_facts():
     stop, reason = None, None
     try:
         risk = execution.live_risk_check(STATE)
-        stop = bool(risk.get('force_manual') or risk.get('daily_loss_blocked'))
-        reason = risk.get('force_manual_reason') or risk.get('daily_loss_reason')
+        stop = bool(risk.get('force_manual') or risk.get('daily_loss_blocked') or risk.get('rolling_alert'))      # A82: a bad rolling R still counts for /promote even when GUARDS_ALERT_ONLY makes the hourly guard alert-only
+        reason = risk.get('force_manual_reason') or risk.get('daily_loss_reason') or risk.get('rolling_alert')
     except Exception as e:  # noqa: BLE001
         log.warning('promotion: safety-stop check failed (%s)', e.__class__.__name__)
     return dict(now=now, in_flight=in_flight, paused=paused, stop_active=stop, stop_reason=reason, live_version=MODEL.model_version)

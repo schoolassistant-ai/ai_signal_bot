@@ -93,3 +93,19 @@ def test_a_failed_send_is_retried_next_cycle(monkeypatch):
     bot._guard_alert('a2', 'x')
     bot._guard_alert('a2', 'x')
     assert len(calls) == 2
+
+
+def test_promotion_facts_still_count_a_bad_rolling_average_with_the_flag_on(monkeypatch):
+    monkeypatch.setattr(config, 'GUARDS_ALERT_ONLY', True)
+    st = _bad_rolling_state(monkeypatch)
+    monkeypatch.setattr(execution, 'live_equity_baseline', lambda s: None)
+    monkeypatch.setattr(execution, 'live_daily_loss_blocked', lambda s: (False, None))      # isolate the rolling condition from the daily limit
+    monkeypatch.setattr(bot, 'STATE', {**bot.STATE, 'open': [], 'closed': st['closed']})
+    facts = bot._promotion_facts()
+    assert facts['stop_active'] is True and 'متوسط آخر' in facts['stop_reason']
+
+
+def test_resume_and_mode_gates_do_not_refuse_on_rolling_with_the_flag_on(monkeypatch):
+    monkeypatch.setattr(config, 'GUARDS_ALERT_ONLY', True)
+    risk = execution.live_risk_check(_bad_rolling_state(monkeypatch))
+    assert not risk.get('force_manual')                                   # _resume_safety_gates reads force_manual only (Ahmed 2026-12-30: alert only there too)
