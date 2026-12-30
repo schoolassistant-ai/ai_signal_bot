@@ -838,6 +838,22 @@ def _check_48h_reminder(sig):
     sig['reminder_48h_sent'] = True
 
 
+_GUARD_ALERT_AT = {}                      # A82: in memory only (a restart may repeat one alert); key -> time.time() of the last alert
+GUARD_ALERT_REPEAT_S = 24 * 3600
+
+
+def _guard_alert(key, text):
+    """A82 (GUARDS_ALERT_ONLY): one Telegram alert per key per 24 h while the guard condition lasts. Never raises, never changes any state."""
+    try:
+        now = time.time()
+        if now - _GUARD_ALERT_AT.get(key, 0.0) < GUARD_ALERT_REPEAT_S:
+            return
+        _GUARD_ALERT_AT[key] = now
+        telegram.send(text)
+    except Exception as e:  # noqa: BLE001
+        log.warning('guard alert failed: %s', e.__class__.__name__)
+
+
 def maybe_check_performance_guard():
     """Auto-pauses new signals if the current model's last PERF_GUARD_WINDOW closed bot-layer
     signals average below PERF_GUARD_THRESHOLD realized_R. /resume always clears it regardless of
@@ -849,9 +865,14 @@ def maybe_check_performance_guard():
             STATE, MODEL.model_version, config.PERF_GUARD_WINDOW, config.PERF_GUARD_THRESHOLD)
         if not should_pause:
             return
-        STATE['paused'] = True
-        STATE['pause_reason'] = 'guard'
-        _safe_save()
+        if not config.GUARDS_ALERT_ONLY:
+            STATE['paused'] = True
+            STATE['pause_reason'] = 'guard'
+            _safe_save()
+    if config.GUARDS_ALERT_ONLY:          # A82: alert only, nothing is paused; the decision stays with the owner (/pause)
+        _guard_alert('a1', f"🔔 <b>تنبيه أداء (تنبيه فقط)</b>\nآخر {n} صفقة بالموديل الحالي ({MODEL.model_version}) متوسطهم "
+                           f"{avg_r:+.3f}R (أقل من حد {config.PERF_GUARD_THRESHOLD:+.2f}R).\nمفيش إيقاف تلقائي (GUARDS_ALERT_ONLY). القرار ليك: /pause لو عايز توقف الإشارات الجديدة.")
+        return
     telegram.send(f"🚨 <b>تحذير أداء</b>\nآخر {n} صفقة بالموديل الحالي ({MODEL.model_version}) متوسطهم "
                   f"{avg_r:+.3f}R (أقل من حد {config.PERF_GUARD_THRESHOLD:+.2f}R).\n"
                   f"وقفنا الإشارات الجديدة تلقائي. استخدم /resume للرجوع.")
@@ -1795,6 +1816,8 @@ def run_exchange_maintenance():
             if risk['force_manual'] and STATE.get('mode') != 'MANUAL':
                 _set_mode('MANUAL')
                 telegram.send(f"🚨 اضطرينا نرجع وضع التنفيذ الحقيقي لـ MANUAL: {risk['force_manual_reason']}")
+            if risk.get('rolling_alert'):          # A82 (GUARDS_ALERT_ONLY): the rolling-R guard only alerts
+                _guard_alert('a2', f"🔔 تنبيه (تنبيه فقط): {risk['rolling_alert']}.\nمفيش رجوع تلقائي لـ MANUAL (GUARDS_ALERT_ONLY). القرار ليك: /mode.")
             with trades.LOCK:
                 _safe_save()
         except Exception as e:
