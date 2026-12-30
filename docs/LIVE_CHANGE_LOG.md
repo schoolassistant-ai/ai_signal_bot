@@ -29,6 +29,13 @@
 - After (bot logs 05:19): one container start, no error/traceback line, startup recovery 0 entries, watchdog started, equity stop on (wallet 317.56 USD), cycle 04:00 ran (36 coins, 0 candidates, open 0), feature flags line shows SAME_DIR_HALF_SIZE=both (env).
 - Still to see: the first live entry that is not the first of its direction (half size, SL placed as usual).
 
+## 2026-12-30 ~05:53 UTC - Railway variable (no code push): PERF_GUARD_THRESHOLD = -9 (bridge) + /resume 05:54 UTC
+- Before: the performance guard (a1) had paused new signals (state paused=True, reason guard): the last 50 closed signals averaged -0.235 R, below PERF_GUARD_THRESHOLD -0.15. The last signal sent was 2026-12-28 00:00 UTC; no new signals after that. /resume alone would have re-paused at the next cycle (the guard has no 'since resume' window).
+- Change: Ahmed set PERF_GUARD_THRESHOLD=-9 on the bot service (redeploy ~05:53 UTC) and sent /resume at 05:54 UTC; /mode shows AUTO. Decision: a1 is alert-only (A82, not live yet).
+- After (logs 05:53-06:03): one container start, no error/traceback, state paused=False, mode AUTO; the 05:00-candle cycle (logged 06:02) found 14 candidates and sent 5 (open 5, cap reached, 9 not sent), so trading is back.
+- NOTE: remove PERF_GUARD_THRESHOLD (back to the default -0.15) when A82 is live and GUARDS_ALERT_ONLY is on; otherwise the a1 alert never fires.
+- Also still in force: a2 (live last-100 average < -0.10 forces MANUAL) until A82 is live with the flag on; the equity stop and the daily loss limit always.
+
 ## Open follow-ups for A76 (before PROMOTE_REFIT_EVIDENCE is ever turned on; from the reviewer's second read)
 1. Check a real wf.json (the December package): how many by_half keys? If 4, _wf_check_refit (ht >= 5) can never pass; align with recipe_ok (need = 4 if len >= 5 else len - 1).
 2. Recipe fingerprint guard: use the refit path only if the package's recipe / feature set / params (or code commit) match the champion's; otherwise the strict path.
