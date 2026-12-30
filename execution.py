@@ -3921,7 +3921,8 @@ def live_risk_check(st):
     B3: inside live_risk_check_cycle (the hourly call only) a failed balance fetch is counted; 'balance_alert' is True exactly once, when the streak reaches config.BALANCE_FAIL_ALERT_N."""
     daily_loss_blocked, daily_loss_reason = live_daily_loss_blocked(st)
     out = {'daily_loss_blocked': daily_loss_blocked, 'daily_loss_reason': daily_loss_reason,
-           'force_manual': False, 'force_manual_reason': None, 'balance_fail_streak': _BAL_FAIL['streak'], 'balance_alert': False, 'balance_recovered': False}
+           'force_manual': False, 'force_manual_reason': None, 'balance_fail_streak': _BAL_FAIL['streak'], 'balance_alert': False, 'balance_recovered': False,
+           'rolling_alert': None}
 
     try:
         bal = live_be.balance()
@@ -3947,10 +3948,13 @@ def live_risk_check(st):
 
     avg_R = live_rolling_avg_R(st)
     if avg_R is not None and avg_R < config.LIVE_ROLLING_AVG_R_THRESHOLD:
-        out['force_manual'] = True
         extra = (f'متوسط آخر {config.LIVE_ROLLING_WINDOW_TRADES} صفقة {avg_R:+.3f}R تحت الحد '
                 f'({config.LIVE_ROLLING_AVG_R_THRESHOLD:+.2f}R)')
-        out['force_manual_reason'] = f"{out['force_manual_reason']} | {extra}" if out['force_manual_reason'] else extra
+        if config.GUARDS_ALERT_ONLY:          # A82: alert only - the caller sends a throttled message, nothing is forced (the equity stop above is unchanged)
+            out['rolling_alert'] = extra
+        else:
+            out['force_manual'] = True
+            out['force_manual_reason'] = f"{out['force_manual_reason']} | {extra}" if out['force_manual_reason'] else extra
 
     return out
 
