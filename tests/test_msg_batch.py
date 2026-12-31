@@ -148,7 +148,8 @@ def test_effective_flags_report_default_env_and_ignored_values(monkeypatch):
                                         ('BAN_ALERT_QUIET', 'true' if config.BAN_ALERT_QUIET else 'false', 'default'),
                                         ('STATUS_EXPORT_WIDGET', 'true' if config.STATUS_EXPORT_WIDGET else 'false', 'default'),
                                         ('PROMOTE_REFIT_EVIDENCE', 'true' if config.PROMOTE_REFIT_EVIDENCE else 'false', 'default'),
-                                        ('GUARDS_ALERT_ONLY', 'true' if config.GUARDS_ALERT_ONLY else 'false', 'default')]
+                                        ('GUARDS_ALERT_ONLY', 'true' if config.GUARDS_ALERT_ONLY else 'false', 'default'),
+                                        ('PEAK_DD_ALERT', 'true' if config.PEAK_DD_ALERT else 'false', 'default')]
     monkeypatch.setenv('SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setattr(config, 'SAME_DIR_HALF_SIZE', 'testnet')
     monkeypatch.setenv('FLAT_CHECK', 'bothh')                                            # refused by the strict parser -> the default is in force
@@ -240,6 +241,7 @@ def test_the_flags_header_text_is_exact(monkeypatch):
                                          '• STATUS_EXPORT_WIDGET = false (default)\n'
                                          '• PROMOTE_REFIT_EVIDENCE = false (default)\n'
                                          '• GUARDS_ALERT_ONLY = false (default)\n'
+                                         '• PEAK_DD_ALERT = false (default)\n'
                                          '• DEFAULT_EXIT_PLAN (/mode) = CURRENT\n'
                                          '• RISK_PCT = 0.25 (default)')
 

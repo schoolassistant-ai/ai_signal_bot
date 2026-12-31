@@ -855,6 +855,18 @@ def _guard_alert(key, text):
         log.warning('guard alert failed: %s', e.__class__.__name__)
 
 
+def _peak_dd_tick(risk):
+    """A85 (PEAK_DD_ALERT): the alert-only peak-drawdown watch, once per hourly cycle, from the equity live_risk_check already measured. Never raises, changes nothing."""
+    if not config.PEAK_DD_ALERT:
+        return
+    try:
+        import peakdd
+        base = config.LIVE_START_EQUITY if config.LIVE_START_EQUITY is not None else STATE.get('live_equity_baseline')
+        peakdd.tick(risk.get('equity'), base, telegram.send)
+    except Exception as e:  # noqa: BLE001
+        log.warning('peak drawdown tick failed: %s', e.__class__.__name__)
+
+
 def maybe_check_performance_guard():
     """Auto-pauses new signals if the current model's last PERF_GUARD_WINDOW closed bot-layer
     signals average below PERF_GUARD_THRESHOLD realized_R. /resume always clears it regardless of
@@ -1817,6 +1829,7 @@ def run_exchange_maintenance():
             if risk['force_manual'] and STATE.get('mode') != 'MANUAL':
                 _set_mode('MANUAL')
                 telegram.send(f"🚨 اضطرينا نرجع وضع التنفيذ الحقيقي لـ MANUAL: {risk['force_manual_reason']}")
+            _peak_dd_tick(risk)                    # A85 (PEAK_DD_ALERT, default off): alert only
             if risk.get('rolling_alert'):          # A82 (GUARDS_ALERT_ONLY): the rolling-R guard only alerts
                 _guard_alert('a2', f"🔔 تنبيه (تنبيه فقط): {risk['rolling_alert']}.\nمفيش رجوع تلقائي لـ MANUAL (GUARDS_ALERT_ONLY). القرار ليك: /mode.")
             with trades.LOCK:

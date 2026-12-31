@@ -3827,6 +3827,9 @@ def live_snapshot_equity_baseline(st, source='auto'):
     st['live_equity_baseline'] = equity
     st['live_equity_baseline_set_at_ms'] = _to_ms(trades.utcnow())
     st['live_equity_baseline_source'] = source
+    if config.PEAK_DD_ALERT:          # A85: a new baseline restarts the peak (own file, not state.json; never raises)
+        import peakdd
+        peakdd.reset(equity)
     return equity
 
 
@@ -3850,6 +3853,9 @@ def live_adjust_baseline_for_transfers(st):
     delta = sum(float(r['income']) for r in rows if r.get('incomeType') == 'TRANSFER')
     if delta:
         st['live_equity_baseline'] = st.get('live_equity_baseline', 0.0) + delta
+        if config.PEAK_DD_ALERT:          # A85: the peak moves with the baseline, a withdrawal is not a drawdown
+            import peakdd
+            peakdd.adjust(delta)
     st['live_equity_baseline_set_at_ms'] = now_ms
     return delta
 
@@ -3922,11 +3928,12 @@ def live_risk_check(st):
     daily_loss_blocked, daily_loss_reason = live_daily_loss_blocked(st)
     out = {'daily_loss_blocked': daily_loss_blocked, 'daily_loss_reason': daily_loss_reason,
            'force_manual': False, 'force_manual_reason': None, 'balance_fail_streak': _BAL_FAIL['streak'], 'balance_alert': False, 'balance_recovered': False,
-           'rolling_alert': None}
+           'rolling_alert': None, 'equity': None}
 
     try:
         bal = live_be.balance()
         equity = _stop_equity(bal)
+        out['equity'] = equity                 # A85: the same measure the stop uses, for the alert-only peak watch (nothing else reads it)
         if getattr(_BAL_TL, 'v', False):
             out['balance_recovered'] = _BAL_FAIL['streak'] >= config.BALANCE_FAIL_ALERT_N
             _BAL_FAIL['streak'] = 0
