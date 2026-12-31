@@ -103,3 +103,13 @@ def test_facts_builder_only_adds_normal_with_the_flag(monkeypatch):
     assert bot._weekly_summary_facts()['normal'] is None
     monkeypatch.setattr(config, 'WEEKLY_NORMAL_LINE', True)
     assert isinstance(bot._weekly_summary_facts()['normal'], dict)
+
+
+def test_a_fixed_start_equity_override_has_no_baseline_date(monkeypatch):
+    import time
+    _bot_state(monkeypatch, live_equity_baseline=300.0, live_equity_baseline_since_ms=1)
+    monkeypatch.setattr(config, 'LIVE_START_EQUITY', 250.0)
+    monkeypatch.setitem(execution._LAST_EQUITY, 'v', 275.0)
+    monkeypatch.setitem(execution._LAST_EQUITY, 'ts', time.time())
+    f = bot._weekly_normal_facts([])
+    assert abs(f['equity_pct'] - 10.0) < 1e-9 and f['baseline_days'] is None

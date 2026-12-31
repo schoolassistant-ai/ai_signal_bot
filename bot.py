@@ -2414,7 +2414,7 @@ def _weekly_normal_facts(closed):
         base = config.LIVE_START_EQUITY if config.LIVE_START_EQUITY is not None else STATE.get('live_equity_baseline')
         eq, ts = execution._LAST_EQUITY.get('v'), execution._LAST_EQUITY.get('ts')
         pct = ((eq / base - 1) * 100) if (eq is not None and base) and ts is not None and time.time() - ts < 6 * 3600 else None
-        since = STATE.get('live_equity_baseline_since_ms')
+        since = STATE.get('live_equity_baseline_since_ms') if config.LIVE_START_EQUITY is None else None      # the date belongs to the auto baseline, not to a fixed LIVE_START_EQUITY override
         days = ((now - datetime.utcfromtimestamp(since / 1000)).total_seconds() / 86400) if since else None
         return dict(month_R=sum(float(c['R']) for c in month), month_n=len(month), equity_pct=pct, baseline_days=days)
     except Exception as e:  # noqa: BLE001
