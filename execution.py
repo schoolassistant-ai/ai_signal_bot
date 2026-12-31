@@ -3828,8 +3828,11 @@ def live_snapshot_equity_baseline(st, source='auto'):
     st['live_equity_baseline_set_at_ms'] = _to_ms(trades.utcnow())
     st['live_equity_baseline_source'] = source
     if config.PEAK_DD_ALERT:          # A85: a new baseline restarts the peak (own file, not state.json; never raises)
-        import peakdd
-        peakdd.reset(equity)
+        try:
+            import peakdd
+            peakdd.reset(equity)
+        except Exception as e:  # noqa: BLE001
+            log.warning('peak equity hook failed: %s', e.__class__.__name__)
     return equity
 
 
@@ -3854,8 +3857,11 @@ def live_adjust_baseline_for_transfers(st):
     if delta:
         st['live_equity_baseline'] = st.get('live_equity_baseline', 0.0) + delta
         if config.PEAK_DD_ALERT:          # A85: the peak moves with the baseline, a withdrawal is not a drawdown
-            import peakdd
-            peakdd.adjust(delta)
+            try:
+                import peakdd
+                peakdd.adjust(delta)
+            except Exception as e:  # noqa: BLE001
+                log.warning('peak equity hook failed: %s', e.__class__.__name__)
     st['live_equity_baseline_set_at_ms'] = now_ms
     return delta
 

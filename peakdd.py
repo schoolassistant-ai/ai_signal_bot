@@ -8,11 +8,13 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 
 import config
 
 log = logging.getLogger('peakdd')
+_LOCK = threading.Lock()          # one read-modify-write of the file at a time (tick on the cycle thread, reset / adjust on command and maintenance threads); never held across a Telegram send
 FIRST_PCT = 10.0
 STEP_PCT = 2.0
 REARM_BELOW_PCT = 8.0
@@ -43,7 +45,8 @@ def _save(d):
 def reset(equity):
     """A new baseline was snapshotted: the peak restarts at that equity. Never raises."""
     try:
-        _save({'peak': float(equity), 'alerted': 0.0, 'since': time.time()})
+        with _LOCK:
+            _save({'peak': float(equity), 'alerted': 0.0, 'since': time.time()})
     except Exception as e:  # noqa: BLE001
         log.warning('peak equity not reset (%s)', e.__class__.__name__)
 
@@ -51,10 +54,11 @@ def reset(equity):
 def adjust(delta):
     """A wallet transfer moved the baseline by `delta`: move the peak with it. Never raises."""
     try:
-        d = _load()
-        if isinstance(d.get('peak'), (int, float)):
-            d['peak'] = float(d['peak']) + float(delta)
-            _save(d)
+        with _LOCK:
+            d = _load()
+            if isinstance(d.get('peak'), (int, float)):
+                d['peak'] = float(d['peak']) + float(delta)
+                _save(d)
     except Exception as e:  # noqa: BLE001
         log.warning('peak equity not adjusted (%s)', e.__class__.__name__)
 
@@ -79,7 +83,8 @@ def tick(equity, baseline, send):
         if equity is None or not equity > 0:
             return None
         equity = float(equity)
-        d = _load()
+        with _LOCK:
+            d = _load()
         peak = d.get('peak')
         if not isinstance(peak, (int, float)) or peak <= 0:
             peak = max(equity, float(baseline or 0.0))
@@ -95,9 +100,16 @@ def tick(equity, baseline, send):
             text = alert_text(peak, equity, dd, level, floor)
             if send(text) is not None:
                 alerted = level
-        new = dict(d, peak=peak, alerted=alerted)
-        if new != d:
-            _save(new)
+        with _LOCK:
+            cur = _load()                    # re-read: a /reset_baseline during the send must win over the values computed before it
+            if cur.get('since') != d.get('since') or cur.get('peak') != d.get('peak'):
+                if text is not None and alerted:
+                    cur['alerted'] = alerted
+                    _save(cur)
+                return text
+            new = dict(d, peak=peak, alerted=alerted)
+            if new != d:
+                _save(new)
         return text
     except Exception as e:  # noqa: BLE001
         log.warning('peak drawdown check failed (%s)', e.__class__.__name__)

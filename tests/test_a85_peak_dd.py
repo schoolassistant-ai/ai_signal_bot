@@ -144,3 +144,22 @@ def test_bot_tick_flag_off_does_nothing_and_on_never_raises(monkeypatch, _dir):
     bot._peak_dd_tick({'equity': 300.0})
     bot._peak_dd_tick({})
     bot._peak_dd_tick(None)
+
+
+def test_a_reset_during_the_send_wins_over_the_old_peak(_dir):
+    peakdd.reset(400.0)
+
+    def send_and_reset(text):
+        peakdd.reset(340.0)                             # /reset_baseline on another thread while the alert is being sent
+        return 1
+    peakdd.tick(350.0, 300.0, send_and_reset)
+    d = _state(_dir)
+    assert d['peak'] == 340.0 and d['alerted'] == 12.0
+
+
+def test_the_hooks_in_execution_never_block_a_baseline_change(monkeypatch, _dir):
+    monkeypatch.setattr(live_be, 'balance', lambda: {'wallet_balance': 300.0, 'unrealized_pnl': 0.0})
+    monkeypatch.setattr(config, 'PEAK_DD_ALERT', True)
+    monkeypatch.setattr(peakdd, 'reset', lambda e: 1 / 0)
+    st = {}
+    assert execution.live_snapshot_equity_baseline(st, 'manual_reset') == 300.0 and st['live_equity_baseline'] == 300.0
