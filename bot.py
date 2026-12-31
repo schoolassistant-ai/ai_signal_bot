@@ -855,6 +855,19 @@ def _guard_alert(key, text):
         log.warning('guard alert failed: %s', e.__class__.__name__)
 
 
+def _side_monitor_tick():
+    """A84 (LIVE_SIDE_MONITOR): the per-side rolling-R alert; reads the closed live trades only. Never raises, changes nothing."""
+    if not config.LIVE_SIDE_MONITOR:
+        return
+    try:
+        import sidemon
+        stats, trig = sidemon.short_alert(execution._live_closed_trades(STATE))
+        if trig:
+            _guard_alert('side_short', sidemon.alert_text(stats, trig))
+    except Exception as e:  # noqa: BLE001
+        log.warning('side monitor failed: %s', e.__class__.__name__)
+
+
 def maybe_check_performance_guard():
     """Auto-pauses new signals if the current model's last PERF_GUARD_WINDOW closed bot-layer
     signals average below PERF_GUARD_THRESHOLD realized_R. /resume always clears it regardless of
@@ -1817,6 +1830,7 @@ def run_exchange_maintenance():
             if risk['force_manual'] and STATE.get('mode') != 'MANUAL':
                 _set_mode('MANUAL')
                 telegram.send(f"🚨 اضطرينا نرجع وضع التنفيذ الحقيقي لـ MANUAL: {risk['force_manual_reason']}")
+            _side_monitor_tick()                   # A84 (LIVE_SIDE_MONITOR, default off): alert only
             if risk.get('rolling_alert'):          # A82 (GUARDS_ALERT_ONLY): the rolling-R guard only alerts
                 _guard_alert('a2', f"🔔 تنبيه (تنبيه فقط): {risk['rolling_alert']}.\nمفيش رجوع تلقائي لـ MANUAL (GUARDS_ALERT_ONLY). القرار ليك: /mode.")
             with trades.LOCK:
