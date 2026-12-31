@@ -3815,6 +3815,9 @@ def live_daily_extra(day_start_utc, day_end_utc):
     return out
 
 
+_LAST_EQUITY = {'v': None, 'ts': None}      # A86 (WEEKLY_NORMAL_LINE): the equity the last live_risk_check measured, in memory only, for the read-only weekly summary
+
+
 def live_snapshot_equity_baseline(st, source='auto'):
     """Fetches the real USDⓈ-M wallet balance right now and sets it as the equity-stop baseline -
     called on the first switch to CONFIRM/AUTO (source='auto') and by /reset_baseline
@@ -3827,6 +3830,8 @@ def live_snapshot_equity_baseline(st, source='auto'):
     st['live_equity_baseline'] = equity
     st['live_equity_baseline_set_at_ms'] = _to_ms(trades.utcnow())
     st['live_equity_baseline_source'] = source
+    if config.WEEKLY_NORMAL_LINE:          # A86: when this baseline was SET (the cursor above moves with every transfer check); metadata only, nothing reads it but the weekly summary
+        st['live_equity_baseline_since_ms'] = st['live_equity_baseline_set_at_ms']
     return equity
 
 
@@ -3927,6 +3932,8 @@ def live_risk_check(st):
     try:
         bal = live_be.balance()
         equity = _stop_equity(bal)
+        if config.WEEKLY_NORMAL_LINE:
+            _LAST_EQUITY['v'], _LAST_EQUITY['ts'] = equity, time.time()
         if getattr(_BAL_TL, 'v', False):
             out['balance_recovered'] = _BAL_FAIL['streak'] >= config.BALANCE_FAIL_ALERT_N
             _BAL_FAIL['streak'] = 0

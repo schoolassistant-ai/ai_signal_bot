@@ -21,6 +21,9 @@ SEND_WEEKDAY = 6                    # Sunday (Monday = 0)
 SEND_HOUR_UTC = 18                  # 20:00 Cairo: after the day's trading, before the daily report
 STALE_MONITOR_H = 36                # a daily monitor whose last run is older than this is reported as "not running"
 MAX_LIST = 5
+# A86: the walk-forward reference for ANY 6 months, CURRENT exit plan, c2 on, risk 0.35 % (research/RESULTS_SPOT_DECISIONS.md, run 2026-11-19 15:52 UTC, 'CURRENT 6 months forward',
+# 78 weekly starts: final return median +5.4 %, worst -18.6 %; the 15 % equity stop fires in 10.3 % of the starts). Later runs of that file give other numbers; these are the ones Ahmed chose.
+REF_MEDIAN_PCT, REF_WORST_PCT, REF_STOP_SHARE_PCT = 5.4, -18.6, 10.3
 _LOCK = threading.Lock()
 
 
@@ -48,6 +51,21 @@ def week_stats(closed, now):
                 best=(max(rs) if rs else None), worst=(min(rs) if rs else None))
 
 
+def normal_lines(nm, now):
+    """A86 (WEEKLY_NORMAL_LINE): the 'is this normal' lines from nm = {'month_R', 'month_n', 'equity_pct', 'baseline_days'} (any value may be None). Descriptive only: a live month against a 6-month
+    reference is a rough comparison, and the text says so. Never raises on missing parts."""
+    if not nm:
+        return []
+    pct, days = nm.get('equity_pct'), nm.get('baseline_days')
+    pct_txt = 'مش متاح دلوقتي' if pct is None else f'{_f(pct)}% من نقطة البداية'
+    days_txt = 'تاريخ نقطة البداية مش متسجل' if days is None else f'من {int(days)} يوم'
+    out = [f"📏 هل ده طبيعي؟ الشهر لحد دلوقتي ({now:%Y-%m}): {_f(nm.get('month_R'))}R في {nm.get('month_n', 0)} صفقة | المحفظة {pct_txt} ({days_txt})",
+           f'   مرجع الباك-تست لأي 6 شهور: الوسيط {_f(REF_MEDIAN_PCT, 1)}%، الأسوأ {_f(REF_WORST_PCT, 1)}%، {REF_STOP_SHARE_PCT:.1f}% من البدايات لمست خط التوقف 15% (مقارنة تقريبية)']
+    if pct is not None and float(pct) <= REF_WORST_PCT:
+        out.append('   ⚠️ المحفظة تحت أسوأ حالة في الباك-تست')
+    return out
+
+
 def _age_h(at, now):
     d = _parse(at)
     return None if d is None else (now - d).total_seconds() / 3600
@@ -71,6 +89,7 @@ def text(facts, recon, drift_last, hc, hc_err, brain_rows, brain_err, now):
     lines.append(f"💰 الأسبوع: {_f(w['R'])}R{usd} في {w['n']} صفقة ({w['wins']} كسبانة / {w['losses']} خسرانة)")
     if w['n']:
         lines.append(f"   أحسن صفقة {_f(w['best'])}R، أسوأ صفقة {_f(w['worst'])}R")
+    lines.extend(normal_lines(f.get('normal'), now))                    # A86 (only when the bot handed the facts in: WEEKLY_NORMAL_LINE)
     roll, thr = f.get('rolling_R'), f.get('rolling_threshold')
     lines.append(f"📈 متوسط آخر {f.get('rolling_window', '—')} صفقة: {_f(roll, 3)}R (حد الإيقاف {_f(thr, 3)}R)")
     if roll is not None and thr is not None and float(roll) < float(thr) + 0.05:

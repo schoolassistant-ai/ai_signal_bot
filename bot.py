@@ -2405,6 +2405,23 @@ def _btc_panel_facts():
         return None
 
 
+def _weekly_normal_facts(closed):
+    """A86 (WEEKLY_NORMAL_LINE): this calendar month's live R and the wallet % against the equity baseline (the same baseline and equity measure as the equity stop), with the days since the
+    baseline was set. Reads memory only (no network, no state write); every missing part is None. Never raises."""
+    try:
+        now = trades.utcnow()
+        month = [c for c in closed if str(c.get('closed_at') or '')[:7] == f'{now:%Y-%m}']
+        base = config.LIVE_START_EQUITY if config.LIVE_START_EQUITY is not None else STATE.get('live_equity_baseline')
+        eq, ts = execution._LAST_EQUITY.get('v'), execution._LAST_EQUITY.get('ts')
+        pct = ((eq / base - 1) * 100) if (eq is not None and base) and ts is not None and time.time() - ts < 6 * 3600 else None
+        since = STATE.get('live_equity_baseline_since_ms')
+        days = ((now - datetime.utcfromtimestamp(since / 1000)).total_seconds() / 86400) if since else None
+        return dict(month_R=sum(float(c['R']) for c in month), month_n=len(month), equity_pct=pct, baseline_days=days)
+    except Exception as e:  # noqa: BLE001
+        log.warning('weekly normal facts failed: %s', e.__class__.__name__)
+        return None
+
+
 def _weekly_summary_facts():
     """A43: the bot's own facts for the weekly summary. Copied under trades.LOCK with a bounded wait (after that, without it: a read-only summary
     may be a moment stale, it must never block a trading thread). No network call, no state write; runs on the weekly-summary thread."""
@@ -2417,7 +2434,8 @@ def _weekly_summary_facts():
                   for s in rows if s.get('live_status') == 'closed' and s.get('live_realized_R') is not None]
         live_open = [s for s in rows if s.get('live_status') == 'open']
         blocked, _ = execution.live_daily_loss_blocked(st)
-        return dict(closed=closed, open_n=len(live_open), sl_missing=[str(s.get('futures') or s.get('symbol')) for s in live_open if s.get('live_sl_missing')],
+        normal = _weekly_normal_facts(closed) if config.WEEKLY_NORMAL_LINE else None
+        return dict(normal=normal, closed=closed, open_n=len(live_open), sl_missing=[str(s.get('futures') or s.get('symbol')) for s in live_open if s.get('live_sl_missing')],
                     mode=STATE.get('mode', 'MANUAL'), daily_blocked=blocked, rolling_R=execution.live_rolling_avg_R(st),
                     rolling_window=config.LIVE_ROLLING_WINDOW_TRADES, rolling_threshold=config.LIVE_ROLLING_AVG_R_THRESHOLD, lock_timeout=not got)
     finally:
