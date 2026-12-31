@@ -43,6 +43,12 @@
 - Timing note: the push landed at about 11:07-11:08 UTC, 2-3 minutes before the :10 window start (nothing was running then; the trainer cron days are 2-5).
 - Live behaviour change expected: none (flag off). To use it: set GUARDS_ALERT_ONLY=true AND remove PERF_GUARD_THRESHOLD (back to the default -0.15), otherwise the a1 alert never fires.
 
+## 2026-12-31 ~04:16 UTC - Railway variables (no code push): GUARDS_ALERT_ONLY=true, PERF_GUARD_THRESHOLD removed
+- Before: master ae78829 with GUARDS_ALERT_ONLY=false (default) and PERF_GUARD_THRESHOLD=-9 (the bridge of 12-30); SAME_DIR_HALF_SIZE=both.
+- Change: Ahmed set GUARDS_ALERT_ONLY=true and removed PERF_GUARD_THRESHOLD on the bot service (redeploy ~04:16 UTC). Effect: a1 PERF_GUARD (last 50 bot-layer signals, threshold back to the default -0.15) and a2 (live last-100 average, -0.10) now only send one Telegram alert per 24 h; they no longer pause new signals or force MANUAL. The /mode switch and both resumes no longer refuse on a bad rolling average; the /promote safety check still counts it. Equity stop and daily loss limit unchanged.
+- After (bot logs 04:16-04:17): one container start, no error/traceback, state open=5 closed=304, startup recovery 0 entries, watchdog started, paused=False, mode AUTO, GUARDS_ALERT_ONLY=true (env), PERF_GUARD_THRESHOLD no longer set, PROMOTE_REFIT_EVIDENCE=false, MODEL_PROMOTION=false; cycle 03:00 candle ran (47 coins, 5 candidates, none sent: cap 5 open).
+- Expected: the last-50 mean is still below -0.15, so ONE a1 alert is due at the next check (then at most once per 24 h while it lasts); that is the alert-only behaviour, not a pause.
+
 ## Open follow-ups for A76 (before PROMOTE_REFIT_EVIDENCE is ever turned on; from the reviewer's second read)
 1. Check a real wf.json (the December package): how many by_half keys? If 4, _wf_check_refit (ht >= 5) can never pass; align with recipe_ok (need = 4 if len >= 5 else len - 1).
 2. Recipe fingerprint guard: use the refit path only if the package's recipe / feature set / params (or code commit) match the champion's; otherwise the strict path.
